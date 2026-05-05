@@ -1,0 +1,788 @@
+<!-- Doc version: 1.0 · Last updated: 2026-05-04 · Status: Implementation-ready (Phase 1) · Owner: Lead Engineer · Source of truth: PRD v1.3 + HLD v1.0 + Pipeline Spec v1.0 + Feature Spec v1.0 + UI Spec v1.0 + Standards v1.0 + Contract Spec v1.0 + Prompt Catalog v1.0 + Test Plan v1.0 -->
+# Architecture Decision Records — pred17ator
+
+> **Scope.** Document **#10** of the project inventory. The authoritative, append-only ledger of every significant architectural, technological, process, and policy decision taken on **pred17ator**. Each ADR is a *short, permanent, immutable* record that explains *why* — the *what* lives in the design docs (#2–#9) and the source of truth (PRD v1.3). When a decision is revisited, the original ADR is **never edited**; instead a new ADR is written that **supersedes** the older one (the older one is marked `Superseded by ADR-NNNN` but otherwise preserved verbatim).
+>
+> **Fidelity rule.** Every ADR cites at least one PRD anchor and the Feature/Business-Rule/AT IDs it affects. On conflict: **PRD > HLD > Pipeline Spec > Feature Spec > Contract Spec > Prompt Catalog > Test Plan > this document > individual ADRs**. The reverse is true at decision authoring time: an ADR may *propose* a change to upstream documents, but until the upstream is updated, the upstream wins.
+>
+> **Hard rules.** (1) **Append-only** — never delete or rewrite an accepted ADR; only supersede. (2) **One decision per ADR** — no omnibus records. (3) **Self-contained** — an ADR must read in isolation; copy enough context. (4) **Numbered monotonically** — `ADR-0001`, `ADR-0002`, … with no gaps and no reuse. (5) **Status lifecycle** — `Proposed → Accepted → (Deprecated | Superseded)`; `Rejected` ADRs are also kept (negative knowledge has value). (6) **Reviewed within 7 days** of `Proposed`. (7) Every ADR ends with a **Consequences** section that calls out *both* positive and negative outcomes.
+>
+> **Audience.** Lead engineers, architects, future contributors and AI coding agents who need to understand *why* the system looks the way it does without re-running the original debates.
+>
+> **Format baseline.** This catalog adopts the **MADR 4.0 (May 2026 revision)** template — a Markdown Any Decision Record schema widely adopted across LangGraph/LangChain ecosystems — augmented with three project-specific fields: `PRD Anchors`, `Feature/AT IDs`, and `Reversibility` (one-way / two-way door, after Bezos).
+
+---
+
+### 1. Document Map & Reading Order
+
+| § | Section | Question Answered |
+|---|---------|-------------------|
+| 2 | ADR Process & Lifecycle | "How do we author, review, and retire decisions?" |
+| 3 | ADR Template (MADR 4.0 + project extensions) | "What goes in every ADR?" |
+| 4 | Status Definitions & State Machine | "What does each status mean?" |
+| 5 | Numbering, Filenames & Storage Layout | "Where do ADRs live on disk?" |
+| 6 | Cross-Referencing Conventions | "How do ADRs link to each other and to the design docs?" |
+| 7 | Reversibility Classification (Type-1 vs Type-2 doors) | "How urgently must we get this right?" |
+| 8 | ADR Index (master table) | "What decisions exist?" |
+| 9 | Initial ADRs (ADR-0001 … ADR-0020) | "The decisions themselves" |
+| 10 | Open / In-Flight Decisions | "What is still being debated?" |
+| 11 | Superseded & Rejected Records | "What did we change our mind on?" |
+| 12 | Tooling, Linting & CI Enforcement | "How is the catalog kept clean?" |
+| 13 | Phase 1 / 2 / 3 Roadmap of ADRs | "When is each decision due?" |
+| 14 | Traceability Matrix (ADR ↔ PRD ↔ Doc# ↔ Feature/AT) | "Where is each decision bound?" |
+| A | Appendix A — Blank ADR Template (copy-paste) | — |
+| B | Appendix B — Pre-commit hook & CI script reference | — |
+| C | Appendix C — Glossary delta | — |
+
+---
+
+### 2. ADR Process & Lifecycle
+
+#### 2.1 When to write an ADR
+Write an ADR whenever a decision satisfies **any** of:
+- Changes a public contract (Pydantic schema, tool signature, prompt slot — see Doc #7, Doc #8).
+- Picks among ≥ 2 viable technologies, libraries, or providers (e.g., Chroma vs Qdrant vs pgvector).
+- Sets a numerical threshold that gates a release (CLIP ≥ 0.85, Spearman ρ ≥ 0.7, $20 cost cap, 30/60/120 escalation ladder).
+- Establishes a process or policy that constrains future code (Python 3.14.4, no-auto-publish, single-writer invariant).
+- Is reasonably **likely to be questioned** by a future contributor in 6+ months.
+
+If the change is purely cosmetic, mechanical, or a one-line bug-fix → **no ADR**; a Conventional Commit is sufficient.
+
+#### 2.2 Workflow
+```
+draft (PR) ──► Proposed ──► (review ≤ 7 days) ──► Accepted
+                  │                                  │
+                  └──► Rejected                      ├──► Deprecated  (decision no longer relevant)
+                                                     └──► Superseded  (replaced by new ADR-NNNN)
+```
+
+1. **Draft.** Author copies `Appendix A` into `docs/adr/NNNN-kebab-title.md`, fills it in, opens a PR titled `adr: ADR-NNNN <title>`.
+2. **Review.** At minimum two reviewers from `CODEOWNERS`: one Architect-track and one Engineer-track. Reviewers MUST challenge at least one of {drivers, alternatives, consequences}. SLA: 7 calendar days.
+3. **Decision meeting** (only if PR comments are not converging within 7 days). Outcome recorded inside the ADR's `Decision Outcome` section.
+4. **Merge.** On approval, status flips `Proposed → Accepted` and the ADR becomes immutable. Filename is frozen. Number is frozen.
+5. **Living index update.** Pre-commit hook regenerates §8 of this document from the `docs/adr/` directory (see §12).
+
+#### 2.3 Immutability rule (the hard one)
+After `Accepted`, an ADR's body MUST NOT be edited except to:
+- Add `Superseded by ADR-NNNN` / `Deprecated on YYYY-MM-DD` notes in the front-matter status block.
+- Fix typos that do not change meaning (Conventional Commit prefix `docs(adr): typo` is required).
+
+All other changes require a **new ADR** that supersedes the old one.
+
+---
+
+### 3. ADR Template (MADR 4.0 + project extensions)
+
+Every ADR uses **exactly** the following sections, in this order:
+
+```markdown
+# ADR-NNNN — <Title in sentence case>
+
+- **Status:** Proposed | Accepted | Rejected | Deprecated | Superseded by ADR-MMMM
+- **Date:** YYYY-MM-DD (proposed) · YYYY-MM-DD (accepted)
+- **Deciders:** @handle1, @handle2, @handle3
+- **Consulted:** @handle4 (security), @handle5 (UX)
+- **Informed:** team-eng, team-product
+- **Reversibility:** Type-1 (one-way door) | Type-2 (two-way door)
+- **PRD Anchors:** §<section>, §<section>
+- **Feature/AT IDs:** F-NN, AT-NNN, BR-NN
+- **Supersedes:** —  /  ADR-MMMM
+- **Superseded by:** —  /  ADR-MMMM
+
+## Context and Problem Statement
+<1-3 paragraphs. State the forces at play, the constraints, and the question being answered.>
+
+## Decision Drivers
+- <Driver 1 — e.g., must run on 8-vCPU/16 GB VPS>
+- <Driver 2 — e.g., open-source-only constraint (PRD §Tech Stack)>
+- <Driver 3>
+
+## Considered Options
+1. **Option A** — <one-line summary>
+2. **Option B** — <one-line summary>
+3. **Option C** — <one-line summary>
+
+## Decision Outcome
+**Chosen option:** *Option X*, because <one or two sentences justifying the trade-off>.
+
+### Positive Consequences
+- <e.g., zero infra cost in Phase 1>
+- <e.g., aligns with existing Pydantic-first culture>
+
+### Negative Consequences / Risks
+- <e.g., requires migration to Postgres for Phase 3 scale>
+- <Mitigation: ADR-NNNN documents the migration trigger>
+
+## Pros and Cons of the Options
+### Option A
+- 👍 <pro>
+- 👎 <con>
+### Option B
+- 👍 <pro>
+- 👎 <con>
+### Option C
+- 👍 <pro>
+- 👎 <con>
+
+## Validation
+<How will we know this decision was right? Metrics, tests, AT IDs, KPIs from PRD §Success Metrics.>
+
+## Links
+- PRD §<anchor>
+- Doc #<n> §<n>
+- Related ADRs: ADR-NNNN, ADR-MMMM
+- External: <RFC, paper, vendor docs>
+```
+
+#### 3.1 Why MADR 4.0
+- Markdown-native, GitHub-renderable, no toolchain lock-in.
+- "Pros and Cons of the Options" forces explicit trade-off articulation — the single most-cited cause of ADR usefulness in long-term project archaeology.
+- Consulted/Informed (RACI light) makes the decision audit-trail explicit without ceremony.
+- The 4.0 (May 2026) revision adds the `Reversibility` field, aligned with Amazon's two-way-door framing — critical for a multi-agent system where some choices (e.g., Pydantic v2) are deeply embedded while others (e.g., notification channel) are trivially swappable.
+
+---
+
+### 4. Status Definitions & State Machine
+
+| Status | Meaning | Allowed transitions |
+|--------|---------|---------------------|
+| **Proposed** | Draft under review; **not yet binding**. Code MUST NOT depend on it. | → Accepted, → Rejected |
+| **Accepted** | Binding. Code, tests, and CI MUST honour it. Body is immutable. | → Deprecated, → Superseded |
+| **Rejected** | Reviewed and declined. Body is immutable; kept as negative knowledge. | (terminal) |
+| **Deprecated** | Was Accepted but is no longer relevant (e.g., the feature it described was removed). Not replaced. | (terminal) |
+| **Superseded by ADR-MMMM** | Replaced by a newer decision. Body is immutable; readers MUST follow the link. | (terminal) |
+
+**Invariant.** An ADR's body is immutable from the moment it leaves `Proposed`. Only the front-matter status fields may be appended.
+
+---
+
+### 5. Numbering, Filenames & Storage Layout
+
+#### 5.1 Storage
+```
+docs/
+└── adr/
+    ├── 0001-langgraph-as-orchestrator.md
+    ├── 0002-deterministic-supervisor-router.md
+    ├── 0003-chroma-as-mvp-vector-store.md
+    ├── ...
+    └── _template.md             # blank MADR 4.0 template (Appendix A)
+```
+
+This index document (`docs/10_architecture_decision_records.md`) is the *human entry point*; the authoritative ADRs live as one-file-per-decision under `docs/adr/`.
+
+#### 5.2 Filename
+`NNNN-kebab-case-title.md` where `NNNN` is the **zero-padded 4-digit** decision number, monotonically assigned at PR open time. Numbers are **never reused**, even if an ADR is rejected.
+
+#### 5.3 Number assignment
+A pre-commit hook (`scripts/adr-next-number.py`, see Appendix B) computes the next number atomically by scanning `docs/adr/[0-9][0-9][0-9][0-9]-*.md`. Race conditions are resolved by the reviewer who merges later: their PR is rebased and renumbered.
+
+---
+
+### 6. Cross-Referencing Conventions
+
+- **Within ADRs:** `ADR-0007` (uppercase, dash, zero-padded). Renders as a Markdown link to `docs/adr/0007-*.md` via the `mkdocs-adr` plugin or plain GitHub linking.
+- **From design docs:** Always reference both number and short title on first mention: `ADR-0003 (Chroma as MVP vector store)`.
+- **From code:** Permitted in module docstrings only, of the form `# See ADR-0007.` Never in inline code where it could rot.
+- **From commit messages:** Conventional Commits scope = `adr` for new/superseding ADRs; trailer `Refs: ADR-NNNN` for code that implements an ADR.
+
+---
+
+### 7. Reversibility Classification
+
+Borrowed from Bezos's two-door framing and adapted for AI systems where *contract* changes are particularly costly:
+
+| Type | Meaning | Examples in pred17ator | Review intensity |
+|------|---------|------------------------|------------------|
+| **Type-1 (one-way door)** | Reversal cost is high; hidden coupling likely. Treat as a public-API change. | `GraphState` schema, Pydantic anchor models, Python version, prompt-injection guard model, idempotency-key contract. | ≥ 2 senior reviewers, mandatory consulted: security, QA. |
+| **Type-2 (two-way door)** | Easily reversed; local impact. | Notification channel order, individual prompt few-shot examples, Streamlit theme tokens, log levels. | 1 reviewer; merge can fast-track. |
+
+The `Reversibility` field is **mandatory** in every ADR.
+
+---
+
+### 8. ADR Index (master table)
+
+The table below is the **authoritative living index** for the ADRs that exist at the time of this document's v1.0 release. New ADRs are appended in numeric order; the pre-commit hook in §12 keeps this table in sync with `docs/adr/`.
+
+| # | Title | Status | Date | Reversibility | PRD Anchor(s) | Supersedes | Superseded by |
+|---|-------|--------|------|----------------|----------------|------------|----------------|
+| 0001 | LangGraph as the orchestration framework | Accepted | 2026-05-04 | Type-1 | §High-Level Architecture, §Tech Stack | — | — |
+| 0002 | Deterministic Supervisor router with LLM fallback | Accepted | 2026-05-04 | Type-1 | §Supervisor Design | — | — |
+| 0003 | Chroma as MVP vector store, Pinecone path documented | Accepted | 2026-05-04 | Type-2 | §Memory Layer | — | — |
+| 0004 | CLIP cosine ≥ 0.85 as style-consistency gate | Accepted | 2026-05-04 | Type-1 | §Evaluation Strategy, US-03 | — | — |
+| 0005 | Python 3.14.4 enforced project-wide | Accepted | 2026-05-04 | Type-1 | Doc #6 §3 | — | — |
+| 0006 | Pydantic v2 strict-mode as the universal contract layer | Accepted | 2026-05-04 | Type-1 | §Data Models & Schemas | — | — |
+| 0007 | Cycle Bounds 3 / 2 / 5 / 2 with single-writer `iteration_count` | Accepted | 2026-05-04 | Type-1 | §Cycle Bounds | — | — |
+| 0008 | LangGraph SqliteSaver (MVP) → Postgres (prod) checkpointing | Accepted | 2026-05-04 | Type-2 | §Data Models & Schemas (reducer notes) | — | — |
+| 0009 | OpenRouter primary + LiteLLM fallback chain Grok-4 → Claude Opus → Zhipu GLM → MiniMax → DeepSeek | Accepted | 2026-05-04 | Type-2 | §Error Handling & Resilience, §Core Mechanisms | — | — |
+| 0010 | Claude Opus as default model for Critic, Safety, Supervisor (high-stakes) | Accepted | 2026-05-04 | Type-2 | §Core Mechanisms (Model Routing) | — | — |
+| 0011 | No-auto-publish + 30/60/120 min escalation ladder | Accepted | 2026-05-04 | Type-1 | §Human Checkpoint & Supervisor Resilience, US-04 | — | — |
+| 0012 | Hard cost cap $20/campaign, warn at 80 % | Accepted | 2026-05-04 | Type-2 | §NFRs, §Per-Piece Cost Model | — | — |
+| 0013 | Idempotency key `f"{thread_id}:{stage}:{iteration_count[stage]}"` for every external side effect | Accepted | 2026-05-04 | Type-1 | §Error Handling & Resilience | — | — |
+| 0014 | Pre-Supervisor injection-guard layer (Llama-Guard style + regex blocklist) | Accepted | 2026-05-04 | Type-1 | §Security & Prompt-Injection Defense | — | — |
+| 0015 | Streamlit as MVP frontend; React/Next.js deferred to Phase 3 | Accepted | 2026-05-04 | Type-2 | §Tech Stack | — | — |
+| 0016 | YAML + Jinja2 prompt library under `/prompts/v{MAJOR}.{MINOR}/` (no inline strings) | Accepted | 2026-05-04 | Type-1 | §Prompt Strategy & Library | — | — |
+| 0017 | Critic rubric weights frozen at 25 / 20 / 20 / 15 / 10 / 5 / 5 | Accepted | 2026-05-04 | Type-1 | §Quality Critic Rubric | — | — |
+| 0018 | `uv` as the canonical Python package manager | Accepted | 2026-05-04 | Type-2 | Doc #6 §4 | — | — |
+| 0019 | Self-hosted Langfuse with PII redaction + 10 % prod sampling | Accepted | 2026-05-04 | Type-2 | §Observability | — | — |
+| 0020 | Docker Compose for MVP; Kubernetes optional > 50 daily runs | Accepted | 2026-05-04 | Type-2 | §Tech Stack, §NFRs (Scalability) | — | — |
+
+---
+
+### 9. Initial ADRs (ADR-0001 … ADR-0020)
+
+The following short, permanent records capture the *initial* set of architectural decisions taken at PRD v1.3 sign-off. Each is reproduced here for reading convenience; the canonical, immutable copy lives at `docs/adr/NNNN-*.md`. Bodies have been compressed to one page each per the MADR 4.0 "succinct mode" (May 2026).
+
+---
+
+#### ADR-0001 — LangGraph as the orchestration framework
+
+- **Status:** Accepted · **Date:** 2026-05-04 · **Reversibility:** Type-1
+- **PRD Anchors:** §High-Level Architecture, §Tech Stack & Dependencies
+- **Feature/AT IDs:** F-01..F-17, AT-001..AT-110, BR-01, BR-07
+
+**Context.** pred17ator is an explicitly cyclic, stateful, human-in-the-loop multi-agent system with Pydantic-typed messages, persistent checkpointing, and conditional routing. The PRD mandates "LangGraph + LangGraph Studio" as the orchestration baseline.
+
+**Decision Drivers.** Native cycles & conditional edges; first-class persistent checkpointer (Sqlite/Postgres); built-in human-interrupt primitive; Studio visualiser; open-source; mature 0.6+ test harness; alignment with the Pydantic-first culture (Doc #6).
+
+**Considered Options.** (a) LangGraph 0.6+; (b) CrewAI; (c) AutoGen 0.4; (d) Bespoke asyncio + state machine.
+
+**Decision.** **LangGraph 0.6+**. Cycles, interrupts, and the checkpointer are native rather than bolted-on; CrewAI's role/task abstraction does not naturally express our `Editor↔Critic` bounded loop; AutoGen 0.4 lacks the Studio visualiser and persistent checkpointer parity; a bespoke engine would re-invent state-management we get for free.
+
+**Positive.** Visual debugging via Studio; replay-from-checkpoint; aligns with PRD v1.3 verbatim; rich community 2026.
+**Negative.** Couples us to LangChain Core upgrade cadence — mitigated by pinning in `uv.lock` and Doc #6 §4.
+**Validation.** AT-021 (graph topology test), AT-070 (checkpoint replay), AT-101 (interrupt resume).
+
+---
+
+#### ADR-0002 — Deterministic Supervisor router with LLM fallback
+
+- **Status:** Accepted · **Reversibility:** Type-1
+- **PRD Anchors:** §Supervisor Design – Deterministic Router
+- **Feature/AT IDs:** F-03 (Supervisor), BR-03, AT-030..AT-034
+
+**Context.** The Supervisor must route every transition deterministically to satisfy reproducibility, replayability, and the single-writer invariant on `iteration_count`. Pure LLM routing would be non-deterministic, costly per hop, and prone to drift across model upgrades.
+
+**Decision Drivers.** Reproducibility (frozen-seed replay, Doc #9 §6); cost (≤ $0.80 LLM budget, PRD §Cost Model); auditability (every transition explainable from a YAML rule); cycle-bound enforcement (PRD §Cycle Bounds).
+
+**Considered Options.** (a) YAML rule engine + LLM fallback for ambiguous interrupts (PRD §Supervisor Design); (b) Pure LLM router with structured output; (c) Hard-coded `if/elif` Python.
+
+**Decision.** **(a)** — `config/routing-v1.0.yaml` rule engine reading `style guide`, `past performance`, `feedback history` as inputs (PRD §Human Checkpoint & Supervisor Resilience); LLM fallback only when rules return `ambiguous`.
+
+**Positive.** 100 % deterministic happy path; rule changes are SemVer-versioned; LLM cost amortised to ~5 % of transitions; testable with unit tests, no replay needed.
+**Negative.** Rule maintenance overhead; mitigated by SemVer + `CHANGELOG-config.md` and contract tests.
+**Validation.** AT-031 (rule coverage matrix), AT-033 (LLM fallback only for `ambiguous`), AT-070 (deterministic replay).
+
+---
+
+#### ADR-0003 — Chroma as MVP vector store, Pinecone migration documented
+
+- **Status:** Accepted · **Reversibility:** Type-2
+- **PRD Anchors:** §Memory Layer – Full Specification, §Tech Stack
+- **Feature/AT IDs:** F-09 (Memory), BR-09, AT-050..AT-052
+
+**Context.** The MVP must run on a single 8-vCPU/16 GB VPS with zero external dependencies, while preserving a clean migration path to managed vector DBs at scale.
+
+**Decision Drivers.** Open-source, self-hosted; embedded mode (no extra service); `sentence-transformers/all-MiniLM-L6-v2` (384-d) compatibility; backup/restore tooling (PRD §Memory Layer); ≤ 30 daily runs at MVP scale.
+
+**Considered Options.** (a) Chroma (embedded); (b) Qdrant (self-hosted server); (c) pgvector on Postgres; (d) Pinecone (managed).
+
+**Decision.** **Chroma** for MVP. `docs/migration-pinecone.md` documents zero-downtime export/import; revisit at > 30 daily runs (PRD Open Questions).
+
+**Positive.** Zero ops; daily `tar.gz` snapshot satisfies backup NFR; in-process latency < 5 ms.
+**Negative.** Single-process; no built-in HA — acceptable for MVP. Migration cost mitigated by JSON dump strategy.
+**Validation.** AT-050 (embed roundtrip), AT-052 (backup/restore), nightly migration dry-run.
+
+---
+
+#### ADR-0004 — CLIP cosine ≥ 0.85 as style-consistency gate
+
+- **Status:** Accepted · **Reversibility:** Type-1
+- **PRD Anchors:** §Evaluation Strategy, §Core Mechanisms (Style Consistency Measurement), US-03
+- **Feature/AT IDs:** F-08 (Visual Artist), BR-12, AT-060..AT-063
+
+**Context.** US-03 requires "exact character/palette consistency" across all future visuals. The PRD authoritatively supersedes earlier 0.92 figure with **0.85** calibrated on held-out good/bad reference pairs (`eval/style_calibration/`).
+
+**Decision Drivers.** Calibrated against real reference sets; published threshold; secondary independent VLM scorer (LLaVA / Grok-4 vision) avoids generator self-evaluation circularity.
+
+**Considered Options.** (a) CLIP cosine ≥ 0.85 (calibrated); (b) ≥ 0.92 (legacy unpublished); (c) DINOv2 embedding similarity; (d) generator self-rating.
+
+**Decision.** **(a)**. (d) is rejected as circular; (c) is deferred (open question for Phase 3); (b) is rejected as uncalibrated.
+
+**Positive.** Reproducible, automatable; clearly tied to a benchmark set; survives provider swap.
+**Negative.** CLIP embeddings can miss semantic identity drift — mitigated by VLM secondary scorer.
+**Validation.** AT-060 (threshold gate), AT-061 (VLM cross-check), AT-062 (calibration drift alarm).
+
+---
+
+#### ADR-0005 — Python 3.14.4 enforced project-wide
+
+- **Status:** Accepted · **Reversibility:** Type-1
+- **PRD Anchors:** Doc #6 §3 (Python Version Enforcement)
+- **Feature/AT IDs:** R-VER (Doc #6), AT-005
+
+**Context.** A single Python version eliminates an entire class of environment-drift bugs and unlocks PEP 695 native generics, the new `Annotated`/`TypedDict` semantics, and the 3.14 free-threaded GIL toggle for future Phase 3 perf work.
+
+**Decision Drivers.** Doc #6's six-layer pinning (`.python-version` / `pyproject.toml requires-python` / `uv.lock` / CI matrix / `Dockerfile` / IDE SDK); reproducible builds; alignment with LangGraph 0.6+, Pydantic 2.10+, `mypy --strict`.
+
+**Considered Options.** (a) Python 3.14.4 (current stable May 2026); (b) 3.13.x; (c) range `>=3.12,<3.15`.
+
+**Decision.** **(a)**. Single point of truth, zero floating-version flake.
+
+**Positive.** Reproducibility; modern type-system features; future-ready for free-threaded mode.
+**Negative.** Some dependency wheels lag — mitigated by `uv` build-from-sdist fallback and CI smoke matrix.
+**Validation.** CI gate `python --version` byte-equality; pre-commit hook checks all six layers.
+
+---
+
+#### ADR-0006 — Pydantic v2 strict-mode as the universal contract layer
+
+- **Status:** Accepted · **Reversibility:** Type-1
+- **PRD Anchors:** §Data Models & Schemas
+- **Feature/AT IDs:** Doc #7 frozen anchors, AT-010..AT-019
+
+**Context.** Inter-agent messages, tool I/O, and `GraphState` need machine-checkable schemas with frozen byte-equality for PRD-verbatim models (`WriterOutput`, `SafetyOutput`, `RoutingDecision`).
+
+**Decision Drivers.** PRD verbatim Python snippets are Pydantic-style; performance (Rust core); native JSON-Schema export for prompt structured-output binding (Doc #8); ecosystem fit with LangGraph/LangChain.
+
+**Considered Options.** (a) Pydantic v2 + `StrictModel` base (`frozen=True, strict=True, extra="forbid"`); (b) `attrs` + cattrs; (c) `dataclasses` + `jsonschema`; (d) msgspec.
+
+**Decision.** **(a)**. PRD-mandated; mature 2.10+; `StrictModel` base codified in Doc #7 §3.
+
+**Positive.** One contract layer for code, prompts, and tests; JSON-Schema export drives promptfoo regressions.
+**Negative.** Some perf overhead vs msgspec — negligible at our QPS.
+**Validation.** AT-011 frozen-anchor byte-equality; Doc #7 §23 contract test ladder.
+
+---
+
+#### ADR-0007 — Cycle Bounds 3 / 2 / 5 / 2 with single-writer `iteration_count`
+
+- **Status:** Accepted · **Reversibility:** Type-1
+- **PRD Anchors:** §Cycle Bounds
+- **Feature/AT IDs:** F-05, BR-04, AT-040..AT-044
+
+**Context.** Every cycle (Editor↔Critic, Researcher re-invoke, Human↔Editor, Safety re-run) needs a hard upper bound to prevent infinite loops, runaway costs, and to give the Supervisor a deterministic exhaustion behaviour.
+
+**Decision Drivers.** PRD-authoritative bounds; reproducibility; cost cap; safety; race-free counter mutation.
+
+**Considered Options.** (a) Bounds 3/2/5/2 with Supervisor-only writer; (b) Per-agent self-incrementing counters; (c) No hard bound, rely on critic delta.
+
+**Decision.** **(a)**. Single-writer invariant on `iteration_count` eliminates concurrent-write races on the LangGraph reducer.
+
+**Positive.** Predictable termination; auditable trace; clear escalation behaviour.
+**Negative.** Supervisor must touch state on every transition — acceptable cost.
+**Validation.** AT-040..AT-044 cycle-exhaustion tests; chaos test forcing 4 iterations rejects with `CycleBoundExceeded`.
+
+---
+
+#### ADR-0008 — LangGraph SqliteSaver (MVP) → Postgres (prod) checkpointing
+
+- **Status:** Accepted · **Reversibility:** Type-2
+- **PRD Anchors:** §Data Models & Schemas (reducer notes), §NFRs
+
+**Context.** Need persistent checkpoints to survive crashes and to support replay (Doc #3 §8).
+
+**Decision.** **SqliteSaver** for MVP (single-file, zero ops); Postgres `AsyncPostgresSaver` for production once concurrent sessions > 5 or HA required. Migration is a config-only change because both implement the same `BaseCheckpointSaver` interface.
+
+**Positive.** Smooth path; same API surface; MVP zero-ops.
+**Negative.** Sqlite single-writer caveat — acceptable at ≤ 5 concurrent sessions (PRD NFR).
+**Validation.** AT-070 replay; nightly Postgres dry-run.
+
+---
+
+#### ADR-0009 — OpenRouter primary + LiteLLM fallback chain Grok-4 → Claude Opus → Zhipu GLM → MiniMax → DeepSeek
+
+- **Status:** Accepted · **Reversibility:** Type-2
+- **PRD Anchors:** §Error Handling & Resilience, §Core Mechanisms
+
+**Context.** Resilience to provider outages, rate limits, and cost spikes requires a typed, deterministic fallback chain (Doc #7 §20).
+
+**Decision.** OpenRouter as the single API surface; LiteLLM proxy for cost tracking and fallback orchestration; chain order frozen by PRD verbatim.
+
+**Positive.** Single API key surface; per-call cost attribution; chain matches PRD.
+**Negative.** OpenRouter outage is a single point of failure — mitigated by LiteLLM direct-provider escape hatch.
+**Validation.** Chaos test "kill primary" forces fallback within ≤ 30 s; AT-080 chain order assertion.
+
+---
+
+#### ADR-0010 — Claude Opus as default model for Critic, Safety, Supervisor (high-stakes)
+
+- **Status:** Accepted · **Reversibility:** Type-2
+- **PRD Anchors:** §Core Mechanisms (Model Routing)
+
+**Context.** High-stakes nodes need the strongest reasoning + safety alignment; cost is justified given they run ≤ 1× per cycle.
+
+**Decision.** `quality_critic`, `content_safety`, and `supervisor_llm_fallback` route to `anthropic/claude-opus-4-7` (or latest equivalent) per PRD verbatim. Cost-efficient models (Zhipu GLM, DeepSeek) handle voluminous nodes (Writer, Editor) per `config/model_routing.yaml`.
+
+**Positive.** Aligns with PRD; ≥ 0.7 Spearman correlation achievable; safety P/R ≥ 0.95 reachable.
+**Negative.** Vendor concentration — mitigated by ADR-0009 fallback chain.
+**Validation.** AT-090 model-routing matrix test; nightly eval suite (Doc #9 §13).
+
+---
+
+#### ADR-0011 — No-auto-publish + 30 / 60 / 120 min escalation ladder
+
+- **Status:** Accepted · **Reversibility:** Type-1
+- **PRD Anchors:** §Human Checkpoint & Supervisor Resilience, US-04
+- **Feature/AT IDs:** F-13 (Human Checkpoint), BR-05, AT-100..AT-104
+
+**Context.** WeChat policy and editorial integrity require explicit human approval before any external side-effect. A timeout must NEVER auto-publish — silence is interpreted as "still reviewing".
+
+**Decision.** No auto-publish under any circumstance; on 30/60 min the system re-notifies (Telegram → Discord → Slack → email); on 120 min Supervisor auto-pauses, persists state, and surfaces a "Resume" affordance in the UI (Doc #5 §13).
+
+**Positive.** Editorial sovereignty; aligns with WeChat policy; replay-safe.
+**Negative.** Throughput bound by human availability — accepted by PRD.
+**Validation.** AT-100 timeout ladder test; AT-104 chaos: kill notifier mid-ladder, verify pause-on-timeout still fires.
+
+---
+
+#### ADR-0012 — Hard cost cap $20 / campaign with 80 % warning
+
+- **Status:** Accepted · **Reversibility:** Type-2
+- **PRD Anchors:** §NFRs (Cost Control), §Per-Piece Cost Model
+- **Feature/AT IDs:** BR-08, AT-105
+
+**Context.** LLM and video generation can spike beyond budget. A hard cap with early warning protects the user from runaway costs.
+
+**Decision.** LiteLLM tag-based per-thread cost tally; warn UI banner at $16 (80 %); hard-stop at $20 — Supervisor refuses new external-side-effect calls and routes to Human with a budget-exhausted message.
+
+**Positive.** Predictable cost; aligns with PRD; visible to user.
+**Negative.** Long campaigns may need a re-arm — Type-2 reversible per-campaign config override.
+**Validation.** AT-105 cap enforcement; promptfoo cost-budget assertions (Doc #8 §17).
+
+---
+
+#### ADR-0013 — Idempotency key `f"{thread_id}:{stage}:{iteration_count[stage]}"` for every external side effect
+
+- **Status:** Accepted · **Reversibility:** Type-1
+- **PRD Anchors:** §Error Handling & Resilience
+- **Feature/AT IDs:** BR-10, AT-110
+
+**Context.** Replay from checkpoint, retries, and crash-recovery would otherwise double-publish, double-charge, or double-image. Each side-effect call must be idempotent at the boundary.
+
+**Decision.** Every Tool implementing the `Tool[In_, Out_]` Protocol (Doc #7 §18) MUST accept an `idempotency_key` derived from `f"{thread_id}:{stage}:{iteration_count[stage]}"`. External adapters (Medium/WeChat/X publish, Grok Imagine, MiniMax video) MUST de-duplicate against this key; duplicates return the original `ToolEnvelope` from cache.
+
+**Positive.** Replay-safe; double-publish impossible; cost double-count impossible.
+**Negative.** External vendors that lack idempotency-key headers need a local de-dup cache — implemented in `tools/_idempotency.py`.
+**Validation.** AT-110 replay-doesn't-double-publish; chaos test "crash mid-publish" verified.
+
+---
+
+#### ADR-0014 — Pre-Supervisor injection-guard layer (Llama-Guard style + regex blocklist)
+
+- **Status:** Accepted · **Reversibility:** Type-1
+- **PRD Anchors:** §Security & Prompt-Injection Defense
+- **Feature/AT IDs:** F-16 (Guardrails), BR-13, AT-090..AT-093 (security suite)
+
+**Context.** Untrusted user input and Scout-pulled content can carry prompt-injection payloads (instructions, hidden Unicode, role-confusion). All inputs must pass a guard before reaching downstream agents.
+
+**Decision.** A dedicated `Guardrails` node runs (a) NFKC normalisation, (b) Unicode-Tag (U+E0000–U+E007F) strip, (c) regex blocklist (Doc #8 Appendix B), (d) Llama-Guard 3 classifier on suspicious text, (e) tool-call whitelist enforcement. Scout output is sanitised before downstream propagation.
+
+**Positive.** Defence-in-depth; pre-Supervisor placement minimises blast radius; aligns with Doc #8 §9.
+**Negative.** Adds ~150 ms per turn — within latency budget.
+**Validation.** AT-091 garak red-team battery; promptfoo redteam suite (Doc #8 §17); Llama-Guard recall ≥ 0.95.
+
+---
+
+#### ADR-0015 — Streamlit as MVP frontend; React/Next.js deferred to Phase 3
+
+- **Status:** Accepted · **Reversibility:** Type-2
+- **PRD Anchors:** §Tech Stack
+- **Feature/AT IDs:** Doc #5 §18
+
+**Context.** MVP needs a chat + dashboard UI fast; full SPA polish is Phase 3 territory.
+
+**Decision.** Streamlit 1.40+ for MVP (chat lane, structured panels, human-checkpoint review). Phase 3 may swap to Next.js if real-time UX, multi-user, or marketing requirements demand it.
+
+**Positive.** Days, not weeks; native to data-science culture; rich component ecosystem (May 2026).
+**Negative.** Limited custom-component story for advanced interactions — Doc #5 §18 documents `streamlit-components` escape hatch.
+**Validation.** AT-115 UI smoke (Playwright on Streamlit).
+
+---
+
+#### ADR-0016 — YAML + Jinja2 prompt library under `/prompts/v{MAJOR}.{MINOR}/` (no inline strings)
+
+- **Status:** Accepted · **Reversibility:** Type-1
+- **PRD Anchors:** §Prompt Strategy & Library
+- **Feature/AT IDs:** Doc #8 §3, AT-200+ (promptfoo)
+
+**Context.** Hard-coded prompts entangle code and content, block A/B promotion, and break audit. PRD line 91 mandates "No hard-coded strings anywhere in code".
+
+**Decision.** All prompts live under `/prompts/v{MAJOR}.{MINOR}/` as YAML+Jinja2; loaded via `PromptTemplate.from_yaml()`; locked by `config/prompts.lock.yaml`; A/B promoted via promptfoo + 48 h canary (Doc #8 §18).
+
+**Positive.** SemVer-versioned; testable in isolation; survives model swap.
+**Negative.** Build-time loading required — handled by `PromptLoader` cache (Doc #8 §6).
+**Validation.** Lint hook rejects any `f"…"` LLM-call literal in `src/`; AT-200+ promptfoo regressions.
+
+---
+
+#### ADR-0017 — Critic rubric weights frozen at 25 / 20 / 20 / 15 / 10 / 5 / 5
+
+- **Status:** Accepted · **Reversibility:** Type-1
+- **PRD Anchors:** §Quality Critic Rubric
+- **Feature/AT IDs:** F-11 (Quality Critic), BR-06, AT-080..AT-084
+
+**Context.** Stable Critic calibration (Spearman ρ ≥ 0.7) requires a frozen weighting; otherwise golden-set scores drift on every edit.
+
+**Decision.** Weights: Engagement 25, Clarity 20, Emotional 20, Trend Alignment 15, Factual 10, Platform 5, Visual Synergy 5 — sum = 100. Stored in `config/critic-rubric-v1.0.yaml`; any change is a new ADR + new rubric version + re-calibration pass.
+
+**Positive.** Comparable scores across versions; reproducible eval; PRD-verbatim.
+**Negative.** Reduces flexibility — accepted; rubric versioning is the escape hatch.
+**Validation.** AT-080 weight sum=100; AT-082 Spearman regression on golden set.
+
+---
+
+#### ADR-0018 — `uv` as the canonical Python package manager
+
+- **Status:** Accepted · **Reversibility:** Type-2
+- **PRD Anchors:** Doc #6 §4
+
+**Context.** Reproducible installs, fast resolution, lock-file determinism, and Python-version pinning are all required.
+
+**Decision.** `uv` 0.4+ replaces pip/poetry. `uv.lock` is the source of truth; CI uses `uv sync --frozen`.
+
+**Positive.** 10-100× faster installs; `requires-python = "==3.14.4"` enforced; native lockfile.
+**Negative.** Newer ecosystem — mitigated by `uv pip` fallback compatibility.
+**Validation.** CI matrix `uv sync --frozen --check`; Doc #6 §4.
+
+---
+
+#### ADR-0019 — Self-hosted Langfuse with PII redaction + 10 % prod sampling
+
+- **Status:** Accepted · **Reversibility:** Type-2
+- **PRD Anchors:** §Observability
+
+**Context.** End-to-end traces must support replay/debug while honouring data residency ("no persistent storage of user content outside user-controlled infrastructure").
+
+**Decision.** Self-hosted Langfuse via Docker Compose; PII redaction in the OTel exporter pre-flight; trace sampling 10 % in prod, 100 % in staging.
+
+**Positive.** Data residency satisfied; rich trace UI; LiteLLM cost tags propagate.
+**Negative.** Self-hosting ops burden — minimal under Compose; backup-included.
+**Validation.** AT-120 PII never leaves the redactor; nightly export integrity check.
+
+---
+
+#### ADR-0020 — Docker Compose for MVP; Kubernetes optional > 50 daily runs
+
+- **Status:** Accepted · **Reversibility:** Type-2
+- **PRD Anchors:** §Tech Stack, §NFRs (Scalability)
+
+**Context.** MVP runs on a single VPS; horizontal scale is a Phase 3 concern only when daily runs exceed 50.
+
+**Decision.** `docker-compose.yml` is the canonical deployment for Phase 1–2; Helm chart in `deploy/k8s/` is provided for Phase 3+ activation.
+
+**Positive.** Solo-creator-friendly; single-command up/down; backup story trivial.
+**Negative.** No HA — accepted at MVP scale (99.5 % uptime target).
+**Validation.** Smoke test `docker compose up -d` followed by E2E happy-path AT-001.
+
+---
+
+### 10. Open / In-Flight Decisions
+
+These are tracked as `Proposed` ADRs (or PRD Open Questions) to be resolved during the indicated phase.
+
+| Tentative # | Working title | Phase target | Linked PRD Open Question |
+|-------------|---------------|--------------|---------------------------|
+| ADR-0021 | Final video provider mix (Grok Imagine vs MiniMax pricing/quality) | End of Phase 2 | "Final video provider mix" |
+| ADR-0022 | CN toxicity classifier model selection | Phase 2 | "CN toxicity classifier" |
+| ADR-0023 | Async "notify when ready" UX for video latency | Phase 2 | "Video latency budget" |
+| ADR-0024 | Pinecone migration trigger threshold (collection size / QPS) | When daily runs > 30 | "Pinecone migration trigger" |
+| ADR-0025 | DINOv2 vs CLIP for style consistency (re-evaluation) | Phase 3 | (internal) |
+| ADR-0026 | Free-threaded Python 3.14 GIL mode for Phase 3 perf | Phase 3 | (internal) |
+| ADR-0027 | Move from Streamlit → Next.js (frontend re-platform) | Phase 3 (conditional) | (internal) |
+
+---
+
+### 11. Superseded & Rejected Records
+
+At v1.0 release, **none**. This section will list the immutable supersession chain as decisions evolve, e.g.:
+
+```
+ADR-0004 (CLIP ≥ 0.85)
+   └── superseded by ADR-0033 (DINOv2 + CLIP composite score) — 2026-09-12
+```
+
+A `Rejected` example we explicitly preserve (negative knowledge) is the **0.92 CLIP threshold** carried in earlier PRD drafts; PRD v1.3 authoritatively supersedes it with 0.85 (calibrated). When the corresponding ADR-0028 (proposed) records this rejection formally, it will be filed here.
+
+---
+
+### 12. Tooling, Linting & CI Enforcement
+
+#### 12.1 Pre-commit hooks
+| Hook | Purpose |
+|------|---------|
+| `adr-filename-format` | Enforces `NNNN-kebab.md` filename. |
+| `adr-frontmatter-required` | Verifies all mandatory fields (Status/Date/Reversibility/PRD Anchors). |
+| `adr-immutability` | Rejects edits to the body of an `Accepted` ADR (compare against `git show HEAD:` after rename detection). |
+| `adr-index-sync` | Regenerates §8 of this doc from `docs/adr/`. Fails if drift detected. |
+| `adr-link-check` | Verifies every `ADR-NNNN` reference resolves. |
+| `adr-supersedes-bidirectional` | If ADR-A says "Superseded by ADR-B", then ADR-B MUST say "Supersedes ADR-A". |
+
+#### 12.2 CI gates
+- `adr-immutability` runs on every PR (`docs/adr/**`).
+- `adr-index-sync` is verified on every push to `main`.
+- A nightly job `adr-stale-check` flags any `Proposed` ADR older than 7 days for reviewer ping.
+
+#### 12.3 IDE integration
+- A `.idea/fileTemplates/ADR.md` JetBrains template is provided so `New → ADR` produces a pre-numbered MADR 4.0 skeleton.
+
+---
+
+### 13. Phase 1 / 2 / 3 Roadmap of ADRs
+
+| Phase | Required ADRs (must be Accepted before phase entry) | Optional / In-Flight |
+|-------|------------------------------------------------------|----------------------|
+| **Phase 1 (MVP)** | ADR-0001..ADR-0020 (this catalog) | — |
+| **Phase 2 (Visuals + Multi-Platform)** | ADR-0021 (video provider mix), ADR-0022 (CN toxicity classifier), ADR-0023 (async video UX) | Re-evaluate ADR-0003 trigger |
+| **Phase 3 (Analytics Loop & Scale)** | ADR-0024 (Pinecone trigger), ADR-0026 (free-threaded GIL eval) | ADR-0025 (DINOv2 composite), ADR-0027 (Next.js re-platform) |
+
+---
+
+### 14. Traceability Matrix (ADR ↔ PRD ↔ Doc# ↔ Feature/AT)
+
+| ADR | Title (short) | PRD Anchor | Primary Doc# § | Features / ATs |
+|-----|---------------|------------|----------------|----------------|
+| 0001 | LangGraph orchestrator | §High-Level Architecture | Doc #2 §5 | F-01..F-17, AT-021/070/101 |
+| 0002 | Deterministic Supervisor | §Supervisor Design | Doc #2 §7, Doc #3 §5 | F-03, AT-030..034 |
+| 0003 | Chroma MVP store | §Memory Layer | Doc #2 §8 | F-09, AT-050..052 |
+| 0004 | CLIP ≥ 0.85 | §Evaluation Strategy, US-03 | Doc #9 §13 | F-08, AT-060..063 |
+| 0005 | Python 3.14.4 | Doc #6 §3 | Doc #6 §3 | R-VER, AT-005 |
+| 0006 | Pydantic v2 strict | §Data Models & Schemas | Doc #7 §3 | AT-010..019 |
+| 0007 | Cycle Bounds 3/2/5/2 | §Cycle Bounds | Doc #2 §7, Doc #3 §13 | F-05, AT-040..044 |
+| 0008 | SqliteSaver→Postgres | §Data Models & Schemas | Doc #3 §8 | AT-070 |
+| 0009 | OpenRouter+LiteLLM chain | §Error Handling | Doc #7 §20 | AT-080 |
+| 0010 | Claude Opus high-stakes | §Core Mechanisms | Doc #7 §20, Doc #8 §15 | AT-090 |
+| 0011 | No-auto-publish + ladder | §Human Checkpoint, US-04 | Doc #2 §10, Doc #5 §13 | F-13, AT-100..104 |
+| 0012 | $20 cost cap | §NFRs (Cost) | Doc #2 §11 | AT-105 |
+| 0013 | Idempotency key | §Error Handling | Doc #3 §7, Doc #7 §21 | AT-110 |
+| 0014 | Injection guard | §Security & Prompt-Injection | Doc #2 §16, Doc #8 §9 | F-16, AT-091 |
+| 0015 | Streamlit MVP | §Tech Stack | Doc #5 §18 | AT-115 |
+| 0016 | YAML+Jinja prompts | §Prompt Strategy | Doc #8 §3 | AT-200+ |
+| 0017 | Critic rubric weights | §Quality Critic Rubric | Doc #7 §10 | F-11, AT-080..084 |
+| 0018 | `uv` package manager | Doc #6 §4 | Doc #6 §4 | CI gate |
+| 0019 | Langfuse self-hosted | §Observability | Doc #2 §17 | AT-120 |
+| 0020 | Docker Compose MVP | §Tech Stack, §NFRs | Doc #2 §18 | AT-001 smoke |
+
+**Coverage invariant:** every PRD anchor that drives a binding decision has at least one ADR; every ADR cites at least one PRD anchor; every Phase 1 KPI in PRD §Success Metrics is gated by an ADR (CLIP→0004, cycle time→0007/0008, cost→0012, quality→0017, safety→0014/0011). **Zero orphans at v1.0.**
+
+---
+
+### Appendix A — Blank ADR Template (copy-paste into `docs/adr/NNNN-kebab.md`)
+
+```markdown
+# ADR-NNNN — <Title in sentence case>
+
+- **Status:** Proposed
+- **Date:** YYYY-MM-DD (proposed)
+- **Deciders:** @lead-eng, @architect
+- **Consulted:** @security, @qa, @ux
+- **Informed:** team-eng, team-product
+- **Reversibility:** Type-1 | Type-2
+- **PRD Anchors:** §<anchor>
+- **Feature/AT IDs:** F-NN, AT-NNN, BR-NN
+- **Supersedes:** —
+- **Superseded by:** —
+
+## Context and Problem Statement
+<1-3 paragraphs>
+
+## Decision Drivers
+- <driver 1>
+- <driver 2>
+
+## Considered Options
+1. **Option A** — <one-liner>
+2. **Option B** — <one-liner>
+3. **Option C** — <one-liner>
+
+## Decision Outcome
+**Chosen option:** *Option X*, because <trade-off justification>.
+
+### Positive Consequences
+- <pos 1>
+
+### Negative Consequences / Risks
+- <neg 1> — Mitigation: <…>
+
+## Pros and Cons of the Options
+### Option A
+- 👍 <pro> · 👎 <con>
+### Option B
+- 👍 <pro> · 👎 <con>
+### Option C
+- 👍 <pro> · 👎 <con>
+
+## Validation
+<metrics, AT IDs, KPIs>
+
+## Links
+- PRD §<anchor>
+- Doc #<n> §<n>
+- Related ADRs: ADR-NNNN
+- External: <links>
+```
+
+---
+
+### Appendix B — Pre-commit hook & CI script reference
+
+```yaml
+# .pre-commit-config.yaml (excerpt)
+- repo: local
+  hooks:
+    - id: adr-filename-format
+      name: ADR filename format
+      entry: python scripts/adr_lint.py --check-filename
+      language: system
+      files: ^docs/adr/.*\.md$
+    - id: adr-frontmatter-required
+      name: ADR frontmatter completeness
+      entry: python scripts/adr_lint.py --check-frontmatter
+      language: system
+      files: ^docs/adr/.*\.md$
+    - id: adr-immutability
+      name: ADR body immutability after Accepted
+      entry: python scripts/adr_lint.py --check-immutability
+      language: system
+      files: ^docs/adr/.*\.md$
+    - id: adr-index-sync
+      name: ADR index ↔ files sync
+      entry: python scripts/adr_index.py --check
+      language: system
+      files: ^docs/(adr/.*\.md|10_architecture_decision_records\.md)$
+    - id: adr-link-check
+      name: ADR cross-link integrity
+      entry: python scripts/adr_lint.py --check-links
+      language: system
+      files: ^docs/.*\.md$
+```
+
+```python
+# scripts/adr_next_number.py (sketch)
+import re, pathlib, sys
+ADR_DIR = pathlib.Path("docs/adr")
+nums = sorted(
+    int(m.group(1))
+    for p in ADR_DIR.glob("[0-9][0-9][0-9][0-9]-*.md")
+    if (m := re.match(r"(\d{4})-", p.name))
+)
+print(f"{(nums[-1] + 1) if nums else 1:04d}")
+```
+
+---
+
+### Appendix C — Glossary delta
+
+| Term | Definition |
+|------|------------|
+| **MADR 4.0** | Markdown Any Decision Record template, May 2026 revision; the catalog format used here. |
+| **Type-1 door / Type-2 door** | Bezos one-way / two-way door reversibility framing. |
+| **Immutability rule** | Bodies of `Accepted` ADRs MUST NOT be edited; only superseded. |
+| **Supersedes / Superseded by** | Bidirectional pointer between an old ADR and its replacement; lint-enforced. |
+| **Frozen anchor** | A PRD-verbatim Pydantic model whose JSON Schema must round-trip byte-equal across versions (Doc #7 §25). |
+
+---
+
+*End of Document #10 — Architecture Decision Records v1.0.*
+
