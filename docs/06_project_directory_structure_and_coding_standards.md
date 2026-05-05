@@ -1,4 +1,5 @@
-<!-- Doc version: 1.0 · Last updated: 2026-05-04 · Status: Implementation-ready (Phase 1) · Owner: Lead Engineer · Source of truth: PRD v1.3 + HLD v1.0 + Pipeline Spec v1.0 + Detailed Feature Spec v1.0 + UI/UX Spec v1.0 -->
+<!-- Doc version: 1.2 · Last updated: 2026-05-06 · Status: Implementation-ready (Phase 1) · Owner: Lead Engineer · Source of truth: PRD v1.4 + HLD v1.2 + Pipeline Spec v1.1 + Detailed Feature Spec v1.1 + UI/UX Spec v1.1 -->
+<!-- v1.2 changelog: LangGraph baseline upgraded from 0.6.x (the 2026 release line) to **LangGraph 1.1** (latest stable as of 2026-05-06; 1.0 GA was 2025-10-17 with a no-breaking-changes-until-2.0 commitment). Affected: §3 narrative, dep table (Orchestration row), Appendix B `pyproject.toml` pin (`langgraph>=1.1,<2.0`). Rationale captured in ADR-0029 (Doc #10). -->
 # Project Directory Structure & Coding Standards — pred17ator
 
 > **Scope.** Document **#6** of the project inventory. Defines the **canonical repository layout**, **mandatory Python toolchain (Python 3.14.4)**, **linting/formatting/typing rules**, **pre-commit hooks**, **naming and import conventions**, **logging/secret/config rules**, **testing layout**, **MCP/tool integration**, and **CI gates** for the pred17ator codebase. **Must be read before any production code is written.**
@@ -89,7 +90,7 @@ See **Appendix A** for the exact pinned matrix. Summary:
 - `pytest` ≥ 8.3.0 + `pytest-asyncio` + `pytest-xdist` + `pytest-cov` + `syrupy`
 - `pre-commit` ≥ 4.0.0
 - `bandit` ≥ 1.8.0, `pip-audit` ≥ 2.7.0, `detect-secrets` ≥ 1.5.0
-- `LangGraph` 2026.x + `LangGraph Studio` (PRD §Tech Stack)
+- `LangGraph` 1.1.x (the 2026 stable line; v1.0 GA 2025-10-17, latest stable 1.1.10 on 2026-04-27) + `LangGraph Studio` (PRD §Tech Stack; ADR-0001 amended by ADR-0029)
 
 ---
 
@@ -956,8 +957,8 @@ llm_fallback_chain:     # PRD §Tech Stack
 | Logging | `structlog` | 24.4.0 | runtime dep |
 | HTTP | `httpx` | 0.27.0 | runtime dep |
 | Retry | `tenacity` | 9.0.0 | runtime dep |
-| Settings | `pydantic` / `pydantic-settings` | 2.9.0 / 2.6.0 | runtime dep |
-| Orchestration | `langgraph` / `langgraph-checkpoint-sqlite` | 2026.x | runtime dep |
+| Settings | `pydantic` / `pydantic-settings` | 2.10.0 / 2.6.0 | runtime dep |
+| Orchestration | `langgraph` / `langgraph-checkpoint-sqlite` | 1.1.x / 2.x | runtime dep |
 | Vector DB | `chromadb` | 0.5.x | runtime dep |
 | UI | `streamlit` | 1.40+ | runtime dep |
 | Tracing | `langfuse` | 2.x | obs dep |
@@ -977,9 +978,9 @@ authors         = [{ name = "pred17ator team" }]
 license         = { file = "LICENSE" }
 readme          = "README.md"
 dependencies = [
-  "langgraph>=2026.0.0",
-  "langgraph-checkpoint-sqlite>=2026.0.0",
-  "pydantic>=2.9",
+  "langgraph>=1.1,<2.0",
+  "langgraph-checkpoint-sqlite>=2.0,<3.0",
+  "pydantic>=2.10",
   "pydantic-settings>=2.6",
   "chromadb>=0.5",
   "streamlit>=1.40",

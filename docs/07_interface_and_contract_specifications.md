@@ -1,4 +1,5 @@
-<!-- Doc version: 1.0 · Last updated: 2026-05-04 · Status: Implementation-ready (Phase 1) · Owner: Lead Engineer / Architect · Source of truth: PRD v1.3 + HLD v1.0 + Pipeline Spec v1.0 + Feature Spec v1.0 + UI Spec v1.0 + Standards v1.0 -->
+<!-- Doc version: 1.2 · Last updated: 2026-05-06 · Status: Implementation-ready (Phase 1) · Owner: Lead Engineer / Architect · Source of truth: PRD v1.4 + HLD v1.2 + Pipeline Spec v1.1 + Feature Spec v1.1 + UI Spec v1.1 + Standards v1.2 -->
+<!-- v1.2 changelog: LangGraph baseline upgraded from 0.6+ to **1.1+** (1.0 GA 2025-10-17 with a no-breaking-changes-until-2.0 commitment; latest stable 1.1.10 on 2026-04-27); see ADR-0029. -->
 # Interface & Contract Specifications — pred17ator
 
 > **Scope.** Document **#7** of the project inventory. This is the *binding contract layer* between every component of pred17ator: agents, tools, the LangGraph state, LLM gateway, persistence, UI, and external services. Every Pydantic model, reducer, tool signature, error code, and idempotency rule defined here is **normative** — code that violates these contracts MUST fail CI.
@@ -7,7 +8,7 @@
 >
 > **Audience.** Agent implementers, tool authors, prompt engineers consuming structured outputs, QA writing contract tests, and future AI coding agents that must round-trip every payload without information loss.
 >
-> **Tooling baseline.** Python 3.14.4 · Pydantic v2.10+ (2026 stable) · LangGraph 0.6+ · LangChain Core 0.3+ · `mypy --strict` · `ruff` (see Doc #6).
+> **Tooling baseline.** Python 3.14.4 · Pydantic v2.10+ (2026 stable) · LangGraph 1.1+ (`langgraph>=1.1,<2.0`; the 2026 stable line) · LangChain Core 0.3+ · `mypy --strict` · `ruff` (see Doc #6).
 
 ---
 
@@ -171,9 +172,10 @@ Platform:      TypeAlias = Literal["medium", "wechat", "x"]
 Severity:      TypeAlias = Literal["low", "medium", "high"]
 SafetyAction:  TypeAlias = Literal["approve", "revise", "block"]
 NextNode:      TypeAlias = Literal[
+    "scout", "topic",                                       # Phase 1+ early stages (PRD v1.4)
     "researcher", "writer", "visual", "editor", "critic",
-    "safety", "publisher", "human", "end",
-]  # PRD §Supervisor Design — frozen anchor
+    "safety", "publisher", "analyst", "human", "end",
+]  # PRD v1.4 §Supervisor Design — frozen anchor
 
 # Routing & cost -------------------------------------------------------------
 ModelId:       TypeAlias = str          # OpenRouter slug, e.g. "anthropic/claude-opus-4-7"
@@ -408,13 +410,22 @@ class WriterOutput(VersionedModel):
     sources:          list[str]                  # raw URLs (PRD-shape)
 
     # Non-breaking additions (Phase 2+) -----------------------------------
-    citations: list[Citation] = Field(default_factory=list)  # structured form of `sources`
-    word_count: int           = Field(ge=0)
-    primary_language: LangCode = "en"
-    trace: TraceMetadata
+    # All fields below are OPTIONAL at construction; PRD-shaped payloads
+    # round-trip without modification (see CI test `test_prd_writer_output_roundtrip`).
+    citations:         list[Citation] = Field(default_factory=list)   # structured form of `sources`
+    word_count:        int            = Field(ge=0, default=0)        # auto-derived in `_derive_word_count`
+    primary_language:  LangCode       = "en"
+    trace:             TraceMetadata  = Field(default_factory=TraceMetadata.unset)
+
+    @model_validator(mode="after")
+    def _derive_word_count(self) -> WriterOutput:
+        # If caller didn't supply a value (PRD-shaped payload), derive it.
+        if self.word_count == 0 and self.draft_markdown:
+            object.__setattr__(self, "word_count", len(self.draft_markdown.split()))
+        return self
 ```
 
-> **Frozen-anchor.** The five fields below `# PRD-frozen` MUST never be removed or renamed. The `citations` list mirrors `sources` (structured) and is filled by the Writer when source metadata is available; both fields coexist for backwards compatibility.
+> **Frozen-anchor.** The six PRD-frozen fields MUST never be removed or renamed. The four additions are **strictly non-breaking**: every field has a default (or is auto-derived), so any payload that satisfies PRD v1.4 line 187–198 is also a valid `WriterOutput`. The `citations` list mirrors `sources` (structured) and is filled by the Writer when source metadata is available; both fields coexist for backwards compatibility. `TraceMetadata.unset()` returns a sentinel trace whose `span_id == "unset"`, picked up and replaced by the LangGraph node decorator before the value is checkpointed (see Doc #11 §10 trace lifecycle).
 
 ---
 
@@ -507,10 +518,11 @@ class SafetyOutput(VersionedModel):
     recommended_action: SafetyAction                  # "approve" | "revise" | "block"
 
     # Non-breaking additions --------------------------------------------
-    risk_threshold: float = Field(ge=0.0, le=1.0, default=0.7)
-    moderation_models: list[ModelId] = Field(default_factory=list)   # e.g. ["xai/grok-4", "minimax/safety-cn-1"]
-    cn_classifier_version: str | None = None
-    trace: TraceMetadata
+    # All have defaults so PRD-shaped payloads round-trip (CI: `test_safety_output_prd_anchor`).
+    risk_threshold:        float            = Field(ge=0.0, le=1.0, default=0.7)
+    moderation_models:     list[ModelId]    = Field(default_factory=list)
+    cn_classifier_version: str | None       = None
+    trace:                 TraceMetadata    = Field(default_factory=TraceMetadata.unset)
 
     @model_validator(mode="after")
     def _action_consistent(self) -> SafetyOutput:
@@ -551,6 +563,8 @@ class RoutingDecision(VersionedModel):
     @field_validator("re_invoke_nodes")
     @classmethod
     def _re_invoke_in_node_set(cls, v):
+        # PRD v1.4: re-invokes target work-producing nodes only;
+        # "scout"/"topic" are valid `next_node` values but not re-invocation targets.
         allowed = {"researcher", "writer", "visual", "editor", "critic", "safety"}
         bad = set(v) - allowed
         if bad:

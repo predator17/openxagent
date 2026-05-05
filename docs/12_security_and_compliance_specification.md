@@ -1,4 +1,4 @@
-<!-- Doc version: 1.0 · Last updated: 2026-05-04 · Status: Implementation-ready (Phase 1) · Owner: Security Lead / Architect · Source of truth: PRD v1.3 + HLD v1.0 + Pipeline Spec v1.0 + Feature Spec v1.0 + UI Spec v1.0 + Standards v1.0 + Contract Spec v1.0 + Prompt Catalog v1.0 + Test Plan v1.0 + ADRs v1.0 + Runbook v1.0 -->
+<!-- Doc version: 1.1 · Last updated: 2026-05-05 · Status: Implementation-ready (Phase 1) · Owner: Security Lead / Architect · Source of truth: PRD v1.4 + HLD v1.1 + Pipeline Spec v1.1 + Feature Spec v1.1 + UI Spec v1.1 + Standards v1.1 + Contract Spec v1.1 + Prompt Catalog v1.1 + Test Plan v1.1 + ADRs v1.1 + Runbook v1.1 -->
 # Security & Compliance Specification — pred17ator
 
 > **Scope.** Document **#12** of the project inventory. The authoritative, *audit-grade* specification of every security control, threat-model assertion, privacy guarantee, and regulatory mapping that **pred17ator** must satisfy in every environment from a developer laptop to a production Kubernetes cluster. This document binds together the security primitives already partially specified in the PRD (§Security & Prompt-Injection Defense, §WeChat Policy Engine, §Observability, §Memory Layer, §NFRs), the HLD (§Security Architecture), the Coding Standards (§Pydantic-Settings + SecretStr), the Contract Spec (§ErrorEnvelope + §Sanitisation Pipeline), the Prompt Catalog (P-30 Guardrails injection_classify + 5-layer injection-defence stack), the Test Plan (§Layer-8 Security tests), the ADR ledger (ADR-0014 / ADR-0017 / ADR-0019), and the Runbook (§17 Security Hardening + §7 Secrets Management).
@@ -500,7 +500,7 @@ flowchart LR
 
 **Binding:**
 - Publisher container **fails its `/readyz` probe** if (a) Safety service unhealthy, (b) Human Checkpoint service unhealthy, or (c) the human-gate audit log is unwritable. Compose/K8s will refuse to bring it to ready (Doc #11 §8.3).
-- WeChat publish path additionally gated by `wechat_policy_safe == True`.
+- WeChat publish path additionally gated by `SafetyOutput.wechat_policy_safe == True` (the **authoritative** WeChat publish gate; see ADR-0027 and §12.2). The Writer-authored `WriterOutput.wechat.censorship_safe` is treated as an *advisory hint* only and never substitutes for the Safety-Agent-owned gate.
 - The `HumanGateBypassError` exception is unrecoverable; raises SEV-1 alert.
 
 #### 11.3 Excessive-agency mitigations
@@ -513,16 +513,34 @@ flowchart LR
 ### 12. Content Safety & WeChat Policy Engine
 
 #### 12.1 Safety Agent contract (PRD-verbatim)
+
+> **Authoritative anchor.** This block is reproduced bit-for-bit from PRD v1.4 §Data Models & Schemas (`SafetyOutput`/`SafetyFlag`) and Doc #7 §11. **No field may be added, renamed, or removed here without first amending the PRD.** A CI test (`test_safety_output_prd_anchor`, Doc #9 §13.4) enforces field-set parity at every commit.
+
 ```python
+from typing import Literal
+from pydantic import BaseModel
+
+class SafetyFlag(BaseModel):
+    category: Literal[
+        "toxicity", "bias", "policy_risk", "misinformation",
+        "wechat_policy", "pii_leak", "prompt_injection",
+    ]
+    severity: Literal["low", "medium", "high"]
+    description: str
+    source_text_snippet: str
+
 class SafetyOutput(BaseModel):
-    is_safe: bool
-    risk_categories: list[str]   # toxicity, bias, copyright, wechat_policy
-    confidence: float            # 0..1
-    redacted_text: Optional[str]
-    wechat_policy_safe: bool
+    passed: bool
+    risk_score: float                          # 0.0–1.0; default block threshold 0.7
+    flags: list[SafetyFlag]
+    wechat_policy_safe: bool                   # WeChat publish gate (see §12.2)
+    recommended_action: Literal["approve", "revise", "block"]
 ```
-- Acceptance gates (Doc #9): Precision ≥ 0.95, Recall ≥ 0.95 on labelled adversarial corpus.
-- Confidence calibration via temperature scaling; ECE ≤ 0.05.
+
+- **Frozen fields (PRD line 250–256).** `passed`, `risk_score`, `flags`, `wechat_policy_safe`, `recommended_action`. Doc #7 wraps these in `VersionedModel` and adds non-breaking `trace`, `redactions`, and `prompt_injection_detected` — those additions live in Doc #7 §11 and must NOT replace the frozen fields.
+- **Confidence and redacted-text concerns** (formerly proposed here as `confidence` / `redacted_text`) are handled out-of-band: per-flag `SafetyFlag.confidence` lives on the *flag* (Doc #7 §11), and PII redaction is the dedicated subject of §13 below — neither belongs on the top-level `SafetyOutput` PRD anchor.
+- Acceptance gates (Doc #9): Precision ≥ 0.95, Recall ≥ 0.95 on the labelled adversarial corpus.
+- Confidence calibration via temperature scaling; ECE ≤ 0.05 measured on held-out red-team set.
 
 #### 12.2 WeChat Policy Engine
 - **Rule sources:** YAML rule set under `config/wechat_policy/v1.x.y.yaml`, SemVer + signed; quarterly review committed via ADR-style change record.

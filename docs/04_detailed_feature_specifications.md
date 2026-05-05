@@ -1,4 +1,4 @@
-<!-- Doc version: 1.0 · Last updated: 2026-05-04 · Status: Implementation-ready (Phase 1) · Owner: Senior Product Requirements Analyst · Source of truth: docs/product_requirements_document.md v1.3 + docs/02_system_architecture_hld.md v1.0 + docs/03_data_pipeline_and_flow_specification.md v1.0 -->
+<!-- Doc version: 1.1 · Last updated: 2026-05-05 · Status: Implementation-ready (Phase 1) · Owner: Senior Product Requirements Analyst · Source of truth: docs/product_requirements_document.md v1.4 + docs/02_system_architecture_hld.md v1.1 + docs/03_data_pipeline_and_flow_specification.md v1.1 -->
 # Detailed Feature Specifications — pred17ator
 
 > **Scope.** This is document **#4** of the project inventory. It expands every item of the PRD into engineering-grade, testable feature specifications: detailed acceptance criteria, business rules, edge-case tables, prioritisation, and bidirectional traceability to the **7 Original Requirements**, **5 User Stories (US-01 … US-05)**, **HLD v1.0**, and **Pipeline Spec v1.0**.
@@ -201,7 +201,7 @@ Generate a full draft adapted to each enabled platform (Phase 1: one platform; P
 - **AC-02.1** Given a `TopicProposal` and `ResearchBrief`, the produced `WriterOutput` MUST validate against the Pydantic schema; otherwise the Writer is retried up to 3 times (BR-12).
 - **AC-02.2** Given any factual statement in `draft_markdown`, Then a citation MUST exist in `sources` (verified by Critic; BR-17).
 - **AC-02.3** Given user feedback `"make section 2 more personal"`, Then only section 2 changes between drafts (diff verified by AT-021).
-- **AC-02.4** Given WeChat platform selected, Then `wechat.censorship_safe` MUST be true before reaching Publisher (gated by F-09).
+- **AC-02.4** Given WeChat platform selected, Then **`SafetyOutput.wechat_policy_safe == True`** MUST hold before reaching Publisher (the Safety-Agent-owned authoritative gate, F-09; PRD v1.4 §WeChat Policy Engine; ADR-0027). The Writer-authored `WriterOutput.wechat.censorship_safe` is an *advisory* hint only and is never sufficient on its own.
 - **AC-02.5** Confidence score < 0.6 routes back to Researcher (BR-04 cap = 2).
 
 #### 6.4 Edge cases

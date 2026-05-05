@@ -1,4 +1,6 @@
-<!-- Doc version: 1.0 · Last updated: 2026-05-04 · Status: Implementation-ready (Phase 1) · Owner: Lead System Architect · Source of truth: docs/product_requirements_document.md v1.3 -->
+<!-- Doc version: 1.2 · Last updated: 2026-05-06 · Status: Implementation-ready (Phase 1) · Owner: Lead System Architect · Source of truth: docs/product_requirements_document.md v1.4 -->
+<!-- v1.1 changelog: (a) retired the marketing label "LangGraph 2026" in favour of the precise version "LangGraph 0.6 (the 2026 release line)"; (b) clarified that the HUM→PUB edge in §5.2 is dispatched by the Supervisor (`next=publisher`) so the hub-and-spoke invariant holds bit-for-bit; (c) marked the Analyst edge as Phase 3 (dotted style); (d) added the no-video p50 latency budget (≤ 12 min) to the NFR driver table; (e) corrected the agent-count narrative to "eleven specialised agents + one Human Checkpoint interrupt"; (f) propagated the `next_node` Literal additions (`scout`, `topic`, `analyst`) into the §6 contract excerpt. -->
+<!-- v1.2 changelog: LangGraph baseline upgraded from 0.6 (the 2026 release line) to **LangGraph 1.1** (1.0 GA 2025-10-17 with a no-breaking-changes-until-2.0 commitment; latest stable 1.1.10 on 2026-04-27). Affected: §1 narrative and §5 hub-and-spoke commentary. ADR-0001 amended by ADR-0029 (Doc #10). -->
 
 # System Architecture Document (High-Level Design / HLD) — pred17ator
 
@@ -12,7 +14,7 @@
 
 ### 1. Executive Architecture Summary
 
-pred17ator is a **stateful, cyclic, human-in-the-loop multi-agent graph** orchestrated by **LangGraph 2026** (visualised in **LangGraph Studio**), running entirely on user-controlled infrastructure (Docker Compose on local workstation or VPS; optional Kubernetes for >50 daily runs). Eleven specialised agents — **Supervisor, Trend & Mood Scout, Topic Selector, Researcher, Writer, Visual Artist, Editor/Refiner, Quality Critic, Content Safety Agent, Publisher, Performance Analyst** — collaborate over a single typed **`GraphState`** persisted by LangGraph's checkpointer (SqliteSaver in MVP, Postgres in production), with a **deterministic YAML-driven Supervisor** routing transitions and **bounded cycles** preventing runaway loops.
+pred17ator is a **stateful, cyclic, human-in-the-loop multi-agent graph** orchestrated by **LangGraph 1.1** (the 2026 stable line; v1.0 GA 2025-10-17, latest stable 1.1.10 on 2026-04-27; visualised in **LangGraph Studio**), running entirely on user-controlled infrastructure (Docker Compose on local workstation or VPS; optional Kubernetes for >50 daily runs). **Eleven specialised agents plus one Human Checkpoint interrupt** — **Supervisor, Trend & Mood Scout, Topic Selector, Researcher, Writer, Visual Artist, Editor/Refiner, Quality Critic, Content Safety Agent, Publisher, Performance Analyst**, with the Human Checkpoint realised as a LangGraph `interrupt()` node — collaborate over a single typed **`GraphState`** persisted by LangGraph's checkpointer (SqliteSaver in MVP, Postgres in production), with a **deterministic YAML-driven Supervisor** routing transitions and **bounded cycles** preventing runaway loops.
 
 The system is **provider-pluggable** via OpenRouter (primary) + LiteLLM (fallback proxy), uses **Chroma** as MVP vector memory (Pinecone migration documented), generates visuals through **Grok Imagine** (MiniMax fallback), and publishes to **Medium / WeChat / X** behind strict Pydantic-validated tool adapters. Observability is delivered through **LangGraph tracing → self-hosted Langfuse** (PII-redacted, 10 % sampled).
 
@@ -69,7 +71,8 @@ The system is **provider-pluggable** via OpenRouter (primary) + LiteLLM (fallbac
 
 | Driver | Target | Architectural Mechanism |
 |--------|--------|--------------------------|
-| **Latency p50** | ≤ 45 min full cycle (committed); ≤ 8 min stretch (text + 3 images + 1 short video) | Async tool calls, parallel Visual Artist + Editor prefetch, LiteLLM streaming |
+| **Latency p50** | ≤ 45 min full cycle (committed; text + visuals + video); **≤ 12 min when no video is generated**; ≤ 8 min stretch (text + 3 images + 1 short video) | Async tool calls, parallel Visual Artist + Editor prefetch, LiteLLM streaming |
+| **Supervisor decision latency p95** | ≤ 200 ms per routing decision (deterministic rule path) | YAML rule engine; LLM fallback only on ambiguity |
 | **Throughput** | 5 concurrent sessions; 20 pieces/day/node | Per-thread LangGraph checkpointer; Postgres in prod for concurrent writes |
 | **Availability** | 99.5 % | Docker Compose health-checks; LangGraph persistent checkpoints enable full subtree replay |
 | **Cost cap** | $20/campaign hard cap; $6–12 average | LiteLLM budget tags, real-time dashboard, 80 % warning threshold |
@@ -212,7 +215,7 @@ graph TD
 
 #### 5.2 Implementation View (LangGraph `StateGraph` wiring)
 
-The PRD's logical Mermaid is realised as a `StateGraph` with **conditional edges driven by `RoutingDecision.next_node`**. The Supervisor is the sole router; all other nodes return state deltas and route back through the Supervisor (a hub-and-spoke pattern proven robust in LangGraph 2026 multi-agent practice).
+The PRD's logical Mermaid is realised as a `StateGraph` with **conditional edges driven by `RoutingDecision.next_node`**. The Supervisor is the sole router; all other nodes return state deltas and route back through the Supervisor (a hub-and-spoke pattern proven robust in LangGraph 1.x multi-agent practice).
 
 ```mermaid
 flowchart TD
@@ -228,12 +231,15 @@ flowchart TD
     SUP -- next=safety --> SAF[Safety] --> SUP
     SUP -- next=human --> HUM{{interrupt: Human Checkpoint}}
     HUM -- feedback --> SUP
-    HUM -- approved --> PUB[Publisher] --> SUP
-    SUP -- next=analyst --> AN[Analyst] --> SUP
+    HUM -- approved --> SUP
+    SUP -- next=publisher --> PUB[Publisher] --> SUP
+    SUP -. "next=analyst (Phase 3)" .-> AN[Analyst] -.-> SUP
     SUP -- next=end --> END([__end__])
 
     classDef gate fill:#FF4444,stroke:#FF4444,color:#fff;
+    classDef phase3 stroke-dasharray: 5 3,stroke:#888,color:#444;
     class SAF gate;
+    class AN phase3;
 ```
 
 **Why hub-and-spoke around the Supervisor?**
@@ -453,7 +459,11 @@ class SafetyOutput(BaseModel):
 
 ```python
 class RoutingDecision(BaseModel):
-    next_node: Literal["researcher", "writer", "visual", "editor", "critic", "safety", "publisher", "human", "end"]
+    next_node: Literal[
+            "scout", "topic",                                       # Phase 1+ early stages (PRD v1.4)
+            "researcher", "writer", "visual", "editor", "critic",
+            "safety", "publisher", "analyst", "human", "end",
+        ]
     reason: str
     max_iterations_remaining: int
     re_invoke_nodes: List[str] = []   # e.g., ["researcher"] for fact-fix

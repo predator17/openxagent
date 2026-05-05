@@ -1,4 +1,6 @@
-<!-- Doc version: 1.0 · Last updated: 2026-05-04 · Status: Implementation-ready (Phase 1) · Owner: Lead Engineer · Source of truth: PRD v1.3 + HLD v1.0 + Pipeline Spec v1.0 + Feature Spec v1.0 + UI Spec v1.0 + Standards v1.0 + Contract Spec v1.0 + Prompt Catalog v1.0 + Test Plan v1.0 -->
+<!-- Doc version: 1.2 · Last updated: 2026-05-06 · Status: Implementation-ready (Phase 1) · Owner: Lead Engineer · Source of truth: PRD v1.4 + HLD v1.2 + Pipeline Spec v1.1 + Feature Spec v1.1 + UI Spec v1.1 + Standards v1.2 + Contract Spec v1.2 + Prompt Catalog v1.2 + Test Plan v1.2 -->
+<!-- v1.2 changelog: ADR-0001 amended (LangGraph baseline 0.6+ → 1.1+); new **ADR-0029** records the 0.6 → 1.1 baseline upgrade with rollback plan. -->
+<!-- v1.1 changelog: ADR-0027 = WeChat publish gate authority on `SafetyOutput.wechat_policy_safe` (advisory `WriterOutput.wechat.censorship_safe` retained as a hint) — Accepted; the prior placeholder "Streamlit→Next.js re-platform" entry is renumbered to ADR-0028 to keep the WeChat-policy-gate ADR id stable across PRD v1.4, HLD v1.1, Doc #3, Doc #4, Doc #7, Doc #9, and Doc #12. -->
 # Architecture Decision Records — pred17ator
 
 > **Scope.** Document **#10** of the project inventory. The authoritative, append-only ledger of every significant architectural, technological, process, and policy decision taken on **pred17ator**. Each ADR is a *short, permanent, immutable* record that explains *why* — the *what* lives in the design docs (#2–#9) and the source of truth (PRD v1.3). When a decision is revisited, the original ADR is **never edited**; instead a new ADR is written that **supersedes** the older one (the older one is marked `Superseded by ADR-NNNN` but otherwise preserved verbatim).
@@ -244,15 +246,45 @@ The following short, permanent records capture the *initial* set of architectura
 
 **Context.** pred17ator is an explicitly cyclic, stateful, human-in-the-loop multi-agent system with Pydantic-typed messages, persistent checkpointing, and conditional routing. The PRD mandates "LangGraph + LangGraph Studio" as the orchestration baseline.
 
-**Decision Drivers.** Native cycles & conditional edges; first-class persistent checkpointer (Sqlite/Postgres); built-in human-interrupt primitive; Studio visualiser; open-source; mature 0.6+ test harness; alignment with the Pydantic-first culture (Doc #6).
+**Decision Drivers.** Native cycles & conditional edges; first-class persistent checkpointer (Sqlite/Postgres); built-in human-interrupt primitive; Studio visualiser; open-source; mature 1.x test harness; alignment with the Pydantic-first culture (Doc #6).
 
-**Considered Options.** (a) LangGraph 0.6+; (b) CrewAI; (c) AutoGen 0.4; (d) Bespoke asyncio + state machine.
+**Considered Options.** (a) LangGraph 1.1+ (originally 0.6+ at v1.1 of this document; upgraded — see ADR-0029); (b) CrewAI; (c) AutoGen 0.4; (d) Bespoke asyncio + state machine.
 
-**Decision.** **LangGraph 0.6+**. Cycles, interrupts, and the checkpointer are native rather than bolted-on; CrewAI's role/task abstraction does not naturally express our `Editor↔Critic` bounded loop; AutoGen 0.4 lacks the Studio visualiser and persistent checkpointer parity; a bespoke engine would re-invent state-management we get for free.
+**Decision.** **LangGraph 1.1+** (originally **0.6+**; see ADR-0029 for the 2026-05-06 upgrade). Cycles, interrupts, and the checkpointer are native rather than bolted-on; CrewAI's role/task abstraction does not naturally express our `Editor↔Critic` bounded loop; AutoGen 0.4 lacks the Studio visualiser and persistent checkpointer parity; a bespoke engine would re-invent state-management we get for free.
 
 **Positive.** Visual debugging via Studio; replay-from-checkpoint; aligns with PRD v1.3 verbatim; rich community 2026.
 **Negative.** Couples us to LangChain Core upgrade cadence — mitigated by pinning in `uv.lock` and Doc #6 §4.
 **Validation.** AT-021 (graph topology test), AT-070 (checkpoint replay), AT-101 (interrupt resume).
+
+---
+
+#### ADR-0029 — LangGraph baseline upgrade 0.6 → 1.1 (the 2026 stable line)
+
+- **Status:** Accepted · **Date:** 2026-05-06 · **Reversibility:** Type-2
+- **Supersedes:** — (amends ADR-0001 baseline)
+- **PRD Anchors:** §Tech Stack & Dependencies, §High-Level Architecture
+- **Feature/AT IDs:** AT-005 (toolchain version assertion), CI dep-resolve gate
+
+**Context.** ADR-0001 v1.1 of this catalog pinned the orchestrator at **LangGraph 0.6.x** ("the 2026 release line"). Public PyPI evidence as of 2026-05-06 shows the project moved off the 0.x line: **LangGraph 1.0.0 GA shipped 2025-10-17** with an explicit "no breaking changes until 2.0" commitment from LangChain Inc., and the **1.1 series** is the current stable train (latest: **1.1.10** on 2026-04-27; `1.1.7` was yanked for a custom-callback-handler bug). The 0.6.x line is no longer the supported baseline.
+
+**Decision Drivers.**
+- Day-1 `uv lock` resolution against an actively maintained line (0.6.x receives only security back-ports).
+- LangChain Inc.'s public stability commitment removes the historic "LangGraph breaks every release" risk that drove the original conservative 0.6 pin.
+- Native APIs we rely on — `StateGraph`, `add_conditional_edges`, `interrupt()`, `SqliteSaver`/Postgres checkpointers, `Annotated[list[BaseMessage], add_messages]`, `langgraph.testing` harness — are unchanged across 0.6 → 1.x; the migration is a version bump, not a rewrite.
+- API hygiene: `langgraph.prebuilt.create_react_agent` is deprecated in 1.x in favour of LangChain's `create_agent` — confirmed not used anywhere in this codebase (zero matches).
+
+**Considered Options.** (a) Stay on `langgraph>=0.6,<0.7` and accept maintenance drift; (b) Jump to **`langgraph>=1.1,<2.0`** (this decision); (c) Track the 1.2 alpha line (`1.2.0a*`); (d) Pin a single exact version (`==1.1.10`).
+
+**Decision.** **(b) — `langgraph>=1.1,<2.0`.** The `<2.0` ceiling honours LangChain Inc.'s public stability commitment; `>=1.1` brings in the stabilised 1.1 API surface and avoids the yanked `1.1.7` (the lower bound resolves to `1.1.8`+ in practice via `uv`'s yanked-aware solver). `langgraph-checkpoint-sqlite` is left at `>=2.0,<3.0` (compatible with both 0.6 and 1.x).
+
+**Positive.** Active maintenance line; documented stability window; no API rewrites; aligns with 2026 community guidance ("LangGraph 1.x is stability-first").
+**Negative.** Possible minor behavioural drift in conditional-edge dispatch ordering vs 0.6 — mitigated by AT-021 (graph topology test) and replay tests against frozen-seed VCR cassettes (Doc #9).
+
+**Rollback Plan.** If `1.1.x` regresses against AT-021/AT-070/AT-101 in CI, the rollback is mechanical: revert the `pyproject.toml` pin to `langgraph>=0.6,<0.7`, regenerate `uv.lock`, and reopen this ADR as `Superseded by ADR-0030`. No data-model, schema, or graph-topology change is required.
+
+**Validation.** AT-005 (toolchain version assertion: `langgraph.__version__` ≥ `1.1`), AT-021 (graph topology smoke), AT-070 (checkpoint replay roundtrip), AT-101 (Human Checkpoint interrupt resume), CI dep-resolve gate (`uv lock` must succeed on a clean cache).
+
+**Links.** Cross-refs PRD §Tech Stack; Doc #2 §1/§5; Doc #6 §3 + Appendix B; Doc #11 §Tooling baseline.
 
 ---
 
@@ -324,7 +356,7 @@ The following short, permanent records capture the *initial* set of architectura
 
 **Context.** A single Python version eliminates an entire class of environment-drift bugs and unlocks PEP 695 native generics, the new `Annotated`/`TypedDict` semantics, and the 3.14 free-threaded GIL toggle for future Phase 3 perf work.
 
-**Decision Drivers.** Doc #6's six-layer pinning (`.python-version` / `pyproject.toml requires-python` / `uv.lock` / CI matrix / `Dockerfile` / IDE SDK); reproducible builds; alignment with LangGraph 0.6+, Pydantic 2.10+, `mypy --strict`.
+**Decision Drivers.** Doc #6's six-layer pinning (`.python-version` / `pyproject.toml requires-python` / `uv.lock` / CI matrix / `Dockerfile` / IDE SDK); reproducible builds; alignment with LangGraph 1.1+, Pydantic 2.10+, `mypy --strict`.
 
 **Considered Options.** (a) Python 3.14.4 (current stable May 2026); (b) 3.13.x; (c) range `>=3.12,<3.15`.
 
@@ -590,7 +622,7 @@ These are tracked as `Proposed` ADRs (or PRD Open Questions) to be resolved duri
 | ADR-0024 | Pinecone migration trigger threshold (collection size / QPS) | When daily runs > 30 | "Pinecone migration trigger" |
 | ADR-0025 | DINOv2 vs CLIP for style consistency (re-evaluation) | Phase 3 | (internal) |
 | ADR-0026 | Free-threaded Python 3.14 GIL mode for Phase 3 perf | Phase 3 | (internal) |
-| ADR-0027 | Move from Streamlit → Next.js (frontend re-platform) | Phase 3 (conditional) | (internal) |
+| ADR-0028 | Move from Streamlit → Next.js (frontend re-platform) | Phase 3 (conditional) | (internal) |
 
 ---
 
@@ -635,7 +667,7 @@ A `Rejected` example we explicitly preserve (negative knowledge) is the **0.92 C
 |-------|------------------------------------------------------|----------------------|
 | **Phase 1 (MVP)** | ADR-0001..ADR-0020 (this catalog) | — |
 | **Phase 2 (Visuals + Multi-Platform)** | ADR-0021 (video provider mix), ADR-0022 (CN toxicity classifier), ADR-0023 (async video UX) | Re-evaluate ADR-0003 trigger |
-| **Phase 3 (Analytics Loop & Scale)** | ADR-0024 (Pinecone trigger), ADR-0026 (free-threaded GIL eval) | ADR-0025 (DINOv2 composite), ADR-0027 (Next.js re-platform) |
+| **Phase 3 (Analytics Loop & Scale)** | ADR-0024 (Pinecone trigger), ADR-0026 (free-threaded GIL eval) | ADR-0025 (DINOv2 composite), ADR-0028 (Next.js re-platform) |
 
 ---
 
@@ -663,6 +695,8 @@ A `Rejected` example we explicitly preserve (negative knowledge) is the **0.92 C
 | 0018 | `uv` package manager | Doc #6 §4 | Doc #6 §4 | CI gate |
 | 0019 | Langfuse self-hosted | §Observability | Doc #2 §17 | AT-120 |
 | 0020 | Docker Compose MVP | §Tech Stack, §NFRs | Doc #2 §18 | AT-001 smoke |
+| 0027 | WeChat publish gate authority on `SafetyOutput.wechat_policy_safe`; `WriterOutput.wechat.censorship_safe` is advisory hint | §WeChat Policy Engine (PRD v1.4) | Doc #12 §12.1–12.2; Doc #7 §9/§11; Doc #3 §14 | F-09, AC-02.4, CT-safety-002 |
+| 0029 | LangGraph baseline upgrade 0.6 → 1.1 (the 2026 stable line) | §Tech Stack, §High-Level Architecture | Doc #2 §1/§5; Doc #6 §3 + Appendix B; Doc #10 ADR-0001 (amended) | AT-005, CI dep-resolve gate |
 
 **Coverage invariant:** every PRD anchor that drives a binding decision has at least one ADR; every ADR cites at least one PRD anchor; every Phase 1 KPI in PRD §Success Metrics is gated by an ADR (CLIP→0004, cycle time→0007/0008, cost→0012, quality→0017, safety→0014/0011). **Zero orphans at v1.0.**
 

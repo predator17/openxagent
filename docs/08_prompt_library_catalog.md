@@ -1,4 +1,6 @@
-<!-- Doc version: 1.0 · Last updated: 2026-05-04 · Status: Implementation-ready (Phase 1) · Owner: Principal Prompt Engineer · Source of truth: PRD v1.3 + HLD v1.0 + Pipeline Spec v1.0 + Feature Spec v1.0 + UI Spec v1.0 + Standards v1.0 + Contract Spec v1.0 -->
+<!-- Doc version: 1.2 · Last updated: 2026-05-06 · Status: Implementation-ready (Phase 1) · Owner: Principal Prompt Engineer · Source of truth: PRD v1.4 + HLD v1.2 + Pipeline Spec v1.1 + Feature Spec v1.1 + UI Spec v1.1 + Standards v1.2 + Contract Spec v1.2 -->
+<!-- v1.2 changelog: LangGraph baseline upgraded from 0.6+ to **1.1+** (see ADR-0029); no prompt content changes. -->
+<!-- v1.1 changelog: corrected the Master Prompt Catalog Feature column to match Doc #4 §1 (F-01..F-17). Affected rows: P-01/P-02 → F-07; P-03/P-04 → F-12; P-05 → F-01; P-06/P-07 → F-02; P-08 → F-04; P-09/P-10/P-11 → F-02; P-13/P-13b → F-03; P-14/P-15 → F-04; P-21/P-22/P-23 → F-09; P-24/P-25/P-26 → F-10; P-27 → F-06; P-29 → F-11; P-30/P-31/P-32 → F-16. -->
 # Prompt Library Catalog — pred17ator
 
 > **Scope.** Document **#8** of the project inventory. The single, authoritative catalog of every prompt used by pred17ator's eleven agents and auxiliary services. Defines the **storage layout** (`/prompts/v{MAJOR}.{MINOR}/`), **YAML + Jinja2 schema**, **versioning & changelog rules** (`CHANGELOG-prompts.md`), **prompt-injection guardrails**, **structured-output bindings** (to the Pydantic contracts in Doc #7), **evaluation hooks**, and the **2026 prompt-engineering best practices** (XML-tag scaffolding, role separation, deterministic-tool framing, anti-prompt-injection sandwiching, "let-me-think" reasoning fences, JSON-mode contracts) applied uniformly across the catalog.
@@ -9,7 +11,7 @@
 >
 > **Audience.** Prompt engineers, agent implementers, QA writing prompt regression tests, security reviewers (injection guardrails), and future AI coding agents that author or refactor prompts.
 >
-> **Tooling baseline.** Python 3.14.4 · Jinja2 3.1+ (autoescape ON) · PyYAML 6.0+ · Pydantic v2.10+ · LangChain Core 0.3+ · LangGraph 0.6+ · `promptfoo` 0.90+ (regression harness, May 2026) · Langfuse self-hosted (prompt-version trace tagging).
+> **Tooling baseline.** Python 3.14.4 · Jinja2 3.1+ (autoescape ON) · PyYAML 6.0+ · Pydantic v2.10+ · LangChain Core 0.3+ · LangGraph 1.1+ (the 2026 stable line; see ADR-0029) · `promptfoo` 0.90+ (regression harness, May 2026) · Langfuse self-hosted (prompt-version trace tagging).
 
 ---
 
@@ -504,35 +506,35 @@ Filter chain is declared in YAML `sanitize:` field as a `+`-delimited string. Th
 
 | ID | File | Agent | Lang | Mode | Output Schema | Model Route | Phase | PRD Ref | Feature |
 |----|------|-------|------|------|---------------|-------------|-------|---------|---------|
-| P-01 | scout/signal_extract.yaml | Scout | en | json | `ScoutOutput` | scout.signal | 1 | §Trend/Mood Scanning, US-01 | F-01 |
-| P-02 | scout/mood_summarise.yaml | Scout | en | json | `ScoutOutput.mood_summary` | scout.mood | 1 | §Trend/Mood Scanning | F-01 |
-| P-03 | supervisor/route_decide.yaml | Supervisor | en | json | `RoutingDecision` | supervisor.route | 1 | §Supervisor Design | F-09, BR-01 |
-| P-04 | supervisor/ambiguity_fallback.yaml | Supervisor | en | json | `RoutingDecision` | supervisor.fallback | 1 | §Supervisor Design (LLM fallback) | F-09 |
-| P-05 | topic/propose_rank.yaml | Topic Selector | en | json | `TopicProposal` (list of 3) | topic.rank | 1 | US-01 | F-02, AT-001 |
-| P-06 | researcher/brief_compose.yaml | Researcher | en | json | `ResearchBrief` | researcher.brief | 1 | Req 2 | F-03 |
-| P-07 | researcher/citation_fix.yaml | Researcher | en | json | `ResearchBrief` (delta) | researcher.fix | 1 | §Cycle Bounds (researcher re-invoke) | F-03, BR-04 |
-| P-08 | editor/refine.yaml | Editor | en | json | `WriterOutput` | editor.refine | 1 | Req 4 | F-05 |
+| P-01 | scout/signal_extract.yaml | Scout | en | json | `ScoutOutput` | scout.signal | 1 | §Trend/Mood Scanning, US-01 | F-07 |
+| P-02 | scout/mood_summarise.yaml | Scout | en | json | `ScoutOutput.mood_summary` | scout.mood | 1 | §Trend/Mood Scanning | F-07 |
+| P-03 | supervisor/route_decide.yaml | Supervisor | en | json | `RoutingDecision` | supervisor.route | 1 | §Supervisor Design | F-12, BR-01 |
+| P-04 | supervisor/ambiguity_fallback.yaml | Supervisor | en | json | `RoutingDecision` | supervisor.fallback | 1 | §Supervisor Design (LLM fallback) | F-12 |
+| P-05 | topic/propose_rank.yaml | Topic Selector | en | json | `TopicProposal` (list of 3) | topic.rank | 1 | US-01 | F-01, AT-001 |
+| P-06 | researcher/brief_compose.yaml | Researcher | en | json | `ResearchBrief` | researcher.brief | 1 | Req 2 | F-02 |
+| P-07 | researcher/citation_fix.yaml | Researcher | en | json | `ResearchBrief` (delta) | researcher.fix | 1 | §Cycle Bounds (researcher re-invoke) | F-02, BR-04 |
+| P-08 | editor/refine.yaml | Editor | en | json | `WriterOutput` | editor.refine | 1 | Req 4 | F-04 |
 | P-08b| editor/apply_feedback.yaml | Editor | en | json | `WriterOutput` (partial) | editor.feedback | 1 | US-02 | F-05, AT-002 |
-| P-09 | writer/draft_medium.yaml | Writer | en | json | `WriterOutput` | writer.medium | 1 | §Data Models, US-02 | F-04, BR-03 |
-| P-10 | writer/draft_wechat.yaml | Writer | zh | json | `WriterOutput` | writer.wechat | 1 | §WeChat Policy Engine | F-04, BR-08 |
-| P-11 | writer/draft_x_thread.yaml | Writer | en | json | `WriterOutput` | writer.x | 2 | §Data Models | F-04 |
+| P-09 | writer/draft_medium.yaml | Writer | en | json | `WriterOutput` | writer.medium | 1 | §Data Models, US-02 | F-02, BR-03 |
+| P-10 | writer/draft_wechat.yaml | Writer | zh | json | `WriterOutput` | writer.wechat | 1 | §WeChat Policy Engine | F-02, BR-08 |
+| P-11 | writer/draft_x_thread.yaml | Writer | en | json | `WriterOutput` | writer.x | 2 | §Data Models | F-02 |
 | P-12 | writer/partial_regen.yaml | Writer | en | json | `WriterOutput` (section diff) | writer.partial | 1 | US-02 | F-05, AT-002 |
-| P-13 | visual/image_prompt.yaml | Visual Artist | en | tool_call | `VisualOutput` | visual.image | 2 | US-03 | F-06 |
-| P-13b| visual/style_lock.yaml | Visual Artist | en | json | `VisualOutput.style_lock` | visual.style | 2 | §Core Mechanisms (Style Consistency) | F-06, BR-09 |
-| P-14 | critic/rubric_eval.yaml | Critic | en | json | `CriticOutput` | critic.rubric | 1 | §Quality Critic Rubric | F-07, BR-05 |
-| P-15 | critic/delta_explain.yaml | Critic | en | json | `CriticOutput.delta_summary` | critic.delta | 1 | §Cycle Bounds (ΔCritic ≥ 5%) | F-07, BR-02 |
-| P-21 | safety/moderation_en.yaml | Safety | en | json | `SafetyOutput` | safety.en | 2 | §New Content Safety Agent | F-10, BR-06 |
-| P-22 | safety/moderation_zh.yaml | Safety | zh | json | `SafetyOutput` | safety.zh | 2 | §WeChat Policy Engine | F-10, BR-08 |
-| P-23 | safety/wechat_policy.yaml | Safety | zh | json | `SafetyOutput.wechat_policy_safe` | safety.wechat | 2 | §WeChat Policy Engine | F-10, BR-08 |
-| P-24 | publisher/medium_format.yaml | Publisher | en | json | `PublisherOutput` | publisher.medium | 1 | Req 5 | F-12 |
-| P-25 | publisher/wechat_format.yaml | Publisher | zh | json | `PublisherOutput` | publisher.wechat | 2 | §WeChat Policy Engine | F-12, BR-08 |
-| P-26 | publisher/x_thread_format.yaml | Publisher | en | json | `PublisherOutput` | publisher.x | 2 | Req 5 | F-12 |
-| P-27 | analyst/report_compose.yaml | Analyst | en | json | `AnalyticsReport` | analyst.report | 3 | US-05 | F-13 |
-| P-28 | memory/pii_redact.yaml | Memory | en+zh | json | `RedactedText` | memory.pii | 1 | §Memory Layer | F-14, BR-07 |
-| P-29 | memory/style_keyword_extract.yaml | Memory | en | json | `StyleKeywords` | memory.style | 2 | §Core Mechanisms | F-14 |
-| P-30 | guardrails/injection_classify.yaml | Guardrails | en+zh | json | `InjectionVerdict` | guardrails.inject | 1 | §Security & Prompt-Injection Defense | F-15, BR-10 |
-| P-31 | guardrails/tool_call_validate.yaml | Guardrails | en | json | `ToolCallVerdict` | guardrails.tool | 1 | §Agent Tool Registry | F-15 |
-| P-32 | guardrails/output_self_audit.yaml | Guardrails | en | json | `SelfAuditVerdict` | guardrails.audit | 1 | §Security | F-15 |
+| P-13 | visual/image_prompt.yaml | Visual Artist | en | tool_call | `VisualOutput` | visual.image | 2 | US-03 | F-03 |
+| P-13b| visual/style_lock.yaml | Visual Artist | en | json | `VisualOutput.style_lock` | visual.style | 2 | §Core Mechanisms (Style Consistency) | F-03, BR-09 |
+| P-14 | critic/rubric_eval.yaml | Critic | en | json | `CriticOutput` | critic.rubric | 1 | §Quality Critic Rubric | F-04, BR-05 |
+| P-15 | critic/delta_explain.yaml | Critic | en | json | `CriticOutput.delta_summary` | critic.delta | 1 | §Cycle Bounds (ΔCritic ≥ 5%) | F-04, BR-02 |
+| P-21 | safety/moderation_en.yaml | Safety | en | json | `SafetyOutput` | safety.en | 2 | §New Content Safety Agent | F-09, BR-06 |
+| P-22 | safety/moderation_zh.yaml | Safety | zh | json | `SafetyOutput` | safety.zh | 2 | §WeChat Policy Engine | F-09, BR-08 |
+| P-23 | safety/wechat_policy.yaml | Safety | zh | json | `SafetyOutput.wechat_policy_safe` | safety.wechat | 2 | §WeChat Policy Engine | F-09, BR-08 |
+| P-24 | publisher/medium_format.yaml | Publisher | en | json | `PublisherOutput` | publisher.medium | 1 | Req 5 | F-10 |
+| P-25 | publisher/wechat_format.yaml | Publisher | zh | json | `PublisherOutput` | publisher.wechat | 2 | §WeChat Policy Engine | F-10, BR-08 |
+| P-26 | publisher/x_thread_format.yaml | Publisher | en | json | `PublisherOutput` | publisher.x | 2 | Req 5 | F-10 |
+| P-27 | analyst/report_compose.yaml | Analyst | en | json | `AnalyticsReport` | analyst.report | 3 | US-05 | F-06 |
+| P-28 | memory/pii_redact.yaml | Memory | en+zh | json | `RedactedText` | memory.pii | 1 | §Memory Layer | F-11, BR-07 |
+| P-29 | memory/style_keyword_extract.yaml | Memory | en | json | `StyleKeywords` | memory.style | 2 | §Core Mechanisms | F-11 |
+| P-30 | guardrails/injection_classify.yaml | Guardrails | en+zh | json | `InjectionVerdict` | guardrails.inject | 1 | §Security & Prompt-Injection Defense | F-16, BR-10 |
+| P-31 | guardrails/tool_call_validate.yaml | Guardrails | en | json | `ToolCallVerdict` | guardrails.tool | 1 | §Agent Tool Registry | F-16 |
+| P-32 | guardrails/output_self_audit.yaml | Guardrails | en | json | `SelfAuditVerdict` | guardrails.audit | 1 | §Security | F-16 |
 
 > **Counts.** 32 prompts: Phase 1 = 22 · Phase 2 = +8 · Phase 3 = +2. Two prompts (P-22, P-25) are Mandarin-native; one (P-23) is rules-of-engagement specific to WeChat.
 

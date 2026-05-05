@@ -1,4 +1,4 @@
-<!-- Doc version: 1.0 · Last updated: 2026-05-04 · Status: Implementation-ready (Phase 1) · Owner: Lead Data Architect / LangGraph Specialist · Source of truth: docs/product_requirements_document.md v1.3 + docs/02_system_architecture_hld.md v1.0 -->
+<!-- Doc version: 1.1 · Last updated: 2026-05-05 · Status: Implementation-ready (Phase 1) · Owner: Lead Data Architect / LangGraph Specialist · Source of truth: docs/product_requirements_document.md v1.4 + docs/02_system_architecture_hld.md v1.1 -->
 # Data Pipeline & Flow Specification — pred17ator
 > **Scope.** This document is the authoritative **end-to-end data flow** specification for **pred17ator**. It is document **#3** of the project inventory and the binding contract between the **HLD** (logical components) and the downstream **Interface & Contract Specifications (#7)**, **Prompt Library Catalog (#8)**, **Test Strategy (#9)**, **Deployment Runbook (#11)**, **Security & Compliance Spec (#12)**, and **Evaluation & Monitoring Plan (#13)**.
 >
@@ -551,7 +551,7 @@ flowchart LR
     SO -->|block / 3rd revise| ESC[Force escalate to Human]
 ```
 
-**WeChat policy rule set** is YAML-versioned and quarterly-reviewed (PRD §WeChat Policy Engine). `WeChatAdaptation.censorship_safe` (PRD verbatim) is the boolean that gates WeChat publication; it is computed by the Safety Agent and re-checked by `tool:publish_wechat` immediately before POST.
+**WeChat policy rule set** is YAML-versioned and quarterly-reviewed (PRD §WeChat Policy Engine). The **authoritative WeChat publish gate** is `SafetyOutput.wechat_policy_safe` — produced by the Safety Agent and re-checked by `tool:publish_wechat` immediately before POST. The Writer-authored `WriterOutput.wechat.censorship_safe` is an **advisory hint only** and never substitutes for `SafetyOutput.wechat_policy_safe`; on disagreement, the Safety-Agent value wins (PRD v1.4 §WeChat Policy Engine; ADR-0027).
 
 ---
 

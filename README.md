@@ -1,10 +1,12 @@
-<!-- Doc version: 1.0 · Last updated: 2026-05-05 · Status: Implementation-ready (Phase 1) · Owner: Lead Engineer · Source of truth: docs/product_requirements_document.md v1.3 -->
+<!-- Doc version: 1.1 · Last updated: 2026-05-05 · Status: Implementation-ready (Phase 1) · Owner: Lead Engineer · Source of truth: docs/product_requirements_document.md v1.4 + every numbered doc at v1.1 -->
+<!-- v1.1 changelog: PRD bumped to v1.4 and all 12 numbered specs to v1.1; replaced the marketing label "LangGraph 2026" with the precise version "LangGraph 0.6 (the 2026 release line)"; added the no-video p50 (≤ 12 min) and Supervisor decision p95 (≤ 200 ms) NFR rows; pinned `langgraph>=0.6,<0.7` and `pydantic>=2.10`; ADR ledger grew from 20 to 21 with ADR-0027 (WeChat publish gate authority on `SafetyOutput.wechat_policy_safe`). -->
+<!-- v1.2 changelog: LangGraph baseline upgraded from 0.6.x to **1.1.x** (the 2026 stable line; v1.0 GA 2025-10-17 with a no-breaking-changes-until-2.0 commitment; latest stable 1.1.10 on 2026-04-27). Pin updated to `langgraph>=1.1,<2.0`. ADR ledger grows to 22 with ADR-0029 (LangGraph 0.6 → 1.1 baseline upgrade). Affected docs: HLD #2 v1.2, Standards #6 v1.2, Contract Spec #7 v1.2, Prompt Catalog #8 v1.2, Test Plan #9 v1.2, ADRs #10 v1.2, Runbook #11 v1.2. -->
 
 # pred17ator
 
 > **Self-hosted, multi-agent content-creation system** for the solo creator. From a single sentence to a publish-ready, brand-consistent, multi-platform piece — with the human always in the driver's seat.
 
-pred17ator automates the full content pipeline: topic discovery, research, drafting, visual asset generation, quality critique, safety screening, human review, multi-platform publishing, and post-publish performance analytics. It is built on **LangGraph 2026** with a deterministic Supervisor, bounded cycles, and strict Pydantic-validated contracts between every agent.
+pred17ator automates the full content pipeline: topic discovery, research, drafting, visual asset generation, quality critique, safety screening, human review, multi-platform publishing, and post-publish performance analytics. It is built on **LangGraph 1.1** (the 2026 stable line) with a deterministic Supervisor, bounded cycles, and strict Pydantic v2.10+ contracts between every agent.
 
 ---
 
@@ -56,7 +58,7 @@ graph TD
 
 | Layer | Technology |
 |-------|-----------|
-| Orchestration | LangGraph 2026 + LangGraph Studio |
+| Orchestration | LangGraph 1.1.x (`langgraph>=1.1,<2.0`) + LangGraph Studio (the 2026 stable line) |
 | LLM Gateway | OpenRouter (primary) + LiteLLM (fallback proxy) |
 | LLM Providers | Grok-4, Claude Opus, Zhipu GLM, DeepSeek, MiniMax, Gemini |
 | Memory / Vector DB | Chroma (MVP; Pinecone migration documented) |
@@ -65,7 +67,7 @@ graph TD
 | Frontend | Streamlit (MVP); cyber-noir dark-mode UI |
 | Observability | LangGraph tracing → self-hosted Langfuse (PII-redacted, 10 % sampled) |
 | Deployment | Docker Compose (local/VPS); optional Kubernetes for >50 daily runs |
-| Language | Python 3.14.4 · Pydantic v2 · strict typing (`mypy --strict`) |
+| Language | Python 3.14.4 · Pydantic v2.10+ · strict typing (`mypy --strict`) |
 | Security | Docker secrets / Doppler / Vault · Prompt-injection defence (5-layer) |
 
 ---
@@ -75,7 +77,9 @@ graph TD
 | NFR | Target |
 |-----|--------|
 | Full-cycle latency (committed) | ≤ 45 min p50 (text + visuals + video) |
+| Full-cycle latency (no video) | **≤ 12 min p50** (text + visuals only) |
 | Full-cycle latency (stretch) | ≤ 8 min (text + 3 images + 1 short video) |
+| Supervisor decision latency | ≤ 200 ms p95 (deterministic rule path) |
 | Throughput | 5 concurrent sessions; 20 pieces/day on single node |
 | Per-piece cost | $6–12 average; **$20 hard cap** per campaign |
 | Availability | 99.5 % uptime target |
@@ -135,7 +139,7 @@ pred17ator/
 
 ### Documentation Suite
 
-The `docs/` directory contains 14 inter-linked, implementation-ready specification documents. Every document uses a consistent format: HTML-comment header, scope/fidelity-rule blockquote, numbered sections with reading-order maps, Mermaid diagrams, traceability matrices, and appendices.
+The `docs/` directory contains 13 inter-linked, implementation-ready specification documents (the PRD plus 12 numbered specs) alongside a master inventory. Every document uses a consistent format: HTML-comment header, scope/fidelity-rule blockquote, numbered sections with reading-order maps, Mermaid diagrams, traceability matrices, and appendices.
 
 | # | Document | Purpose |
 |---|----------|---------|
@@ -148,7 +152,7 @@ The `docs/` directory contains 14 inter-linked, implementation-ready specificati
 | 7 | [Interface & Contract Specifications](docs/07_interface_and_contract_specifications.md) | Pydantic v2 strict models, tool signatures, error hierarchy |
 | 8 | [Prompt Library Catalog](docs/08_prompt_library_catalog.md) | YAML + Jinja2 templates, 32 prompts, injection guardrails, promptfoo |
 | 9 | [Test Strategy & Acceptance Test Plan](docs/09_test_strategy_and_acceptance_test_plan.md) | 11-layer test pyramid, golden datasets, 110 acceptance tests |
-| 10 | [Architecture Decision Records](docs/10_architecture_decision_records.md) | MADR 4.0 format, 20 initial ADRs, append-only ledger |
+| 10 | [Architecture Decision Records](docs/10_architecture_decision_records.md) | MADR 4.0 format, 22 accepted ADRs (incl. ADR-0027 WeChat publish gate authority + ADR-0029 LangGraph 0.6→1.1 baseline upgrade), append-only ledger |
 | 11 | [Deployment & Operations Runbook](docs/11_deployment_and_operations_runbook.md) | Docker Compose setup, backup/restore, scaling, monitoring |
 | 12 | [Security & Compliance Specification](docs/12_security_and_compliance_specification.md) | 5-layer injection defence, PII handling, GDPR/PIPL, SOC 2 mapping |
 | 13 | [Evaluation & Monitoring Plan](docs/13_evaluation_and_monitoring_plan.md) | Critic calibration (Spearman ≥ 0.7), Safety P/R ≥ 0.95, drift detection |

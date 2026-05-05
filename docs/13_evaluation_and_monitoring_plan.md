@@ -1,4 +1,5 @@
-<!-- Doc version: 1.0 · Last updated: 2026-05-05 · Status: Implementation-ready (Phase 1) · Owner: Data Scientist / Lead Engineer · Source of truth: PRD v1.3 + HLD v1.0 + Pipeline Spec v1.0 + Feature Spec v1.0 + UI Spec v1.0 + Standards v1.0 + Contract Spec v1.0 + Prompt Catalog v1.0 + Test Plan v1.0 + ADRs v1.0 + Runbook v1.0 + Security Spec v1.0 -->
+<!-- Doc version: 1.1 · Last updated: 2026-05-05 · Status: Implementation-ready (Phase 1) · Owner: Data Scientist / Lead Engineer · Source of truth: PRD v1.4 + HLD v1.1 + Pipeline Spec v1.1 + Feature Spec v1.1 + UI Spec v1.1 + Standards v1.1 + Contract Spec v1.1 + Prompt Catalog v1.1 + Test Plan v1.1 + ADRs v1.1 + Runbook v1.1 + Security Spec v1.1 -->
+<!-- v1.1 changelog: KPI tree adds K-L1b (no-video p50 ≤ 12 min) and K-L3 (Supervisor decision p95 ≤ 200 ms) per PRD v1.4 §NFRs; KPI Mermaid extended accordingly. -->
 # Evaluation & Monitoring Plan — pred17ator
 
 > **Scope.** Document **#13** of the project inventory. The authoritative, *operationally-binding* plan for measuring, calibrating, monitoring and continuously improving every quality-bearing component of **pred17ator**: the Quality Critic (rubric LLM-as-Judge + regression model), the Content Safety Agent, the CLIP Style-Consistency scorer, the Performance Analyst feedback loop, the cost & latency budget enforcers, and the Langfuse observability spine. It binds the PRD's **§Evaluation Strategy** (golden dataset, Spearman ≥ 0.7, Safety P/R ≥ 0.95, CLIP ≥ 0.85, regression gate), **§Success Metrics / KPIs**, **§Observability**, **§Cost Model**, and **§NFRs** into a single executable plan that is reproducible by humans and AI agents alike.
@@ -84,8 +85,10 @@ The KPI tree is the **single source of numerical truth** for "is pred17ator work
 | **K-V2** CLIP calibration drift | ≤ 5 % vs. baseline | weekly | offline eval | **block** | §Evaluation Strategy |
 | **K-C1** Avg cost per piece | ≤ $12 | rolling 30 d | LiteLLM | warn | §Cost Model |
 | **K-C2** Hard cost cap | ≤ $20 / campaign | per-run | LiteLLM | **block** | §Cost Model |
-| **K-L1** Full cycle p50 | ≤ 45 min | rolling 7 d | OTel spans | warn | §NFRs |
+| **K-L1** Full cycle p50 (committed) | ≤ 45 min | rolling 7 d | OTel spans | warn | §NFRs |
+| **K-L1b** Full cycle p50 (no video) | ≤ 12 min | rolling 7 d | OTel spans (filter `video=false`) | warn | §NFRs / §KPIs (PRD v1.4) |
 | **K-L2** Stretch cycle p50 (text+3img+vid) | ≤ 8 min | rolling 7 d | OTel | info | §NFRs |
+| **K-L3** Supervisor decision p95 | ≤ 200 ms | rolling 7 d | OTel `supervisor.route` span | warn | §NFRs (PRD v1.4) |
 | **K-A1** Availability | ≥ 99.5 % | rolling 30 d | blackbox probe | warn | §NFRs |
 | **K-F1** Closed-loop conversion | ≥ 60 % of feedback → next-run delta | rolling 30 d | analytics | info | §Memory Layer |
 
@@ -102,7 +105,9 @@ flowchart TD
     C[Cost K-C*] --> AVG[Avg ≤ $12]
     C --> CAP[Hard ≤ $20]
     L[Latency K-L*] --> P50[p50 ≤ 45 min]
+    L --> NV["p50 no-video ≤ 12 min"]
     L --> ST[Stretch ≤ 8 min]
+    L --> SD["Supervisor p95 ≤ 200 ms"]
     A[Avail K-A1] --> SLO[≥ 99.5 %]
     F[Feedback K-F1] --> CL[Closed-loop ≥ 60 %]
     classDef gate fill:#FF4444,stroke:#FF4444,color:#fff

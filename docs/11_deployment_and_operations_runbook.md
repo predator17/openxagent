@@ -1,4 +1,6 @@
-<!-- Doc version: 1.0 · Last updated: 2026-05-04 · Status: Implementation-ready (Phase 1) · Owner: DevOps / Lead Engineer · Source of truth: PRD v1.3 + HLD v1.0 + Pipeline Spec v1.0 + Feature Spec v1.0 + UI Spec v1.0 + Standards v1.0 + Contract Spec v1.0 + Prompt Catalog v1.0 + Test Plan v1.0 + ADRs v1.0 -->
+<!-- Doc version: 1.2 · Last updated: 2026-05-06 · Status: Implementation-ready (Phase 1) · Owner: DevOps / Lead Engineer · Source of truth: PRD v1.4 + HLD v1.2 + Pipeline Spec v1.1 + Feature Spec v1.1 + UI Spec v1.1 + Standards v1.2 + Contract Spec v1.2 + Prompt Catalog v1.2 + Test Plan v1.2 + ADRs v1.2 -->
+<!-- v1.2 changelog: tooling baseline LangGraph 0.6+ → **1.1+** (the 2026 stable line; see ADR-0029); operational behaviour unchanged. -->
+<!-- v1.1 changelog: source-of-truth chain advanced to PRD v1.4 + dependent v1.1 docs; the "Daily Chroma backup + weekly JSON export" hard-rule (Hard rules #5) is the single operational mirror of PRD v1.4 §Memory Layer line 113; all other operational behaviour is unchanged. -->
 # Deployment & Operations Runbook — pred17ator
 
 > **Scope.** Document **#11** of the project inventory. The authoritative, *executable-by-an-on-call-engineer* guide for installing, operating, scaling, monitoring, backing up, restoring, upgrading, and incident-handling **pred17ator** in every environment from a developer laptop to a single-VPS Docker Compose deployment to a 50-runs/day Kubernetes cluster. Every command in this runbook is copy-paste-ready, idempotent, and gated by an explicit success check.
@@ -9,7 +11,7 @@
 >
 > **Audience.** DevOps engineers, on-call SREs, the solo creator self-hosting on a VPS, security reviewers verifying defence-in-depth, future AI coding agents performing automated remediation.
 >
-> **Tooling baseline.** Docker 27+ · Docker Compose v2.30+ · Kubernetes 1.32+ (optional Phase 3) · Helm 3.16+ · `uv` 0.5+ · Python 3.14.4 · LangGraph 0.6+ · Langfuse 3.x (self-hosted) · Prometheus 2.55+ · Grafana 11+ · Loki 3.2+ · OpenTelemetry Collector 0.110+ · LiteLLM proxy 1.50+ · Caddy 2.8+ (TLS, MVP) · Traefik 3+ (K8s) · `restic` 0.17+ (off-site backup) · `age` 1.2+ (encryption at rest) · `sops` 3.9+ (secret encryption) · GitHub Actions.
+> **Tooling baseline.** Docker 27+ · Docker Compose v2.30+ · Kubernetes 1.32+ (optional Phase 3) · Helm 3.16+ · `uv` 0.5+ · Python 3.14.4 · LangGraph 1.1+ (the 2026 stable line; `langgraph>=1.1,<2.0`) · Langfuse 3.x (self-hosted) · Prometheus 2.55+ · Grafana 11+ · Loki 3.2+ · OpenTelemetry Collector 0.110+ · LiteLLM proxy 1.50+ · Caddy 2.8+ (TLS, MVP) · Traefik 3+ (K8s) · `restic` 0.17+ (off-site backup) · `age` 1.2+ (encryption at rest) · `sops` 3.9+ (secret encryption) · GitHub Actions.
 
 ---
 

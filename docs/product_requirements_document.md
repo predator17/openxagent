@@ -1,4 +1,5 @@
-<!-- Doc version: 1.3 · Last updated: 2026-05-03 · Status: Implementation-ready (Phase 1) -->
+<!-- Doc version: 1.4 · Last updated: 2026-05-05 · Status: Implementation-ready (Phase 1) -->
+<!-- v1.4 changelog: (a) RoutingDecision.next_node Literal now includes "scout" and "topic" (was missing); (b) SafetyFlag.category narrowed to a 7-value Literal (PRD-frozen); (c) WeChat publish gate authoritatively assigned to SafetyOutput.wechat_policy_safe — WriterOutput.wechat.censorship_safe is retained as an advisory Writer hint; (d) Phase 1 explicitly includes the Supervisor; (e) GraphState becomes TypedDict(total=False); (f) RoutingDecision.re_invoke_nodes uses default_factory=list; (g) HLD Mermaid labels containing "/" are quoted; (h) NFR latency adds the no-video p50 budget; (i) Pre-Supervisor Injection Guard added to the HLD Mermaid. See Doc #7 §3 (StrictModel/VersionedModel) for the strict-mode wrappers used by every code block below. -->
 
 ### Executive Summary & Vision
 pred17ator (code name) is a self-hosted, multi-agent system that automates the full content creation pipeline for a solo creator. It ingests natural-language demands or scheduled trend scans, produces platform-optimized articles/stories with consistent visual assets, supports iterative human feedback, publishes to Medium/WeChat/X, and closes the loop with performance analytics.  
@@ -49,28 +50,32 @@ The system is a directed graph with explicit cycles, conditional routing, and hu
 
 ```mermaid
 graph TD
-    User[User Demand / Chat] --> Supervisor[Supervisor / Orchestrator]
-    Supervisor --> Scout[Trend & Mood Scout]
-    Scout --> Topic[Topic Selector]
-    Topic --> Researcher[Researcher]
-    Researcher --> Writer[Writer]
-    Writer --> Visual[Visual Artist]
-    Visual --> Editor[Editor / Refiner]
+    User["User Demand / Chat"] --> Guard["Prompt-Injection Guard"]
+    Guard --> Supervisor["Supervisor / Orchestrator"]
+    Supervisor --> Scout["Trend & Mood Scout"]
+    Scout --> Topic["Topic Selector"]
+    Topic --> Researcher["Researcher"]
+    Researcher --> Writer["Writer"]
+    Writer --> Visual["Visual Artist"]
+    Visual --> Editor["Editor / Refiner"]
 
     %% Iterative feedback loop between Editor and Critic
-    Editor <--> Critic[Quality Critic]
+    Editor <--> Critic["Quality Critic"]
 
-    Critic --> Safety[Content Safety Agent]
-    Safety --> Human{Human Review Checkpoint}
+    Critic --> Safety["Content Safety Agent"]
+    Safety --> Human{"Human Review Checkpoint"}
     Human -->|Feedback| Editor
-    Human -->|Approved| Publisher[Publisher Agent]
-    Publisher --> Analyst[Performance Analyst]
-    Analyst --> Memory[Shared Memory Layer]
+    Human -->|Approved| Publisher["Publisher Agent"]
+    Publisher --> Analyst["Performance Analyst"]
+    Analyst --> Memory["Shared Memory Layer"]
     Memory --> Supervisor
-    Supervisor -.->|Crash / Re-route| Checkpoint[LangGraph Persistent Checkpoint]
+    Supervisor -.->|"Crash / Re-route"| Checkpoint["LangGraph Persistent Checkpoint"]
 
     style Safety fill:#FF4444,stroke:#FF4444
+    style Guard fill:#FFC857,stroke:#FFC857
 ```
+
+> **Logical view.** The arrows above represent the *logical* happy-path flow. The implementation realises the same edge set as a hub-and-spoke graph in which the **Supervisor** is the sole router (see HLD §5.2 for the isomorphic `StateGraph` rendering). The pre-Supervisor **Prompt-Injection Guard** is mandatory and runs before any user input reaches the Supervisor (see §Security & Prompt-Injection Defense).
 
 > **All cycles have explicit termination conditions** (see §Cycle Bounds): max 3 iterations OR Critic score improvement < 5% OR user approval / explicit human escalation.
 
@@ -114,10 +119,15 @@ Supervisor is **deterministic by default** (rule engine in YAML) with LLM fallba
 **RoutingDecision Pydantic Model** (versioned in `config/routing-v1.0.yaml`):
 ```python
 class RoutingDecision(BaseModel):
-    next_node: Literal["researcher", "writer", "visual", "editor", "critic", "safety", "publisher", "human", "end"]
+    # See Doc #7 §3 — in code, this model is wrapped as `VersionedModel`/`StrictModel`.
+    next_node: Literal[
+        "scout", "topic",                                       # Phase 1+ early stages
+        "researcher", "writer", "visual", "editor", "critic",
+        "safety", "publisher", "analyst", "human", "end",
+    ]
     reason: str
     max_iterations_remaining: int
-    re_invoke_nodes: List[str] = []   # e.g., ["researcher"] for fact-fix
+    re_invoke_nodes: list[str] = Field(default_factory=list)   # e.g., ["researcher"] for fact-fix
 ```
 
 Rules are loaded at runtime; infinite re-routing is prevented by `iteration_count` guard (max 3 per cycle).
@@ -152,7 +162,8 @@ Rules are loaded at runtime; infinite re-routing is prevented by `iteration_coun
 - Scout output is sanitized before feeding downstream agents.
 
 ### WeChat Policy Engine 
-- Dedicated `WeChatAdaptation` includes `wechat_policy_safe: bool`.  
+- **Authoritative WeChat publish gate.** `SafetyOutput.wechat_policy_safe: bool` (Safety-Agent-owned; see §Data Models & Schemas / `SafetyOutput`). The Publisher MUST refuse to publish to WeChat unless `wechat_policy_safe == True`.
+- **Writer hint (advisory).** `WriterOutput.wechat.censorship_safe: bool` is authored by the Writer as an *advisory* hint to surface its own self-assessment of likely WeChat-policy compliance. It NEVER substitutes for the Safety-Agent gate above; in case of disagreement the Safety-Agent value wins. (Renaming this field to `wechat_policy_hint` is tracked as a non-breaking deprecation in Doc #7 §6 / Doc #10 ADR-0027.)
 - Produced by: deterministic rule set (YAML) + Mandarin-specific moderation model (Zhipu GLM-5.1 + local CN toxicity classifier).  
 - Rule set versioned and updated quarterly.
 
@@ -186,11 +197,12 @@ class WeChatAdaptation(BaseModel):
     title: str
     summary: str
     wechat_friendly_hooks: list[str]
-    censorship_safe: bool
+    censorship_safe: bool   # Writer-authored advisory hint only (§WeChat Policy Engine);
+                            # the authoritative publish gate is SafetyOutput.wechat_policy_safe.
 
 class XThreadAdaptation(BaseModel):
     thread_posts: list[str]
-    media_attachments: list[str]
+    media_attachments: list[str] = []   # may be empty when no visuals are attached
 
 class WriterOutput(BaseModel):
     draft_markdown: str
@@ -210,7 +222,7 @@ from operator import add
 from langchain_core.messages import BaseMessage
 from langgraph.graph.message import add_messages
 
-class GraphState(TypedDict):
+class GraphState(TypedDict, total=False):   # total=False: keys are populated incrementally by LangGraph nodes
     # --- Conversation & user intent (checkpointed) ---
     messages: Annotated[list[BaseMessage], add_messages]
     user_demand: str | None
@@ -242,7 +254,10 @@ Reducer notes:
 **SafetyOutput (Content Safety Agent):**
 ```python
 class SafetyFlag(BaseModel):
-    category: str  # e.g. "toxicity", "bias", "policy_risk", "misinformation"
+    category: Literal[
+        "toxicity", "bias", "policy_risk", "misinformation",
+        "wechat_policy", "pii_leak", "prompt_injection",
+    ]   # PRD-frozen; the last three categories are Phase-2+ scope.
     severity: Literal["low", "medium", "high"]
     description: str
     source_text_snippet: str
@@ -324,7 +339,8 @@ class SafetyOutput(BaseModel):
 - **Memory inputs to the Supervisor**: the deterministic router (see §Supervisor Design) reads (1) style guide, (2) past performance metrics, and (3) user feedback history as *inputs to its rule evaluation*; only ambiguous interrupts fall through to the LLM fallback path.
 
 ### Non-Functional Requirements (NFRs)
-- **Latency**: Committed ≤ 45 min full cycle at p50; stretch ≤ 8 min for text + 3 images + 1 short video on 8-vCPU/16 GB VPS (see §Non-Functional Requirements & Cost Model).  
+- **Latency**: Committed **≤ 45 min full cycle at p50** (text + visuals + video; excludes human review wait); **≤ 12 min p50 when no video is generated**; **stretch ≤ 8 min** for text + 3 images + 1 short video on 8-vCPU/16 GB VPS (see §Non-Functional Requirements & Cost Model).  
+- **Supervisor decision latency**: ≤ 200 ms p95 per routing decision (deterministic rule path).  
 - **Throughput**: Up to 5 concurrent sessions; 20 full pieces per day on single node.  
 - **Availability**: 99.5% uptime target (self-hosted Docker Compose).  
 - **Cost Control**: Hard budget cap per campaign (configurable, default $20); real-time LiteLLM dashboard warning at 80% threshold.  
@@ -379,7 +395,8 @@ All mockups follow the consistent dark-mode SaaS style (navy + cyan/purple neon)
 The full system is deliberately scoped across three phases to allow iterative delivery and validation.
 
 **Phase 1 – Core Text Pipeline (MVP)**
-- Agents: Trend & Mood Scout, Topic Selector, Researcher, Writer, Editor/Refiner, Quality Critic, Publisher
+- Agents: **Supervisor**, Trend & Mood Scout, Topic Selector, Researcher, Writer, Editor/Refiner, Quality Critic, Publisher
+  (the Supervisor is the deterministic router and is foundational; it cannot be deferred)
 - Single platform (Medium or WeChat — user choice at setup)
 - Text-only output, no visual generation
 - Human checkpoint via push notification

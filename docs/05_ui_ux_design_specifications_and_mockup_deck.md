@@ -1,4 +1,5 @@
-<!-- Doc version: 1.0 · Last updated: 2026-05-04 · Status: Implementation-ready (Phase 1) · Owner: Senior UX Designer · Source of truth: PRD v1.3 + HLD v1.0 + Pipeline Spec v1.0 + Detailed Feature Spec v1.0 -->
+<!-- Doc version: 1.1 · Last updated: 2026-05-05 · Status: Implementation-ready (Phase 1) · Owner: Senior UX Designer · Source of truth: PRD v1.4 + HLD v1.1 + Pipeline Spec v1.1 + Detailed Feature Spec v1.1 -->
+<!-- v1.1 changelog: §4.3 agent-icon set extended to cover all eleven specialised agents (added Supervisor, Topic Selector, Researcher) plus Memory/Guardrails as back-of-house icons; missing-asset CI gate referenced. -->
 # UI/UX Design Specifications & Mockup Deck — pred17ator
 
 > **Scope.** Document **#5** of the project inventory. Defines the visual language, component library, information architecture, screen-by-screen mockup deck, interaction patterns, accessibility rules, and Streamlit-specific implementation guidance for **pred17ator**'s Phase 1 MVP UI and its Phase 2/3 evolutions.
@@ -108,7 +109,7 @@ Inspired by the PRD mockup deck (`docs/images/*.jpg`): **midnight control-room**
 
 #### 4.3 Iconography
 - Line icons, 1.5 px stroke, 24 px grid, rounded joins.
-- Agent icons: a unique monogram per agent (Scout = radar, Writer = quill, Visual = aperture, Editor = blue-pencil, Critic = scales, Safety = shield, Publisher = paper-plane, Analyst = sparkline).
+- Agent icons: a unique monogram per agent. **Front-of-house** (always rendered in the agent strip): Supervisor = compass-rose, Scout = radar, Topic Selector = signpost, Researcher = magnifier, Writer = quill, Visual = aperture, Editor = blue-pencil, Critic = scales, Safety = shield, Publisher = paper-plane, Analyst = sparkline. **Back-of-house** (rendered only on demand, inside `AgentDrawer` → §6.3): Memory = stack, Guardrails = lock. Every icon ships in `frontend/icons/agents/` at 24 px and 16 px sizes; missing assets MUST fail the `assets-coverage` CI gate (Doc #9 §12).
 - Status glyphs: ● idle / ◐ working / ✓ done / ⚠ flagged / ✕ blocked.
 
 #### 4.4 Imagery rules (per US-03 / F-03)

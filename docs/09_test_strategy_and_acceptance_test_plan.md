@@ -1,4 +1,6 @@
-<!-- Doc version: 1.0 · Last updated: 2026-05-04 · Status: Implementation-ready (Phase 1) · Owner: QA Lead / Test Architect · Source of truth: PRD v1.3 + HLD v1.0 + Pipeline Spec v1.0 + Feature Spec v1.0 + UI Spec v1.0 + Standards v1.0 + Contract Spec v1.0 + Prompt Catalog v1.0 -->
+<!-- Doc version: 1.2 · Last updated: 2026-05-06 · Status: Implementation-ready (Phase 1) · Owner: QA Lead / Test Architect · Source of truth: PRD v1.4 + HLD v1.2 + Pipeline Spec v1.1 + Feature Spec v1.1 + UI Spec v1.1 + Standards v1.2 + Contract Spec v1.2 + Prompt Catalog v1.2 -->
+<!-- v1.2 changelog: tooling baseline `langgraph.testing` aligned with LangGraph 1.1 (the 2026 stable line; see ADR-0029); no test-case changes. -->
+<!-- v1.1 changelog: §8.2 contract tests updated — CT-writer-002 wording aligned with Doc #7's strict-but-extensible model; new CT-writer-003 (`test_prd_writer_output_roundtrip`) and CT-safety-002 (`test_safety_output_prd_anchor`) anchor tests added; CT-routing-001 literal-count corrected from 9 to 12 to match PRD v1.4; new CT-routing-002 enforces `re_invoke_nodes` whitelist. -->
 # Test Strategy & Acceptance Test Plan — pred17ator
 
 > **Scope.** Document **#9** of the project inventory. Defines the *complete quality engineering programme* for pred17ator: the test pyramid, golden datasets, deterministic LLM replay, evaluation methodology for stochastic agents (Critic, Safety, Visual), regression gates, performance & cost budgets, security/red-team battery, E2E smoke flows, the CI/CD enforcement ladder, and the **Acceptance Test Catalogue (AT-001 … AT-110)** that binds every PRD requirement, user story, feature, and prompt to executable, automatable tests.
@@ -9,7 +11,7 @@
 >
 > **Audience.** QA engineers, agent implementers, prompt engineers, SRE/DevOps owning the CI/CD pipeline, security reviewers, release managers, and future AI coding agents that must keep the bar without manual interpretation.
 >
-> **Tooling baseline.** Python 3.14.4 · pytest 8.3+ · pytest-asyncio · pytest-xdist · pytest-cov · hypothesis 6.110+ · VCR.py 6+ · `langgraph.testing` (LangGraph 0.6+ test harness) · `promptfoo` 0.90+ · `ragas` 0.2+ (RAG eval) · `deepeval` 2+ (LLM-as-judge harness) · `locust` 2.30+ (load) · `pytest-benchmark` (perf) · `mutmut` (mutation) · `bandit` + `pip-audit` + `semgrep` (security static) · `garak` 0.10+ (LLM red-team) · Langfuse (trace assertions) · GitHub Actions (CI).
+> **Tooling baseline.** Python 3.14.4 · pytest 8.3+ · pytest-asyncio · pytest-xdist · pytest-cov · hypothesis 6.110+ · VCR.py 6+ · `langgraph.testing` (LangGraph 1.1+ test harness) · `promptfoo` 0.90+ · `ragas` 0.2+ (RAG eval) · `deepeval` 2+ (LLM-as-judge harness) · `locust` 2.30+ (load) · `pytest-benchmark` (perf) · `mutmut` (mutation) · `bandit` + `pip-audit` + `semgrep` (security static) · `garak` 0.10+ (LLM red-team) · Langfuse (trace assertions) · GitHub Actions (CI).
 
 ---
 
@@ -299,11 +301,14 @@ Locks the wire format defined in Doc #7. Any drift = CI hard fail.
 | CT-graphstate-001 | `GraphState` `TypedDict` keys match Doc #7 §5 byte-for-byte (frozen anchor) |
 | CT-graphstate-002 | All checkpointed fields round-trip via `SqliteSaver` without loss |
 | CT-graphstate-003 | Ephemeral fields are NOT persisted in checkpoint |
-| CT-writer-001 | `WriterOutput` accepts PRD lines 195–202 verbatim payload |
-| CT-writer-002 | `WriterOutput` rejects extra fields (`extra="forbid"`) |
-| CT-critic-001 | `CriticOutput` rubric weights frozen 25/20/20/15/10/5/5 |
-| CT-safety-001 | `SafetyOutput` recommended_action ∈ {approve, revise, block} |
-| CT-routing-001 | `RoutingDecision.next_node` ∈ exactly the 9 PRD-listed literals |
+| CT-writer-001 | `WriterOutput` accepts PRD v1.4 lines 187–214 verbatim payload |
+| CT-writer-002 | `WriterOutput` rejects unknown fields outside the `# Non-breaking additions` block (Doc #7 §9) |
+| CT-writer-003 (`test_prd_writer_output_roundtrip`) | A PRD-shaped payload (no `word_count`/`trace`/`citations`) constructs `WriterOutput`; `word_count` is auto-derived from `draft_markdown`; `trace == TraceMetadata.unset()` |
+| CT-critic-001 (`test_critic_rubric_weights_frozen`) | `CriticOutput` rubric weights frozen 25/20/20/15/10/5/5 |
+| CT-safety-001 | `SafetyOutput.recommended_action` ∈ {approve, revise, block} |
+| CT-safety-002 (`test_safety_output_prd_anchor`) | Field-set parity with PRD v1.4: the five frozen fields `passed`, `risk_score`, `flags`, `wechat_policy_safe`, `recommended_action` are required; all Doc #7 additions have defaults; diff against `artifacts/schemas/v1.0/SafetyOutput.json` is empty modulo the documented additions |
+| CT-routing-001 | `RoutingDecision.next_node` ∈ exactly the 12 PRD v1.4 literals (`scout`, `topic`, `researcher`, `writer`, `visual`, `editor`, `critic`, `safety`, `publisher`, `analyst`, `human`, `end`) |
+| CT-routing-002 | `RoutingDecision.re_invoke_nodes` ⊆ {`researcher`, `writer`, `visual`, `editor`, `critic`, `safety`} (PRD v1.4) |
 | CT-publisher-001 | `PublishRequest` requires `safety_gate=true` to construct |
 | CT-tool-envelope-001 | `ToolEnvelope` carries `idempotency_key`, `cost`, `latency_ms`, `provider` |
 | CT-error-001 | `ErrorEnvelope` round-trips via JSON without information loss |
