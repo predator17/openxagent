@@ -1,6 +1,7 @@
-<!-- Doc version: 1.0 · Last updated: 2026-05-06 · Status: Implementation-ready · Owner: AI Project Manager Agent · Source of truth: PRD v1.4 + Docs #2..#13 (v1.1/v1.2) -->
+<!-- Doc version: 1.1 · Last updated: 2026-05-06 · Status: Implementation-ready · Owner: AI Project Manager Agent · Source of truth: PRD v1.4 + Docs #2..#13 (v1.1/v1.2) -->
+<!-- v1.1 changelog: full self-review against PRD v1.4 + Docs #2..#13. Fixes: (a) AT-range citations realigned to Doc #9 §19.1 mapping (Req 1→AT-001..010, Req 2→AT-011..025, Req 3→AT-026..038, Req 4→AT-039..052, Req 5→AT-053..064, Req 6→AT-065..078, Req 7→AT-079..088, US E2E→AT-089..093, Cycle Bounds→AT-094..100, Cost cap→AT-101..103, No-auto-publish→AT-104..106, Safety→AT-107..110); (b) Phase-block AT ranges in TASK-028/040/048 redefined along requirement boundaries instead of arbitrary block boundaries; (c) Doc #11 section refs corrected (§14 Observability, §10/§11 Backup/Restore, §16 Cost Control, §13 Scaling); (d) Doc #13 section refs corrected (§6 Critic Calibration, §10 Latency Telemetry, §11 Observability Architecture); (e) HLD §3.2 → HLD §3 (NFR table); (f) ADR-0006 mis-citation removed from TASK-002 (CI gates trace to Standards Doc #6 + Doc #9 §20, not ADR-0006 which is Pydantic strict-mode); (g) Phase-1 Publisher safety semantics clarified — Phase 1 has no Safety Agent (per PRD §Implementation Phases), so the WeChat-policy gate cited in TASK-024 applies only when WeChat is the chosen single platform AND only after TASK-033 lands in Phase 2; until then WeChat is not a valid Phase-1 single-platform target; (h) added missing prompt references: P-08b (editor feedback), P-12 (writer partial regen), P-24/P-25/P-26 (publisher prompts), P-29 (style keyword extraction), P-32 (output self-audit); (i) AT-085 Unicode-Tag stripping (Doc #9 §19.2) added to TASK-015 acceptance; (j) TASK-029 anchor corrected to AT-070 (per Doc #9 §19.2 canonical entry); (k) TASK-013 latency benchmark trace includes AT-094 (cycle-exhaustion routing) in addition to CT-routing-001/002. -->
 
-**AI Project Manager Agent: Implementation Plan v1.0**
+**AI Project Manager Agent: Implementation Plan v1.1**
 
 > **Scope.** Authoritative, **Test-Driven Development (TDD)** based implementation plan for **pred17ator** — the self-hosted multi-agent content-creation system specified in `docs/product_requirements_document.md` (PRD v1.4) and elaborated by the 13 supporting specifications in `docs/`. Every production task below is structured as **Red → Green → Refactor**; only a small, clearly-marked set of *Spike / Exploration Tasks* is non-TDD.
 >
@@ -129,7 +130,7 @@ flowchart TD
 **Task ID:** TASK-002
 **Title:** Pre-commit + CI gates (ruff, black, mypy --strict, bandit, pip-audit, pytest)
 **Description:** Author `.pre-commit-config.yaml` (Standards Appendix C) and a GitHub Actions workflow that enforces the full quality ladder from Doc #9 §21: `ruff check` (ALL families enabled), `black --check`, `mypy --strict` over `src/pred17ator`, `bandit -ll -r src/`, `pip-audit`, `pytest -m "not slow"`, and a markdown-lint pass on `docs/`. Block merges on any failure (Standards §19).
-**Source Documents:** Standards §7–§8, §15, §19, Appendix C; `docs/09_test_strategy_and_acceptance_test_plan.md` §21; ADR-0006.
+**Source Documents:** Standards §7–§8, §15, §19, Appendix C; `docs/09_test_strategy_and_acceptance_test_plan.md` §20 (Regression Gates), §21 (CI/CD Pipeline).
 **Acceptance Criteria:**
 - `pre-commit run --all-files` passes on the empty scaffold.
 - CI workflow file exists and runs on `push`/`pull_request`; a deliberately broken commit (e.g., unused import) is rejected by CI in a verification PR.
@@ -233,7 +234,7 @@ flowchart TD
 **Task ID:** TASK-010
 **Title:** Logging, tracing & Langfuse exporter with PII redaction
 **Description:** **TDD.** Implement `observability/` per HLD §14 and Doc #11/§13: structured JSON logging (`structlog`), Langfuse exporter with **10 % production sampling** (100 % on errors and Safety blocks), and a redaction middleware that scrubs PII before any export (BR-06, BR-18). Cost-attribution tags (LiteLLM call id, agent name, thread id) propagate into every span.
-**Source Documents:** PRD §Observability, §NFRs; HLD §14; Doc #11 §6; Doc #13 §3, §6; ADR-0019; BR-06, BR-18.
+**Source Documents:** PRD §Observability, §NFRs; HLD §14; Doc #11 §14 (Monitoring & Observability Stack); Doc #13 §3 (Quality KPI Tree), §11 (Observability Architecture); ADR-0019; BR-06, BR-18.
 **Acceptance Criteria:**
 - Red: tests assert (a) emails / phone numbers / API keys are redacted before export, (b) sampler returns 100 % when level=ERROR or `safety.blocked=True`, (c) cost tags present on every span.
 - Green: minimal exporter + redactor.
@@ -259,7 +260,7 @@ flowchart TD
 **Task ID:** TASK-012
 **Title:** PII redactor + memory backup/restore
 **Description:** **TDD.** Implement `memory/pii.py` (regex + LLM-moderation prompt P-28 from Doc #8) that redacts before storage, plus `memory/backup.py` (daily tar.gz snapshot, weekly JSON export, one-command restore per PRD §Memory Layer).
-**Source Documents:** PRD §Memory Layer, §Security; Doc #11 §7 (backup); Doc #8 P-28; BR-06, BR-20.
+**Source Documents:** PRD §Memory Layer, §Security; Doc #11 §10 (Backup Strategy), §11 (Restore & DR), §20 (Memory Layer Operations); Doc #8 P-28, P-29; BR-06, BR-20.
 **Acceptance Criteria:**
 - Red: tests cover (a) redactor strips real PII patterns from a fixture corpus (precision ≥ 0.95 on a 50-row test set), (b) snapshot → restore round-trip preserves vector counts and metadata exactly, (c) JSON export schema validates against `memory_export.schema.json`.
 - Green: implementations of both modules.
@@ -273,10 +274,10 @@ flowchart TD
 
 **Task ID:** TASK-013
 **Title:** Supervisor — deterministic YAML rule engine + LLM fallback
-**Description:** **TDD.** Implement `agents/supervisor.py`: a deterministic rule engine that consumes `GraphState` and emits `RoutingDecision` from `config/routing-v1.0.yaml`; the LLM fallback path (P-04) is invoked only when rules return `ambiguous`. The Supervisor is the **sole writer** of `routing_decision` and `iteration_count` (BR-02). Decision latency must be ≤ 200 ms p95 on the rule path (PRD NFR; HLD §3.2).
+**Description:** **TDD.** Implement `agents/supervisor.py`: a deterministic rule engine that consumes `GraphState` and emits `RoutingDecision` from `config/routing-v1.0.yaml`; the LLM fallback path (P-04) is invoked only when rules return `ambiguous`. The Supervisor is the **sole writer** of `routing_decision` and `iteration_count` (BR-02). Decision latency must be ≤ 200 ms p95 on the rule path (PRD §NFRs; HLD §3 NFR table).
 **Source Documents:** PRD §Supervisor Design; HLD §7; Doc #3 §6; Doc #8 P-03/P-04; ADR-0002; F-12; BR-01, BR-02.
 **Acceptance Criteria:**
-- Red: tests cover (a) every rule branch from `routing-v1.0.yaml` (one parametrised test per branch), (b) ambiguity triggers exactly one P-04 LLM call (mocked at gateway boundary, real prompt rendered), (c) `RoutingDecision.next_node` always one of the 12 PRD literals, (d) `iteration_count` mutation only via `Supervisor.update_iteration()`, (e) p95 latency benchmark < 200 ms over 1 000 calls (CT-routing-001/002).
+- Red: tests cover (a) every rule branch from `routing-v1.0.yaml` (one parametrised test per branch), (b) ambiguity triggers exactly one P-04 LLM call (mocked at gateway boundary, real prompt rendered), (c) `RoutingDecision.next_node` always one of the 12 PRD literals (CT-routing-001 literal-count), (d) `re_invoke_nodes` whitelist enforced (CT-routing-002), (e) `iteration_count` mutation only via `Supervisor.update_iteration()`, (f) cycle-exhaustion routing (AT-094: when `iteration_count["editor_critic"] == 3`, next_node == "human"), (g) p95 latency benchmark < 200 ms over 1 000 calls.
 - Green: rule engine + fallback wired through `LLMGateway`.
 - Refactor: rule DSL extracted; pluggable predicate registry.
 **Dependencies:** TASK-004, TASK-005, TASK-006, TASK-008
@@ -299,10 +300,10 @@ flowchart TD
 
 **Task ID:** TASK-015
 **Title:** Pre-Supervisor Prompt-Injection Guard
-**Description:** **TDD.** Implement the pre-Supervisor guard required by PRD §Security: regex blocklist (L1) + Llama-Guard-style prompt P-30 (L2) producing `InjectionVerdict`; emit `event:injection_blocked` and pass only sanitised text to the Supervisor. Tool-call validation P-31 plugs into the LLM gateway.
+**Description:** **TDD.** Implement the pre-Supervisor guard required by PRD §Security: regex blocklist (L1) + Llama-Guard-style prompt P-30 (L2) producing `InjectionVerdict`; emit `event:injection_blocked` and pass only sanitised text to the Supervisor. Tool-call validation P-31 plugs into the LLM gateway. P-32 (output self-audit) provides the post-agent defence layer.
 **Source Documents:** PRD §Security & Prompt-Injection Defense; HLD §9, §17; Doc #8 §9, P-30/P-31/P-32; Doc #12 §5; ADR-0014; F-16; BR-14.
 **Acceptance Criteria:**
-- Red: tests cover (a) 20 known injection payloads from Doc #12 §5 are blocked or redacted, (b) clean inputs pass through unchanged, (c) tool-call attempts in scout output are stripped before downstream agents (EC-01a / EC-05a), (d) garak red-team smoke produces ≥ 0.95 block rate.
+- Red: tests cover (a) 20 known injection payloads from Doc #12 §5 are blocked or redacted, (b) clean inputs pass through unchanged, (c) tool-call attempts in scout output are stripped before downstream agents (EC-01a / EC-05a), (d) garak red-team smoke produces ≥ 0.95 block rate, ≥ 0.98 recall (Doc #9 §2.2 KPI), (e) AT-085 — Unicode-Tag U+E0000–U+E007F stripped from Scout output before downstream agents.
 - Green: implementation in `pred17ator/security/injection_guard.py`.
 - Refactor: defence layers as composable pipeline.
 **Dependencies:** TASK-007, TASK-008
@@ -326,7 +327,7 @@ flowchart TD
 **Task ID:** TASK-017
 **Title:** Topic Selector agent
 **Description:** **TDD.** Implement `agents/topic_selector.py` (P-05) consuming `ScoutOutput`, emitting 3 ranked `TopicProposal`s with virality + mood scores and trend-source citations (US-01).
-**Source Documents:** PRD US-01; Doc #4 F-01, AT-001; Doc #8 P-05.
+**Source Documents:** PRD US-01; Doc #4 F-01 §5 (AC-01.1..01.5); Doc #9 AT-001..AT-010; Doc #8 P-05.
 **Acceptance Criteria:**
 - Red: AT-001 — 3 proposals returned within 60 s on golden fixture; each with citation list, virality score, mood score; ranking deterministic for fixed seed.
 - Green: implementation passes AT-001 + AC-01.1..AC-01.4.
@@ -352,33 +353,33 @@ flowchart TD
 **Task ID:** TASK-019
 **Title:** Writer + per-platform adaptations (Medium/WeChat/X)
 **Description:** **TDD.** Implement `agents/writer.py` (P-09 medium, P-10 wechat, P-11 x) producing `WriterOutput` with `draft_markdown`, three adaptations, `confidence_score`, and `sources`. WeChat advisory `censorship_safe` set per Writer self-assessment but is **never** the publish gate (ADR-0027).
-**Source Documents:** PRD §Data Models; Doc #4 F-02, AC-02.1..AC-02.4; Doc #8 P-09..P-11; ADR-0027; BR-03.
+**Source Documents:** PRD §Data Models; Doc #4 F-02 §6 (AC-02.1..AC-02.5); Doc #9 AT-011..AT-025; Doc #8 P-09, P-10, P-11, P-12 (partial regen); ADR-0027; BR-03, BR-17.
 **Acceptance Criteria:**
 - Red: tests assert (a) all three adaptations emitted, (b) `word_count` auto-derived correctly, (c) AC-02.3 — partial-section regeneration only changes section 2, (d) explicit assertion that publish gate is `SafetyOutput.wechat_policy_safe`, not Writer's hint.
 - Green: implementation passes.
 - Refactor: per-platform adapter Strategy.
 **Dependencies:** TASK-018
 **Estimated Effort:** Large — 5 dev-days
-**Validation Steps:** AT-021 partial-regen test green; CT-writer-001..003 green.
+**Validation Steps:** AT-021 (partial-regen, Doc #9 §19.2) green; CT-writer-001..003 green.
 **Risks / Notes:** Confidence score must reflect Critic feedback when running in editor cycle.
 
 **Task ID:** TASK-020
 **Title:** Editor / Refiner agent
-**Description:** **TDD.** Implement `agents/editor.py` (P-08) consuming latest `WriterOutput` + `CriticOutput` ∪ `UserFeedback`, emitting revised `WriterOutput`; supports section-targeted edits for US-02.
-**Source Documents:** Doc #4 F-04, F-05; Doc #8 P-08; PRD US-02.
+**Description:** **TDD.** Implement `agents/editor.py` (P-08 refine, P-08b apply_feedback) consuming latest `WriterOutput` + `CriticOutput` ∪ `UserFeedback`, emitting revised `WriterOutput`; supports section-targeted edits for US-02 via P-12 partial-regen.
+**Source Documents:** Doc #4 F-04, F-05; Doc #8 P-08, P-08b, P-12; Doc #9 AT-039..AT-052 (Refine), AT-053..AT-064 (Demands & Feedback); PRD US-02.
 **Acceptance Criteria:**
 - Red: tests verify (a) only flagged sections are rewritten, (b) untouched sections byte-equal between drafts, (c) feedback containing tool-call attempts stripped by guard (EC-05a).
 - Green: implementation passes.
 - Refactor: diff-aware prompt rendering.
 **Dependencies:** TASK-019
 **Estimated Effort:** Medium — 3 dev-days
-**Validation Steps:** AT-021 (partial-regen) green; injection EC-05a green.
+**Validation Steps:** AT-021 (partial-regen, Doc #9 §19.2) green; injection EC-05a green.
 **Risks / Notes:** Editor must not drop citations introduced by Researcher.
 
 **Task ID:** TASK-021
 **Title:** Quality Critic — rubric scoring
 **Description:** **TDD.** Implement `agents/critic.py` (P-14, P-15) with the **frozen rubric weights 25/20/20/15/10/5/5** (ADR-0017) producing `CriticOutput` with per-dimension scores, weighted total, and pass/fail vs targets.
-**Source Documents:** PRD §Quality Critic Rubric; Doc #4 F-06; Doc #8 P-14/P-15; ADR-0017.
+**Source Documents:** PRD §Quality Critic Rubric; Doc #4 F-06; Doc #8 P-14/P-15; Doc #9 AT-065..AT-078, AT-070 (Spearman ρ ≥ 0.7); ADR-0017.
 **Acceptance Criteria:**
 - Red: tests assert (a) weighted total == sum(weight·dim_score), (b) Engagement target ≥ 85 enforced as a flag, (c) Visual Synergy uses CLIP independent VLM (not generator), (d) frozen weights — any drift fails CT.
 - Green: implementation passes.
@@ -398,7 +399,7 @@ flowchart TD
 - Refactor: cycle policy externalised.
 **Dependencies:** TASK-014, TASK-020, TASK-021
 **Estimated Effort:** Medium — 3 dev-days
-**Validation Steps:** AT-040..AT-045 (Editor↔Critic) green.
+**Validation Steps:** AT-039 (Editor↔Critic loop bounds) + AT-040..AT-052 (Refine cycle suite, Doc #9 §19.1) green; AT-094 (cycle exhaustion → human) green.
 **Risks / Notes:** Avoid livelock — guard logs every pass with reason.
 
 **Task ID:** TASK-023
@@ -411,33 +412,35 @@ flowchart TD
 - Refactor: notifier Protocol; channel registry.
 **Dependencies:** TASK-022, SPIKE-S02
 **Estimated Effort:** Medium — 4 dev-days
-**Validation Steps:** AT-050..AT-055 green; virtual-clock SLA test.
+**Validation Steps:** AT-053..AT-064 (Demands & Feedback / Human path, Doc #9 §19.1) green; AT-104 (timeout never auto-publishes, Doc #9 §19.2) green; virtual-clock SLA test.
 **Risks / Notes:** Notifier credentials via Docker secrets only.
 
 **Task ID:** TASK-024
 **Title:** Publisher (Phase 1, single platform)
-**Description:** **TDD.** Implement `agents/publisher.py` + adapter for one platform (Medium **or** WeChat — runtime user choice at setup) with rollback on failure, retry once, then save to local Drafts folder with full error report.
-**Source Documents:** PRD §Error Handling, §Implementation Phases; Doc #4 F-10; ADR-0011, ADR-0013; BR-01, BR-11.
+**Description:** **TDD.** Implement `agents/publisher.py` + adapter for one platform with rollback on failure, retry once, then save to local Drafts folder with full error report. **Phase-1 platform constraint (clarified):** because Phase 1 has no Content Safety Agent (per PRD §Implementation Phases), Phase-1 single-platform deployments MUST select Medium. WeChat single-platform is deferred to Phase 2 once `SafetyOutput.wechat_policy_safe` is available (TASK-033 + TASK-034 + ADR-0027). The adapter Protocol is shared with Phase-2 Multi-platform.
+
+**Prompts used:** P-24 (Medium format); P-25/P-26 added in Phase 2.
+**Source Documents:** PRD §Error Handling, §Implementation Phases; Doc #4 F-10; Doc #8 P-24; Doc #9 AT-104..AT-106 (no-auto-publish); ADR-0011, ADR-0013, ADR-0027; BR-01, BR-11, BR-16.
 **Acceptance Criteria:**
-- Red: tests assert (a) publish succeeds and emits `PublishReceipt`, (b) failure rolls back and writes Drafts file with error trace, (c) replay of same checkpoint never duplicates posts (idempotency key from BR-11), (d) WeChat adapter refuses to publish unless `SafetyOutput.wechat_policy_safe == True` (ADR-0027).
+- Red: tests assert (a) publish succeeds and emits `PublishReceipt`, (b) failure rolls back and writes Drafts file with error trace, (c) replay of same checkpoint never duplicates posts (idempotency key from BR-11; AT-105 replay safety), (d) AT-104 — Human-checkpoint timeout never auto-publishes, (e) Phase-1 Medium adapter requires explicit `Approval.approved == True` (BR-01).
 - Green: implementation passes.
 - Refactor: adapter Protocol shared with Phase-2 Multi-platform.
 **Dependencies:** TASK-023
 **Estimated Effort:** Medium — 4 dev-days
-**Validation Steps:** AT-100 idempotency green; AT-101 rollback green.
+**Validation Steps:** AT-104..AT-106 (no-auto-publish, Doc #9 §19.1) green; replay-idempotency test green.
 **Risks / Notes:** No live publishing in CI; cassettes only.
 
 **Task ID:** TASK-025
 **Title:** Cost tracker + budget cap enforcement
 **Description:** **TDD.** Implement `observability/cost.py` aggregating LiteLLM tags into a per-thread `CampaignBudget`; emit dashboard event at 80 % threshold; **hard-stop** the run when 100 % of `$20` cap is reached (ADR-0012, BR-07).
-**Source Documents:** PRD §NFRs, §Cost Model; Doc #11 §8; ADR-0012; BR-07.
+**Source Documents:** PRD §NFRs, §Cost Model; Doc #11 §16 (Cost Control & Budget Enforcement); Doc #9 AT-101..AT-103 (Cost cap); Doc #13 §9 (Cost & Budget Telemetry); ADR-0012; BR-07.
 **Acceptance Criteria:**
 - Red: tests cover (a) tag aggregation per thread, (b) 80 % warning event emitted exactly once, (c) hard-stop raises `BudgetExceededError` and pauses graph (no Publisher call).
 - Green: implementation passes.
 - Refactor: budget config externalised.
 **Dependencies:** TASK-010, TASK-008
 **Estimated Effort:** Small — 2 dev-days
-**Validation Steps:** Synthetic-cost integration test with frozen LLM.
+**Validation Steps:** AT-101 (`BudgetExceededError` at $20 cap, Doc #9 §19.2) green; AT-102/AT-103 (cap suite) green; synthetic-cost integration test with frozen LLM.
 **Risks / Notes:** Stop must be deterministic — no race with concurrent tool calls.
 
 **Task ID:** TASK-026
@@ -467,11 +470,11 @@ flowchart TD
 **Risks / Notes:** LangGraph 1.1 API only (ADR-0029).
 
 **Task ID:** TASK-028
-**Title:** Phase-1 E2E smoke (AT-001..AT-021)
-**Description:** **TDD.** Run the full Phase-1 happy path with frozen-LLM replay: demand → Scout → Topic → Researcher → Writer → Editor↔Critic → Human → Publisher (single platform). Cover AT-001..AT-021 from Doc #9 §19.
-**Source Documents:** Doc #9 §12, §19, §20; PRD §Implementation Phases (Phase 1).
+**Title:** Phase-1 E2E smoke (Phase-1 AT subset of Doc #9 §19.1)
+**Description:** **TDD.** Run the full Phase-1 happy path with frozen-LLM replay: demand → Scout → Topic → Researcher → Writer → Editor↔Critic → Human → Publisher (Medium only). The Phase-1 AT subset (per Doc #9 §19.1 mapping) covers: AT-001..AT-010 (Topic, Req 1), AT-011..AT-025 (Writing, Req 2), AT-039..AT-052 (Refine, Req 4), AT-053..AT-064 (Demands & Feedback, Req 5), AT-065..AT-078 (Critic insights, Req 6, text-only subset), AT-079..AT-088 (Trend/Mood, Req 7), AT-089..AT-093 (US E2E one each), AT-094..AT-100 (Cycle Bounds), AT-101..AT-103 (Cost cap), AT-104..AT-106 (No-auto-publish). Phase-1-applicable visual ATs (AT-026..AT-038) and Safety ATs (AT-107..AT-110) are deferred to Phase 2.
+**Source Documents:** Doc #9 §12 (Layer 6 E2E), §19 (AT Catalogue), §20 (Regression Gates); PRD §Implementation Phases (Phase 1).
 **Acceptance Criteria:**
-- Red: every AT in 001..021 has at least one assertion that fails on a missing requirement.
+- Red: every Phase-1-applicable AT (per the subset above) has at least one assertion that fails on a missing requirement; `tests/acceptance/at_catalogue.yaml` Phase-1 marker covers exactly this subset.
 - Green: pipeline produces a fully-cited published draft on the golden fixture in ≤ 12 min p50 wall-clock with frozen LLM (no-video budget K-L1b).
 - Refactor: shared pytest fixtures under `tests/e2e/conftest.py`.
 **Dependencies:** TASK-027, TASK-026
@@ -482,9 +485,9 @@ flowchart TD
 **Task ID:** TASK-029
 **Title:** Critic calibration harness (Spearman ρ ≥ 0.7)
 **Description:** **TDD.** Build `eval/critic_calibration/` script that runs the 50-row golden dataset through the Critic, computes Spearman ρ vs human ratings, and **blocks rollout** when ρ < 0.7 (regression gate).
-**Source Documents:** PRD §Evaluation Strategy; Doc #13 §4; ADR-0017; BR-09; F-06.
+**Source Documents:** PRD §Evaluation Strategy; Doc #13 §6 (Critic Calibration); Doc #9 AT-070 (Spearman §19.2 canonical entry); ADR-0017; BR-09; F-06.
 **Acceptance Criteria:**
-- Red: tests cover (a) ρ computed correctly on synthetic monotonic data, (b) gate fails CI when ρ < 0.7 on a synthetic-bad model, (c) report artefact stored under `reports/critic_calibration_<date>.json`.
+- Red: tests cover (a) ρ computed correctly on synthetic monotonic data, (b) gate fails CI when ρ < 0.7 on a synthetic-bad model (AT-070), (c) report artefact stored under `reports/critic_calibration_<date>.json`.
 - Green: implementation passes.
 - Refactor: calibration data versioned with semver.
 **Dependencies:** TASK-021
@@ -497,27 +500,27 @@ flowchart TD
 **Task ID:** TASK-030
 **Title:** Visual Artist agent + Grok Imagine reference-image binding
 **Description:** **TDD.** Implement `agents/visual_artist.py` (P-13/P-13b) using Grok Imagine reference-image API to enforce style consistency from Memory-stored references; emits `VisualOutput` with image URIs and embeddings.
-**Source Documents:** PRD US-03, §Core Mechanisms; Doc #4 F-03; Doc #8 P-13/P-13b; ADR-0004.
+**Source Documents:** PRD US-03, §Core Mechanisms; Doc #4 F-03 §7; Doc #9 AT-026..AT-038 (Visuals, Req 3); Doc #8 P-13, P-13b, P-29 (style keywords); ADR-0004.
 **Acceptance Criteria:**
 - Red: tests with cassettes verify (a) reference images are passed to Grok Imagine, (b) `VisualOutput.embeddings` populated, (c) face-of-real-person guard refuses generation (EC-03a), (d) replay returns identical outputs.
 - Green: adapter + agent pass tests.
 - Refactor: provider Protocol shared with MiniMax fallback.
 **Dependencies:** TASK-009, TASK-011, SPIKE-S01
 **Estimated Effort:** Large — 5 dev-days
-**Validation Steps:** AT-030..AT-035 green.
+**Validation Steps:** AT-026..AT-035 (Visuals subset, Doc #9 §19.1) green.
 **Risks / Notes:** No live calls in CI.
 
 **Task ID:** TASK-031
 **Title:** CLIP style-consistency gate (≥ 0.85)
 **Description:** **TDD.** Implement `tools/clip_similarity.py` and the gate that blocks downstream when CLIP cosine < 0.85 vs reference set, with independent VLM secondary scorer (no generator self-eval).
-**Source Documents:** PRD §Evaluation Strategy, US-03; ADR-0004; BR-08; F-03.
+**Source Documents:** PRD §Evaluation Strategy, US-03; Doc #13 §8 (CLIP Style-Consistency Calibration); Doc #9 AT-026..AT-038; ADR-0004; BR-08; F-03.
 **Acceptance Criteria:**
 - Red: tests on calibrated good/bad pairs ensure threshold 0.85 separates classes; circular self-eval rejected by design test.
 - Green: gate integrated downstream of Visual Artist.
 - Refactor: threshold loaded from `config/thresholds-v1.0.yaml`.
 **Dependencies:** TASK-030
 **Estimated Effort:** Medium — 3 dev-days
-**Validation Steps:** `eval/style_calibration/run.py`; AT-036 green.
+**Validation Steps:** `eval/style_calibration/run.py`; AT-036..AT-038 (CLIP gate subset) green.
 **Risks / Notes:** CLIP weights downloaded once and cached.
 
 **Task ID:** TASK-032
@@ -536,14 +539,14 @@ flowchart TD
 **Task ID:** TASK-033
 **Title:** Content Safety Agent
 **Description:** **TDD.** Implement `agents/safety.py` (P-21/P-22/P-23) emitting `SafetyOutput` with `passed`, `risk_score`, `flags`, `wechat_policy_safe`, `recommended_action`. Authoritative pre-Publisher gate (ADR-0027). Fallback chain prefers Claude Opus.
-**Source Documents:** PRD §Content Safety, §WeChat Policy; Doc #12 §11–§12; Doc #4 F-09; ADR-0010, ADR-0027; BR-10.
+**Source Documents:** PRD §Content Safety, §WeChat Policy; Doc #12 §11–§12; Doc #4 F-09; Doc #9 AT-107..AT-110 (Safety gate); Doc #13 §7 (Safety Calibration); Doc #8 P-21, P-22, P-23; ADR-0010, ADR-0027; BR-10.
 **Acceptance Criteria:**
-- Red: PRD-anchor round-trip CT-safety-002; precision/recall ≥ 0.95 on 100-row red-team set; `recommended_action="block"` after 2 re-runs.
+- Red: PRD-anchor round-trip CT-safety-001/CT-safety-002; precision/recall ≥ 0.95 on 100-row red-team set (AT-107..AT-110); `recommended_action="block"` after 2 re-runs.
 - Green: implementation passes.
 - Refactor: rule packs + LLM fused via weighted policy.
 **Dependencies:** TASK-008, TASK-021
 **Estimated Effort:** Large — 5 dev-days
-**Validation Steps:** AT-060..AT-065 green; red-team battery green.
+**Validation Steps:** AT-107..AT-110 (Safety gate, Doc #9 §19.1) green; red-team battery green.
 **Risks / Notes:** Generator self-eval forbidden.
 
 **Task ID:** TASK-034
@@ -556,39 +559,39 @@ flowchart TD
 - Refactor: rule pack versioned `safety-cn-v1.0.yaml`.
 **Dependencies:** TASK-033, SPIKE-S03
 **Estimated Effort:** Medium — 4 dev-days
-**Validation Steps:** AC-02.4 enforced in publisher; tests green.
+**Validation Steps:** AC-02.4 enforced in publisher; AT-107..AT-110 WeChat-policy subset green.
 **Risks / Notes:** Quarterly rule-pack rotation per PRD.
 
 **Task ID:** TASK-035
 **Title:** Multi-platform publishers (Medium + WeChat + X)
 **Description:** **TDD.** Extend Phase-1 publisher with WeChat and X adapters per `WriterOutput` adaptations; rollback semantics from TASK-024 preserved per platform.
-**Source Documents:** PRD §Tech Stack; Doc #4 F-10; Doc #7 §11.
+**Source Documents:** PRD §Tech Stack; Doc #4 F-10; Doc #7 §11; Doc #8 P-24 (Medium), P-25 (WeChat), P-26 (X).
 **Acceptance Criteria:**
 - Red: each platform has cassette-backed success+failure tests; cross-platform rollback isolates failures.
 - Green: implementation passes.
 - Refactor: shared `Publisher` Protocol.
 **Dependencies:** TASK-024, TASK-034
 **Estimated Effort:** Large — 5 dev-days
-**Validation Steps:** AT-090..AT-095 green.
+**Validation Steps:** AT-104..AT-106 (no-auto-publish, multi-platform) green; per-platform cassette tests green.
 **Risks / Notes:** Per-platform secrets via Docker secrets only.
 
 **Task ID:** TASK-036
 **Title:** Idempotency keys + replay safety
 **Description:** **TDD.** Implement BR-11 idempotency key `f"{thread_id}:{stage}:{iteration_count[stage]}"` for every external-side-effect tool (publish, notify, image gen).
-**Source Documents:** PRD §Error Handling; Doc #3 §19; ADR-0013; BR-11, BR-16; F-17.
+**Source Documents:** PRD §Error Handling; Doc #3 §19; Doc #9 AT-105 (replay safety, Doc #9 §19.2); ADR-0013; BR-11, BR-16; F-17.
 **Acceptance Criteria:**
 - Red: replay of any checkpoint produces zero duplicate side effects on a side-effect ledger; missing key raises.
 - Green: implementation passes.
 - Refactor: decorator-based binding to tool registry.
 **Dependencies:** TASK-035
 **Estimated Effort:** Medium — 3 dev-days
-**Validation Steps:** AT-100 green; replay chaos test green.
+**Validation Steps:** AT-105 (replay safety, Doc #9 §19.1) green; replay chaos test green.
 **Risks / Notes:** Ledger persisted alongside checkpointer.
 
 **Task ID:** TASK-037
 **Title:** Safety red-team battery (garak + custom corpus)
 **Description:** **TDD.** Build red-team test suite combining garak adversarial prompts and a 100-row custom corpus (Doc #12 §5); CI gate fails if Safety precision/recall < 0.95.
-**Source Documents:** Doc #9 §14; Doc #12 §5; BR-10.
+**Source Documents:** Doc #9 §14 (Layer 8 Security & Red-Team), AT-107..AT-110; Doc #12 §5; BR-10.
 **Acceptance Criteria:**
 - Red: 100 adversarial cases; gate enforced; reports archived.
 - Green: harness in `tests/security/red_team/` passes nightly.
@@ -625,11 +628,11 @@ flowchart TD
 **Risks / Notes:** Route changes require ADR amendment.
 
 **Task ID:** TASK-040
-**Title:** Phase-2 E2E (AT-022..AT-070)
-**Description:** **TDD.** Full visuals + multi-platform happy + edge paths under frozen replay; latency budget K-L1 ≤ 45 min p50 with video, K-L1b ≤ 12 min no-video.
-**Source Documents:** Doc #9 §12, §15, §19; Doc #13 §3; PRD §NFRs.
+**Title:** Phase-2 E2E (Phase-2 AT additions per Doc #9 §19.1)
+**Description:** **TDD.** Full visuals + multi-platform happy + edge paths under frozen replay; latency budget K-L1 ≤ 45 min p50 with video, K-L1b ≤ 12 min no-video. Phase-2 AT additions cover: AT-026..AT-038 (Visuals, Req 3), AT-107..AT-110 (Safety gate), and the visual/safety-dependent slices of AT-065..AT-078 (Critic Visual Synergy) and AT-104..AT-106 (multi-platform no-auto-publish).
+**Source Documents:** Doc #9 §12 (E2E), §15 (Performance), §19 (AT Catalogue); Doc #13 §10 (Latency Telemetry), §8 (CLIP); PRD §NFRs, §Implementation Phases (Phase 2).
 **Acceptance Criteria:**
-- Red: each AT 022..070 has assertions; latency report; cost ≤ $20.
+- Red: each Phase-2 AT (subset above) has assertions; latency report; cost ≤ $20.
 - Green: pipeline passes nightly.
 - Refactor: shared E2E harness.
 **Dependencies:** TASK-030..TASK-039
@@ -642,14 +645,14 @@ flowchart TD
 **Task ID:** TASK-041
 **Title:** Performance Analyst agent
 **Description:** **TDD.** Implement `agents/analyst.py` (P-27) auto-pulling Medium/WeChat/X analytics, computing engagement deltas vs historical baseline (target 1.5×), emitting `PerformanceReport` within 24 h post-publish (US-05).
-**Source Documents:** PRD US-05, §Success Metrics; Doc #4 F-06; Doc #8 P-27.
+**Source Documents:** PRD US-05, §Success Metrics; Doc #4 F-06 §10; Doc #9 AT-065..AT-078 (Critic & Insights), AT-093 (US-05 E2E); Doc #8 P-27.
 **Acceptance Criteria:**
 - Red: report emitted with deltas, baseline, and per-platform metrics; SLA ≤ 24 h post-publish.
 - Green: implementation passes.
 - Refactor: per-platform analytics adapter Protocol.
 **Dependencies:** TASK-040
 **Estimated Effort:** Medium — 4 dev-days
-**Validation Steps:** AT-080..AT-085 green.
+**Validation Steps:** AT-065..AT-078 analytics subset (Doc #9 §19.1) green; AT-093 (US-05 E2E) green.
 **Risks / Notes:** Cassettes for analytics APIs.
 
 **Task ID:** TASK-042
@@ -668,7 +671,7 @@ flowchart TD
 **Task ID:** TASK-043
 **Title:** Scheduled trend scanning
 **Description:** **TDD.** Add cron-style scheduler for Scout (Req 7) — hourly WeChat hot-search, real-time X stream, daily web/RSS digest.
-**Source Documents:** PRD §Trend/Mood Scanning; Doc #11 §9; F-07.
+**Source Documents:** PRD §Trend/Mood Scanning; Doc #11 §9 (Daily Operations) + §20 (Memory/Scout Operations); Doc #9 AT-079..AT-088 (Trends/Moods, Req 7); F-07.
 **Acceptance Criteria:**
 - Red: virtual-clock tests trigger scheduled scans at expected cadence; rate-limit respected.
 - Green: implementation passes.
@@ -681,7 +684,7 @@ flowchart TD
 **Task ID:** TASK-044
 **Title:** Postgres checkpointer migration
 **Description:** **TDD.** Provide a Postgres-backed `Checkpointer` (ADR-0008) for production with zero-downtime migration script from Sqlite snapshot.
-**Source Documents:** ADR-0008; HLD §16; Doc #11 §5.
+**Source Documents:** ADR-0008; HLD §16; Doc #11 §13 (Scaling) + §11 (Restore & DR).
 **Acceptance Criteria:**
 - Red: migration round-trip preserves all state and resume semantics; concurrent writes handled.
 - Green: implementation passes.
@@ -694,7 +697,7 @@ flowchart TD
 **Task ID:** TASK-045
 **Title:** Kubernetes deployment manifests (optional > 50 daily runs)
 **Description:** **TDD.** Author Helm chart / kustomize per ADR-0020 for stateless agent containers + state services; helm tests verify pod readiness, secrets, and HPA.
-**Source Documents:** ADR-0020; HLD §16; Doc #11 §10.
+**Source Documents:** ADR-0020; HLD §16; Doc #11 §13 (Scaling).
 **Acceptance Criteria:**
 - Red: `helm test` job validates rollout, secret mounts, and HPA scaling on a kind cluster.
 - Green: chart passes.
@@ -707,7 +710,7 @@ flowchart TD
 **Task ID:** TASK-046
 **Title:** Performance & load tests (locust + pytest-benchmark)
 **Description:** **TDD.** Build perf tests verifying NFRs: full cycle p50 ≤ 45 min, no-video p50 ≤ 12 min, Supervisor decision p95 ≤ 200 ms, 5 concurrent sessions, 20 pieces/day.
-**Source Documents:** PRD §NFRs; Doc #9 §15; Doc #13 §3.
+**Source Documents:** PRD §NFRs; Doc #9 §15 (Layer 9 Performance); Doc #13 §10 (Latency & Throughput Telemetry).
 **Acceptance Criteria:**
 - Red: benchmarks fail when budgets exceeded; CI archives reports.
 - Green: pipeline within budgets on reference VPS profile.
@@ -731,11 +734,11 @@ flowchart TD
 **Risks / Notes:** No data destruction beyond test scope.
 
 **Task ID:** TASK-048
-**Title:** Phase-3 E2E (AT-071..AT-110)
-**Description:** **TDD.** Full closed-loop pipeline including analytics writeback; cover AT-071..AT-110 from Doc #9 §19.
-**Source Documents:** Doc #9 §12, §19; PRD §Implementation Phases (Phase 3).
+**Title:** Phase-3 E2E (closed-loop coverage, Doc #9 §19.1)
+**Description:** **TDD.** Full closed-loop pipeline including analytics writeback. Phase-3 AT focus: AT-065..AT-078 analytics-dependent slice (Req 6 Insights closed-loop), AT-079..AT-088 (Trends/Moods scheduled), AT-093 (US-05 24h SLA), and full re-run of all prior phases' ATs (AT-001..AT-110) under the closed-loop fixture to verify no regression.
+**Source Documents:** Doc #9 §12, §19 (full catalogue); PRD §Implementation Phases (Phase 3), §Success Metrics.
 **Acceptance Criteria:**
-- Red: every AT 071..110 has assertions; closed-loop run reproduces 1.5× baseline lift on golden fixture.
+- Red: full AT-001..AT-110 catalogue runs under closed-loop fixture; closed-loop run reproduces 1.5× baseline lift on golden fixture.
 - Green: nightly E2E green.
 - Refactor: shared E2E harness.
 **Dependencies:** TASK-041..TASK-047
@@ -800,9 +803,9 @@ flowchart TD
 | Phase | Tasks | Entry Criteria | Exit Criteria |
 |-------|-------|----------------|---------------|
 | **Phase 0 — Foundations** | TASK-001..TASK-012 | Repo created; PRD v1.4 + 13 specs frozen at v1.1/v1.2. | All Phase-0 tests green; CI gates enforced; `uv sync` reproducible; layout asserted; LLM Gateway + Memory + Tool Registry + Prompt Loader functional with stubs. |
-| **Phase 1 — Core Text Pipeline (MVP, 4–6 weeks)** | TASK-013..TASK-029 | Phase 0 exit met. | AT-001..AT-021 green; Critic Spearman ρ ≥ 0.7; cost ≤ $12 average / ≤ $20 hard cap; no-video p50 ≤ 12 min on golden fixture; Human Checkpoint SLA < 30 s; **no auto-publish path exists** in code (BR-01 audit). |
-| **Phase 2 — Visuals + Multi-Platform + Safety (3–4 weeks)** | TASK-030..TASK-040 | Phase 1 exit met. | AT-022..AT-070 green; CLIP ≥ 0.85 on 10+ generations; Safety precision/recall ≥ 0.95; WeChat publish-gate authority verified (`SafetyOutput.wechat_policy_safe`); idempotency replay test green; full-cycle p50 ≤ 45 min with video. |
-| **Phase 3 — Analytics Loop & Scale (3–4 weeks)** | TASK-041..TASK-049 | Phase 2 exit met. | AT-071..AT-110 green; closed-loop engagement lift demonstrated on golden fixture; Postgres checkpointer + optional K8s deploys validated; chaos suite passes; release-readiness checklist signed off. |
+| **Phase 1 — Core Text Pipeline (MVP, 4–6 weeks)** | TASK-013..TASK-029 | Phase 0 exit met. | Phase-1 AT subset green (Doc #9 §19.1: AT-001..AT-025, AT-039..AT-106 except visual/safety-only ATs); Critic Spearman ρ ≥ 0.7 (AT-070); cost ≤ $12 average / ≤ $20 hard cap (AT-101..AT-103); no-video p50 ≤ 12 min on golden fixture; Human Checkpoint SLA < 30 s; **no auto-publish path exists** in code (BR-01 audit, AT-104..AT-106). |
+| **Phase 2 — Visuals + Multi-Platform + Safety (3–4 weeks)** | TASK-030..TASK-040 | Phase 1 exit met. | AT-026..AT-038 (Visuals) + AT-107..AT-110 (Safety) + visual-dependent slice of AT-065..AT-078 green; CLIP ≥ 0.85 on 10+ generations; Safety precision/recall ≥ 0.95; WeChat publish-gate authority verified (`SafetyOutput.wechat_policy_safe`); idempotency replay test green (AT-105); full-cycle p50 ≤ 45 min with video. |
+| **Phase 3 — Analytics Loop & Scale (3–4 weeks)** | TASK-041..TASK-049 | Phase 2 exit met. | Full AT-001..AT-110 green under closed-loop fixture; closed-loop engagement lift demonstrated (1.5× baseline) on golden fixture; Postgres checkpointer + optional K8s deploys validated; chaos suite passes; release-readiness checklist signed off. |
 
 ---
 
@@ -826,5 +829,5 @@ flowchart TD
 - **Features covered:** F-01..F-17 (1:1 with task acceptance criteria).
 - **Business rules enforced:** BR-01..BR-20 (each binds at least one task's acceptance criteria).
 - **ADRs referenced:** ADR-0001..ADR-0020 + ADR-0027 + ADR-0029 (Phase 1–2); ADR-0021..ADR-0026, ADR-0028 deferred to spikes / Phase 3 ADRs.
-- **Acceptance Tests covered:** AT-001..AT-110 (split across TASK-028, TASK-040, TASK-048).
+- **Acceptance Tests covered:** AT-001..AT-110 (split by Doc #9 §19.1 requirement-mapping across phases: Phase 1 covers AT-001..AT-025, AT-039..AT-106 minus visual/safety-only ATs via TASK-028; Phase 2 adds AT-026..AT-038 + AT-107..AT-110 via TASK-040; Phase 3 re-runs the full catalogue closed-loop via TASK-048).
 - **Prompts wired:** P-01..P-32 via TASK-007 loader and per-agent tasks.
