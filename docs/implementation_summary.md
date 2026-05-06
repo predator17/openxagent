@@ -221,7 +221,7 @@ The following documents were updated during TASK-001 execution:
 
 ### 8. Git Commit ID
 
-> Not yet committed. TASK-001 changes are staged and verified but await user instruction to commit.
+`564e328` — `feat: implement TASK-001 — repository scaffold, Python 3.13.13 toolchain, uv workspace`
 
 ### 9. Critical Notes
 
