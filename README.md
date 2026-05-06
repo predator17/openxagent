@@ -171,7 +171,7 @@ The `docs/` directory contains 13 inter-linked, implementation-ready specificati
 git clone https://github.com/pred17ator/pred17ator.git && cd pred17ator
 
 # Bootstrap environment
-uv python install 3.13
+uv python install 3.13.13
 uv sync --all-extras --frozen
 uv run pre-commit install --hook-type pre-commit --hook-type commit-msg
 
@@ -210,7 +210,7 @@ Every PR must pass the full CI ladder before merge:
 
 ### License
 
-All rights reserved. See [LICENSE](LICENSE) for details.
+Proprietary — All rights reserved. Unauthorized copying, modification, distribution, or use of this software is strictly prohibited.
 
 ---
 

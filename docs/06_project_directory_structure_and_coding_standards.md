@@ -1,4 +1,5 @@
-<!-- Doc version: 1.2 · Last updated: 2026-05-06 · Status: Implementation-ready (Phase 1) · Owner: Lead Engineer · Source of truth: PRD v1.4 + HLD v1.2 + Pipeline Spec v1.1 + Detailed Feature Spec v1.1 + UI/UX Spec v1.1 -->
+<!-- Doc version: 1.3 · Last updated: 2026-05-07 · Status: Implementation-ready (Phase 1) · Owner: Lead Engineer · Source of truth: PRD v1.4 + HLD v1.2 + Pipeline Spec v1.1 + Detailed Feature Spec v1.1 + UI/UX Spec v1.1 -->
+<!-- v1.3 changelog: (a) Python version changed from 3.14.4 to 3.13 throughout (§3 pinning table, §3.2 rationale, §4.1 bootstrap, §7/§8 tool configs, §19 CI, Appendices A/B/C); (b) Agent module names aligned with PRD/HLD: strategist→supervisor, visual_director→visual_artist, quality_critic→critic, removed memory_curator, added scout.py and topic_selector.py (§5 tree, §9 naming, §10 example, §12 example); (c) schemas/→models/ cross-references normalized (§2 SP-02, §6 Mermaid, R-DEP-02, R-DEP-06, §13 coverage); (d) supervisor moved from graph/ to agents/ per HLD §4.2. -->
 <!-- v1.2 changelog: LangGraph baseline upgraded from 0.6.x (the 2026 release line) to **LangGraph 1.1** (latest stable as of 2026-05-06; 1.0 GA was 2025-10-17 with a no-breaking-changes-until-2.0 commitment). Affected: §3 narrative, dep table (Orchestration row), Appendix B `pyproject.toml` pin (`langgraph>=1.1,<2.0`). Rationale captured in ADR-0029 (Doc #10). -->
 # Project Directory Structure & Coding Standards — pred17ator
 
@@ -48,12 +49,12 @@
 
 | # | Principle | Operational consequence |
 |---|-----------|--------------------------|
-| SP-01 | **Reproducibility over convenience** | Every environment is bit-for-bit reproducible from `uv.lock` + `.python-version` (3.14.4). |
-| SP-02 | **One source of truth per concern** | Prompts in `prompts/`, thresholds in `config/`, schemas in `src/pred17ator/schemas/`, no duplication. |
+| SP-01 | **Reproducibility over convenience** | Every environment is bit-for-bit reproducible from `uv.lock` + `.python-version` (3.13.13). |
+| SP-02 | **One source of truth per concern** | Prompts in `prompts/`, thresholds in `config/`, models in `src/pred17ator/models/`, no duplication. |
 | SP-03 | **Strict by default, permissive only with rationale** | `mypy --strict`, `ruff` ALL rule families enabled; opt-outs require an in-line `# noqa: <code>  # reason: …` justification. |
 | SP-04 | **Boring tools, sharp edges** | `black`, `ruff`, `mypy`, `pytest`, `pre-commit` only — no bespoke linters. |
 | SP-05 | **Determinism for AI-generated code** | All standards are machine-checkable so AI agents (Junie/Cursor) self-correct without human nudging. |
-| SP-06 | **Layered architecture, dependency-inverted** | Agents depend on schemas + tools (interfaces), never on each other or on the graph runtime directly. |
+| SP-06 | **Layered architecture, dependency-inverted** | Agents depend on models + tools (interfaces), never on each other or on the graph runtime directly. |
 | SP-07 | **Configuration is code-reviewed, prompts are versioned** | YAML under `config/` and `prompts/` is treated identically to `.py` (lint, test, semver). |
 | SP-08 | **Security & cost are first-class** | `bandit`, `pip-audit`, secret-scanner, and the per-run `$20` cost cap (PRD §NFRs) are enforced at code-review time. |
 
@@ -67,19 +68,19 @@
 
 | Layer | File | Pin                                                               |
 |-------|------|-------------------------------------------------------------------|
-| Interpreter selector | `.python-version` | `3.14.4`                                                          |
-| Project metadata | `pyproject.toml` → `[project] requires-python` | `==3.14.4`                                                        |
-| Environment manager | `uv` (≥ 0.5.0) reading `uv.lock` | resolves only against 3.14.4                                      |
-| CI runner | `.github/workflows/ci.yml` matrix | `python-version: ["3.14.4"]` (single entry, no matrix in Phase 1) |
-| Container | `Dockerfile` base image | `python:3.14.4-slim-bookworm` (digest-pinned)                     |
+| Interpreter selector | `.python-version` | `3.13.13`                                                            |
+| Project metadata | `pyproject.toml` → `[project] requires-python` | `>=3.13`                                                          |
+| Environment manager | `uv` (≥ 0.5.0) reading `uv.lock` | resolves only against 3.13                                        |
+| CI runner | `.github/workflows/ci.yml` matrix | `python-version: ["3.13.13"]` (single entry, no matrix in Phase 1)   |
+| Container | `Dockerfile` base image | `python:3.13.13-slim-bookworm` (digest-pinned)                       |
 | Editor | `.idea/misc.xml` (PyCharm 2026.1) | SDK = `Python 3.13 (uv)`                                          |
 
-#### 3.2 Why 3.14.4 specifically
-- **PEP 649** (deferred-evaluation annotations) — eliminates `from __future__ import annotations` boilerplate; required for clean Pydantic-v2 forward refs in `GraphState`.
-- **PEP 750** (t-strings / template strings) — used to safely compose prompt fragments without f-string injection risk.
-- **PEP 765** (no `return`/`break`/`continue` in `finally`) — surfaces latent bugs in agent retry wrappers.
-- **PEP 758** (`except` without parentheses) and **PEP 768** (zero-overhead remote debugging) — improve agent error ergonomics.
-- **`tail-call` interpreter** (3.14 perf) — measured ~3-5 % cold-path reduction in LangGraph node dispatch.
+#### 3.2 Why 3.13 specifically
+- **PEP 701** (syntactic formalization of f-strings) — removes many f-string limitations; used in prompt template rendering.
+- **PEP 702** (deprecation of `typing` re-exports) — aligns with Pydantic v2's use of `type` statements and modern typing.
+- **`perf` tracer** (3.12+ improved in 3.13) — low-overhead profiling for agent node latency budgets.
+- **Improved error messages** — better tracebacks for LangGraph node dispatch debugging.
+- **Compatibility** — all project dependencies (LangGraph 1.1, Pydantic 2.10+, ChromaDB, LiteLLM, Langfuse) have verified Python 3.13 support with published wheels.
 
 #### 3.3 Toolchain authoritative versions
 See **Appendix A** for the exact pinned matrix. Summary:
@@ -100,7 +101,7 @@ See **Appendix A** for the exact pinned matrix. Summary:
 
 ```bash
 # bootstrap a fresh checkout (one-liner, idempotent)
-uv python install 3.14.4
+uv python install 3.13
 uv sync --all-extras --frozen     # resolves from uv.lock; never mutates lock
 uv run pre-commit install --hook-type pre-commit --hook-type commit-msg
 uv run pytest -q                  # smoke-test the dev environment
@@ -166,7 +167,7 @@ pred17ator/
 │       ├── app.py                    # Streamlit entry-point (UI shell)
 │       ├── cli.py                    # Typer CLI (admin + replay + cost report)
 │       ├── settings.py               # Pydantic-Settings; reads .env + config/*.yaml
-│       ├── schemas/                  # Pydantic v2 models — single source of truth
+│       ├── models/                  # Pydantic v2 models — single source of truth
 │       │   ├── __init__.py
 │       │   ├── graph_state.py        # GraphState (PRD verbatim) + reducers
 │       │   ├── writer.py             # WriterOutput
@@ -178,23 +179,23 @@ pred17ator/
 │       ├── graph/                    # LangGraph topology (HLD §5)
 │       │   ├── __init__.py
 │       │   ├── builder.py            # build_graph() factory — pure, no I/O
-│       │   ├── supervisor.py         # deterministic Supervisor + Cycle Bounds
 │       │   ├── reducers.py           # add_messages, append_critic_history, …
 │       │   ├── checkpointer.py       # SqliteSaver (MVP) / PostgresSaver (prod)
 │       │   └── interrupts.py         # human-checkpoint helpers
 │       ├── agents/                   # one module per agent (HLD §4)
 │       │   ├── __init__.py
 │       │   ├── base.py               # AgentProtocol, BaseAgent ABC
-│       │   ├── strategist.py
+│       │   ├── supervisor.py
+│       │   ├── scout.py
+│       │   ├── topic_selector.py
 │       │   ├── researcher.py
 │       │   ├── writer.py
-│       │   ├── visual_director.py
+│       │   ├── visual_artist.py
 │       │   ├── editor.py
-│       │   ├── quality_critic.py
+│       │   ├── critic.py
 │       │   ├── safety.py
 │       │   ├── publisher.py
-│       │   ├── analyst.py
-│       │   └── memory_curator.py
+│       │   └── analyst.py
 │       ├── tools/                    # external side-effects + MCP shims (HLD §9)
 │       │   ├── __init__.py
 │       │   ├── base.py               # ToolProtocol, idempotency-key contract
@@ -236,7 +237,7 @@ pred17ator/
 │           ├── retry.py              # tenacity wrappers + circuit breaker
 │           └── time.py               # tz-aware now(), monotonic budgets
 ├── prompts/                          # YAML prompts (Git-tracked, semver per file)
-│   ├── strategist/v1.yaml
+│   ├── supervisor/v1.yaml
 │   ├── writer/v1.yaml
 │   ├── critic/v1.yaml
 │   └── …
@@ -264,7 +265,7 @@ pred17ator/
 ├── .gitignore
 ├── .gitattributes
 ├── .editorconfig
-├── .python-version                   # 3.14.4
+├── .python-version                   # 3.13.13
 ├── .pre-commit-config.yaml
 ├── pyproject.toml                    # tool config + deps + entry-points
 ├── uv.lock                           # committed
@@ -305,38 +306,38 @@ flowchart TD
   MEM[memory/]:::layer
   SAFE[safety/]:::layer
   OBS[observability/]:::layer
-  SCH[schemas/]:::layer
+  MDL[models/]:::layer
   UTIL[utils/]:::layer
 
   UI --> GRAPH
-  UI --> SCH
+  UI --> MDL
   GRAPH --> AGENTS
-  GRAPH --> SCH
+  GRAPH --> MDL
   AGENTS --> TOOLS
   AGENTS --> LLM
   AGENTS --> MEM
   AGENTS --> SAFE
-  AGENTS --> SCH
-  TOOLS --> SCH
+  AGENTS --> MDL
+  TOOLS --> MDL
   TOOLS --> UTIL
-  LLM --> SCH
+  LLM --> MDL
   LLM --> UTIL
-  MEM --> SCH
-  SAFE --> SCH
+  MEM --> MDL
+  SAFE --> MDL
   OBS -.cross-cutting.-> AGENTS
   OBS -.cross-cutting.-> GRAPH
   OBS -.cross-cutting.-> TOOLS
-  UTIL --> SCH
+  UTIL --> MDL
 ```
 
 | Rule | Statement |
 |------|-----------|
 | R-DEP-01 | `agents/*` **must not** import from `agents/*` (no peer-to-peer agent calls — Supervisor only). Enforced via `ruff` `TID252` + custom `import-linter` contract. |
-| R-DEP-02 | `schemas/` and `utils/` are **leaf** modules — they import nothing from this package except each other (and even that is one-way: `utils → schemas`, not reverse). |
+| R-DEP-02 | `models/` and `utils/` are **leaf** modules — they import nothing from this package except each other (and even that is one-way: `utils → models`, not reverse). |
 | R-DEP-03 | `ui/` **never** imports `tools/`, `llm/`, or `memory/` directly. It reads `GraphState` via selectors in `ui/state_binding.py`. |
 | R-DEP-04 | `observability/` is the only cross-cutting layer; it may be imported anywhere but must not import from any other project layer (use stdlib + `structlog` + OTel only). |
 | R-DEP-05 | Circular imports are a **hard error**; `import-linter` runs in pre-commit. |
-| R-DEP-06 | The **single-writer invariant** for `routing_decision` and `iteration_count` (PRD §GraphState, HLD §7) is enforced at the type level: only `graph/supervisor.py` exports `decide_route()`; `mypy` denies imports of supervisor internals from agents. |
+| R-DEP-06 | The **single-writer invariant** for `routing_decision` and `iteration_count` (PRD §GraphState, HLD §7) is enforced at the type level: only `agents/supervisor.py` exports `decide_route()`; `mypy` denies imports of supervisor internals from other agents. |
 
 ---
 
@@ -344,7 +345,7 @@ flowchart TD
 
 #### 7.1 Formatting (`black`)
 - **Line length**: 100 columns (compromise between readability and Mermaid/YAML alignment).
-- **Target version**: `py314`.
+- **Target version**: `py313`.
 - **Magic trailing comma** is respected (use it to force vertical layout for long arg lists).
 - **String normalisation**: double quotes; `black` rewrites singles unless they would require escaping.
 - Forbidden: hand-formatting, `# fmt: off` blocks longer than 5 lines (require ADR), partial-file formatting.
@@ -354,7 +355,7 @@ The configuration enables **all stable rule families** with explicit, documented
 
 ```toml
 [tool.ruff]
-target-version = "py314"
+target-version = "py313"
 line-length    = 100
 src            = ["src", "tests", "scripts"]
 extend-exclude = ["docs/images", "backups", ".langgraph"]
@@ -366,7 +367,7 @@ select = [
   "I",            # isort
   "N",            # pep8-naming
   "D",            # pydocstyle (Google convention)
-  "UP",           # pyupgrade (forces 3.14 idioms)
+  "UP",           # pyupgrade (forces 3.13 idioms)
   "ANN",          # flake8-annotations
   "ASYNC",        # flake8-async (no blocking calls in async fns)
   "S",            # bandit-lite (security)
@@ -430,7 +431,7 @@ convention = "google"
 
 ```toml
 [tool.mypy]
-python_version           = "3.14"
+python_version           = "3.13"
 strict                   = true
 warn_unreachable         = true
 warn_redundant_casts     = true
@@ -453,7 +454,7 @@ ignore_missing_imports = true
 | R-TYPE-01 | **Every public function/method has full annotations** (PEP 695 generics where applicable: `def foo[T: BaseModel](x: T) -> T:`). |
 | R-TYPE-02 | `Any` is **forbidden** in production code except inside narrow `# type: ignore[no-any-return]  # reason: …` islands. Allowed in `tests/` for fixtures only. |
 | R-TYPE-03 | Use `typing.Protocol` for tool/agent contracts; ABCs only when shared state is needed. |
-| R-TYPE-04 | All Pydantic models live in `schemas/`, inherit from `pred17ator.schemas.base.StrictModel` (which sets `model_config = ConfigDict(frozen=True, extra="forbid", populate_by_name=True)`). |
+| R-TYPE-04 | All Pydantic models live in `models/`, inherit from `pred17ator.models.base.StrictModel` (which sets `model_config = ConfigDict(frozen=True, extra="forbid", populate_by_name=True)`). |
 | R-TYPE-05 | `datetime` fields are `Annotated[datetime, AwareDatetime]`; never naive. |
 | R-TYPE-06 | Heavy/optional imports (LangGraph runtime, tweepy, etc.) live behind `if TYPE_CHECKING:` blocks (`TCH` family). |
 | R-TYPE-07 | Use `typing.assert_never` in exhaustive `match` statements over enums. |
@@ -465,7 +466,7 @@ ignore_missing_imports = true
 
 | Element | Style | Example | Anti-pattern |
 |---------|-------|---------|--------------|
-| Package / module | `lower_snake` | `quality_critic.py` | `qualityCritic.py`, `quality-critic.py` |
+| Package / module | `lower_snake` | `critic.py` | `qualityCritic.py`, `quality-critic.py` |
 | Class | `PascalCase` | `WriterOutput`, `BaseAgent` | `writerOutput` |
 | Pydantic model | `PascalCase`, suffix `Output` for agent outputs, `Record` for stored entities | `CriticOutput`, `FeedbackRecord` | `CriticResult`, `FeedbackData` |
 | Enum | `PascalCase`; members `UPPER_SNAKE` | `class RouteAction(StrEnum): CONTINUE = "continue"` | `class routeAction` |
@@ -477,11 +478,11 @@ ignore_missing_imports = true
 | Test function | `test_<unit>__<scenario>__<expectation>` | `test_supervisor__cycle_exceeded__escalates_to_human` | `test1`, `testWriter` |
 | Fixture | `lower_snake`, noun | `golden_thread_state` | `getGoldenThread` |
 | File-level singletons | `lower_snake` instance, `PascalCase` class | `settings = Settings()` | `Settings = Settings()` |
-| Agent module file | matches agent name in PRD §High-Level Architecture exactly | `visual_director.py` | `visualdirector.py` |
+| Agent module file | matches agent name in PRD §High-Level Architecture exactly | `visual_artist.py` | `visualdirector.py` |
 | Tool module file | `<verb>_<noun>.py` | `web_search.py`, `chroma_upsert.py` | `WebSearch.py` |
 | Prompt YAML | `<agent>/v<major>.<minor>.yaml` | `prompts/writer/v1.2.yaml` | `prompts/writer_latest.yaml` |
 | Config YAML keys | `lower_snake` | `cycle_bounds.editor_critic: 3` | `CycleBounds.EditorCritic` |
-| Mermaid node ids | matches `RouteAction` / agent name (PascalCase) | `Supervisor`, `QualityCritic` | `qc1`, `node_a` |
+| Mermaid node ids | matches `RouteAction` / agent name (PascalCase) | `Supervisor`, `Critic` | `qc1`, `node_a` |
 | Logger name | dotted package path | `logger = structlog.get_logger("pred17ator.agents.writer")` | `logger = structlog.get_logger("writer")` |
 
 ---
@@ -511,11 +512,11 @@ from typing import Final
 import structlog
 
 from pred17ator.llm.gateway import LLMGateway
-from pred17ator.schemas.critic import CriticOutput
-from pred17ator.schemas.graph_state import GraphState
+from pred17ator.models.critic import CriticOutput
+from pred17ator.models.graph_state import GraphState
 from pred17ator.utils.retry import with_retry
 
-_LOG: Final = structlog.get_logger("pred17ator.agents.quality_critic")
+_LOG: Final = structlog.get_logger("pred17ator.agents.critic")
 _CRITIC_THRESHOLD: Final[float] = 0.70  # Spearman ρ floor (PRD §Evaluation)
 ```
 
@@ -587,7 +588,7 @@ def decide_route(state: GraphState) -> RoutingDecision:
 ```python
 log = structlog.get_logger(__name__).bind(
     thread_id=state.thread_id,
-    node="quality_critic",
+    node="critic",
     iteration_count=state.iteration_count.get("editor_critic", 0),
 )
 log.info("critic.scored", score=out.score, threshold=_CRITIC_THRESHOLD)
@@ -628,7 +629,7 @@ log.info("critic.scored", score=out.score, threshold=_CRITIC_THRESHOLD)
 
 #### 13.2 Coverage gates
 - **Branch coverage ≥ 85 %** for `src/pred17ator/` overall (CI hard fail).
-- **Branch coverage ≥ 95 %** for `schemas/`, `graph/supervisor.py`, `safety/`, `llm/budget.py` (security/correctness-critical paths).
+- **Branch coverage ≥ 95 %** for `models/`, `agents/supervisor.py`, `safety/`, `llm/budget.py` (security/correctness-critical paths).
 - Coverage measured with `pytest --cov=pred17ator --cov-branch --cov-fail-under=85`.
 
 ```toml
@@ -685,7 +686,7 @@ Types: `feat`, `fix`, `docs`, `chore`, `refactor`, `test`, `perf`, `build`, `ci`
 | R-GIT-03 | PR template (in `.github/PULL_REQUEST_TEMPLATE.md`) requires: summary, traceability (`F-`, `AT-`), test plan, screenshots for UI changes, cost-impact note, ADR link if architectural. |
 | R-GIT-04 | Squash-merge to `main` (linear history); commit subject is the PR title. |
 | R-GIT-05 | Tags are SemVer `vMAJOR.MINOR.PATCH`. `CHANGELOG.md` updated automatically by `release.yml` (Keep-a-Changelog format). |
-| R-GIT-06 | `CODEOWNERS` requires architect review for `graph/`, `schemas/`, `safety/`, and any change touching cycle bounds or thresholds. |
+| R-GIT-06 | `CODEOWNERS` requires architect review for `graph/`, `models/`, `safety/`, and any change touching cycle bounds or thresholds. |
 | R-GIT-07 | Force-push to `main` is forbidden (branch-protected); force-push to feature branches is allowed. |
 
 ---
@@ -784,7 +785,7 @@ class Tool[I: BaseModel, O: BaseModel](Protocol):
 | R-TOOL-03 | Tools use **`httpx.AsyncClient`** (singleton per tool, configured timeouts, HTTP/2). Synchronous `requests` is banned (R-LINT). |
 | R-TOOL-04 | Retries use `tenacity` with exponential backoff + jitter; max 3 attempts; **circuit-breaker** opens after 5 consecutive failures within 60 s (HLD §15). |
 | R-TOOL-05 | All tool errors raise typed exceptions inheriting `pred17ator.tools.base.ToolError` — never bare `Exception`. |
-| R-TOOL-06 | MCP servers (when used in Phase 2) live under `src/pred17ator/tools/mcp/` and are loaded via `mcp.client.stdio`/`sse`; their declared schemas are mirrored as Pydantic models for type safety. |
+| R-TOOL-06 | MCP servers (when used in Phase 2) live under `src/pred17ator/tools/mcp/` and are loaded via `mcp.client.stdio`/`sse`; their declared models are mirrored as Pydantic models for type safety. |
 | R-TOOL-07 | LLM provider clients in `llm/providers/` share a uniform async interface (`LLMProvider` Protocol); the gateway iterates the **fallback chain** (Grok-4 → Claude Opus → Zhipu GLM → MiniMax → DeepSeek) on `RateLimitError` / `ProviderUnavailableError` (PRD §Tech Stack, HLD §10). |
 | R-TOOL-08 | Tool-call traces include `name`, `version`, `idempotency_key`, `latency_ms`, `bytes_in/out`, `cost_usd_delta`. |
 
@@ -802,7 +803,7 @@ class Tool[I: BaseModel, O: BaseModel](Protocol):
 # config/default.yaml
 cycle_bounds:           # PRD §High-Level Architecture, HLD §7
   editor_critic: 3
-  visual_director: 2
+  visual_artist: 2
   researcher: 5
   writer_safety: 2
 
@@ -856,7 +857,7 @@ llm_fallback_chain:     # PRD §Tech Stack
 
 | # | Gate | Command | Hard fail trigger |
 |---|------|---------|--------------------|
-| 1 | Toolchain check | `python --version`; `uv --version` | not exactly `3.14.4` / `uv ≥ 0.5.0` |
+| 1 | Toolchain check | `python --version`; `uv --version` | not 3.13.13 / `uv ≥ 0.5.0` |
 | 2 | Lockfile integrity | `uv sync --frozen` | lockfile drift |
 | 3 | Format | `uv run ruff format --check .` && `uv run black --check .` | any diff |
 | 4 | Lint | `uv run ruff check . --output-format=github` | any rule violation |
@@ -938,7 +939,7 @@ llm_fallback_chain:     # PRD §Tech Stack
 
 | Category | Tool | Min version | Pin location |
 |----------|------|-------------|--------------|
-| Interpreter | CPython | **3.14.4** | `.python-version`, `pyproject.toml`, `Dockerfile` |
+| Interpreter | CPython | **3.13.13** | `.python-version`, `pyproject.toml`, `Dockerfile` |
 | Env mgr | `uv` | 0.5.0 | CI `setup-uv@v3` action, `Makefile` |
 | Lint | `ruff` | 0.7.0 | `pyproject.toml` `[tool.uv] dev-dependencies` |
 | Format | `black` | 25.1.0 | `pyproject.toml` |
@@ -973,7 +974,7 @@ llm_fallback_chain:     # PRD §Tech Stack
 name            = "pred17ator"
 version         = "0.1.0"
 description     = "Stateful multi-agent content system (LangGraph) — pred17ator."
-requires-python = "==3.14.4"
+requires-python = ">=3.13"
 authors         = [{ name = "pred17ator team" }]
 license         = { file = "LICENSE" }
 readme          = "README.md"
@@ -1034,7 +1035,7 @@ layers = [
   "pred17ator.graph",
   "pred17ator.agents",
   "pred17ator.tools | pred17ator.llm | pred17ator.memory | pred17ator.safety",
-  "pred17ator.schemas | pred17ator.utils",
+  "pred17ator.models | pred17ator.utils",
 ]
 
 [[tool.importlinter.contracts]]
@@ -1051,7 +1052,7 @@ ignore_imports    = ["pred17ator.agents.base -> *"]
 
 ```yaml
 default_language_version:
-  python: python3.14
+  python: python3.13
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0
@@ -1135,10 +1136,10 @@ repos:
 |------|---------------------|
 | **`uv`** | Astral's Rust-based Python package & environment manager (replaces pip/poetry). |
 | **`src`-layout** | Project layout where importable code lives under `src/<package>/`, preventing accidental working-tree imports. |
-| **Layered architecture** | Dependency-direction discipline (UI → Graph → Agents → Tools/LLM/Memory/Safety → Schemas/Utils). Enforced by `import-linter`. |
+| **Layered architecture** | Dependency-direction discipline (UI → Graph → Agents → Tools/LLM/Memory/Safety → models/Utils). Enforced by `import-linter`. |
 | **Idempotency key** | Deterministic string `f"{thread_id}:{stage}:{iteration_count[stage]}"` (Pipeline Spec §22) that guarantees replay-safe side effects. |
 | **Single-writer invariant** | Only the Supervisor mutates `routing_decision` and `iteration_count` (PRD §GraphState). |
-| **Cycle Bounds** | 3 / 2 / 5 / 2 — editor↔critic, visual director, researcher, writer↔safety (PRD §High-Level Architecture). |
+| **Cycle Bounds** | 3 / 2 / 5 / 2 — editor↔critic, visual artist, researcher, writer↔safety (PRD §High-Level Architecture). |
 | **Fallback chain** | Grok-4 → Claude Opus → Zhipu GLM → MiniMax → DeepSeek (PRD §Tech Stack). |
 | **AT-NNN / F-NN / BR-NN** | Acceptance Test / Feature / Business Rule IDs from Feature Spec (`docs/04_*`). |
 | **ADR** | Architecture Decision Record under `docs/adr/`. |

@@ -1,4 +1,5 @@
-<!-- Doc version: 1.2 · Last updated: 2026-05-06 · Status: Implementation-ready (Phase 1) · Owner: Lead Engineer · Source of truth: PRD v1.4 + HLD v1.2 + Pipeline Spec v1.1 + Feature Spec v1.1 + UI Spec v1.1 + Standards v1.2 + Contract Spec v1.2 + Prompt Catalog v1.2 + Test Plan v1.2 -->
+<!-- Doc version: 1.3 · Last updated: 2026-05-07 · Status: Implementation-ready (Phase 1) · Owner: Lead Engineer · Source of truth: PRD v1.4 + HLD v1.2 + Pipeline Spec v1.1 + Feature Spec v1.1 + UI Spec v1.1 + Standards v1.2 + Contract Spec v1.2 + Prompt Catalog v1.2 + Test Plan v1.2 -->
+<!-- v1.3 changelog: New **ADR-0030** amends ADR-0018 minimum uv version from 0.4+ to 0.11.10+ (required for Python 3.13.13 support). New **ADR-0031** records src-layout + 5-layer import-linter architecture enforced from TASK-001. Removed MIT License — project is proprietary. -->
 <!-- v1.2 changelog: ADR-0001 amended (LangGraph baseline 0.6+ → 1.1+); new **ADR-0029** records the 0.6 → 1.1 baseline upgrade with rollback plan. -->
 <!-- v1.1 changelog: ADR-0027 = WeChat publish gate authority on `SafetyOutput.wechat_policy_safe` (advisory `WriterOutput.wechat.censorship_safe` retained as a hint) — Accepted; the prior placeholder "Streamlit→Next.js re-platform" entry is renumbered to ADR-0028 to keep the WeChat-policy-gate ADR id stable across PRD v1.4, HLD v1.1, Doc #3, Doc #4, Doc #7, Doc #9, and Doc #12. -->
 # Architecture Decision Records — pred17ator
@@ -213,7 +214,7 @@ The table below is the **authoritative living index** for the ADRs that exist at
 | 0002 | Deterministic Supervisor router with LLM fallback                                                 | Accepted | 2026-05-04 | Type-1 | §Supervisor Design | — | — |
 | 0003 | Chroma as MVP vector store, Pinecone path documented                                              | Accepted | 2026-05-04 | Type-2 | §Memory Layer | — | — |
 | 0004 | CLIP cosine ≥ 0.85 as style-consistency gate                                                      | Accepted | 2026-05-04 | Type-1 | §Evaluation Strategy, US-03 | — | — |
-| 0005 | Python 3.13 enforced project-wide                                                                 | Accepted | 2026-05-04 | Type-1 | Doc #6 §3 | — | — |
+| 0005 | Python 3.13.13 enforced project-wide                                                                 | Accepted | 2026-05-04 | Type-1 | Doc #6 §3 | — | — |
 | 0006 | Pydantic v2 strict-mode as the universal contract layer                                           | Accepted | 2026-05-04 | Type-1 | §Data Models & Schemas | — | — |
 | 0007 | Cycle Bounds 3 / 2 / 5 / 2 with single-writer `iteration_count`                                   | Accepted | 2026-05-04 | Type-1 | §Cycle Bounds | — | — |
 | 0008 | LangGraph SqliteSaver (MVP) → Postgres (prod) checkpointing                                       | Accepted | 2026-05-04 | Type-2 | §Data Models & Schemas (reducer notes) | — | — |
@@ -229,6 +230,8 @@ The table below is the **authoritative living index** for the ADRs that exist at
 | 0018 | `uv` as the canonical Python package manager                                                      | Accepted | 2026-05-04 | Type-2 | Doc #6 §4 | — | — |
 | 0019 | Self-hosted Langfuse with PII redaction + 10 % prod sampling                                      | Accepted | 2026-05-04 | Type-2 | §Observability | — | — |
 | 0020 | Docker Compose for MVP; Kubernetes optional > 50 daily runs                                       | Accepted | 2026-05-04 | Type-2 | §Tech Stack, §NFRs (Scalability) | — | — |
+| 0030 | `uv` minimum version 0.11.10+ for Python 3.13.13 support                                          | Accepted | 2026-05-07 | Type-2 | Doc #6 §4 | ADR-0018 | — |
+| 0031 | `src/` layout + 5-layer import-linter architecture                                                 | Accepted | 2026-05-07 | Type-1 | Doc #6 §5, HLD §4.2 | — | — |
 
 ---
 
@@ -348,7 +351,7 @@ The following short, permanent records capture the *initial* set of architectura
 
 ---
 
-#### ADR-0005 — Python 3.13 enforced project-wide
+#### ADR-0005 — Python 3.13.13 enforced project-wide
 
 - **Status:** Accepted · **Reversibility:** Type-1
 - **PRD Anchors:** Doc #6 §3 (Python Version Enforcement)
@@ -358,7 +361,7 @@ The following short, permanent records capture the *initial* set of architectura
 
 **Decision Drivers.** Doc #6's six-layer pinning (`.python-version` / `pyproject.toml requires-python` / `uv.lock` / CI matrix / `Dockerfile` / IDE SDK); reproducible builds; alignment with LangGraph 1.1+, Pydantic 2.10+, `mypy --strict`.
 
-**Considered Options.** (a) Python 3.13 (current stable May 2026); (b) 3.13.x; (c) range `>=3.12,<3.14`.
+**Considered Options.** (a) Python 3.13.13 (current stable May 2026); (b) 3.13.x; (c) range `>=3.12,<3.14`.
 
 **Decision.** **(a)**. Single point of truth, zero floating-version flake.
 
@@ -574,7 +577,7 @@ The following short, permanent records capture the *initial* set of architectura
 
 **Decision.** `uv` 0.4+ replaces pip/poetry. `uv.lock` is the source of truth; CI uses `uv sync --frozen`.
 
-**Positive.** 10-100× faster installs; `requires-python = "==3.13"` enforced; native lockfile.
+**Positive.** 10-100× faster installs; `requires-python = "==3.13.13"` enforced; native lockfile.
 **Negative.** Newer ecosystem — mitigated by `uv pip` fallback compatibility.
 **Validation.** CI matrix `uv sync --frozen --check`; Doc #6 §4.
 
@@ -607,6 +610,61 @@ The following short, permanent records capture the *initial* set of architectura
 **Positive.** Solo-creator-friendly; single-command up/down; backup story trivial.
 **Negative.** No HA — accepted at MVP scale (99.5 % uptime target).
 **Validation.** Smoke test `docker compose up -d` followed by E2E happy-path AT-001.
+
+---
+
+#### ADR-0030 — `uv` minimum version 0.11.10+ for Python 3.13.13 support
+
+- **Status:** Accepted · **Date:** 2026-05-07 · **Reversibility:** Type-2
+- **Amends:** ADR-0018 (which stated "`uv` 0.4+ replaces pip/poetry")
+- **PRD Anchors:** Doc #6 §4, Doc #6 §3 (Python 3.13.13 enforcement)
+- **Feature/AT IDs:** AT-005 (toolchain version assertion)
+
+**Context.** ADR-0018 accepted `uv` 0.4+ as the package manager. During TASK-001 execution, `uv python install 3.13.13` failed on uv 0.9.17 because that version did not include a download for Python 3.13.13 (released 2026-04-07). Upgrading to **uv 0.11.10** resolved the issue — this version ships the 3.13.13 binary and correctly manages the `.python-version` file.
+
+**Decision Drivers.** ADR-0005 pins Python 3.13.13 exactly; `uv` must be able to download, install, and manage that specific patch; `uv.lock` determinism requires a recent-enough resolver.
+
+**Considered Options.** (a) Pin `uv >= 0.11.10` (this decision); (b) Build Python 3.13.13 from source via `uv python install --compile`; (c) Use conda's 3.13.x as a floating target.
+
+**Decision.** **(a)**. Option (b) adds 15–30 min compile time to every fresh checkout — unacceptable for DX and CI. Option (c) violates ADR-0005's exact-patch requirement. uv 0.11.10 is the minimum version that ships Python 3.13.13 binaries for all platforms.
+
+**Positive.** Instant Python setup (< 10 s download); exact patch match; `uv sync --frozen` remains deterministic.
+**Negative.** uv moves fast — 0.11.10 may not be the floor forever if Python 3.13.14 or 3.14 is needed later — mitigated by this ADR's Type-2 reversibility.
+**Validation.** CI gate `uv --version` ≥ `0.11.10`; `uv python install 3.13.13` succeeds in CI; AT-005.
+
+**Links.** ADR-0018 (original uv decision), ADR-0005 (Python 3.13.13), Doc #6 §4.
+
+---
+
+#### ADR-0031 — `src/` layout + 5-layer import-linter architecture
+
+- **Status:** Accepted · **Date:** 2026-05-07 · **Reversibility:** Type-1
+- **PRD Anchors:** Doc #6 §5 (Canonical Repository Layout), HLD §4.2 (Package & Module Boundaries)
+- **Feature/AT IDs:** TASK-001 acceptance criteria, AT-005
+
+**Context.** The project uses a `src/pred17ator/` layout (as opposed to a flat `pred17ator/` at repo root) and enforces a 5-layer dependency hierarchy via `import-linter`. This prevents circular imports, ensures models/utils have zero internal dependencies, and keeps the dependency graph acyclic across 10+ sub-packages.
+
+**Decision Drivers.** Doc #6 §5 mandates `src`-layout with no flat structures; HLD §4.2 defines allowed reads/writes per agent; import-linter is already in `pyproject.toml` dev-dependencies; CI gate `lint-imports` enforces at PR time.
+
+**Considered Options.** (a) `src/` layout + 5-layer import-linter (this decision); (b) `src/` layout without import-linter (trust conventions); (c) flat `pred17ator/` at repo root.
+
+**Decision.** **(a)**. The 5 layers are:
+
+| Layer | Packages | May import |
+|-------|----------|------------|
+| 1 (top) | `ui`, `ui.components`, `ui.pages` | Layers 2–5 |
+| 2 | `graph` | Layers 3–5 |
+| 3 | `agents` | Layers 4–5 |
+| 4 | `tools`, `tools.*`, `llm`, `memory`, `safety` | Layer 5 |
+| 5 (bottom) | `models`, `utils` | Nothing (self-contained) |
+
+Additionally, agents are forbidden from importing each other (enforced by a separate `forbidden` contract in `import-linter`).
+
+**Positive.** Mechanical enforcement of architecture rules; CI catches violations before review; `models/` and `utils/` remain dependency-free (testable in isolation); mirrors HLD §4.2 agent→tool→model dependency direction.
+**Negative.** Import-linter configuration must be updated when new sub-packages are added — mitigated by `pyproject.toml` being the single source of truth.
+**Validation.** `uv run lint-imports` green; CI gate on every PR; TASK-001 layout tests assert all required packages exist.
+
+**Links.** Doc #6 §5, HLD §4.2, `pyproject.toml` `[tool.importlinter]`.
 
 ---
 
@@ -665,7 +723,7 @@ A `Rejected` example we explicitly preserve (negative knowledge) is the **0.92 C
 
 | Phase | Required ADRs (must be Accepted before phase entry) | Optional / In-Flight |
 |-------|------------------------------------------------------|----------------------|
-| **Phase 1 (MVP)** | ADR-0001..ADR-0020 (this catalog) | — |
+| **Phase 1 (MVP)** | ADR-0001..ADR-0020 + ADR-0027 + ADR-0029..ADR-0031 (this catalog) | — |
 | **Phase 2 (Visuals + Multi-Platform)** | ADR-0021 (video provider mix), ADR-0022 (CN toxicity classifier), ADR-0023 (async video UX) | Re-evaluate ADR-0003 trigger |
 | **Phase 3 (Analytics Loop & Scale)** | ADR-0024 (Pinecone trigger), ADR-0026 (free-threaded GIL eval) | ADR-0025 (DINOv2 composite), ADR-0028 (Next.js re-platform) |
 
@@ -697,8 +755,10 @@ A `Rejected` example we explicitly preserve (negative knowledge) is the **0.92 C
 | 0020 | Docker Compose MVP                                                                                                         | §Tech Stack, §NFRs | Doc #2 §18 | AT-001 smoke |
 | 0027 | WeChat publish gate authority on `SafetyOutput.wechat_policy_safe`; `WriterOutput.wechat.censorship_safe` is advisory hint | §WeChat Policy Engine (PRD v1.4) | Doc #12 §12.1–12.2; Doc #7 §9/§11; Doc #3 §14 | F-09, AC-02.4, CT-safety-002 |
 | 0029 | LangGraph baseline upgrade 0.6 → 1.1 (the 2026 stable line)                                                                | §Tech Stack, §High-Level Architecture | Doc #2 §1/§5; Doc #6 §3 + Appendix B; Doc #10 ADR-0001 (amended) | AT-005, CI dep-resolve gate |
+| 0030 | `uv` minimum version 0.11.10+                                                                                               | Doc #6 §4 | Doc #6 §4; ADR-0018 (amended) | AT-005 |
+| 0031 | `src/` layout + 5-layer import-linter                                                                                       | Doc #6 §5, HLD §4.2 | Doc #6 §5; HLD §4.2 | TASK-001, AT-005 |
 
-**Coverage invariant:** every PRD anchor that drives a binding decision has at least one ADR; every ADR cites at least one PRD anchor; every Phase 1 KPI in PRD §Success Metrics is gated by an ADR (CLIP→0004, cycle time→0007/0008, cost→0012, quality→0017, safety→0014/0011). **Zero orphans at v1.0.**
+**Coverage invariant:** every PRD anchor that drives a binding decision has at least one ADR; every ADR cites at least one PRD anchor; every Phase 1 KPI in PRD §Success Metrics is gated by an ADR (CLIP→0004, cycle time→0007/0008, cost→0012, quality→0017, safety→0014/0011). **Zero orphans at v1.3 (24 accepted ADRs).**
 
 ---
 
@@ -818,5 +878,5 @@ print(f"{(nums[-1] + 1) if nums else 1:04d}")
 
 ---
 
-*End of Document #10 — Architecture Decision Records v1.0.*
+*End of Document #10 — Architecture Decision Records v1.3.*
 

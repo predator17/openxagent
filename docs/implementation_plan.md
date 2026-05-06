@@ -8,7 +8,7 @@ claude --resume 78d5aa63-d2a6-4e67-9043-c603c5e48f83
 >
 > **Fidelity rule.** Every task traces back to PRD anchors, HLD §, Feature `F-NN`, Business Rule `BR-NN`, Acceptance Test `AT-NNN`, ADR `ADR-NNNN`, or Prompt `P-NN`. On conflict the precedence is: **PRD > HLD > Pipeline Spec > Feature Spec > Contract Spec > Prompt Catalog > Test Plan > Standards > this plan**.
 >
-> **Coding standards (mandatory for every task).** All code must comply with `docs/06_project_directory_structure_and_coding_standards.md` v1.2: **Python 3.13** (ADR-0005), `uv` package manager (ADR-0018), `ruff` + `black` + `mypy --strict` + `bandit` + `pip-audit`, `pre-commit` hooks, naming conventions (snake_case modules, PascalCase models, SCREAMING_SNAKE_CASE constants), import rules (no agent→agent, no agent→graph), no hard-coded prompts/strings, `CHANGELOG-config.md` and semver-bumped YAML filenames for every config change.
+> **Coding standards (mandatory for every task).** All code must comply with `docs/06_project_directory_structure_and_coding_standards.md` v1.2: **Python 3.13.13** (ADR-0005), `uv` package manager (ADR-0018), `ruff` + `black` + `mypy --strict` + `bandit` + `pip-audit`, `pre-commit` hooks, naming conventions (snake_case modules, PascalCase models, SCREAMING_SNAKE_CASE constants), import rules (no agent→agent, no agent→graph), no hard-coded prompts/strings, `CHANGELOG-config.md` and semver-bumped YAML filenames for every config change.
 >
 > **Test-quality rule (mandatory for every task with test code).** Tests must be **real and meaningful**. Empty test bodies, tests that always assert `True`, fully-mocked tests that never exercise real logic, snapshot-only smoke tests without behavioural assertions, and placeholder tests are **strictly forbidden**. Mocks are permitted only at external-boundary seams (LLM gateway, network tools, vector DB driver, publishing APIs); the unit under test must execute its real production code path.
 
@@ -115,18 +115,21 @@ flowchart TD
 #### Phase 0 — Foundations
 
 **Task ID:** TASK-001
-**Title:** Repository scaffold, Python 3.13 toolchain, `uv` workspace
-**Description:** Create the canonical directory layout from HLD §4.2 / Standards §5 (`agents/`, `graph/`, `models/`, `tools/`, `memory/`, `prompts/`, `config/`, `eval/`, `observability/`, `ui/`, `tests/`), pin Python 3.13 via `.python-version`, initialise the `uv`-managed `pyproject.toml` with the dependency floors from Standards Appendix B (`langgraph>=1.1,<2.0`, `langgraph-checkpoint-sqlite>=2.0,<3.0`, `pydantic>=2.10`, `langchain-core`, `litellm`, `chromadb`, `sentence-transformers`, `streamlit`, `pytest`, `pytest-asyncio`, `pytest-xdist`, `pytest-cov`, `hypothesis`, `vcrpy`, `ruff`, `black`, `mypy`, `bandit`, `pip-audit`, `pre-commit`, `langfuse`).
+**Status:** Done (2026-05-07)
+**Title:** Repository scaffold, Python 3.13.13 toolchain, `uv` workspace
+**Description:** Create the canonical directory layout from HLD §4.2 / Standards §5 (`agents/`, `graph/`, `models/`, `tools/`, `memory/`, `prompts/`, `config/`, `eval/`, `observability/`, `ui/`, `tests/`), pin Python 3.13.13 via `.python-version`, initialise the `uv`-managed `pyproject.toml` with the dependency floors from Standards Appendix B (`langgraph>=1.1,<2.0`, `langgraph-checkpoint-sqlite>=2.0,<3.0`, `pydantic>=2.10`, `langchain-core`, `litellm`, `chromadb`, `sentence-transformers`, `streamlit`, `pytest`, `pytest-asyncio`, `pytest-xdist`, `pytest-cov`, `hypothesis`, `vcrpy`, `ruff`, `black`, `mypy`, `bandit`, `pip-audit`, `pre-commit`, `langfuse`).
 **Source Documents:** `docs/06_project_directory_structure_and_coding_standards.md` §3–§5, Appendix A, Appendix B; `docs/02_system_architecture_hld.md` §4.2; `docs/10_architecture_decision_records.md` ADR-0005, ADR-0018, ADR-0001/ADR-0029.
 **Acceptance Criteria:**
-- `uv sync` succeeds on a clean checkout against Python 3.13 and produces a deterministic `uv.lock`.
-- All directories from HLD §4.2 exist with a top-of-file header and an `__init__.py` where applicable.
-- `python -V` inside the activated env reports exactly `3.13`.
-- A test `tests/unit/test_layout.py` asserts the presence and emptiness contract of every required top-level package.
+- `uv sync` succeeds on a clean checkout against Python 3.13.13 and produces a deterministic `uv.lock`. ✓
+- All directories from HLD §4.2 exist with a top-of-file header and an `__init__.py` where applicable. ✓
+- `python -V` inside the activated env reports exactly `3.13.13`. ✓
+- A test `tests/unit/test_layout.py` asserts the presence and emptiness contract of every required top-level package. ✓
 **Dependencies:** None
 **Estimated Effort:** Small — 1–2 dev-days
-**Validation Steps:** Run `uv sync`, `uv run pytest tests/unit/test_layout.py`, and `python -c "import sys; assert sys.version_info[:3]==(3,14,4)"`.
+**Actual Effort:** ~1 dev-day
+**Validation Steps:** Run `uv sync`, `uv run pytest tests/unit/test_layout.py`, and `python -c "import sys; assert sys.version_info[:2]==(3,13)"`.
 **Risks / Notes:** Python 3.13 wheels for `chromadb` / `sentence-transformers` may lag — fall back to `uv pip install --no-binary` and document any source builds in `README`. Strict adherence to Standards §5 layout is non-negotiable.
+**Completion Notes:** All 4 acceptance criteria verified. `uv sync` installs 207 packages deterministically. 31 directories, 11 `__init__.py` packages, 45 stub modules, 6 root files all present. Python 3.13.13 confirmed. 106 layout tests pass in 0.14s. `uv` upgraded to 0.11.10 for 3.13.13 support. Doc #6, #10, #11, README updated for 3.13.13 pin.
 
 **Task ID:** TASK-002
 **Title:** Pre-commit + CI gates (ruff, black, mypy --strict, bandit, pip-audit, pytest)

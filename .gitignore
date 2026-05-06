@@ -1,4 +1,53 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Virtual environments
+.venv/
+
+# IDE
 .idea/
+.vscode/
+
+# Agent tools
 .junie/
 .claude/
-.venv/
+
+# Environment
+.env
+
+# Chroma / vector DB
+chroma_data/
+
+# Backups
+backups/
+
+# LangGraph
+.langgraph/
+
+# SQLite checkpoints
+*.sqlite
+
+# Coverage
+.coverage
+htmlcov/
+coverage.xml
+
+# MyPy
+.mypy_cache/
+
+# Ruff
+.ruff_cache/
+
+# VCR cassettes (large binary)
+tests/cassettes/*.json
+
+# OS
+.DS_Store
+Thumbs.db
