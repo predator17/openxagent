@@ -514,7 +514,7 @@ flowchart TD
 
 ### 8. Git Commit ID
 
-> Not yet committed. Awaiting user instruction.
+> `a61d075` — feat: implement TASK-002 — pre-commit hooks, CI gates, and dependency upgrades
 
 ### 9. Critical Notes
 
