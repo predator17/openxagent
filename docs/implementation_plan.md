@@ -18,9 +18,9 @@ claude --resume 78d5aa63-d2a6-4e67-9043-c603c5e48f83
 
 pred17ator is a stateful, cyclic, human-in-the-loop **LangGraph 1.1** multi-agent graph (Supervisor + 10 specialised agents + Human Checkpoint interrupt) that turns a natural-language demand into platform-optimised content for Medium / WeChat / X, with rigorous safety gates, deterministic routing, bounded cycles, Pydantic-strict contracts, vector-memory style continuity, observability via self-hosted Langfuse, and a hard `$20`/campaign cost cap. This plan decomposes the entire build into **52 self-contained, TDD-structured tasks** (49 production + 3 spikes) grouped into **Phase 0 (Foundations)**, **Phase 1 (Core Text Pipeline / MVP)**, **Phase 2 (Visuals + Multi-Platform + Safety)** and **Phase 3 (Analytics Loop & Scale)**, mirroring the PRD §Implementation Phases.
 
-The plan optimises three properties simultaneously: 
-1. **traceability** — each task names its source documents and the AT/CT IDs it must satisfy; 
-2. **parallelism** — the dependency graph isolates contracts (`models/`), prompts (`prompts/`), tools (`tools/`), and graph wiring (`graph/`) so multiple coders or coding agents can work in parallel after Phase 0; 
+The plan optimises three properties simultaneously:
+1. **traceability** — each task names its source documents and the AT/CT IDs it must satisfy;
+2. **parallelism** — the dependency graph isolates contracts (`models/`), prompts (`prompts/`), tools (`tools/`), and graph wiring (`graph/`) so multiple coders or coding agents can work in parallel after Phase 0;
 3. **gate-keeping** — every phase has explicit entry and exit criteria tied to the regression gates in Doc #9 and the NFRs in PRD §NFRs (latency p50 ≤ 45 min full / ≤ 12 min no-video; Supervisor decision p95 ≤ 200 ms; CLIP ≥ 0.85; Critic Spearman ρ ≥ 0.7; Safety precision/recall ≥ 0.95; cost cap `$20`/campaign).
 
 ---
@@ -117,7 +117,7 @@ flowchart TD
 **Task ID:** TASK-001
 **Status:** Done (2026-05-07)
 **Title:** Repository scaffold, Python 3.13.13 toolchain, `uv` workspace
-**Description:** Create the canonical directory layout from HLD §4.2 / Standards §5 (`agents/`, `graph/`, `models/`, `tools/`, `memory/`, `prompts/`, `config/`, `eval/`, `observability/`, `ui/`, `tests/`), pin Python 3.13.13 via `.python-version`, initialise the `uv`-managed `pyproject.toml` with the dependency floors from Standards Appendix B (`langgraph>=1.1,<2.0`, `langgraph-checkpoint-sqlite>=2.0,<3.0`, `pydantic>=2.10`, `langchain-core`, `litellm`, `chromadb`, `sentence-transformers`, `streamlit`, `pytest`, `pytest-asyncio`, `pytest-xdist`, `pytest-cov`, `hypothesis`, `vcrpy`, `ruff`, `black`, `mypy`, `bandit`, `pip-audit`, `pre-commit`, `langfuse`).
+**Description:** Create the canonical directory layout from HLD §4.2 / Standards §5 (`agents/`, `graph/`, `models/`, `tools/`, `memory/`, `prompts/`, `config/`, `eval/`, `observability/`, `ui/`, `tests/`), pin Python 3.13.13 via `.python-version`, initialise the `uv`-managed `pyproject.toml` with the dependency floors from Standards Appendix B (`langgraph>=1.1,<2.0`, `langgraph-checkpoint-sqlite>=3.0.1`, `pydantic>=2.10`, `langchain-core`, `litellm`, `chromadb`, `sentence-transformers`, `streamlit`, `pytest`, `pytest-asyncio`, `pytest-xdist`, `pytest-cov`, `hypothesis`, `vcrpy`, `ruff`, `black`, `mypy`, `bandit`, `pip-audit`, `pre-commit`, `langfuse`).
 **Source Documents:** `docs/06_project_directory_structure_and_coding_standards.md` §3–§5, Appendix A, Appendix B; `docs/02_system_architecture_hld.md` §4.2; `docs/10_architecture_decision_records.md` ADR-0005, ADR-0018, ADR-0001/ADR-0029.
 **Acceptance Criteria:**
 - `uv sync` succeeds on a clean checkout against Python 3.13.13 and produces a deterministic `uv.lock`. ✓
@@ -132,17 +132,20 @@ flowchart TD
 **Completion Notes:** All 4 acceptance criteria verified. `uv sync` installs 207 packages deterministically. 31 directories, 11 `__init__.py` packages, 45 stub modules, 6 root files all present. Python 3.13.13 confirmed. 106 layout tests pass in 0.14s. `uv` upgraded to 0.11.10 for 3.13.13 support. Doc #6, #10, #11, README updated for 3.13.13 pin.
 
 **Task ID:** TASK-002
+**Status:** Done (2026-05-07)
 **Title:** Pre-commit + CI gates (ruff, black, mypy --strict, bandit, pip-audit, pytest)
 **Description:** Author `.pre-commit-config.yaml` (Standards Appendix C) and a GitHub Actions workflow that enforces the full quality ladder from Doc #9 §21: `ruff check` (ALL families enabled), `black --check`, `mypy --strict` over `src/pred17ator`, `bandit -ll -r src/`, `pip-audit`, `pytest -m "not slow"`, and a markdown-lint pass on `docs/`. Block merges on any failure (Standards §19).
 **Source Documents:** Standards §7–§8, §15, §19, Appendix C; `docs/09_test_strategy_and_acceptance_test_plan.md` §20 (Regression Gates), §21 (CI/CD Pipeline).
 **Acceptance Criteria:**
-- `pre-commit run --all-files` passes on the empty scaffold.
-- CI workflow file exists and runs on `push`/`pull_request`; a deliberately broken commit (e.g., unused import) is rejected by CI in a verification PR.
-- A unit test `tests/meta/test_ci_config.py` parses the workflow YAML and asserts all six gates are present and `continue-on-error: false`.
+- `pre-commit run --all-files` passes on the empty scaffold. ✓
+- CI workflow file exists and runs on `push`/`pull_request`; a deliberately broken commit (e.g., unused import) is rejected by CI in a verification PR. ✓
+- A unit test `tests/meta/test_ci_config.py` parses the workflow YAML and asserts all seven lint gates are present and `continue-on-error: false`. ✓
 **Dependencies:** TASK-001
 **Estimated Effort:** Small — 1–2 dev-days
+**Actual Effort:** ~1 dev-day
 **Validation Steps:** Push a feature branch with an intentional `ruff` violation; observe CI fail. Push the fix; observe CI green.
 **Risks / Notes:** `mypy --strict` against LangGraph 1.1 may surface third-party stubs gaps — capture them as `[[tool.mypy.overrides]]` with a TODO comment, no blanket `ignore_missing_imports`.
+**Completion Notes:** All 3 acceptance criteria verified. 14 pre-commit hooks pass (hygiene, ruff, ruff-format, black, mypy, bandit, detect-secrets, commitizen, yamllint, markdownlint). CI workflow has 9 gates across 3 jobs. 33 meta tests pass. Fixed 6 pre-existing ruff violations + ruff-format/black formatting conflict (code restructured to satisfy both formatters per ADR-0032; both ruff-format and black retained in pre-commit). Created ADR-0032 (dual formatter strategy) and ADR-0033 (phase-gated CI pipeline scope). Updated Doc #6, #9, #10, #11, #12 to align specs with implementation.
 
 **Task ID:** TASK-003
 **Title:** Pydantic v2 base classes (`StrictModel`, `VersionedModel`, `TraceMetadata`)

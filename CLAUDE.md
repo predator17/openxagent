@@ -14,7 +14,7 @@ To ensure controlled, transparent execution, follow this step-by-step loop for e
 
 Use follow-up interactions for all approvals and feedback. If unclear, ask clarifying questions before planning. Always reference relevant docs (PRD, HLD, Doc #7 contracts, Doc #9 testing, Doc #12 security).
 
-**Task Execution Discipline (pred17ator-specific – mandatory)**  
+**Task Execution Discipline (pred17ator-specific – mandatory)**
 The single source of truth for all development work is [implementation_plan.md](docs/implementation_plan.md). Agents MUST progress through its tasks sequentially (or by explicit user priority):
 - Identify the next uncompleted task.
 - Read its detailed description and acceptance criteria.

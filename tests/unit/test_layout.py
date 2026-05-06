@@ -10,10 +10,12 @@ References:
 """
 
 import importlib
-import sys
 from pathlib import Path
+import sys
 
 import pytest
+
+import pred17ator
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC_ROOT = REPO_ROOT / "src"
@@ -183,20 +185,21 @@ class TestPythonVersion:
     """Assert the active Python version matches the project requirement."""
 
     def test_python_version_is_3_13_13(self) -> None:
-        assert sys.version_info[:3] == (3, 13, 13), (
-            f"Expected Python 3.13.13, got {sys.version_info[:3]}"
-        )
+        expected = (3, 13, 13)
+        actual = sys.version_info[:3]
+        assert actual == expected, f"Expected Python 3.13.13, got {actual}"
 
 
 class TestPackageVersion:
     """Assert the top-level package exposes a valid __version__."""
 
     def test_version_is_semver(self) -> None:
-        import pred17ator
-
         version = pred17ator.__version__
         parts = version.split(".")
         assert len(parts) >= 2, f"Version '{version}' is not semver-like"
-        assert all(p.isdigit() for p in parts[:3] if p), (
-            f"Version '{version}' has non-numeric components"
-        )
+        # Check that major/minor/patch parts are numeric
+        for p in parts[:3]:
+            if p:
+                is_digit = p.isdigit()
+                msg = f"Version '{version}' has non-numeric component: '{p}'"
+                assert is_digit, msg

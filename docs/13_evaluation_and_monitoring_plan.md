@@ -813,4 +813,3 @@ class GoldenQualityItem(BaseModel):
 ---
 
 *End of Document #13 — Evaluation & Monitoring Plan v1.0.*
-

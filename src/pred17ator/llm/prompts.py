@@ -2,6 +2,6 @@
 
 References:
     - PRD §Prompt Strategy
-    - Doc #8 §3–§7
+    - Doc #8 §3-§7
     - ADR-0016
 """

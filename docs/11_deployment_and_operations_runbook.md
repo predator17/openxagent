@@ -11,7 +11,7 @@
 >
 > **Audience.** DevOps engineers, on-call SREs, the solo creator self-hosting on a VPS, security reviewers verifying defence-in-depth, future AI coding agents performing automated remediation.
 >
-> **Tooling baseline.** Docker 27+ · Docker Compose v2.30+ · Kubernetes 1.32+ (optional Phase 3) · Helm 3.16+ · `uv` 0.5+ · Python 3.13 · LangGraph 1.1+ (the 2026 stable line; `langgraph>=1.1,<2.0`) · Langfuse 3.x (self-hosted) · Prometheus 2.55+ · Grafana 11+ · Loki 3.2+ · OpenTelemetry Collector 0.110+ · LiteLLM proxy 1.50+ · Caddy 2.8+ (TLS, MVP) · Traefik 3+ (K8s) · `restic` 0.17+ (off-site backup) · `age` 1.2+ (encryption at rest) · `sops` 3.9+ (secret encryption) · GitHub Actions.
+> **Tooling baseline.** Docker 27+ · Docker Compose v2.30+ · Kubernetes 1.32+ (optional Phase 3) · Helm 3.16+ · `uv` 0.11.10+ (ADR-0030) · Python 3.13 · LangGraph 1.1+ (the 2026 stable line; `langgraph>=1.1,<2.0`) · Langfuse 3.x (self-hosted) · Prometheus 2.55+ · Grafana 11+ · Loki 3.2+ · OpenTelemetry Collector 0.110+ · LiteLLM proxy 1.50+ · Caddy 2.8+ (TLS, MVP) · Traefik 3+ (K8s) · `restic` 0.17+ (off-site backup) · `age` 1.2+ (encryption at rest) · `sops` 3.9+ (secret encryption) · GitHub Actions.
 
 ---
 
@@ -316,7 +316,7 @@ prompts/v1.0/                 # Doc #8
 | TLS cert | Caddy auto (Let's Encrypt) | 60 d auto | Caddy |
 
 **Forbidden:**
-- Plaintext `.env` in Git (pre-commit `gitleaks` blocks it).
+- Plaintext `.env` in Git (pre-commit `detect-secrets` blocks it in Phase 0; `gitleaks` added Phase 2+ per Doc #12 §16.3).
 - Secrets in image layers (CI runs `dive` + `trufflehog` on built images).
 - Secrets in OTel/Langfuse spans (PII redactor strips matching regex before export — PRD §Observability).
 
@@ -625,7 +625,7 @@ Every span MUST carry tags: `campaign_id`, `agent`, `model`, `prompt_id@version`
 - **Network:** Caddy TLS-only on 443; UFW deny-all-incoming except 22/443; internal services bound to `127.0.0.1` or compose network only.
 - **Containers:** non-root UID, `read_only: true` rootfs, `cap_drop: [ALL]`, `no-new-privileges:true`, `tmpfs:/tmp`, seccomp default profile.
 - **Images:** digest-pinned; `cosign verify`; nightly `trivy image --severity HIGH,CRITICAL` gate.
-- **Secrets:** SOPS+age (§7); never in env-files-on-disk unencrypted; `gitleaks` pre-commit + CI.
+- **Secrets:** SOPS+age (§7); never in env-files-on-disk unencrypted; `detect-secrets` pre-commit (Phase 0), `gitleaks` pre-commit + CI (Phase 2+, Doc #12 §16.3).
 - **Auth:** Caddy basic-auth + IP allowlist for MVP; OIDC (e.g., Authelia) for staging/prod-k8s.
 - **Prompt-injection:** pre-Supervisor guard (PRD §Security); Doc #8 §9 redteam suite mandatory in CI.
 - **Audit log:** every Publisher tool call, human approval, admin override → append-only `logs/audit-*.jsonl`, hourly restic'd, immutable retention 365 d.

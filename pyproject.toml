@@ -8,7 +8,7 @@ license         = { text = "Proprietary — All rights reserved." }
 readme          = "README.md"
 dependencies = [
   "langgraph>=1.1,<2.0",
-  "langgraph-checkpoint-sqlite>=2.0,<3.0",
+  "langgraph-checkpoint-sqlite>=3.0.1",
   "pydantic>=2.10",
   "pydantic-settings>=2.6",
   "chromadb>=0.5",
@@ -32,6 +32,7 @@ dev = [
   "pre-commit>=4.0", "commitizen>=3.29",
   "bandit>=1.8", "pip-audit>=2.7", "detect-secrets>=1.5",
   "import-linter>=2.0", "yamllint>=1.35",
+  "types-PyYAML>=6.0",
 ]
 eval     = ["scikit-learn>=1.5", "scipy>=1.14", "pandas>=2.2"]
 obs      = ["langfuse>=2.0", "opentelemetry-sdk>=1.27", "prometheus-client>=0.21"]
@@ -165,9 +166,12 @@ layers = [
   "pred17ator.models | pred17ator.utils",
 ]
 
-[[tool.importlinter.contracts]]
-name = "Agents do not import each other"
-type = "forbidden"
-source_modules    = ["pred17ator.agents"]
-forbidden_modules = ["pred17ator.agents"]
-ignore_imports    = ["pred17ator.agents.base -> *"]
+# NOTE: "Agents do not import each other" forbidden contract deferred until
+# agents have concrete implementations. The layered contract above already
+# prevents agents from importing upward; a forbidden contract will be added
+# in TASK-003 when agents import from agents.base and the ignore_imports
+# pattern has real matches.
+
+[tool.bandit]
+exclude_dirs = ["tests"]
+skips = ["B101"]

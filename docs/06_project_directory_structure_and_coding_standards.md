@@ -70,8 +70,8 @@
 |-------|------|-------------------------------------------------------------------|
 | Interpreter selector | `.python-version` | `3.13.13`                                                            |
 | Project metadata | `pyproject.toml` → `[project] requires-python` | `>=3.13`                                                          |
-| Environment manager | `uv` (≥ 0.5.0) reading `uv.lock` | resolves only against 3.13                                        |
-| CI runner | `.github/workflows/ci.yml` matrix | `python-version: ["3.13.13"]` (single entry, no matrix in Phase 1)   |
+| Environment manager | `uv` (≥ 0.11.10, ADR-0030) reading `uv.lock` | resolves only against 3.13                                        |
+| CI runner | `.github/workflows/pr.yml` matrix | `python-version: ["3.13.13"]` (single entry, no matrix in Phase 1)   |
 | Container | `Dockerfile` base image | `python:3.13.13-slim-bookworm` (digest-pinned)                       |
 | Editor | `.idea/misc.xml` (PyCharm 2026.1) | SDK = `Python 3.13 (uv)`                                          |
 
@@ -84,7 +84,7 @@
 
 #### 3.3 Toolchain authoritative versions
 See **Appendix A** for the exact pinned matrix. Summary:
-- `uv` ≥ 0.5.0 (package & environment manager — replaces `pip`/`poetry`/`pip-tools`)
+- `uv` ≥ 0.11.10 (package & environment manager — replaces `pip`/`poetry`/`pip-tools`; ADR-0030)
 - `ruff` ≥ 0.7.0 (linter + import sorter + auto-fix)
 - `black` ≥ 25.1.0 (formatter, profile = default, 100-col)
 - `mypy` ≥ 1.13.0 (type checker, `--strict`)
@@ -113,11 +113,11 @@ Forbidden: `pip install` directly, `poetry`, `pipenv`, `conda`, ad-hoc `requirem
 
 | Group | Purpose | Examples |
 |-------|---------|----------|
-| `[project] dependencies` | Runtime — required to start any agent | `langgraph`, `pydantic>=2.9`, `chromadb`, `streamlit`, `httpx`, `tenacity`, `structlog`, `python-dotenv`, `pyyaml`, `jinja2` |
-| `[project.optional-dependencies] dev` | Lint/format/type/test | `ruff`, `black`, `mypy`, `pytest*`, `pre-commit`, `bandit`, `pip-audit`, `detect-secrets`, `ipython` |
-| `[project.optional-dependencies] eval` | Quality Critic + golden-set replay | `scikit-learn`, `scipy`, `pandas`, `clip-by-openai` |
+| `[project] dependencies` | Runtime — required to start any agent | `langgraph`, `pydantic>=2.10`, `chromadb`, `streamlit`, `httpx`, `tenacity`, `structlog`, `python-dotenv`, `pyyaml`, `jinja2` |
+| `[project.optional-dependencies] dev` | Lint/format/type/test | `ruff`, `black`, `mypy`, `pytest*`, `pre-commit`, `bandit`, `pip-audit`, `detect-secrets`, `types-PyYAML` |
+| `[project.optional-dependencies] eval` | Quality Critic + golden-set replay | `scikit-learn`, `scipy`, `pandas` |
 | `[project.optional-dependencies] obs` | Tracing/metrics | `langfuse`, `opentelemetry-sdk`, `prometheus-client` |
-| `[project.optional-dependencies] publish` | Multi-platform publishers | `tweepy`, `linkedin-api`, `wechatpy`, `python-telegram-bot` |
+| `[project.optional-dependencies] publish` | Multi-platform publishers | `tweepy`, `wechatpy`, `python-telegram-bot` |
 | `[project.optional-dependencies] docs` | MkDocs material build | `mkdocs-material`, `mkdocs-mermaid2-plugin` |
 
 #### 4.3 Adding a dependency (the only allowed flow)
@@ -142,7 +142,7 @@ Any PR adding a runtime dependency **must** include: (a) license check note, (b)
 pred17ator/
 ├── .github/
 │   ├── workflows/
-│   │   ├── ci.yml                    # lint + type + unit + integration + cost-budget
+│   │   ├── pr.yml                     # lint + type + unit + meta (Phase 0)
 │   │   ├── nightly-eval.yml          # golden-set replay (PRD §Evaluation)
 │   │   └── release.yml               # tag → docker image → changelog
 │   ├── ISSUE_TEMPLATE/
@@ -445,7 +445,7 @@ mypy_path                = ["src"]
 files                    = ["src", "tests", "scripts"]
 
 [[tool.mypy.overrides]]
-module = ["chromadb.*", "wechatpy.*", "tweepy.*", "linkedin_api.*"]
+module = ["chromadb.*", "wechatpy.*", "tweepy.*"]
 ignore_missing_imports = true
 ```
 
@@ -662,7 +662,7 @@ markers = [
 ### 14. Git, Branching, Commits & PR Standards
 
 #### 14.1 Branching model — **trunk-based with short-lived branches**
-- `main` is always green and deployable.
+- `master` is always green and deployable.
 - Feature branches: `feat/<F-NN>-<short-slug>` (e.g., `feat/F-09-critic-rubric`).
 - Fix branches: `fix/<issue#>-<short-slug>`.
 - Chore: `chore/<topic>`. Docs: `docs/<topic>`. Refactor: `refactor/<topic>`.
@@ -684,10 +684,10 @@ Types: `feat`, `fix`, `docs`, `chore`, `refactor`, `test`, `perf`, `build`, `ci`
 | R-GIT-01 | `commitizen` runs in pre-commit (`commit-msg` hook); non-conforming messages are rejected. |
 | R-GIT-02 | Every PR references at least one Feature ID (`F-NN`) or Issue ID. |
 | R-GIT-03 | PR template (in `.github/PULL_REQUEST_TEMPLATE.md`) requires: summary, traceability (`F-`, `AT-`), test plan, screenshots for UI changes, cost-impact note, ADR link if architectural. |
-| R-GIT-04 | Squash-merge to `main` (linear history); commit subject is the PR title. |
+| R-GIT-04 | Squash-merge to `master` (linear history); commit subject is the PR title. |
 | R-GIT-05 | Tags are SemVer `vMAJOR.MINOR.PATCH`. `CHANGELOG.md` updated automatically by `release.yml` (Keep-a-Changelog format). |
 | R-GIT-06 | `CODEOWNERS` requires architect review for `graph/`, `models/`, `safety/`, and any change touching cycle bounds or thresholds. |
-| R-GIT-07 | Force-push to `main` is forbidden (branch-protected); force-push to feature branches is allowed. |
+| R-GIT-07 | Force-push to `master` is forbidden (branch-protected); force-push to feature branches is allowed. |
 
 ---
 
@@ -705,7 +705,7 @@ Types: `feat`, `fix`, `docs`, `chore`, `refactor`, `test`, `perf`, `build`, `ci`
 | `detect-secrets-hook --baseline .secrets.baseline` | Secret scan | `pre-commit` |
 | `commitizen check --commit-msg-file` | Conventional commits | `commit-msg` |
 | `import-linter --config pyproject.toml` | Layered architecture | `pre-push` |
-| `pip-audit --strict` | CVE scan on lock | `pre-push` |
+| `pip-audit --skip-editable` | CVE scan on lock (local packages only; pred17ator not on PyPI) | `pre-push` |
 | `pytest -q -m "not slow and not live_llm"` | Quick test gate | `pre-push` |
 | `yamllint config/ prompts/` | YAML structure | `pre-commit` |
 | `markdownlint docs/` | Docs style | `pre-commit` |
@@ -853,20 +853,20 @@ llm_fallback_chain:     # PRD §Tech Stack
 
 ### 19. Continuous Integration Gates
 
-> CI = `.github/workflows/ci.yml`. Every gate listed below is a hard fail; ordering minimises wasted compute.
+> CI = `.github/workflows/pr.yml`. Every gate listed below is a hard fail; ordering minimises wasted compute.
 
 | # | Gate | Command | Hard fail trigger |
 |---|------|---------|--------------------|
-| 1 | Toolchain check | `python --version`; `uv --version` | not 3.13.13 / `uv ≥ 0.5.0` |
+| 1 | Toolchain check | `python --version`; `uv --version` | not 3.13.13 / `uv ≥ 0.11.10` (ADR-0030) |
 | 2 | Lockfile integrity | `uv sync --frozen` | lockfile drift |
 | 3 | Format | `uv run ruff format --check .` && `uv run black --check .` | any diff |
 | 4 | Lint | `uv run ruff check . --output-format=github` | any rule violation |
 | 5 | Types | `uv run mypy --strict src tests scripts` | any error |
 | 6 | Layer contracts | `uv run lint-imports` | architecture violation |
-| 7 | Security | `uv run bandit -r src -c pyproject.toml`; `uv run pip-audit --strict`; `detect-secrets-hook` | any High severity / known CVE / new secret |
+| 7 | Security | `uv run bandit -r src -c pyproject.toml`; `uv run pip-audit --skip-editable`; `detect-secrets-hook` | any High severity / known CVE / new secret |
 | 8 | Unit tests + coverage | `uv run pytest -m "unit" --cov=pred17ator --cov-branch --cov-fail-under=85` | < 85 % branch |
 | 9 | Integration tests | `uv run pytest -m "integration"` | any failure |
-| 10 | E2E (PR to main only) | `uv run pytest -m "e2e"` | any failure |
+| 10 | E2E (PR to master only) | `uv run pytest -m "e2e"` | any failure |
 | 11 | YAML / Markdown lint | `yamllint config prompts`; `markdownlint docs` | any error |
 | 12 | Docs build | `uv run mkdocs build --strict` | broken link / missing reference |
 | 13 | Cost budget regression | `uv run scripts/cost_report.py --threshold 12` (PRD §NFRs upper bound) | regression > 20 % |
@@ -874,8 +874,8 @@ llm_fallback_chain:     # PRD §Tech Stack
 
 | Rule | Statement |
 |------|-----------|
-| R-CI-01 | CI runs on every PR and every push to `main`. PR cannot merge until all green. |
-| R-CI-02 | Concurrency: only one CI run per PR (cancel-in-progress); `main` runs are serial. |
+| R-CI-01 | CI runs on every PR and every push to `master`. PR cannot merge until all green. |
+| R-CI-02 | Concurrency: only one CI run per PR (cancel-in-progress); `master` runs are serial. |
 | R-CI-03 | CI artefacts retained 30 days: coverage HTML, mypy report, eval scores, trace samples. |
 | R-CI-04 | Renovate / Dependabot opens weekly PRs grouped by ecosystem; CI fully gates them. |
 | R-CI-05 | Release workflow (`release.yml`) only triggers on tag push `v*`; produces a digest-pinned Docker image and updates `CHANGELOG.md`. |
@@ -940,7 +940,7 @@ llm_fallback_chain:     # PRD §Tech Stack
 | Category | Tool | Min version | Pin location |
 |----------|------|-------------|--------------|
 | Interpreter | CPython | **3.13.13** | `.python-version`, `pyproject.toml`, `Dockerfile` |
-| Env mgr | `uv` | 0.5.0 | CI `setup-uv@v3` action, `Makefile` |
+| Env mgr | `uv` | 0.11.10 | CI `setup-uv@v5` action, `Makefile` (ADR-0030) |
 | Lint | `ruff` | 0.7.0 | `pyproject.toml` `[tool.uv] dev-dependencies` |
 | Format | `black` | 25.1.0 | `pyproject.toml` |
 | Types | `mypy` | 1.13.0 | `pyproject.toml` |
@@ -959,7 +959,7 @@ llm_fallback_chain:     # PRD §Tech Stack
 | HTTP | `httpx` | 0.27.0 | runtime dep |
 | Retry | `tenacity` | 9.0.0 | runtime dep |
 | Settings | `pydantic` / `pydantic-settings` | 2.10.0 / 2.6.0 | runtime dep |
-| Orchestration | `langgraph` / `langgraph-checkpoint-sqlite` | 1.1.x / 2.x | runtime dep |
+| Orchestration | `langgraph` / `langgraph-checkpoint-sqlite` | 1.1.x / 3.x | runtime dep |
 | Vector DB | `chromadb` | 0.5.x | runtime dep |
 | UI | `streamlit` | 1.40+ | runtime dep |
 | Tracing | `langfuse` | 2.x | obs dep |
@@ -976,11 +976,11 @@ version         = "0.1.0"
 description     = "Stateful multi-agent content system (LangGraph) — pred17ator."
 requires-python = ">=3.13"
 authors         = [{ name = "pred17ator team" }]
-license         = { file = "LICENSE" }
+license         = { text = "Proprietary — All rights reserved." }
 readme          = "README.md"
 dependencies = [
   "langgraph>=1.1,<2.0",
-  "langgraph-checkpoint-sqlite>=2.0,<3.0",
+  "langgraph-checkpoint-sqlite>=3.0.1",
   "pydantic>=2.10",
   "pydantic-settings>=2.6",
   "chromadb>=0.5",
@@ -1004,10 +1004,11 @@ dev = [
   "pre-commit>=4.0", "commitizen>=3.29",
   "bandit>=1.8", "pip-audit>=2.7", "detect-secrets>=1.5",
   "import-linter>=2.0", "yamllint>=1.35",
+  "types-PyYAML>=6.0",
 ]
 eval     = ["scikit-learn>=1.5", "scipy>=1.14", "pandas>=2.2"]
 obs      = ["langfuse>=2.0", "opentelemetry-sdk>=1.27", "prometheus-client>=0.21"]
-publish  = ["tweepy>=4.14", "linkedin-api>=2.3", "wechatpy>=1.8", "python-telegram-bot>=21.0"]
+publish  = ["tweepy>=4.14", "wechatpy>=1.8", "python-telegram-bot>=21.0"]
 docs     = ["mkdocs-material>=9.5", "mkdocs-mermaid2-plugin>=1.2"]
 
 [project.scripts]
@@ -1060,6 +1061,7 @@ repos:
       - id: trailing-whitespace
       - id: end-of-file-fixer
       - id: check-yaml
+        args: ["--unsafe"]
       - id: check-toml
       - id: check-added-large-files
         args: ["--maxkb=1024"]
@@ -1067,7 +1069,7 @@ repos:
       - id: mixed-line-ending
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.7.0
+    rev: v0.11.8
     hooks:
       - id: ruff
         args: ["--fix", "--exit-non-zero-on-fix"]
@@ -1075,35 +1077,44 @@ repos:
 
   - repo: https://github.com/psf/black-pre-commit-mirror
     rev: 25.1.0
-    hooks: [{ id: black }]
+    hooks:
+      - id: black
+        args: ["--target-version", "py313"]
 
   - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v1.13.0
+    rev: v1.15.0
     hooks:
       - id: mypy
-        additional_dependencies: ["pydantic>=2.9", "types-PyYAML"]
+        additional_dependencies:
+          - "pydantic>=2.10"
+          - "types-PyYAML"
+          - "pytest>=8.3"
         args: ["--strict", "--config-file=pyproject.toml"]
 
   - repo: https://github.com/PyCQA/bandit
-    rev: 1.8.0
-    hooks: [{ id: bandit, args: ["-c", "pyproject.toml", "-r", "src"] }]
+    rev: 1.9.4
+    hooks:
+      - id: bandit
+        args: ["-c", "pyproject.toml", "-r", "src"]
+        additional_dependencies: ["bandit[toml]"]
 
   - repo: https://github.com/Yelp/detect-secrets
     rev: v1.5.0
     hooks:
       - id: detect-secrets
         args: ["--baseline", ".secrets.baseline"]
+        exclude: package-lock\.json
 
   - repo: https://github.com/commitizen-tools/commitizen
-    rev: v3.29.0
+    rev: v4.9.1
     hooks: [{ id: commitizen, stages: [commit-msg] }]
 
   - repo: https://github.com/adrienverge/yamllint
-    rev: v1.35.1
+    rev: v1.37.0
     hooks: [{ id: yamllint, files: '^(config|prompts)/.*\.ya?ml$' }]
 
   - repo: https://github.com/igorshubovych/markdownlint-cli
-    rev: v0.42.0
+    rev: v0.9.0
     hooks: [{ id: markdownlint, files: '^docs/.*\.md$' }]
 
   - repo: local
@@ -1116,7 +1127,7 @@ repos:
         stages: [pre-push]
       - id: pip-audit
         name: pip-audit (CVE scan)
-        entry: uv run pip-audit --strict
+        entry: uv run pip-audit --skip-editable
         language: system
         pass_filenames: false
         stages: [pre-push]
@@ -1145,4 +1156,3 @@ repos:
 | **ADR** | Architecture Decision Record under `docs/adr/`. |
 
 <!-- End of doc 06 v1.0 — pred17ator coding standards -->
-

@@ -26,7 +26,7 @@
 
 The v1.1 wave (PRD → v1.4) consolidates fixes from `feedback01.md`, `feedback02.md`, and `feedback03.md`. Critical / High issues resolved:
 
-1. **Build-blocker (Doc #6 §3 + Appendix B).** `langgraph>=2026.0.0` and `langgraph-checkpoint-sqlite>=2026.0.0` (non-existent on PyPI) replaced by `langgraph>=0.6,<0.7` (later upgraded to `langgraph>=1.1,<2.0` in v1.2 — see ADR-0029) and `langgraph-checkpoint-sqlite>=2.0,<3.0`; `pydantic` floor raised from 2.9 to 2.10 to match Doc #7 / Doc #8 expectations.
+1. **Build-blocker (Doc #6 §3 + Appendix B).** `langgraph>=2026.0.0` and `langgraph-checkpoint-sqlite>=2026.0.0` (non-existent on PyPI) replaced by `langgraph>=0.6,<0.7` (later upgraded to `langgraph>=1.1,<2.0` in v1.2 — see ADR-0029) and `langgraph-checkpoint-sqlite>=3.0.1` (upgraded from `>=2.0,<3.0` to resolve CVE-2025-64439, CVE-2026-27794, CVE-2025-67644); `pydantic` floor raised from 2.9 to 2.10 to match Doc #7 / Doc #8 expectations.
 2. **`SafetyOutput` contract fork (Doc #12 §12.1).** Doc #12 now reproduces the PRD-verbatim contract (`passed`, `risk_score`, `flags`, `wechat_policy_safe`, `recommended_action`) with a new CI test `test_safety_output_prd_anchor` (Doc #9 CT-safety-002).
 3. **WeChat publish-gate schism.** PRD v1.4 + ADR-0027 designate `SafetyOutput.wechat_policy_safe` as the **authoritative** Safety-Agent-owned gate; `WriterOutput.wechat.censorship_safe` is retained as an **advisory hint**. Doc #3 §14, Doc #4 AC-02.4, Doc #7 §9/§11, Doc #12 §11.2/§12 all aligned.
 4. **PRD Phase-1 Supervisor.** PRD §Implementation Phases now explicitly lists the Supervisor in Phase 1, removing the silent "PRD-wins" violation against HLD §16 / Doc #4 / Doc #8.

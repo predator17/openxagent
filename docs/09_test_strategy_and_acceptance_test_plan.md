@@ -473,7 +473,7 @@ Any of: cost > $20, Safety blocked path published, Human gate bypassed, `routing
 
 #### 13.6 Evaluation cadence
 - Per PR if `prompts/`, `agents/`, or `schemas/` touched.
-- Nightly on `main` regardless.
+- Nightly on `master` regardless.
 - Weekly drift report into Langfuse dashboard.
 
 ---
@@ -640,7 +640,7 @@ A CI job parses `tests/acceptance/at_catalogue.yaml` and asserts:
 8. Security suite (Layer 8) — always (cheap subset) + full on label `security-review`.
 9. UI tests (Layer 11) — only if `ui/` touched.
 
-#### 20.2 Nightly gate (on `main`)
+#### 20.2 Nightly gate (on `master`)
 Adds Layer 6 E2E (cassette mode), Layer 7 full eval, Layer 8 full red-team, Layer 9 perf, Layer 10 chaos.
 
 #### 20.3 Release gate (Phase 1/2/3 ship)
@@ -662,6 +662,8 @@ Any of: Critic ρ drops below 0.7 in production; Safety P/R below 0.95; cost p50
 | `.github/workflows/nightly.yml` | cron 02:00 UTC | E2E + full eval + full red-team + perf + chaos |
 | `.github/workflows/release.yml` | tag `v*` | full pyramid + staging E2E + sign-off gate |
 | `.github/workflows/security.yml` | weekly + on label | garak + bandit + semgrep + pip-audit + SBOM |
+
+> **Phase 0 note (ADR-0033).** Only `pr.yml` exists in Phase 0 with 9 foundational gates. `eval.yml` and `nightly.yml` are Phase 1 targets; `release.yml` and `security.yml` are Phase 2 targets. The workflow map above describes the full end-state across all phases.
 
 #### 21.2 Test result aggregation
 - All jobs emit JUnit XML → `junit-aggregator` → Allure report → published to GH-Pages.
@@ -849,44 +851,93 @@ markers =
 ### Appendix B — Reference `pytest.ini` & GH-Actions YAML
 
 ```ini
-# pytest.ini
-[pytest]
-minversion = 8.3
-addopts = -ra --strict-markers --strict-config -p no:cacheprovider --tb=short -n auto --randomly-seed=42
+# pyproject.toml [tool.pytest.ini_options] (excerpt)
+minversion = 8.0
+addopts = -ra --strict-markers --strict-config -p no:cacheprovider
 testpaths = tests
-asyncio_mode = strict
-filterwarnings =
-    error
-    ignore::pytest.PytestUnraisableExceptionWarning
+asyncio_mode = auto
+filterwarnings = error
 ```
 
 ```yaml
-# .github/workflows/pr.yml (excerpt)
-name: pr
-on: [pull_request]
+# .github/workflows/pr.yml (Phase 0 excerpt)
+name: CI
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
 concurrency:
-  group: pr-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
 jobs:
   lint:
+    name: Lint & Format & Types
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v4
-      - run: uv sync --frozen
-      - run: uv run ruff check . && uv run black --check . && uv run mypy --strict src/
-      - run: uv run bandit -q -r src/ && uv run pip-audit
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.11.10"
+      - name: Set up Python 3.13.13
+        run: uv python install 3.13.13
+      - name: Verify toolchain versions
+        run: |
+          python --version
+          uv --version
+          python -c "import sys; assert sys.version_info[:3] == (3, 13, 13), f'Expected 3.13.13, got {sys.version_info[:3]}'"
+      - name: Install dependencies
+        run: uv sync --frozen --all-extras
+      - name: Check formatting (ruff)
+        run: uv run ruff format --check .
+      - name: Check formatting (black)
+        run: uv run black --check --target-version py313 .
+      - name: Lint (ruff)
+        run: uv run ruff check . --output-format=github
+      - name: Type check (mypy --strict)
+        run: uv run mypy --strict src tests scripts
+      - name: Architecture (import-linter)
+        run: uv run lint-imports
+      - name: Security (bandit)
+        run: uv run bandit -r src -c pyproject.toml
+      - name: Security (pip-audit)
+        run: uv run pip-audit --skip-editable
   test:
-    needs: lint
+    name: Tests
     runs-on: ubuntu-latest
+    needs: lint
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v4
-      - run: uv sync --frozen
-      - run: uv run pytest -m "unit or contract" --cov=src --cov-branch --cov-fail-under=85
-      - run: uv run pytest -m "integration or tool" -n 4
-      - if: contains(steps.changes.outputs.changed, 'prompts/')
-        run: npx promptfoo eval --output junit
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.11.10"
+      - name: Set up Python 3.13.13
+        run: uv python install 3.13.13
+      - name: Install dependencies
+        run: uv sync --frozen --all-extras
+      - name: Run tests
+        run: uv run pytest -m "not slow and not live_llm" --cov=pred17ator --cov-branch --tb=short
+  meta:
+    name: Meta (CI config test)
+    runs-on: ubuntu-latest
+    needs: lint
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.11.10"
+      - name: Set up Python 3.13.13
+        run: uv python install 3.13.13
+      - name: Install dependencies
+        run: uv sync --frozen --all-extras
+      - name: Run meta tests
+        run: uv run pytest tests/meta/ -v
 ```
 
 ---

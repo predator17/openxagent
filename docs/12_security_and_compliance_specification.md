@@ -346,8 +346,8 @@ class LLMSecrets(BaseSettings):
 - **Recovery test annually**: reconstruct from 3 shares, decrypt SOPS file, destroy reconstructed key copy.
 
 #### 7.6 Detection of leaked secrets
-- **Pre-commit:** `gitleaks` scans every commit (Doc #6 Appendix C).
-- **CI:** `trufflehog` full-history on PR; blocks merge on detection.
+- **Pre-commit:** `detect-secrets` scans every commit in Phase 0 (Doc #6 Appendix C); `gitleaks` added in Phase 2+ per §16.3 phase schedule.
+- **CI:** `trufflehog` full-history on PR (Phase 2+); blocks merge on detection.
 - **Runtime:** outbound scrubber (regex SC-031) inspects every LLM/Publisher payload for any `K-*` value; if found, request is dropped + SEV-1 alert (`SecretLeakOutbound`).
 - **Post-publish:** GitHub Secret Scanning + provider-side push protection enabled.
 
@@ -685,7 +685,7 @@ Builds are reproducible-byte-for-byte for `requires-python = "==3.13"` + locked 
 ### 16. CI/CD Pipeline Security
 
 #### 16.1 Branch protection
-- `main` requires: 1 reviewer, signed commits, all CI gates green, up-to-date with base, no force-push, no admin-bypass.
+- `master` requires: 1 reviewer, signed commits, all CI gates green, up-to-date with base, no force-push, no admin-bypass.
 - Branch: trunk-based with short-lived feature branches (Doc #6 §13).
 
 #### 16.2 OIDC + short-lived credentials
@@ -694,25 +694,27 @@ Builds are reproducible-byte-for-byte for `requires-python = "==3.13"` + locked 
 
 #### 16.3 Pipeline gates (mandatory order)
 
-| # | Gate | Tool | Action on fail |
-|---|------|------|----------------|
-| 1 | Lint | ruff | block |
-| 2 | Format | black | block |
-| 3 | Type | mypy --strict | block |
-| 4 | Imports contract | import-linter | block |
-| 5 | Tests | pytest (unit/contract/node/tool/prompt) | block |
-| 6 | Coverage gate | 85 / 95 % branch | block |
-| 7 | Mutation | mutmut on critical modules (Doc #9) | warn (block ≥ Phase 2) |
-| 8 | SAST | bandit + semgrep ruleset `p/python` + `p/owasp-top-ten` | block on HIGH |
-| 9 | Secret scan | gitleaks + trufflehog | block on any |
-| 10 | SCA | pip-audit + grype + trivy | block HIGH/CRITICAL w/ fix |
-| 11 | License check | pip-licenses against allow-list | block on disallowed |
-| 12 | SBOM gen + sign | syft + cosign | block on missing |
-| 13 | Container build (rootless, BuildKit) | docker buildx | block |
-| 14 | Image scan | trivy image | block HIGH+ |
-| 15 | Image sign + provenance | cosign + SLSA generator | block |
-| 16 | E2E smoke (ephemeral env) | pytest-playwright | block |
-| 17 | Frozen-anchor byte-equality | pytest | block |
+> **Phase-gating note (ADR-0033).** The table below defines the **full end-state** — 17 gates that must be green before any production release. Phase 0 implements the Phase-0 components of gates 1–10: ruff, black + ruff-format, mypy --strict, import-linter, pytest, bandit, pip-audit --skip-editable, and detect-secrets. The Phase 2+ additions (semgrep on gate 8, gitleaks + trufflehog on gate 9, grype + trivy on gate 10) and gates 11–17 (SBOM, SLSA, container scanning, E2E, frozen-anchor) are activated as the corresponding infrastructure is built. See Doc #6 §20 (Phase Evolution) for the activation schedule.
+
+| # | Gate | Tool | Action on fail | Phase |
+|---|------|------|----------------|-------|
+| 1 | Lint | ruff | block | Phase 0 |
+| 2 | Format | black + ruff-format | block | Phase 0 |
+| 3 | Type | mypy --strict | block | Phase 0 |
+| 4 | Imports contract | import-linter | block | Phase 0 |
+| 5 | Tests | pytest (unit/contract/node/tool/prompt) | block | Phase 0 |
+| 6 | Coverage gate | 85 / 95 % branch | block | Phase 1 |
+| 7 | Mutation | mutmut on critical modules (Doc #9) | warn (block ≥ Phase 2) | Phase 2 |
+| 8 | SAST | bandit + semgrep ruleset `p/python` + `p/owasp-top-ten` | block on HIGH | bandit: Phase 0; semgrep: Phase 2 |
+| 9 | Secret scan | detect-secrets (Phase 0) → gitleaks + trufflehog (Phase 2+) | block on any | Phase 0 (detect-secrets), Phase 2 (gitleaks+trufflehog) |
+| 10 | SCA | pip-audit --skip-editable (Phase 0) + grype + trivy (Phase 2+) | block HIGH/CRITICAL w/ fix | pip-audit: Phase 0; grype/trivy: Phase 2 |
+| 11 | License check | pip-licenses against allow-list | block on disallowed | Phase 2 |
+| 12 | SBOM gen + sign | syft + cosign | block on missing | Phase 2 |
+| 13 | Container build (rootless, BuildKit) | docker buildx | block | Phase 2 |
+| 14 | Image scan | trivy image | block HIGH+ | Phase 2 |
+| 15 | Image sign + provenance | cosign + SLSA generator | block | Phase 2 |
+| 16 | E2E smoke (ephemeral env) | pytest-playwright | block | Phase 1 |
+| 17 | Frozen-anchor byte-equality | pytest | block | Phase 1 |
 
 #### 16.4 Pull-request hygiene
 - PR template includes: threat-model delta, secrets-touched flag, dependency licence delta.
@@ -1237,4 +1239,3 @@ DPO sign-off; record stored in `docs/dpia/`. Triggers revision: new PII type, ne
 ---
 
 *End of document — pred17ator Security & Compliance Specification v1.0.*
-

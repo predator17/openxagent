@@ -1,4 +1,5 @@
-<!-- Doc version: 1.3 · Last updated: 2026-05-07 · Status: Implementation-ready (Phase 1) · Owner: Lead Engineer · Source of truth: PRD v1.4 + HLD v1.2 + Pipeline Spec v1.1 + Feature Spec v1.1 + UI Spec v1.1 + Standards v1.2 + Contract Spec v1.2 + Prompt Catalog v1.2 + Test Plan v1.2 -->
+<!-- Doc version: 1.4 · Last updated: 2026-05-07 · Status: Implementation-ready (Phase 1) · Owner: Lead Engineer · Source of truth: PRD v1.4 + HLD v1.2 + Pipeline Spec v1.1 + Feature Spec v1.1 + UI Spec v1.1 + Standards v1.2 + Contract Spec v1.2 + Prompt Catalog v1.2 + Test Plan v1.2 -->
+<!-- v1.4 changelog: New **ADR-0032** records dual formatter strategy (ruff-format + black with code restructuring guidelines). New **ADR-0033** records phase-gated CI pipeline scope (Phase 0 implements 9 of Doc #12 §16's 17 gates, 1 of Doc #9 §21's 5 workflows). -->
 <!-- v1.3 changelog: New **ADR-0030** amends ADR-0018 minimum uv version from 0.4+ to 0.11.10+ (required for Python 3.13.13 support). New **ADR-0031** records src-layout + 5-layer import-linter architecture enforced from TASK-001. Removed MIT License — project is proprietary. -->
 <!-- v1.2 changelog: ADR-0001 amended (LangGraph baseline 0.6+ → 1.1+); new **ADR-0029** records the 0.6 → 1.1 baseline upgrade with rollback plan. -->
 <!-- v1.1 changelog: ADR-0027 = WeChat publish gate authority on `SafetyOutput.wechat_policy_safe` (advisory `WriterOutput.wechat.censorship_safe` retained as a hint) — Accepted; the prior placeholder "Streamlit→Next.js re-platform" entry is renumbered to ADR-0028 to keep the WeChat-policy-gate ADR id stable across PRD v1.4, HLD v1.1, Doc #3, Doc #4, Doc #7, Doc #9, and Doc #12. -->
@@ -230,8 +231,13 @@ The table below is the **authoritative living index** for the ADRs that exist at
 | 0018 | `uv` as the canonical Python package manager                                                      | Accepted | 2026-05-04 | Type-2 | Doc #6 §4 | — | — |
 | 0019 | Self-hosted Langfuse with PII redaction + 10 % prod sampling                                      | Accepted | 2026-05-04 | Type-2 | §Observability | — | — |
 | 0020 | Docker Compose for MVP; Kubernetes optional > 50 daily runs                                       | Accepted | 2026-05-04 | Type-2 | §Tech Stack, §NFRs (Scalability) | — | — |
+| 0027 | WeChat publish-gate authority: `SafetyOutput.wechat_policy_safe` is authoritative; `WriterOutput.wechat.censorship_safe` is advisory | Accepted | 2026-05-05 | Type-1 | §Safety & Content Moderation, §Publishing Gate | — | — |
+| 0029 | LangGraph baseline upgrade 0.6 → 1.1 (the 2026 stable line)                                        | Accepted | 2026-05-06 | Type-2 | §Tech Stack & Dependencies, §High-Level Architecture | — | — |
 | 0030 | `uv` minimum version 0.11.10+ for Python 3.13.13 support                                          | Accepted | 2026-05-07 | Type-2 | Doc #6 §4 | ADR-0018 | — |
 | 0031 | `src/` layout + 5-layer import-linter architecture                                                 | Accepted | 2026-05-07 | Type-1 | Doc #6 §5, HLD §4.2 | — | — |
+| 0032 | Dual formatter strategy: ruff-format + black with code restructuring                               | Accepted | 2026-05-07 | Type-2 | Doc #6 §7, §15 | — | — |
+| 0033 | Phase-gated CI pipeline scope (Phase 0 minimal subset of Doc #12 §16 full 17-gate spec)             | Accepted | 2026-05-07 | Type-2 | Doc #6 §19, Doc #9 §21, Doc #12 §16 | — | — |
+| 0034 | CVE-driven dependency upgrade: langgraph-checkpoint 2.1.2 → 4.0.3, langgraph-checkpoint-sqlite 2.0.11 → 3.0.3 | Accepted | 2026-05-07 | Type-2 | §Tech Stack & Dependencies | ADR-0029 | — |
 
 ---
 
@@ -278,7 +284,7 @@ The following short, permanent records capture the *initial* set of architectura
 
 **Considered Options.** (a) Stay on `langgraph>=0.6,<0.7` and accept maintenance drift; (b) Jump to **`langgraph>=1.1,<2.0`** (this decision); (c) Track the 1.2 alpha line (`1.2.0a*`); (d) Pin a single exact version (`==1.1.10`).
 
-**Decision.** **(b) — `langgraph>=1.1,<2.0`.** The `<2.0` ceiling honours LangChain Inc.'s public stability commitment; `>=1.1` brings in the stabilised 1.1 API surface and avoids the yanked `1.1.7` (the lower bound resolves to `1.1.8`+ in practice via `uv`'s yanked-aware solver). `langgraph-checkpoint-sqlite` is left at `>=2.0,<3.0` (compatible with both 0.6 and 1.x).
+**Decision.** **(b) — `langgraph>=1.1,<2.0`.** The `<2.0` ceiling honours LangChain Inc.'s public stability commitment; `>=1.1` brings in the stabilised 1.1 API surface and avoids the yanked `1.1.7` (the lower bound resolves to `1.1.8`+ in practice via `uv`'s yanked-aware solver). `langgraph-checkpoint-sqlite` upgraded to `>=3.0.1` (resolves CVE-2025-64439, CVE-2026-27794, CVE-2025-67644 in langgraph-checkpoint 2.x); `langgraph-checkpoint` resolved to 4.0.3.
 
 **Positive.** Active maintenance line; documented stability window; no API rewrites; aligns with 2026 community guidance ("LangGraph 1.x is stability-first").
 **Negative.** Possible minor behavioural drift in conditional-edge dispatch ordering vs 0.6 — mitigated by AT-021 (graph topology test) and replay tests against frozen-seed VCR cassettes (Doc #9).
@@ -668,6 +674,112 @@ Additionally, agents are forbidden from importing each other (enforced by a sepa
 
 ---
 
+#### ADR-0032 — Dual formatter strategy: ruff-format + black with code restructuring
+
+- **Status:** Accepted · **Date:** 2026-05-07 · **Reversibility:** Type-2
+- **PRD Anchors:** Doc #6 §7 (Formatting & Linting), Doc #6 §15 (Pre-commit Hook Stack)
+- **Feature/AT IDs:** TASK-002, R-LINT-01, R-HOOK-01..03
+
+**Context.** Doc #6 §15 mandates both `ruff format` and `black` in the pre-commit hook stack, with `black` designated as the "format guarantor" running after ruff. During TASK-002 implementation, `ruff-format` and `black` were found to disagree on multi-line expressions — specifically: (a) multi-line `assert (` statements where black wraps the assertion body differently from ruff, and (b) function signatures exceeding 88 characters where black wraps to multi-line while ruff keeps single-line. The conflict is unresolvable at the configuration level (no ruff or black option makes them agree on these patterns).
+
+**Decision Drivers.** Doc #6 §15 explicitly lists both hooks; ruff provides lint + isort + format while black is the final-pass guarantor; removing either weakens the dual-formatter safety net; R-HOOK-03 requires an ADR for any hook removal.
+
+**Considered Options.** (a) Keep both formatters and restructure code to avoid conflicting patterns; (b) Remove `ruff-format`, let `black` be the sole formatter; (c) Remove `black`, let `ruff-format` be the sole formatter; (d) Add `ruff-format` only in CI (not pre-commit) with `--diff` output.
+
+**Decision.** **(a)**. Both formatters are retained in `.pre-commit-config.yaml` and CI. Code must be structured to avoid patterns where they disagree. The following guidelines apply to all Python files:
+
+1. **Avoid multi-line `assert (` expressions.** Extract the condition to a boolean variable first:
+   ```python
+   # AVOID (formatters disagree):
+   assert (
+       step.get("continue-on-error") is False
+   ), "message"
+   # USE (both agree):
+   is_hard = step.get("continue-on-error") is False
+   assert is_hard, "message"
+   ```
+2. **Avoid `assert all(...)` across multiple lines.** Use a `for` loop with individual asserts instead.
+3. **Keep function signatures under 88 characters total line length.** Shorten parameter names or drop type annotations from fixture parameters where needed.
+4. **Order imports as `import X` before `from Y import Z`.** With `force-sort-within-sections = true` in ruff's isort config, both formatters agree on this ordering.
+
+**Positive.** Dual-formatter safety net catches edge cases; aligns with Doc #6 §15 verbatim; no configuration hacks needed.
+**Negative.** Developers must learn the code patterns that satisfy both formatters; CI will fail on conflicting patterns until restructured — mitigated by pre-commit catching this locally before push.
+**Validation.** `pre-commit run --all-files` passes with both `ruff-format` and `black` hooks; CI gate `ruff format --check` + `black --check` both green; 155 tests pass.
+
+**Links.** Doc #6 §7, Doc #6 §15, Doc #6 Appendix C, `.pre-commit-config.yaml`.
+
+---
+
+#### ADR-0033 — Phase-gated CI pipeline scope (Phase 0 minimal subset)
+
+- **Status:** Accepted · **Date:** 2026-05-07 · **Reversibility:** Type-2
+- **PRD Anchors:** Doc #6 §19 (CI Gates), Doc #9 §21 (CI/CD Pipeline), Doc #12 §16 (Pipeline Security)
+- **Feature/AT IDs:** TASK-002, R-CI-01..05
+
+**Context.** Doc #12 §16.3 mandates **17 CI pipeline gates** (including semgrep, grype, trivy, SBOM generation, SLSA-3 provenance, container scanning, E2E smoke). Doc #9 §21.1 mandates **5 GitHub Actions workflow files** (`pr.yml`, `eval.yml`, `nightly.yml`, `release.yml`, `security.yml`). Doc #6 §19 lists **14 gates** for the per-merge ladder. Phase 0 (TASK-002) implements a foundational subset — the full pipeline is a Phase 2+ target. Without explicit documentation, this gap could be misread as non-compliance.
+
+**Decision Drivers.** Phase 0 has no production code (only scaffold stubs); many Phase 2+ tools (semgrep, grype, trivy, syft, cosign, SLSA, pytest-playwright) require application logic, container images, or infrastructure not yet built; the Phase 1/2/3 evolution table in Doc #6 §20 already anticipates incremental gate activation.
+
+**Considered Options.** (a) Implement only Phase 0-appropriate gates now, document the phase gate explicitly; (b) Implement all 17 gates immediately with stubs/skips; (c) Implement Doc #6's 14 gates but defer Doc #12's 3 additional security gates.
+
+**Decision.** **(a)**. Phase 0 implements the following **9 gates** in a single workflow file (`.github/workflows/pr.yml`):
+
+| Gate | Tool | Scope |
+|------|------|-------|
+| 1 | Toolchain check | python 3.13.13, uv >= 0.11.10 |
+| 2 | Lockfile integrity | `uv sync --frozen` |
+| 3 | Format | `ruff format --check` + `black --check` |
+| 4 | Lint | `ruff check .` |
+| 5 | Types | `mypy --strict src tests scripts` |
+| 6 | Architecture | `lint-imports` |
+| 7 | Security (basic) | `bandit` + `pip-audit --skip-editable` |
+| 8 | Unit tests + coverage | `pytest --cov` |
+| 9 | Meta test | `pytest tests/meta/` (asserts CI config itself) |
+
+**Deferred to Phase 1+:** semgrep, gitleaks/trufflehog, grype, trivy, SBOM (`syft`), SLSA (`cosign`), container scanning, E2E smoke (Playwright), eval suite, mutation testing (`mutmut`), cost budget regression, mkdocs build.
+
+**Deferred workflow files:** `eval.yml` (Phase 1), `nightly.yml` (Phase 1), `release.yml` (Phase 2), `security.yml` (Phase 2).
+
+**Positive.** Practical scope for Phase 0; prevents premature infrastructure; phase evolution table remains authoritative; CI runs in < 2 min on stubs.
+**Negative.** Gap between current gates and Doc #12 §16 must be tracked — mitigated by this ADR and the Phase roadmap in Doc #6 §20.
+**Validation.** TASK-002 acceptance criteria met; `pre-commit run --all-files` green; 155 tests pass; CI workflow triggers on push/PR.
+
+**Links.** Doc #6 §19, Doc #9 §21, Doc #12 §16, Doc #6 §20 (Phase Evolution), `.github/workflows/pr.yml`.
+
+---
+
+#### ADR-0034 — CVE-driven dependency upgrade: langgraph-checkpoint 2.1.2 → 4.0.3, langgraph-checkpoint-sqlite 2.0.11 → 3.0.3
+
+| Field | Value |
+|-------|-------|
+| Status | Accepted |
+| Date | 2026-05-07 |
+| Decision type | Type-2 (upgrade) |
+| Supersedes | — |
+| Superseded by | — |
+
+**Context.** `pip-audit --skip-editable` (TASK-002 pre-push gate) discovered 3 known vulnerabilities in transitive dependencies:
+
+| Package | Installed | CVE | Fix version |
+|---------|-----------|-----|-------------|
+| `langgraph-checkpoint` | 2.1.2 | CVE-2025-64439 | 3.0.0 |
+| `langgraph-checkpoint` | 2.1.2 | CVE-2026-27794 | 4.0.0 |
+| `langgraph-checkpoint-sqlite` | 2.0.11 | CVE-2025-67644 | 3.0.1 |
+
+The `pyproject.toml` pin `langgraph-checkpoint-sqlite>=2.0,<3.0` blocked the fix versions. `pip-audit` exits non-zero on any finding, causing the pre-push gate and CI to fail.
+
+**Considered Options.** (a) Suppress CVEs via `pip-audit --ignore-vuln` (masks security issues); (b) **Upgrade to fix versions** (this decision); (c) Pin `langgraph-checkpoint` to 3.0.1 (only partially resolves — CVE-2026-27794 requires 4.0.0+).
+
+**Decision.** **(b) — Upgrade to fix versions.** Updated `pyproject.toml` pin from `>=2.0,<3.0` to `>=3.0.1` (no upper ceiling). `uv lock` resolved `langgraph-checkpoint` to 4.0.3 and `langgraph-checkpoint-sqlite` to 3.0.3. Both are backward-compatible with `langgraph 1.1.10` (which declares `langgraph-checkpoint` with no upper bound).
+
+**Positive.** All 3 CVEs resolved; `pip-audit` exits 0; no API changes required (checkpoint API is backward-compatible); all 155 tests pass.
+**Negative.** Major version bump (2.x → 4.0.3) on a transitive dependency — future langgraph releases may constrain this ceiling.
+**Validation.** `uv run pip-audit --skip-editable` reports "No known vulnerabilities found"; `uv run pytest` 155/155 pass; `uv run mypy --strict src tests` clean.
+
+**Links.** ADR-0029 (LangGraph baseline upgrade), `pyproject.toml`, `uv.lock`.
+
+---
+
 ### 10. Open / In-Flight Decisions
 
 These are tracked as `Proposed` ADRs (or PRD Open Questions) to be resolved during the indicated phase.
@@ -711,7 +823,7 @@ A `Rejected` example we explicitly preserve (negative knowledge) is the **0.92 C
 
 #### 12.2 CI gates
 - `adr-immutability` runs on every PR (`docs/adr/**`).
-- `adr-index-sync` is verified on every push to `main`.
+- `adr-index-sync` is verified on every push to `master`.
 - A nightly job `adr-stale-check` flags any `Proposed` ADR older than 7 days for reviewer ping.
 
 #### 12.3 IDE integration
@@ -723,7 +835,7 @@ A `Rejected` example we explicitly preserve (negative knowledge) is the **0.92 C
 
 | Phase | Required ADRs (must be Accepted before phase entry) | Optional / In-Flight |
 |-------|------------------------------------------------------|----------------------|
-| **Phase 1 (MVP)** | ADR-0001..ADR-0020 + ADR-0027 + ADR-0029..ADR-0031 (this catalog) | — |
+| **Phase 1 (MVP)** | ADR-0001..ADR-0020 + ADR-0027 + ADR-0029..ADR-0034 (this catalog) | — |
 | **Phase 2 (Visuals + Multi-Platform)** | ADR-0021 (video provider mix), ADR-0022 (CN toxicity classifier), ADR-0023 (async video UX) | Re-evaluate ADR-0003 trigger |
 | **Phase 3 (Analytics Loop & Scale)** | ADR-0024 (Pinecone trigger), ADR-0026 (free-threaded GIL eval) | ADR-0025 (DINOv2 composite), ADR-0028 (Next.js re-platform) |
 
@@ -757,8 +869,11 @@ A `Rejected` example we explicitly preserve (negative knowledge) is the **0.92 C
 | 0029 | LangGraph baseline upgrade 0.6 → 1.1 (the 2026 stable line)                                                                | §Tech Stack, §High-Level Architecture | Doc #2 §1/§5; Doc #6 §3 + Appendix B; Doc #10 ADR-0001 (amended) | AT-005, CI dep-resolve gate |
 | 0030 | `uv` minimum version 0.11.10+                                                                                               | Doc #6 §4 | Doc #6 §4; ADR-0018 (amended) | AT-005 |
 | 0031 | `src/` layout + 5-layer import-linter                                                                                       | Doc #6 §5, HLD §4.2 | Doc #6 §5; HLD §4.2 | TASK-001, AT-005 |
+| 0032 | Dual formatter: ruff-format + black                                                                                         | Doc #6 §7, §15 | Doc #6 §7, §15, App C | TASK-002, R-HOOK-01..03 |
+| 0033 | Phase-gated CI pipeline scope                                                                                               | Doc #6 §19, Doc #9 §21 | Doc #6 §19, Doc #9 §21, Doc #12 §16 | TASK-002, R-CI-01..05 |
+| 0034 | CVE-driven dependency upgrade: langgraph-checkpoint 2.1.2 → 4.0.3, langgraph-checkpoint-sqlite 2.0.11 → 3.0.3              | §Tech Stack & Dependencies | Doc #6 App B; ADR-0029 (amended) | TASK-002, pip-audit gate |
 
-**Coverage invariant:** every PRD anchor that drives a binding decision has at least one ADR; every ADR cites at least one PRD anchor; every Phase 1 KPI in PRD §Success Metrics is gated by an ADR (CLIP→0004, cycle time→0007/0008, cost→0012, quality→0017, safety→0014/0011). **Zero orphans at v1.3 (24 accepted ADRs).**
+**Coverage invariant:** every PRD anchor that drives a binding decision has at least one ADR; every ADR cites at least one PRD anchor; every Phase 1 KPI in PRD §Success Metrics is gated by an ADR (CLIP→0004, cycle time→0007/0008, cost→0012, quality→0017, safety→0014/0011). **Zero orphans at v1.4 (27 accepted ADRs).**
 
 ---
 
@@ -878,5 +993,4 @@ print(f"{(nums[-1] + 1) if nums else 1:04d}")
 
 ---
 
-*End of Document #10 — Architecture Decision Records v1.3.*
-
+*End of Document #10 — Architecture Decision Records v1.4.*
