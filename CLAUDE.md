@@ -61,7 +61,7 @@ Avoid flat structures. When adding files, place them logically and update import
 
 ## Tech Stack
 ### Python (primary)
-- Python 3.14.4 (enforced per [06_project_directory_structure_and_coding_standards.md](docs/06_project_directory_structure_and_coding_standards.md))
+- Python 3.13 (enforced per [06_project_directory_structure_and_coding_standards.md](docs/06_project_directory_structure_and_coding_standards.md))
 - Package management: uv (uv sync --frozen)
 - Orchestration: LangGraph 1.1+ (hub-and-spoke Supervisor)
 - Models: Pydantic v2 StrictModel/VersionedModel (frozen, extra="forbid")

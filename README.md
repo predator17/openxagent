@@ -56,19 +56,19 @@ graph TD
 
 ### Tech Stack
 
-| Layer | Technology |
-|-------|-----------|
+| Layer | Technology                                                                        |
+|-------|-----------------------------------------------------------------------------------|
 | Orchestration | LangGraph 1.1.x (`langgraph>=1.1,<2.0`) + LangGraph Studio (the 2026 stable line) |
-| LLM Gateway | OpenRouter (primary) + LiteLLM (fallback proxy) |
-| LLM Providers | Grok-4, Claude Opus, Zhipu GLM, DeepSeek, MiniMax, Gemini |
-| Memory / Vector DB | Chroma (MVP; Pinecone migration documented) |
-| Embedding Model | `sentence-transformers/all-MiniLM-L6-v2` (384 dims) |
-| Visual Generation | Grok Imagine (primary); MiniMax (fallback) |
-| Frontend | Streamlit (MVP); cyber-noir dark-mode UI |
-| Observability | LangGraph tracing → self-hosted Langfuse (PII-redacted, 10 % sampled) |
-| Deployment | Docker Compose (local/VPS); optional Kubernetes for >50 daily runs |
-| Language | Python 3.14.4 · Pydantic v2.10+ · strict typing (`mypy --strict`) |
-| Security | Docker secrets / Doppler / Vault · Prompt-injection defence (5-layer) |
+| LLM Gateway | OpenRouter (primary) + LiteLLM (fallback proxy)                                   |
+| LLM Providers | Grok-4, Claude Opus, Zhipu GLM, DeepSeek, MiniMax, Gemini                         |
+| Memory / Vector DB | Chroma (MVP; Pinecone migration documented)                                       |
+| Embedding Model | `sentence-transformers/all-MiniLM-L6-v2` (384 dims)                               |
+| Visual Generation | Grok Imagine (primary); MiniMax (fallback)                                        |
+| Frontend | Streamlit (MVP); cyber-noir dark-mode UI                                          |
+| Observability | LangGraph tracing → self-hosted Langfuse (PII-redacted, 10 % sampled)             |
+| Deployment | Docker Compose (local/VPS); optional Kubernetes for >50 daily runs                |
+| Language | Python 3.13 · Pydantic v2.10+ · strict typing (`mypy --strict`)                 |
+| Security | Docker secrets / Doppler / Vault · Prompt-injection defence (5-layer)             |
 
 ---
 
@@ -141,22 +141,22 @@ pred17ator/
 
 The `docs/` directory contains 13 inter-linked, implementation-ready specification documents (the PRD plus 12 numbered specs) alongside a master inventory. Every document uses a consistent format: HTML-comment header, scope/fidelity-rule blockquote, numbered sections with reading-order maps, Mermaid diagrams, traceability matrices, and appendices.
 
-| # | Document | Purpose |
-|---|----------|---------|
-| 1 | [Product Requirements Document](docs/product_requirements_document.md) | Vision, user stories, data models, NFRs, KPIs, phases |
-| 2 | [System Architecture (HLD)](docs/02_system_architecture_hld.md) | Agent catalogue, LangGraph topology, state contracts, deployment |
-| 3 | [Data Pipeline & Flow Specification](docs/03_data_pipeline_and_flow_specification.md) | End-to-end data flow, 12-stage catalog, checkpointing, replay |
-| 4 | [Detailed Feature Specifications](docs/04_detailed_feature_specifications.md) | 17 features with GWT acceptance criteria, edge cases, MoSCoW priority |
-| 5 | [UI/UX Design Specifications & Mockup Deck](docs/05_ui_ux_design_specifications_and_mockup_deck.md) | Dark-mode cyber-noir design system, 14 screens, component library |
-| 6 | [Project Directory Structure & Coding Standards](docs/06_project_directory_structure_and_coding_standards.md) | Repo layout, Python 3.14.4 toolchain, ruff/black/mypy, pre-commit |
-| 7 | [Interface & Contract Specifications](docs/07_interface_and_contract_specifications.md) | Pydantic v2 strict models, tool signatures, error hierarchy |
-| 8 | [Prompt Library Catalog](docs/08_prompt_library_catalog.md) | YAML + Jinja2 templates, 32 prompts, injection guardrails, promptfoo |
-| 9 | [Test Strategy & Acceptance Test Plan](docs/09_test_strategy_and_acceptance_test_plan.md) | 11-layer test pyramid, golden datasets, 110 acceptance tests |
+| # | Document | Purpose                                                                                                                                            |
+|---|----------|----------------------------------------------------------------------------------------------------------------------------------------------------|
+| 1 | [Product Requirements Document](docs/product_requirements_document.md) | Vision, user stories, data models, NFRs, KPIs, phases                                                                                              |
+| 2 | [System Architecture (HLD)](docs/02_system_architecture_hld.md) | Agent catalogue, LangGraph topology, state contracts, deployment                                                                                   |
+| 3 | [Data Pipeline & Flow Specification](docs/03_data_pipeline_and_flow_specification.md) | End-to-end data flow, 12-stage catalog, checkpointing, replay                                                                                      |
+| 4 | [Detailed Feature Specifications](docs/04_detailed_feature_specifications.md) | 17 features with GWT acceptance criteria, edge cases, MoSCoW priority                                                                              |
+| 5 | [UI/UX Design Specifications & Mockup Deck](docs/05_ui_ux_design_specifications_and_mockup_deck.md) | Dark-mode cyber-noir design system, 14 screens, component library                                                                                  |
+| 6 | [Project Directory Structure & Coding Standards](docs/06_project_directory_structure_and_coding_standards.md) | Repo layout, Python 3.13 toolchain, ruff/black/mypy, pre-commit                                                                                    |
+| 7 | [Interface & Contract Specifications](docs/07_interface_and_contract_specifications.md) | Pydantic v2 strict models, tool signatures, error hierarchy                                                                                        |
+| 8 | [Prompt Library Catalog](docs/08_prompt_library_catalog.md) | YAML + Jinja2 templates, 32 prompts, injection guardrails, promptfoo                                                                               |
+| 9 | [Test Strategy & Acceptance Test Plan](docs/09_test_strategy_and_acceptance_test_plan.md) | 11-layer test pyramid, golden datasets, 110 acceptance tests                                                                                       |
 | 10 | [Architecture Decision Records](docs/10_architecture_decision_records.md) | MADR 4.0 format, 22 accepted ADRs (incl. ADR-0027 WeChat publish gate authority + ADR-0029 LangGraph 0.6→1.1 baseline upgrade), append-only ledger |
-| 11 | [Deployment & Operations Runbook](docs/11_deployment_and_operations_runbook.md) | Docker Compose setup, backup/restore, scaling, monitoring |
-| 12 | [Security & Compliance Specification](docs/12_security_and_compliance_specification.md) | 5-layer injection defence, PII handling, GDPR/PIPL, SOC 2 mapping |
-| 13 | [Evaluation & Monitoring Plan](docs/13_evaluation_and_monitoring_plan.md) | Critic calibration (Spearman ≥ 0.7), Safety P/R ≥ 0.95, drift detection |
-| — | [Document Inventory](docs/document_inventory.md) | Master index of all documents with owners, dependencies, priority |
+| 11 | [Deployment & Operations Runbook](docs/11_deployment_and_operations_runbook.md) | Docker Compose setup, backup/restore, scaling, monitoring                                                                                          |
+| 12 | [Security & Compliance Specification](docs/12_security_and_compliance_specification.md) | 5-layer injection defence, PII handling, GDPR/PIPL, SOC 2 mapping                                                                                  |
+| 13 | [Evaluation & Monitoring Plan](docs/13_evaluation_and_monitoring_plan.md) | Critic calibration (Spearman ≥ 0.7), Safety P/R ≥ 0.95, drift detection                                                                            |
+| — | [Document Inventory](docs/document_inventory.md) | Master index of all documents with owners, dependencies, priority                                                                                  |
 
 **Fidelity rule** (applies across all docs): On conflict, the **PRD wins**, then HLD, then Pipeline Spec, then downstream documents in inventory order.
 
@@ -164,14 +164,14 @@ The `docs/` directory contains 13 inter-linked, implementation-ready specificati
 
 ### Getting Started
 
-> **Prerequisites:** Python 3.14.4, `uv` ≥ 0.5.0, Docker 27+, Docker Compose v2.30+
+> **Prerequisites:** Python 3.13, `uv` ≥ 0.5.0, Docker 27+, Docker Compose v2.30+
 
 ```bash
 # Clone
 git clone https://github.com/pred17ator/pred17ator.git && cd pred17ator
 
 # Bootstrap environment
-uv python install 3.14.4
+uv python install 3.13
 uv sync --all-extras --frozen
 uv run pre-commit install --hook-type pre-commit --hook-type commit-msg
 

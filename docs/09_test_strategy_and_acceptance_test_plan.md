@@ -11,7 +11,7 @@
 >
 > **Audience.** QA engineers, agent implementers, prompt engineers, SRE/DevOps owning the CI/CD pipeline, security reviewers, release managers, and future AI coding agents that must keep the bar without manual interpretation.
 >
-> **Tooling baseline.** Python 3.14.4 · pytest 8.3+ · pytest-asyncio · pytest-xdist · pytest-cov · hypothesis 6.110+ · VCR.py 6+ · `langgraph.testing` (LangGraph 1.1+ test harness) · `promptfoo` 0.90+ · `ragas` 0.2+ (RAG eval) · `deepeval` 2+ (LLM-as-judge harness) · `locust` 2.30+ (load) · `pytest-benchmark` (perf) · `mutmut` (mutation) · `bandit` + `pip-audit` + `semgrep` (security static) · `garak` 0.10+ (LLM red-team) · Langfuse (trace assertions) · GitHub Actions (CI).
+> **Tooling baseline.** Python 3.13 · pytest 8.3+ · pytest-asyncio · pytest-xdist · pytest-cov · hypothesis 6.110+ · VCR.py 6+ · `langgraph.testing` (LangGraph 1.1+ test harness) · `promptfoo` 0.90+ · `ragas` 0.2+ (RAG eval) · `deepeval` 2+ (LLM-as-judge harness) · `locust` 2.30+ (load) · `pytest-benchmark` (perf) · `mutmut` (mutation) · `bandit` + `pip-audit` + `semgrep` (security static) · `garak` 0.10+ (LLM red-team) · Langfuse (trace assertions) · GitHub Actions (CI).
 
 ---
 

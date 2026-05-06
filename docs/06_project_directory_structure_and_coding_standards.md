@@ -2,7 +2,7 @@
 <!-- v1.2 changelog: LangGraph baseline upgraded from 0.6.x (the 2026 release line) to **LangGraph 1.1** (latest stable as of 2026-05-06; 1.0 GA was 2025-10-17 with a no-breaking-changes-until-2.0 commitment). Affected: §3 narrative, dep table (Orchestration row), Appendix B `pyproject.toml` pin (`langgraph>=1.1,<2.0`). Rationale captured in ADR-0029 (Doc #10). -->
 # Project Directory Structure & Coding Standards — pred17ator
 
-> **Scope.** Document **#6** of the project inventory. Defines the **canonical repository layout**, **mandatory Python toolchain (Python 3.14.4)**, **linting/formatting/typing rules**, **pre-commit hooks**, **naming and import conventions**, **logging/secret/config rules**, **testing layout**, **MCP/tool integration**, and **CI gates** for the pred17ator codebase. **Must be read before any production code is written.**
+> **Scope.** Document **#6** of the project inventory. Defines the **canonical repository layout**, **mandatory Python toolchain (Python 3.13)**, **linting/formatting/typing rules**, **pre-commit hooks**, **naming and import conventions**, **logging/secret/config rules**, **testing layout**, **MCP/tool integration**, and **CI gates** for the pred17ator codebase. **Must be read before any production code is written.**
 >
 > **Fidelity rule.** Every rule traces to a PRD anchor, HLD §, Feature `F-NN`, or Acceptance Test `AT-NNN`. On conflict: **PRD > HLD > Pipeline Spec > Feature Spec > UI/UX Spec > this document**.
 >
@@ -14,33 +14,33 @@
 
 ### 1. Document Map & Reading Order
 
-| § | Section | Question Answered |
-|---|---------|-------------------|
-| 2  | Guiding Principles | "What philosophy drives the standards?" |
-| 3  | Runtime & Toolchain (Python 3.14.4 enforcement) | "Which versions are mandatory?" |
+| § | Section                                                    | Question Answered |
+|---|------------------------------------------------------------|-------------------|
+| 2  | Guiding Principles                                         | "What philosophy drives the standards?" |
+| 3  | Runtime & Toolchain (Python 3.13 enforcement)              | "Which versions are mandatory?" |
 | 4  | Package & Environment Management (`uv` + `pyproject.toml`) | "How are dependencies pinned?" |
-| 5  | Canonical Repository Layout | "Where does every file live?" |
-| 6  | Module Boundaries & Layered Architecture | "What can import what?" |
-| 7  | Formatting (`black`) & Linting (`ruff`) Rules | "How is code shaped?" |
-| 8  | Static Typing (`mypy --strict`) & Type Conventions | "How are types written?" |
-| 9  | Naming Conventions | "How are things named?" |
-| 10 | Import Rules & Dependency Direction | "How are modules wired?" |
-| 11 | Docstrings, Comments & File Headers | "How is intent documented?" |
-| 12 | Logging, Tracing & Observability Hooks | "How do we log?" |
-| 13 | Testing Standards & Layout | "How are tests organised?" |
-| 14 | Git, Branching, Commits & PR Standards | "How do we collaborate?" |
-| 15 | Pre-commit Hook Stack | "What runs before every commit?" |
-| 16 | Secrets, Config & Environment Variables | "How are secrets handled?" |
-| 17 | MCP / Tool & External Integration Standards | "How are tools wired?" |
-| 18 | Configuration Files (`config/`, `prompts/`) Conventions | "How are YAMLs structured?" |
-| 19 | Continuous Integration Gates | "What blocks a merge?" |
-| 20 | Phase 1 / 2 / 3 Standards Evolution | "What tightens over time?" |
-| 21 | Open Questions | "What is deferred?" |
-| 22 | Traceability Matrix (Rule ↔ PRD/HLD/Feature) | "Why does each rule exist?" |
-| A  | Appendix A — Authoritative Tool Versions | — |
-| B  | Appendix B — Reference `pyproject.toml` skeleton | — |
-| C  | Appendix C — Reference `.pre-commit-config.yaml` | — |
-| D  | Appendix D — Glossary | — |
+| 5  | Canonical Repository Layout                                | "Where does every file live?" |
+| 6  | Module Boundaries & Layered Architecture                   | "What can import what?" |
+| 7  | Formatting (`black`) & Linting (`ruff`) Rules              | "How is code shaped?" |
+| 8  | Static Typing (`mypy --strict`) & Type Conventions         | "How are types written?" |
+| 9  | Naming Conventions                                         | "How are things named?" |
+| 10 | Import Rules & Dependency Direction                        | "How are modules wired?" |
+| 11 | Docstrings, Comments & File Headers                        | "How is intent documented?" |
+| 12 | Logging, Tracing & Observability Hooks                     | "How do we log?" |
+| 13 | Testing Standards & Layout                                 | "How are tests organised?" |
+| 14 | Git, Branching, Commits & PR Standards                     | "How do we collaborate?" |
+| 15 | Pre-commit Hook Stack                                      | "What runs before every commit?" |
+| 16 | Secrets, Config & Environment Variables                    | "How are secrets handled?" |
+| 17 | MCP / Tool & External Integration Standards                | "How are tools wired?" |
+| 18 | Configuration Files (`config/`, `prompts/`) Conventions    | "How are YAMLs structured?" |
+| 19 | Continuous Integration Gates                               | "What blocks a merge?" |
+| 20 | Phase 1 / 2 / 3 Standards Evolution                        | "What tightens over time?" |
+| 21 | Open Questions                                             | "What is deferred?" |
+| 22 | Traceability Matrix (Rule ↔ PRD/HLD/Feature)               | "Why does each rule exist?" |
+| A  | Appendix A — Authoritative Tool Versions                   | — |
+| B  | Appendix B — Reference `pyproject.toml` skeleton           | — |
+| C  | Appendix C — Reference `.pre-commit-config.yaml`           | — |
+| D  | Appendix D — Glossary                                      | — |
 
 ---
 
@@ -59,20 +59,20 @@
 
 ---
 
-### 3. Runtime & Toolchain — Python 3.14.4 Mandatory
+### 3. Runtime & Toolchain — Python 3.13 Mandatory
 
-> **Lead-Engineer Mandate (non-negotiable):** the project targets **CPython 3.14.4** exclusively. No 3.13, no 3.15-pre, no PyPy, no alternative interpreters. Free-threaded (no-GIL) builds are **not** supported in Phase 1 (LangGraph 2026 stable wheels still target the GIL build).
+> **Lead-Engineer Mandate (non-negotiable):** the project targets **CPython 3.13** exclusively. No 3.13, no 3.15-pre, no PyPy, no alternative interpreters. Free-threaded (no-GIL) builds are **not** supported in Phase 1 (LangGraph 2026 stable wheels still target the GIL build).
 
 #### 3.1 Pinning mechanisms (defence-in-depth)
 
-| Layer | File | Pin |
-|-------|------|-----|
-| Interpreter selector | `.python-version` | `3.14.4` |
-| Project metadata | `pyproject.toml` → `[project] requires-python` | `==3.14.4` |
-| Environment manager | `uv` (≥ 0.5.0) reading `uv.lock` | resolves only against 3.14.4 |
+| Layer | File | Pin                                                               |
+|-------|------|-------------------------------------------------------------------|
+| Interpreter selector | `.python-version` | `3.14.4`                                                          |
+| Project metadata | `pyproject.toml` → `[project] requires-python` | `==3.14.4`                                                        |
+| Environment manager | `uv` (≥ 0.5.0) reading `uv.lock` | resolves only against 3.14.4                                      |
 | CI runner | `.github/workflows/ci.yml` matrix | `python-version: ["3.14.4"]` (single entry, no matrix in Phase 1) |
-| Container | `Dockerfile` base image | `python:3.14.4-slim-bookworm` (digest-pinned) |
-| Editor | `.idea/misc.xml` (PyCharm 2026.1) | SDK = `Python 3.14.4 (uv)` |
+| Container | `Dockerfile` base image | `python:3.14.4-slim-bookworm` (digest-pinned)                     |
+| Editor | `.idea/misc.xml` (PyCharm 2026.1) | SDK = `Python 3.13 (uv)`                                          |
 
 #### 3.2 Why 3.14.4 specifically
 - **PEP 649** (deferred-evaluation annotations) — eliminates `from __future__ import annotations` boilerplate; required for clean Pydantic-v2 forward refs in `GraphState`.
@@ -899,13 +899,13 @@ llm_fallback_chain:     # PRD §Tech Stack
 
 ### 21. Open Questions (deferred — track in `docs/adr/`)
 
-| # | Question | Owner | Trigger to resolve |
-|---|----------|-------|--------------------|
-| OQ-STD-01 | When (if ever) to enable Python 3.14 free-threaded build for parallel agent execution? | Lead Engineer | LangGraph 2026.x stable on no-GIL wheels. |
-| OQ-STD-02 | Adopt `pyright` alongside `mypy` (Phase 2)? | Lead Engineer | Mypy false-positive rate or speed becomes painful. |
-| OQ-STD-03 | Move from `black` to `ruff format` only? | Lead Engineer | `ruff format` reaches feature parity; remove `black` to halve hook time. |
-| OQ-STD-04 | When to introduce mutation testing? | QA Lead | After Phase-1 coverage stabilises ≥ 90 %. |
-| OQ-STD-05 | Branch-protection `required-reviewers` count: 1 vs 2? | Lead Engineer | When team size ≥ 3 reviewers. |
+| # | Question                                                                                   | Owner | Trigger to resolve |
+|---|--------------------------------------------------------------------------------------------|-------|--------------------|
+| OQ-STD-01 | When (if ever) to enable Python 3.13 free-threaded build for parallel agent execution?     | Lead Engineer | LangGraph 2026.x stable on no-GIL wheels. |
+| OQ-STD-02 | Adopt `pyright` alongside `mypy` (Phase 2)?                                                | Lead Engineer | Mypy false-positive rate or speed becomes painful. |
+| OQ-STD-03 | Move from `black` to `ruff format` only?                                                   | Lead Engineer | `ruff format` reaches feature parity; remove `black` to halve hook time. |
+| OQ-STD-04 | When to introduce mutation testing?                                                        | QA Lead | After Phase-1 coverage stabilises ≥ 90 %. |
+| OQ-STD-05 | Branch-protection `required-reviewers` count: 1 vs 2?                                      | Lead Engineer | When team size ≥ 3 reviewers. |
 | OQ-STD-06 | Standardise on `uv workspaces` to split `pred17ator` into multiple distributable packages? | Architect | Phase-3 productisation. |
 
 ---

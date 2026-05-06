@@ -8,7 +8,7 @@
 >
 > **Audience.** Agent implementers, tool authors, prompt engineers consuming structured outputs, QA writing contract tests, and future AI coding agents that must round-trip every payload without information loss.
 >
-> **Tooling baseline.** Python 3.14.4 · Pydantic v2.10+ (2026 stable) · LangGraph 1.1+ (`langgraph>=1.1,<2.0`; the 2026 stable line) · LangChain Core 0.3+ · `mypy --strict` · `ruff` (see Doc #6).
+> **Tooling baseline.** Python 3.13 · Pydantic v2.10+ (2026 stable) · LangGraph 1.1+ (`langgraph>=1.1,<2.0`; the 2026 stable line) · LangChain Core 0.3+ · `mypy --strict` · `ruff` (see Doc #6).
 
 ---
 

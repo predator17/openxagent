@@ -652,7 +652,7 @@ Production deployments target **SLSA Build Level 3** (May 2026 spec):
 - Verified at deploy time (`cosign verify-attestation`).
 
 #### 15.2 Image hardening
-- Base: `python:3.14.4-slim-bookworm` digest-pinned; minimal layers; multi-stage build.
+- Base: `python:3.13-slim-bookworm` digest-pinned; minimal layers; multi-stage build.
 - Run as non-root UID `10001`; `cap_drop: [ALL]`; `read_only: true`; `no-new-privileges: true`; seccomp default profile (Docker) / `RuntimeDefault` (K8s).
 - Tini PID-1 to forward signals; healthcheck mandatory.
 - Distroless considered — rejected for MVP due to debug friction; revisit Phase 2 (open question).
@@ -673,7 +673,7 @@ Production deployments target **SLSA Build Level 3** (May 2026 spec):
 - **Releases:** annotated tags signed; release notes include digest manifest.
 
 #### 15.6 Build reproducibility
-Builds are reproducible-byte-for-byte for `requires-python = "==3.14.4"` + locked deps; verified by quarterly re-build comparison.
+Builds are reproducible-byte-for-byte for `requires-python = "==3.13"` + locked deps; verified by quarterly re-build comparison.
 
 #### 15.7 Third-party model integrity
 - Local CLIP model (CLIP-L/14) pinned by SHA-256; verified on container start.
@@ -1060,33 +1060,33 @@ DPO sign-off; record stored in `docs/dpia/`. Triggers revision: new PII type, ne
 
 #### 27.1 Master matrix (every PRD security clause → control → test)
 
-| PRD anchor / clause | Threat (§5) | Control(s) | Test/AT id |
-|---------------------|-------------|------------|------------|
-| §Security & Prompt-Injection Defense — pre-Supervisor guard | LLM01, AML.T0051 | §10 5-stack, P-30, sanitiser §13.2 | Doc #9 §10 redteam, AT-070..075 |
-| §Security & Prompt-Injection Defense — tool-call validation | LLM07 | Pydantic Tool envelope, whitelist | Doc #7 §16 contract tests, AT-073 |
-| §Security & Prompt-Injection Defense — Scout output sanitised | LLM01 indirect, AML.T0048 | §10 L1+L2 with `source="external_web"` | AT-074 |
-| §WeChat Policy Engine — `wechat_policy_safe` | content compliance | §12 dual-pass + golden CN set | AT-075, AT-076 |
-| §WeChat Policy Engine — quarterly rule update | drift | §12.2 cadence + ADR | governance review |
-| §Observability — PII redaction before Langfuse | LINDDUN-D, LLM06 | §13 + §18 PIIRedactionProcessor | AT-090..092 |
-| §Observability — 10 % sampling | volume + privacy | §18.2 | AT-093 |
-| §Observability — replay capability | forensics | LangGraph checkpoint, §21.4 | AT-095 |
-| §Memory Layer — daily Chroma backup | T-D | §20 + Doc #11 §10 | AT-101 (restore drill) |
-| §Memory Layer — weekly JSON export | T-D | §20 + Doc #11 §10 | AT-102 |
-| §Memory Layer — `user_feedback_history` PII redacted | LINDDUN-I | §13.2 BR-12 | AT-090 |
-| §NFRs/Security — API keys encrypted at rest | T-I, LLM05 | §7 SOPS+age + Docker secret | AT-103 |
-| §NFRs/Security — data residency: no persistent storage outside user infra | non-compliance | §14.1 + §3 inventory | audit (manual quarterly) |
-| §Cost Model — $20 hard cap | LLM04 | LiteLLM cap + Supervisor pre-flight + Prom alert (3-layer) | AT-061, BudgetCapBreached alert |
-| §Human Checkpoint & Supervisor Resilience — no auto-publish | LLM08 | §11 triple-gate + Publisher /readyz wired to Safety+Human | AT-080..082 |
-| §Human Checkpoint & Supervisor Resilience — 30/60/120 timeout escalation | excessive agency | Notifier + state machine | AT-083 |
+| PRD anchor / clause                                                                        | Threat (§5) | Control(s) | Test/AT id |
+|--------------------------------------------------------------------------------------------|-------------|------------|------------|
+| §Security & Prompt-Injection Defense — pre-Supervisor guard                                | LLM01, AML.T0051 | §10 5-stack, P-30, sanitiser §13.2 | Doc #9 §10 redteam, AT-070..075 |
+| §Security & Prompt-Injection Defense — tool-call validation                                | LLM07 | Pydantic Tool envelope, whitelist | Doc #7 §16 contract tests, AT-073 |
+| §Security & Prompt-Injection Defense — Scout output sanitised                              | LLM01 indirect, AML.T0048 | §10 L1+L2 with `source="external_web"` | AT-074 |
+| §WeChat Policy Engine — `wechat_policy_safe`                                               | content compliance | §12 dual-pass + golden CN set | AT-075, AT-076 |
+| §WeChat Policy Engine — quarterly rule update                                              | drift | §12.2 cadence + ADR | governance review |
+| §Observability — PII redaction before Langfuse                                             | LINDDUN-D, LLM06 | §13 + §18 PIIRedactionProcessor | AT-090..092 |
+| §Observability — 10 % sampling                                                             | volume + privacy | §18.2 | AT-093 |
+| §Observability — replay capability                                                         | forensics | LangGraph checkpoint, §21.4 | AT-095 |
+| §Memory Layer — daily Chroma backup                                                        | T-D | §20 + Doc #11 §10 | AT-101 (restore drill) |
+| §Memory Layer — weekly JSON export                                                         | T-D | §20 + Doc #11 §10 | AT-102 |
+| §Memory Layer — `user_feedback_history` PII redacted                                       | LINDDUN-I | §13.2 BR-12 | AT-090 |
+| §NFRs/Security — API keys encrypted at rest                                                | T-I, LLM05 | §7 SOPS+age + Docker secret | AT-103 |
+| §NFRs/Security — data residency: no persistent storage outside user infra                  | non-compliance | §14.1 + §3 inventory | audit (manual quarterly) |
+| §Cost Model — $20 hard cap                                                                 | LLM04 | LiteLLM cap + Supervisor pre-flight + Prom alert (3-layer) | AT-061, BudgetCapBreached alert |
+| §Human Checkpoint & Supervisor Resilience — no auto-publish                                | LLM08 | §11 triple-gate + Publisher /readyz wired to Safety+Human | AT-080..082 |
+| §Human Checkpoint & Supervisor Resilience — 30/60/120 timeout escalation                   | excessive agency | Notifier + state machine | AT-083 |
 | §Error Handling & Resilience — fallback chain Grok-4 → Claude → Zhipu → MiniMax → DeepSeek | provider outage | LiteLLM fallback config | AT-104 |
-| §Phase 1 KPIs — Critic Spearman ρ ≥ 0.7 | quality | §22.1 eval gate | Doc #9 §11 |
-| §Phase 1 KPIs — CLIP ≥ 0.85 | quality | §22.1 eval gate | Doc #9 §11 |
-| §Phase 1 KPIs — Safety P/R ≥ 0.95 | safety | §22.1 + §12.1 | Doc #9 §11 |
-| §Cycle Bounds 3/2/5/2 | DoS / cost bomb | Supervisor deterministic | AT-040 |
-| §Configuration Versioning — prompts.lock + ADR | tamper | Doc #8 + §15 signed commits | CI gate 12, 17 |
-| §Single-writer invariant — `routing_decision`, `iteration_count` | LLM08 | Doc #7 §11 reducer | AT-105 |
-| §Idempotency-key contract `f"{thread_id}:{stage}:{iteration}"` | LLM07 | Doc #7 §16 + §15 | AT-106 |
-| §Python 3.14.4 enforcement | supply-chain drift | Doc #6 six-layer pin + §15 | AT-107 |
+| §Phase 1 KPIs — Critic Spearman ρ ≥ 0.7                                                    | quality | §22.1 eval gate | Doc #9 §11 |
+| §Phase 1 KPIs — CLIP ≥ 0.85                                                                | quality | §22.1 eval gate | Doc #9 §11 |
+| §Phase 1 KPIs — Safety P/R ≥ 0.95                                                          | safety | §22.1 + §12.1 | Doc #9 §11 |
+| §Cycle Bounds 3/2/5/2                                                                      | DoS / cost bomb | Supervisor deterministic | AT-040 |
+| §Configuration Versioning — prompts.lock + ADR                                             | tamper | Doc #8 + §15 signed commits | CI gate 12, 17 |
+| §Single-writer invariant — `routing_decision`, `iteration_count`                           | LLM08 | Doc #7 §11 reducer | AT-105 |
+| §Idempotency-key contract `f"{thread_id}:{stage}:{iteration}"`                             | LLM07 | Doc #7 §16 + §15 | AT-106 |
+| §Python 3.13 enforcement                                                                   | supply-chain drift | Doc #6 six-layer pin + §15 | AT-107 |
 
 #### 27.2 Coverage check
 - **PRD anchors covered:** all of {Security & Prompt-Injection Defense, WeChat Policy Engine, Observability, Memory Layer, NFRs/Security, Cost Model, Human Checkpoint, Error Handling & Resilience, Cycle Bounds, Configuration Versioning, Phase 1 KPIs}.

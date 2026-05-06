@@ -605,7 +605,7 @@ Per-thread, per-event-class, per 60 s window — prevents notification storms du
 
 ### 18. Streamlit Implementation Guidance (2026)
 
-> Phase 1 ships on **Streamlit ≥ 1.40 (2026 line)** + **Python 3.14.4**. The cyber-noir theme is delivered via a small custom-component layer where Streamlit primitives are insufficient.
+> Phase 1 ships on **Streamlit ≥ 1.40 (2026 line)** + **Python 3.13**. The cyber-noir theme is delivered via a small custom-component layer where Streamlit primitives are insufficient.
 
 #### 18.1 Project layout (frontend slice)
 ```

@@ -45,7 +45,7 @@ Write an ADR whenever a decision satisfies **any** of:
 - Changes a public contract (Pydantic schema, tool signature, prompt slot — see Doc #7, Doc #8).
 - Picks among ≥ 2 viable technologies, libraries, or providers (e.g., Chroma vs Qdrant vs pgvector).
 - Sets a numerical threshold that gates a release (CLIP ≥ 0.85, Spearman ρ ≥ 0.7, $20 cost cap, 30/60/120 escalation ladder).
-- Establishes a process or policy that constrains future code (Python 3.14.4, no-auto-publish, single-writer invariant).
+- Establishes a process or policy that constrains future code (Python 3.13, no-auto-publish, single-writer invariant).
 - Is reasonably **likely to be questioned** by a future contributor in 6+ months.
 
 If the change is purely cosmetic, mechanical, or a one-line bug-fix → **no ADR**; a Conventional Commit is sufficient.
@@ -207,28 +207,28 @@ The `Reversibility` field is **mandatory** in every ADR.
 
 The table below is the **authoritative living index** for the ADRs that exist at the time of this document's v1.0 release. New ADRs are appended in numeric order; the pre-commit hook in §12 keeps this table in sync with `docs/adr/`.
 
-| # | Title | Status | Date | Reversibility | PRD Anchor(s) | Supersedes | Superseded by |
-|---|-------|--------|------|----------------|----------------|------------|----------------|
-| 0001 | LangGraph as the orchestration framework | Accepted | 2026-05-04 | Type-1 | §High-Level Architecture, §Tech Stack | — | — |
-| 0002 | Deterministic Supervisor router with LLM fallback | Accepted | 2026-05-04 | Type-1 | §Supervisor Design | — | — |
-| 0003 | Chroma as MVP vector store, Pinecone path documented | Accepted | 2026-05-04 | Type-2 | §Memory Layer | — | — |
-| 0004 | CLIP cosine ≥ 0.85 as style-consistency gate | Accepted | 2026-05-04 | Type-1 | §Evaluation Strategy, US-03 | — | — |
-| 0005 | Python 3.14.4 enforced project-wide | Accepted | 2026-05-04 | Type-1 | Doc #6 §3 | — | — |
-| 0006 | Pydantic v2 strict-mode as the universal contract layer | Accepted | 2026-05-04 | Type-1 | §Data Models & Schemas | — | — |
-| 0007 | Cycle Bounds 3 / 2 / 5 / 2 with single-writer `iteration_count` | Accepted | 2026-05-04 | Type-1 | §Cycle Bounds | — | — |
-| 0008 | LangGraph SqliteSaver (MVP) → Postgres (prod) checkpointing | Accepted | 2026-05-04 | Type-2 | §Data Models & Schemas (reducer notes) | — | — |
+| # | Title                                                                                             | Status | Date | Reversibility | PRD Anchor(s) | Supersedes | Superseded by |
+|---|---------------------------------------------------------------------------------------------------|--------|------|----------------|----------------|------------|----------------|
+| 0001 | LangGraph as the orchestration framework                                                          | Accepted | 2026-05-04 | Type-1 | §High-Level Architecture, §Tech Stack | — | — |
+| 0002 | Deterministic Supervisor router with LLM fallback                                                 | Accepted | 2026-05-04 | Type-1 | §Supervisor Design | — | — |
+| 0003 | Chroma as MVP vector store, Pinecone path documented                                              | Accepted | 2026-05-04 | Type-2 | §Memory Layer | — | — |
+| 0004 | CLIP cosine ≥ 0.85 as style-consistency gate                                                      | Accepted | 2026-05-04 | Type-1 | §Evaluation Strategy, US-03 | — | — |
+| 0005 | Python 3.13 enforced project-wide                                                                 | Accepted | 2026-05-04 | Type-1 | Doc #6 §3 | — | — |
+| 0006 | Pydantic v2 strict-mode as the universal contract layer                                           | Accepted | 2026-05-04 | Type-1 | §Data Models & Schemas | — | — |
+| 0007 | Cycle Bounds 3 / 2 / 5 / 2 with single-writer `iteration_count`                                   | Accepted | 2026-05-04 | Type-1 | §Cycle Bounds | — | — |
+| 0008 | LangGraph SqliteSaver (MVP) → Postgres (prod) checkpointing                                       | Accepted | 2026-05-04 | Type-2 | §Data Models & Schemas (reducer notes) | — | — |
 | 0009 | OpenRouter primary + LiteLLM fallback chain Grok-4 → Claude Opus → Zhipu GLM → MiniMax → DeepSeek | Accepted | 2026-05-04 | Type-2 | §Error Handling & Resilience, §Core Mechanisms | — | — |
-| 0010 | Claude Opus as default model for Critic, Safety, Supervisor (high-stakes) | Accepted | 2026-05-04 | Type-2 | §Core Mechanisms (Model Routing) | — | — |
-| 0011 | No-auto-publish + 30/60/120 min escalation ladder | Accepted | 2026-05-04 | Type-1 | §Human Checkpoint & Supervisor Resilience, US-04 | — | — |
-| 0012 | Hard cost cap $20/campaign, warn at 80 % | Accepted | 2026-05-04 | Type-2 | §NFRs, §Per-Piece Cost Model | — | — |
-| 0013 | Idempotency key `f"{thread_id}:{stage}:{iteration_count[stage]}"` for every external side effect | Accepted | 2026-05-04 | Type-1 | §Error Handling & Resilience | — | — |
-| 0014 | Pre-Supervisor injection-guard layer (Llama-Guard style + regex blocklist) | Accepted | 2026-05-04 | Type-1 | §Security & Prompt-Injection Defense | — | — |
-| 0015 | Streamlit as MVP frontend; React/Next.js deferred to Phase 3 | Accepted | 2026-05-04 | Type-2 | §Tech Stack | — | — |
-| 0016 | YAML + Jinja2 prompt library under `/prompts/v{MAJOR}.{MINOR}/` (no inline strings) | Accepted | 2026-05-04 | Type-1 | §Prompt Strategy & Library | — | — |
-| 0017 | Critic rubric weights frozen at 25 / 20 / 20 / 15 / 10 / 5 / 5 | Accepted | 2026-05-04 | Type-1 | §Quality Critic Rubric | — | — |
-| 0018 | `uv` as the canonical Python package manager | Accepted | 2026-05-04 | Type-2 | Doc #6 §4 | — | — |
-| 0019 | Self-hosted Langfuse with PII redaction + 10 % prod sampling | Accepted | 2026-05-04 | Type-2 | §Observability | — | — |
-| 0020 | Docker Compose for MVP; Kubernetes optional > 50 daily runs | Accepted | 2026-05-04 | Type-2 | §Tech Stack, §NFRs (Scalability) | — | — |
+| 0010 | Claude Opus as default model for Critic, Safety, Supervisor (high-stakes)                         | Accepted | 2026-05-04 | Type-2 | §Core Mechanisms (Model Routing) | — | — |
+| 0011 | No-auto-publish + 30/60/120 min escalation ladder                                                 | Accepted | 2026-05-04 | Type-1 | §Human Checkpoint & Supervisor Resilience, US-04 | — | — |
+| 0012 | Hard cost cap $20/campaign, warn at 80 %                                                          | Accepted | 2026-05-04 | Type-2 | §NFRs, §Per-Piece Cost Model | — | — |
+| 0013 | Idempotency key `f"{thread_id}:{stage}:{iteration_count[stage]}"` for every external side effect  | Accepted | 2026-05-04 | Type-1 | §Error Handling & Resilience | — | — |
+| 0014 | Pre-Supervisor injection-guard layer (Llama-Guard style + regex blocklist)                        | Accepted | 2026-05-04 | Type-1 | §Security & Prompt-Injection Defense | — | — |
+| 0015 | Streamlit as MVP frontend; React/Next.js deferred to Phase 3                                      | Accepted | 2026-05-04 | Type-2 | §Tech Stack | — | — |
+| 0016 | YAML + Jinja2 prompt library under `/prompts/v{MAJOR}.{MINOR}/` (no inline strings)               | Accepted | 2026-05-04 | Type-1 | §Prompt Strategy & Library | — | — |
+| 0017 | Critic rubric weights frozen at 25 / 20 / 20 / 15 / 10 / 5 / 5                                    | Accepted | 2026-05-04 | Type-1 | §Quality Critic Rubric | — | — |
+| 0018 | `uv` as the canonical Python package manager                                                      | Accepted | 2026-05-04 | Type-2 | Doc #6 §4 | — | — |
+| 0019 | Self-hosted Langfuse with PII redaction + 10 % prod sampling                                      | Accepted | 2026-05-04 | Type-2 | §Observability | — | — |
+| 0020 | Docker Compose for MVP; Kubernetes optional > 50 daily runs                                       | Accepted | 2026-05-04 | Type-2 | §Tech Stack, §NFRs (Scalability) | — | — |
 
 ---
 
@@ -348,17 +348,17 @@ The following short, permanent records capture the *initial* set of architectura
 
 ---
 
-#### ADR-0005 — Python 3.14.4 enforced project-wide
+#### ADR-0005 — Python 3.13 enforced project-wide
 
 - **Status:** Accepted · **Reversibility:** Type-1
 - **PRD Anchors:** Doc #6 §3 (Python Version Enforcement)
 - **Feature/AT IDs:** R-VER (Doc #6), AT-005
 
-**Context.** A single Python version eliminates an entire class of environment-drift bugs and unlocks PEP 695 native generics, the new `Annotated`/`TypedDict` semantics, and the 3.14 free-threaded GIL toggle for future Phase 3 perf work.
+**Context.** A single Python version eliminates an entire class of environment-drift bugs and unlocks PEP 695 native generics, the new `Annotated`/`TypedDict` semantics, and the 3.13 free-threaded GIL toggle for future Phase 3 perf work.
 
 **Decision Drivers.** Doc #6's six-layer pinning (`.python-version` / `pyproject.toml requires-python` / `uv.lock` / CI matrix / `Dockerfile` / IDE SDK); reproducible builds; alignment with LangGraph 1.1+, Pydantic 2.10+, `mypy --strict`.
 
-**Considered Options.** (a) Python 3.14.4 (current stable May 2026); (b) 3.13.x; (c) range `>=3.12,<3.15`.
+**Considered Options.** (a) Python 3.13 (current stable May 2026); (b) 3.13.x; (c) range `>=3.12,<3.14`.
 
 **Decision.** **(a)**. Single point of truth, zero floating-version flake.
 
@@ -574,7 +574,7 @@ The following short, permanent records capture the *initial* set of architectura
 
 **Decision.** `uv` 0.4+ replaces pip/poetry. `uv.lock` is the source of truth; CI uses `uv sync --frozen`.
 
-**Positive.** 10-100× faster installs; `requires-python = "==3.14.4"` enforced; native lockfile.
+**Positive.** 10-100× faster installs; `requires-python = "==3.13"` enforced; native lockfile.
 **Negative.** Newer ecosystem — mitigated by `uv pip` fallback compatibility.
 **Validation.** CI matrix `uv sync --frozen --check`; Doc #6 §4.
 
@@ -614,15 +614,15 @@ The following short, permanent records capture the *initial* set of architectura
 
 These are tracked as `Proposed` ADRs (or PRD Open Questions) to be resolved during the indicated phase.
 
-| Tentative # | Working title | Phase target | Linked PRD Open Question |
-|-------------|---------------|--------------|---------------------------|
+| Tentative # | Working title                                                      | Phase target | Linked PRD Open Question |
+|-------------|--------------------------------------------------------------------|--------------|---------------------------|
 | ADR-0021 | Final video provider mix (Grok Imagine vs MiniMax pricing/quality) | End of Phase 2 | "Final video provider mix" |
-| ADR-0022 | CN toxicity classifier model selection | Phase 2 | "CN toxicity classifier" |
-| ADR-0023 | Async "notify when ready" UX for video latency | Phase 2 | "Video latency budget" |
-| ADR-0024 | Pinecone migration trigger threshold (collection size / QPS) | When daily runs > 30 | "Pinecone migration trigger" |
-| ADR-0025 | DINOv2 vs CLIP for style consistency (re-evaluation) | Phase 3 | (internal) |
-| ADR-0026 | Free-threaded Python 3.14 GIL mode for Phase 3 perf | Phase 3 | (internal) |
-| ADR-0028 | Move from Streamlit → Next.js (frontend re-platform) | Phase 3 (conditional) | (internal) |
+| ADR-0022 | CN toxicity classifier model selection                             | Phase 2 | "CN toxicity classifier" |
+| ADR-0023 | Async "notify when ready" UX for video latency                     | Phase 2 | "Video latency budget" |
+| ADR-0024 | Pinecone migration trigger threshold (collection size / QPS)       | When daily runs > 30 | "Pinecone migration trigger" |
+| ADR-0025 | DINOv2 vs CLIP for style consistency (re-evaluation)               | Phase 3 | (internal) |
+| ADR-0026 | Free-threaded Python 3.13 GIL mode for Phase 3 perf                | Phase 3 | (internal) |
+| ADR-0028 | Move from Streamlit → Next.js (frontend re-platform)               | Phase 3 (conditional) | (internal) |
 
 ---
 
@@ -673,30 +673,30 @@ A `Rejected` example we explicitly preserve (negative knowledge) is the **0.92 C
 
 ### 14. Traceability Matrix (ADR ↔ PRD ↔ Doc# ↔ Feature/AT)
 
-| ADR | Title (short) | PRD Anchor | Primary Doc# § | Features / ATs |
-|-----|---------------|------------|----------------|----------------|
-| 0001 | LangGraph orchestrator | §High-Level Architecture | Doc #2 §5 | F-01..F-17, AT-021/070/101 |
-| 0002 | Deterministic Supervisor | §Supervisor Design | Doc #2 §7, Doc #3 §5 | F-03, AT-030..034 |
-| 0003 | Chroma MVP store | §Memory Layer | Doc #2 §8 | F-09, AT-050..052 |
-| 0004 | CLIP ≥ 0.85 | §Evaluation Strategy, US-03 | Doc #9 §13 | F-08, AT-060..063 |
-| 0005 | Python 3.14.4 | Doc #6 §3 | Doc #6 §3 | R-VER, AT-005 |
-| 0006 | Pydantic v2 strict | §Data Models & Schemas | Doc #7 §3 | AT-010..019 |
-| 0007 | Cycle Bounds 3/2/5/2 | §Cycle Bounds | Doc #2 §7, Doc #3 §13 | F-05, AT-040..044 |
-| 0008 | SqliteSaver→Postgres | §Data Models & Schemas | Doc #3 §8 | AT-070 |
-| 0009 | OpenRouter+LiteLLM chain | §Error Handling | Doc #7 §20 | AT-080 |
-| 0010 | Claude Opus high-stakes | §Core Mechanisms | Doc #7 §20, Doc #8 §15 | AT-090 |
-| 0011 | No-auto-publish + ladder | §Human Checkpoint, US-04 | Doc #2 §10, Doc #5 §13 | F-13, AT-100..104 |
-| 0012 | $20 cost cap | §NFRs (Cost) | Doc #2 §11 | AT-105 |
-| 0013 | Idempotency key | §Error Handling | Doc #3 §7, Doc #7 §21 | AT-110 |
-| 0014 | Injection guard | §Security & Prompt-Injection | Doc #2 §16, Doc #8 §9 | F-16, AT-091 |
-| 0015 | Streamlit MVP | §Tech Stack | Doc #5 §18 | AT-115 |
-| 0016 | YAML+Jinja prompts | §Prompt Strategy | Doc #8 §3 | AT-200+ |
-| 0017 | Critic rubric weights | §Quality Critic Rubric | Doc #7 §10 | F-11, AT-080..084 |
-| 0018 | `uv` package manager | Doc #6 §4 | Doc #6 §4 | CI gate |
-| 0019 | Langfuse self-hosted | §Observability | Doc #2 §17 | AT-120 |
-| 0020 | Docker Compose MVP | §Tech Stack, §NFRs | Doc #2 §18 | AT-001 smoke |
+| ADR | Title (short)                                                                                                              | PRD Anchor | Primary Doc# § | Features / ATs |
+|-----|----------------------------------------------------------------------------------------------------------------------------|------------|----------------|----------------|
+| 0001 | LangGraph orchestrator                                                                                                     | §High-Level Architecture | Doc #2 §5 | F-01..F-17, AT-021/070/101 |
+| 0002 | Deterministic Supervisor                                                                                                   | §Supervisor Design | Doc #2 §7, Doc #3 §5 | F-03, AT-030..034 |
+| 0003 | Chroma MVP store                                                                                                           | §Memory Layer | Doc #2 §8 | F-09, AT-050..052 |
+| 0004 | CLIP ≥ 0.85                                                                                                                | §Evaluation Strategy, US-03 | Doc #9 §13 | F-08, AT-060..063 |
+| 0005 | Python 3.13                                                                                                                | Doc #6 §3 | Doc #6 §3 | R-VER, AT-005 |
+| 0006 | Pydantic v2 strict                                                                                                         | §Data Models & Schemas | Doc #7 §3 | AT-010..019 |
+| 0007 | Cycle Bounds 3/2/5/2                                                                                                       | §Cycle Bounds | Doc #2 §7, Doc #3 §13 | F-05, AT-040..044 |
+| 0008 | SqliteSaver→Postgres                                                                                                       | §Data Models & Schemas | Doc #3 §8 | AT-070 |
+| 0009 | OpenRouter+LiteLLM chain                                                                                                   | §Error Handling | Doc #7 §20 | AT-080 |
+| 0010 | Claude Opus high-stakes                                                                                                    | §Core Mechanisms | Doc #7 §20, Doc #8 §15 | AT-090 |
+| 0011 | No-auto-publish + ladder                                                                                                   | §Human Checkpoint, US-04 | Doc #2 §10, Doc #5 §13 | F-13, AT-100..104 |
+| 0012 | $20 cost cap                                                                                                               | §NFRs (Cost) | Doc #2 §11 | AT-105 |
+| 0013 | Idempotency key                                                                                                            | §Error Handling | Doc #3 §7, Doc #7 §21 | AT-110 |
+| 0014 | Injection guard                                                                                                            | §Security & Prompt-Injection | Doc #2 §16, Doc #8 §9 | F-16, AT-091 |
+| 0015 | Streamlit MVP                                                                                                              | §Tech Stack | Doc #5 §18 | AT-115 |
+| 0016 | YAML+Jinja prompts                                                                                                         | §Prompt Strategy | Doc #8 §3 | AT-200+ |
+| 0017 | Critic rubric weights                                                                                                      | §Quality Critic Rubric | Doc #7 §10 | F-11, AT-080..084 |
+| 0018 | `uv` package manager                                                                                                       | Doc #6 §4 | Doc #6 §4 | CI gate |
+| 0019 | Langfuse self-hosted                                                                                                       | §Observability | Doc #2 §17 | AT-120 |
+| 0020 | Docker Compose MVP                                                                                                         | §Tech Stack, §NFRs | Doc #2 §18 | AT-001 smoke |
 | 0027 | WeChat publish gate authority on `SafetyOutput.wechat_policy_safe`; `WriterOutput.wechat.censorship_safe` is advisory hint | §WeChat Policy Engine (PRD v1.4) | Doc #12 §12.1–12.2; Doc #7 §9/§11; Doc #3 §14 | F-09, AC-02.4, CT-safety-002 |
-| 0029 | LangGraph baseline upgrade 0.6 → 1.1 (the 2026 stable line) | §Tech Stack, §High-Level Architecture | Doc #2 §1/§5; Doc #6 §3 + Appendix B; Doc #10 ADR-0001 (amended) | AT-005, CI dep-resolve gate |
+| 0029 | LangGraph baseline upgrade 0.6 → 1.1 (the 2026 stable line)                                                                | §Tech Stack, §High-Level Architecture | Doc #2 §1/§5; Doc #6 §3 + Appendix B; Doc #10 ADR-0001 (amended) | AT-005, CI dep-resolve gate |
 
 **Coverage invariant:** every PRD anchor that drives a binding decision has at least one ADR; every ADR cites at least one PRD anchor; every Phase 1 KPI in PRD §Success Metrics is gated by an ADR (CLIP→0004, cycle time→0007/0008, cost→0012, quality→0017, safety→0014/0011). **Zero orphans at v1.0.**
 

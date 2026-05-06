@@ -11,7 +11,7 @@
 >
 > **Audience.** Prompt engineers, agent implementers, QA writing prompt regression tests, security reviewers (injection guardrails), and future AI coding agents that author or refactor prompts.
 >
-> **Tooling baseline.** Python 3.14.4 · Jinja2 3.1+ (autoescape ON) · PyYAML 6.0+ · Pydantic v2.10+ · LangChain Core 0.3+ · LangGraph 1.1+ (the 2026 stable line; see ADR-0029) · `promptfoo` 0.90+ (regression harness, May 2026) · Langfuse self-hosted (prompt-version trace tagging).
+> **Tooling baseline.** Python 3.13 · Jinja2 3.1+ (autoescape ON) · PyYAML 6.0+ · Pydantic v2.10+ · LangChain Core 0.3+ · LangGraph 1.1+ (the 2026 stable line; see ADR-0029) · `promptfoo` 0.90+ (regression harness, May 2026) · Langfuse self-hosted (prompt-version trace tagging).
 
 ---
 
