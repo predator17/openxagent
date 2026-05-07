@@ -52,16 +52,16 @@
 "MUST", "MUST NOT", "SHOULD", "MAY" follow **RFC 2119**.
 
 #### 2.2 Schema home & module map
-All contracts live under `src/pred17ator/schemas/` (Doc #6 §6). Module boundaries:
+All contracts live under `src/pred17ator/models/` (Doc #6 §5). Module boundaries:
 
 | Module | Responsibility | Imports allowed |
 |--------|----------------|------------------|
-| `schemas/base.py` | `StrictModel`, shared mixins, type aliases | stdlib, pydantic |
-| `schemas/state.py` | `GraphState` `TypedDict` + reducers | base, langgraph, langchain_core |
-| `schemas/agents/*.py` | One file per agent output (`writer.py`, `critic.py`, …) | base + cross-agent imports allowed only for nested fields |
-| `schemas/tools.py` | Tool I/O envelopes, idempotency key model | base |
-| `schemas/errors.py` | Exception hierarchy + `ErrorEnvelope` | base |
-| `schemas/__init__.py` | Re-exports public names | all of the above |
+| `models/base.py` | `StrictModel`, shared mixins, type aliases, `Citation`, `CostBreakdown`, `TraceMetadata` | stdlib, pydantic |
+| `models/state.py` | `GraphState` `TypedDict` + reducers | base, langgraph, langchain_core |
+| `models/writer.py`, `models/critic.py`, … | One file per agent output | base + cross-model imports allowed only for nested fields |
+| `models/tools.py` | Tool I/O envelopes, idempotency key model | base |
+| `models/errors.py` | Exception hierarchy + `ErrorEnvelope` | base |
+| `models/__init__.py` | Re-exports public names | all of the above |
 
 #### 2.3 Versioning rules
 - **Schema SemVer** is independent of code SemVer. Each agent output model carries a `schema_version: Literal["1.0"]` field (see §3).
@@ -86,7 +86,7 @@ All contracts live under `src/pred17ator/schemas/` (Doc #6 §6). Module boundari
 All non-`TypedDict` contracts MUST inherit from `StrictModel`. This guarantees uniform strictness, JSON-Schema export, and trace-friendly error messages.
 
 ```python
-# src/pred17ator/schemas/base.py
+# src/pred17ator/models/base.py
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -150,14 +150,14 @@ class VersionedModel(StrictModel):
 
 #### 3.2 Counter-argument considered
 *Frozen models force `.model_copy(update=...)` everywhere — verbose.*
-Mitigation: provide tiny helper `evolve(model, **kwargs)` in `schemas/base.py`; the cost is negligible and the safety win is critical for a multi-agent state graph.
+Mitigation: provide tiny helper `evolve(model, **kwargs)` in `models/base.py`; the cost is negligible and the safety win is critical for a multi-agent state graph.
 
 ---
 
 ### 4. Core Type Aliases, Literals, Enums
 
 ```python
-# src/pred17ator/schemas/base.py (continued)
+# src/pred17ator/models/base.py (continued)
 from typing import TypeAlias
 
 # Identifiers ----------------------------------------------------------------
@@ -194,7 +194,7 @@ QualityBand:   TypeAlias = Literal["red", "amber", "green"]
 `GraphState` is a `TypedDict` (LangGraph requirement) — not a `BaseModel` — because reducers operate on raw dicts. It is reproduced verbatim from PRD lines 207–236 with one normative addition: **annotated reducers documented in §6**.
 
 ```python
-# src/pred17ator/schemas/state.py
+# src/pred17ator/models/state.py
 from __future__ import annotations
 
 from operator import add
@@ -203,14 +203,14 @@ from typing import Annotated, TypedDict
 from langchain_core.messages import BaseMessage
 from langgraph.graph.message import add_messages
 
-from pred17ator.schemas.agents.critic   import CriticOutput
-from pred17ator.schemas.agents.research import ResearchBrief
-from pred17ator.schemas.agents.routing  import RoutingDecision
-from pred17ator.schemas.agents.safety   import SafetyOutput
-from pred17ator.schemas.agents.scout    import TopicProposal
-from pred17ator.schemas.agents.user     import UserFeedback
-from pred17ator.schemas.agents.visual   import VisualOutput
-from pred17ator.schemas.agents.writer   import WriterOutput
+from pred17ator.models.critic   import CriticOutput
+from pred17ator.models.research import ResearchBrief
+from pred17ator.models.routing  import RoutingDecision
+from pred17ator.models.safety   import SafetyOutput
+from pred17ator.models.scout    import TopicProposal
+from pred17ator.models.user     import UserFeedback
+from pred17ator.models.visual   import VisualOutput
+from pred17ator.models.writer   import WriterOutput
 
 
 class GraphState(TypedDict, total=False):
@@ -263,7 +263,7 @@ class GraphState(TypedDict, total=False):
 #### 5.2 `EphemeralState` (NOT checkpointed)
 
 ```python
-# src/pred17ator/schemas/state.py (continued)
+# src/pred17ator/models/state.py (continued)
 from asyncio import Future
 from typing import MutableMapping
 
@@ -304,8 +304,8 @@ For every annotated field, a contract test in `tests/contract/test_reducers.py` 
 ### 7. Shared Domain Models
 
 ```python
-# src/pred17ator/schemas/agents/common.py
-from pred17ator.schemas.base import StrictModel, VersionedModel, UTCDatetime
+# src/pred17ator/models/base.py (continued — shared agent infrastructure)
+# Citation, CostBreakdown, TraceMetadata co-located in base.py with StrictModel.
 
 class Citation(StrictModel):
     """Provenance unit — used by Researcher, Writer, Critic, Analyst."""
@@ -372,9 +372,9 @@ Every node is a pure function `f(state: GraphState) -> dict[str, Any]` whose ret
 Reproduced unmodified from PRD lines 176–202, then extended with non-breaking optional fields under `VersionedModel`.
 
 ```python
-# src/pred17ator/schemas/agents/writer.py
-from pred17ator.schemas.base import StrictModel, VersionedModel
-from pred17ator.schemas.agents.common import Citation, TraceMetadata
+# src/pred17ator/models/writer.py
+from pred17ator.models.base import StrictModel, VersionedModel
+from pred17ator.models.base import Citation, TraceMetadata
 
 class MediumAdaptation(StrictModel):
     title: str
@@ -425,7 +425,7 @@ class WriterOutput(VersionedModel):
         return self
 ```
 
-> **Frozen-anchor.** The six PRD-frozen fields MUST never be removed or renamed. The four additions are **strictly non-breaking**: every field has a default (or is auto-derived), so any payload that satisfies PRD v1.4 line 187–198 is also a valid `WriterOutput`. The `citations` list mirrors `sources` (structured) and is filled by the Writer when source metadata is available; both fields coexist for backwards compatibility. `TraceMetadata.unset()` returns a sentinel trace whose `span_id == "unset"`, picked up and replaced by the LangGraph node decorator before the value is checkpointed (see Doc #11 §10 trace lifecycle).
+> **Frozen-anchor.** The six PRD-frozen fields MUST never be removed or renamed. The four additions are **strictly non-breaking**: every field has a default (or is auto-derived), so any payload that satisfies PRD v1.4 line 187–198 is also a valid `WriterOutput`. The `citations` list mirrors `sources` (structured) and is filled by the Writer when source metadata is available; both fields coexist for backwards compatibility. `TraceMetadata.unset()` returns a sentinel trace whose `node_name == "unset"`, picked up and replaced by the LangGraph node decorator before the value is checkpointed (see Doc #11 §10 trace lifecycle).
 
 ---
 
@@ -434,7 +434,7 @@ class WriterOutput(VersionedModel):
 The PRD specifies the rubric (lines 287–297) and target Spearman correlation ≥ 0.7. The contract below mechanises every weight.
 
 ```python
-# src/pred17ator/schemas/agents/critic.py
+# src/pred17ator/models/critic.py
 class RubricScore(StrictModel):
     dimension: Literal[
         "engagement_potential", "clarity_readability", "emotional_resonance",
@@ -491,9 +491,9 @@ class CriticOutput(VersionedModel):
 Reproduced unmodified from PRD lines 244–256, augmented with non-breaking trace + Mandarin-specific fields demanded by the WeChat Policy Engine (PRD §WeChat Policy Engine).
 
 ```python
-# src/pred17ator/schemas/agents/safety.py
-from pred17ator.schemas.base import StrictModel, VersionedModel
-from pred17ator.schemas.agents.common import TraceMetadata
+# src/pred17ator/models/safety.py
+from pred17ator.models.base import StrictModel, VersionedModel
+from pred17ator.models.base import TraceMetadata
 
 class SafetyFlag(StrictModel):
     # PRD-frozen fields -------------------------------------------------
@@ -544,8 +544,8 @@ class SafetyOutput(VersionedModel):
 ### 12. `RoutingDecision` (Verbatim PRD Anchor) & Supervisor I/O
 
 ```python
-# src/pred17ator/schemas/agents/routing.py
-from pred17ator.schemas.base import StrictModel, VersionedModel
+# src/pred17ator/models/routing.py
+from pred17ator.models.base import StrictModel, VersionedModel
 
 class RoutingDecision(VersionedModel):
     # PRD-frozen fields (PRD lines 116–121) -----------------------------
@@ -605,7 +605,7 @@ def supervisor_node(state: GraphState) -> dict[str, Any]:
 #### 13.1 `ScoutOutput` & `TrendSignal`
 
 ```python
-# src/pred17ator/schemas/agents/scout.py
+# src/pred17ator/models/scout.py
 class TrendSignal(StrictModel):
     keyword: str
     platform: Platform | Literal["web", "rss"]
@@ -636,7 +636,7 @@ class TopicProposal(VersionedModel):
 #### 13.2 `ResearchBrief`
 
 ```python
-# src/pred17ator/schemas/agents/research.py
+# src/pred17ator/models/research.py
 class ResearchClaim(StrictModel):
     claim: str
     citations: list[Citation] = Field(min_length=1)   # PRD: 100% cited
@@ -656,7 +656,7 @@ class ResearchBrief(VersionedModel):
 ### 14. `VisualOutput` & Visual Asset Contract
 
 ```python
-# src/pred17ator/schemas/agents/visual.py
+# src/pred17ator/models/visual.py
 class VisualAsset(StrictModel):
     asset_id:   UUID
     kind:       Literal["image", "video"]
@@ -702,7 +702,7 @@ class VisualOutput(VersionedModel):
 ### 15. Publishing Contract
 
 ```python
-# src/pred17ator/schemas/agents/publisher.py
+# src/pred17ator/models/publisher.py
 class PublishRequest(StrictModel):
     """Input envelope a Publisher tool receives (NOT part of GraphState)."""
     platform: Platform
@@ -752,7 +752,7 @@ class PublisherOutput(VersionedModel):
 ### 16. `AnalyticsReport` & Performance Analyst Contract
 
 ```python
-# src/pred17ator/schemas/agents/analyst.py
+# src/pred17ator/models/analyst.py
 class EngagementMetrics(StrictModel):
     platform: Platform
     impressions: int = Field(ge=0)
@@ -780,7 +780,7 @@ class AnalyticsReport(VersionedModel):
 ### 17. Human-in-the-Loop Contracts
 
 ```python
-# src/pred17ator/schemas/agents/user.py
+# src/pred17ator/models/user.py
 class UserFeedback(VersionedModel):
     free_text: str = Field(max_length=4_000)
     section_targets: list[str] = Field(default_factory=list)   # e.g. ["section_2", "title"]
@@ -815,7 +815,7 @@ class HumanCheckpointDecision(VersionedModel):
 Every external side-effecting capability (LLM, web search, image generation, publisher, moderation, CLIP, memory) implements the `Tool` protocol. This is the *only* boundary at which network/disk side effects may occur.
 
 ```python
-# src/pred17ator/schemas/tools.py
+# src/pred17ator/models/tools.py
 from typing import Generic, Protocol, TypeVar, runtime_checkable
 
 In_  = TypeVar("In_",  bound=StrictModel)
@@ -1048,7 +1048,7 @@ External writes (publishing, memory upsert, image generation, notifications) MUS
 ### 22. Error Format & Exception Hierarchy
 
 ```python
-# src/pred17ator/schemas/errors.py
+# src/pred17ator/models/errors.py
 class ErrorEnvelope(StrictModel):
     code:    str            # stable, dotted (e.g., "tool.publisher.wechat.rate_limited")
     message: str            # human-readable, no PII
@@ -1076,7 +1076,7 @@ class CheckpointReplayError(Pred17atorError): ... # checkpoint deserialisation f
 ```
 
 #### 22.1 Error code namespace
-`<layer>.<component>.<reason>` — e.g. `llm.openrouter.timeout`, `tool.clip.empty_reference`, `state.reducer.non_associative`. The full registry lives in `schemas/errors.py::ERROR_CODES` (frozen `set[str]`); new codes require a PR + CHANGELOG entry.
+`<layer>.<component>.<reason>` — e.g. `llm.openrouter.timeout`, `tool.clip.empty_reference`, `state.reducer.non_associative`. The full registry lives in `models/errors.py::ERROR_CODES` (frozen `set[str]`); new codes require a PR + CHANGELOG entry.
 
 #### 22.2 User-facing surface
 The UI never displays raw `ErrorEnvelope.code`; it maps to the Copy Deck (UI Spec Appendix B). Internal traces always carry the full envelope for triage.
@@ -1094,7 +1094,7 @@ The UI never displays raw `ErrorEnvelope.code`; it maps to the Copy Deck (UI Spe
 6. **End-to-end** — frozen-LLM replay tests (PRD §Testing Strategy) against captured `messages` + `current_draft`.
 
 #### 23.2 JSON-Schema export gate
-CI runs `python -m pred17ator.schemas.export_jsonschema --out build/jsonschema/`. Diffs against the committed `docs/jsonschema/` MUST be intentional (CHANGELOG-schemas.md required); unintentional diffs fail CI.
+CI runs `python -m pred17ator.models.export_jsonschema --out build/jsonschema/`. Diffs against the committed `docs/jsonschema/` MUST be intentional (CHANGELOG-schemas.md required); unintentional diffs fail CI.
 
 #### 23.3 Frozen-anchor lock
 A unit test loads PRD lines 116–121, 176–202, 207–236, 244–256 as raw text and asserts that the corresponding Python class field names + types are a superset, never a subset. Catches accidental rename/removal.
@@ -1148,22 +1148,22 @@ A graph-traversal test reads every node's return-dict literals (via AST) and ass
 ### Appendix A — Single-Import Public API
 
 ```python
-# src/pred17ator/schemas/__init__.py
+# src/pred17ator/models/__init__.py
 from .base import StrictModel, VersionedModel, UTCDatetime, evolve
+from .base import Citation, CostBreakdown, TraceMetadata
 from .state import GraphState, EphemeralState
-from .agents.common   import Citation, CostBreakdown, TraceMetadata
-from .agents.scout    import TrendSignal, ScoutOutput, TopicProposal
-from .agents.research import ResearchClaim, ResearchBrief
-from .agents.writer   import (
+from .scout    import TrendSignal, ScoutOutput, TopicProposal
+from .research import ResearchClaim, ResearchBrief
+from .writer   import (
     MediumAdaptation, WeChatAdaptation, XThreadAdaptation, WriterOutput,
 )
-from .agents.visual   import VisualAsset, VisualOutput
-from .agents.critic   import RubricScore, CriticOutput
-from .agents.safety   import SafetyFlag, SafetyOutput
-from .agents.routing  import RoutingDecision
-from .agents.publisher import PublishRequest, PublishReceipt, PublisherOutput
-from .agents.analyst  import EngagementMetrics, AnalyticsReport
-from .agents.user     import UserFeedback, HumanCheckpointDecision
+from .visual   import VisualAsset, VisualOutput
+from .critic   import RubricScore, CriticOutput
+from .safety   import SafetyFlag, SafetyOutput
+from .routing  import RoutingDecision
+from .publisher import PublishRequest, PublishReceipt, PublisherOutput
+from .analyst  import EngagementMetrics, AnalyticsReport
+from .user     import UserFeedback, HumanCheckpointDecision
 from .tools  import Tool, ToolEnvelope, ToolRegistry
 from .errors import (
     ErrorEnvelope, Pred17atorError, ContractViolation, ToolError,
@@ -1180,12 +1180,12 @@ __all__ = [...]   # full list mirrors the imports above
 
 ```bash
 # Export every agent output + tool input/output to JSON Schema
-uv run python -m pred17ator.schemas.export_jsonschema \
+uv run python -m pred17ator.models.export_jsonschema \
     --out docs/jsonschema/v1.0/ \
     --models all
 
 # Diff against committed snapshots (used in CI)
-uv run python -m pred17ator.schemas.diff_jsonschema \
+uv run python -m pred17ator.models.diff_jsonschema \
     --old docs/jsonschema/v1.0/ \
     --new build/jsonschema/ \
     --fail-on breaking

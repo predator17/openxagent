@@ -528,6 +528,69 @@ flowchart TD
 
 ---
 
+## TASK-003 — Pydantic v2 base classes (StrictModel, VersionedModel, TraceMetadata)
+
+### 1. Task ID
+
+**TASK-003** — Pydantic v2 base classes (`StrictModel`, `VersionedModel`, `TraceMetadata`)
+
+| Field | Value |
+|-------|-------|
+| Phase | Phase 0 — Foundations |
+| Dependencies | TASK-001 (scaffold) |
+| Estimated Effort | Small — 1 dev-day |
+| Actual Effort | In-Progress |
+| Source Documents | Doc #7 §3, §4, §24; PRD §Data Models & Schemas; ADR-0006 |
+| Status | In-Progress |
+
+### 2. Execution Plan
+
+| Step | Action | Detail |
+|------|--------|--------|
+| **0a** | **Resolve specification drift: `schemas/` → `models/` in Doc #7** | Doc #6 changelog explicitly normalised `schemas/ → models/` (its canonical directory structure uses `models/`). Doc #7 was not updated and still references `schemas/` throughout (§2.2 module table, all code block headers, import paths, Appendix A). **Action:** global replace `schemas/` → `models/` in Doc #7, including: §2.2 module table (`schemas/base.py` → `models/base.py`, `schemas/agents/*.py` → `models/*.py` flat, etc.), all `# src/pred17ator/schemas/...` code block headers, all `from pred17ator.schemas...` import lines, and Appendix A re-exports. Also update the cross-reference at Doc #7 line 55 which currently says `(Doc #6 §6)` — Doc #6 actually uses `models/` in §5, not §6. |
+| **0b** | **Resolve specification drift: flat `models/` vs nested `schemas/agents/`** | Doc #7 nests agent models in `schemas/agents/*.py` (writer.py, critic.py, safety.py, routing.py, etc.). The actual scaffold uses flat `models/*.py` (writer.py, critic.py, safety.py, routing.py — already exist as stubs). **Action:** update Doc #7 to reflect flat layout — `schemas/agents/writer.py` → `models/writer.py`, `schemas/agents/common.py` → `models/base.py` (shared infrastructure), etc. Remove the `agents/` sub-directory concept from Doc #7 entirely. |
+| **0c** | **Resolve specification drift: `TraceMetadata.unset()` `span_id` error** | Doc #7 line 428 says `TraceMetadata.unset() returns a sentinel trace whose span_id == "unset"` but `TraceMetadata` (line 335-342) has no `span_id` field. The fields are: `run_id`, `parent_run_id`, `node_name`, `iteration`, `cost`, `latency_ms`. **Action:** update Doc #7 line 428 to say `node_name == "unset"` (the most appropriate sentinel field). Implement `unset()` as a `@classmethod` returning a TraceMetadata with `run_id=UUID(int=0)`, `node_name="unset"`, `iteration=0`, `cost=CostBreakdown(llm_usd=0.0, total_usd=0.0)`, `latency_ms=0`. Also note: `unset()` is used as a `default_factory` (lines 418, 525) but never actually defined in the spec — it must be implemented as part of TASK-003. |
+| **1** | **Write failing tests (Red)** | Create `tests/unit/models/test_strict_model.py` with tests for: **StrictModel** — (a) instances are frozen (attribute assignment raises `ValidationError`), (b) extra keys on construction raise `ValidationError`, (c) `strict=True` rejects implicit coercion (`"1"` is not valid `int`, `True` is not valid `str`), (d) `str_strip_whitespace=True` strips input strings; **VersionedModel** — (e) `schema_version` defaults to `"1.0"`, (f) rejects payloads with invalid `schema_version`, (g) `created_at` defaults to timezone-aware UTC, (h) `created_at` rejects naive datetimes, (i) `correlation_id` defaults to UUID4; **CostBreakdown** — (j) `total_usd` must equal sum of components within `1e-6`, (k) rejects negative values; **TraceMetadata** — (l) round-trips through `model_dump`/`model_validate`, (m) `unset()` returns valid sentinel with `node_name="unset"`; **Citation** — (n) construction with required fields, (o) `snippet` enforces `max_length=500`; **Type aliases** — (p) `UTCDatetime` rejects naive datetime via `_must_be_utc`; **evolve()** — (q) returns new frozen instance with updates, original unchanged. |
+| **2** | **Implement minimal code (Green)** | Implement in `src/pred17ator/models/base.py`: (a) `UTCDatetime = Annotated[datetime, Field(description=...)]` type alias (Doc #7 §3 line 98), (b) `STRICT_CONFIG` ConfigDict constant (all 9 keys from Doc #7 §3 lines 113-123: `extra="forbid"`, `frozen=True`, `strict=True`, `populate_by_name=True`, `validate_assignment=True`, `ser_json_timedelta="iso8601"`, `ser_json_bytes="base64"`, `str_strip_whitespace=True`, `validate_default=True`), (c) `StrictModel(BaseModel)` using `STRICT_CONFIG`, (d) `VersionedModel(StrictModel)` with `schema_version: Literal["1.0"]`, `created_at: UTCDatetime`, `correlation_id: UUID` + `_must_be_utc` field validator, (e) type aliases from Doc #7 §4 lines 164-185 (`ContentId`, `ThreadId`, `IterationKey`, `Platform`, `Severity`, `SafetyAction`, `NextNode`, `ModelId`, `LangCode`, `QualityBand`), (f) `Citation(StrictModel)` (Doc #7 lines 310-316), (g) `CostBreakdown(StrictModel)` with `_matches_sum` validator (Doc #7 lines 318-333), (h) `TraceMetadata(StrictModel)` with `unset()` classmethod (Doc #7 lines 335-342 + invented `unset()`), (i) `evolve()` helper function (Doc #7 §3.2 line 153). |
+| **3** | **Update `models/__init__.py` re-exports** | Per Doc #7 Appendix A (lines 1151-1152), re-export public API from `models/__init__.py`: `StrictModel`, `VersionedModel`, `UTCDatetime`, `evolve` from `.base`; `Citation`, `CostBreakdown`, `TraceMetadata` also from `.base` (coalesced from former `agents/common.py`). |
+| **4** | **Refactor and verify** | Verify `STRICT_CONFIG` constant is used consistently; ensure all classes are truly immutable; run `mypy --strict src/pred17ator/models/base.py`; verify ruff/black formatting stability; run full pre-commit suite. |
+| **5** | **Update documents** | Update Doc #7: global `schemas/` → `models/` (§2.2, all code blocks, imports, Appendix A), flatten `schemas/agents/*.py` → `models/*.py`, fix `span_id` → `node_name` at line 428. Update `docs/implementation_plan.md` TASK-003 status. Update this summary with results. |
+| **6** | **Final validation** | `uv run pytest tests/unit/models/test_strict_model.py -v`; `uv run mypy --strict src tests`; `uv run pre-commit run --all-files`; all must pass before commit. |
+
+### 3. Specification Drift Analysis
+
+**Drift #1: Module path mismatch (`schemas/` vs `models/`)**
+- **Doc #7 §2.2** (line 55): `All contracts live under src/pred17ator/schemas/ (Doc #6 §6)`. This cross-reference is stale — Doc #6 §5 (not §6) uses `models/`, and its changelog confirms it normalised `schemas/ → models/`.
+- **Doc #7 throughout**: All code block headers say `# src/pred17ator/schemas/...`, all import lines say `from pred17ator.schemas...`, Appendix A specifies `src/pred17ator/schemas/__init__.py`.
+- **Actual scaffold** (TASK-001, per Doc #6): `src/pred17ator/models/` with 7 flat files.
+- **Resolution**: Keep `models/`. Update Doc #7 globally: `schemas/` → `models/`, `schemas/agents/*.py` → `models/*.py` (flat), fix Doc #6 cross-reference §6 → §5.
+
+**Drift #2: Flat `models/` vs nested `schemas/agents/`**
+- **Doc #7 §2.2**: Nests agent-specific models in `schemas/agents/*.py` (writer.py, critic.py, safety.py, routing.py, publisher.py, etc.) plus shared models in `schemas/agents/common.py` (Citation, CostBreakdown, TraceMetadata).
+- **Actual scaffold**: All model files are flat in `models/` (base.py, writer.py, critic.py, safety.py, routing.py, memory.py, enums.py). No `agents/` sub-directory exists.
+- **Broader impact**: This affects TASK-004 (domain models) which will implement `WriterOutput` in `models/writer.py`, `CriticOutput` in `models/critic.py`, etc. The flat layout is already established and should be preserved.
+- **Resolution**: Coalesce `schemas/agents/common.py` contents (`Citation`, `CostBreakdown`, `TraceMetadata`) into `models/base.py` (shared infrastructure, not agent-specific). Update Doc #7 module table and import paths to reflect flat layout.
+
+**Drift #3: `TraceMetadata.unset()` `span_id` error**
+- **Doc #7 line 428**: Says `TraceMetadata.unset() returns a sentinel trace whose span_id == "unset"`.
+- **Doc #7 lines 335-342**: `TraceMetadata` fields are `run_id`, `parent_run_id`, `node_name`, `iteration`, `cost`, `latency_ms`. No `span_id` field exists.
+- **Resolution**: Update Doc #7 line 428 to say `node_name == "unset"`. Implement `unset()` as a `@classmethod` returning a sentinel TraceMetadata with `run_id=UUID(int=0)`, `node_name="unset"`, `iteration=0`, `cost=CostBreakdown(llm_usd=0.0, total_usd=0.0)`, `latency_ms=0`.
+
+### 8. Git Commit ID
+
+> Not yet committed. Awaiting user approval of execution plan.
+
+### 9. Critical Notes
+
+1. **Step 0 is mandatory before any code is written.** The `schemas/` vs `models/` drift affects every model import path in Doc #7 and must be resolved first.
+2. **`frozen=True` + `validate_assignment=True` interaction** must be tested explicitly — Pydantic may raise on assignment attempts even though `frozen=True` already prevents them (TASK-003 risk note in implementation plan).
+3. **`strict=True`** means `"1"` is NOT a valid `int`, `True` is NOT a valid `str`, etc. Tests must cover these coercion rejections.
+4. **`TraceMetadata.unset()`** is referenced as a `default_factory` (lines 418, 525) but never defined in the spec. TASK-003 must implement it. The `span_id` reference at line 428 is a spec bug — will use `node_name` as the sentinel field instead.
+5. **Type aliases** (Doc #7 §4: `UTCDatetime`, `ContentId`, `ThreadId`, `IterationKey`, `Platform`, `Severity`, `SafetyAction`, `NextNode`, `ModelId`, `LangCode`, `QualityBand`) are defined in `schemas/base.py` per Doc #7. TASK-003 implements them in `models/base.py` since they're prerequisites for `CostBreakdown.model_id` (`ModelId`) and downstream models in TASK-004. Without them, `CostBreakdown` cannot be properly typed.
+6. **`Citation`** is defined in Doc #7 `schemas/agents/common.py` (line 310-316) alongside `CostBreakdown` and `TraceMetadata`. Since all three are coalesced into `models/base.py`, `Citation` must be included in TASK-003 scope and tested.
+7. **`evolve()` helper** has no exact signature in Doc #7 — only prose `evolve(model, **kwargs)` at line 153 and a re-export at Appendix A line 1152. Signature must be inferred: `def evolve(model: StrictModel, **kwargs: Any) -> StrictModel` returning `model.model_copy(update=kwargs)`.
+8. **`models/__init__.py` re-exports** must be updated to expose the public API per Doc #7 Appendix A (adapted for `models/` paths).
+
 <!-- Template for future tasks — copy and fill in:
 
 ## TASK-NNN — [Title]
