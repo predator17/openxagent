@@ -45,6 +45,9 @@ coverage.xml
 # Ruff
 .ruff_cache/
 
+# Import-linter
+.import_linter_cache/
+
 # VCR cassettes (large binary)
 tests/cassettes/*.json
 
