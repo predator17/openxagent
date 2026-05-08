@@ -89,13 +89,22 @@ All non-`TypedDict` contracts MUST inherit from `StrictModel`. This guarantees u
 # src/pred17ator/models/base.py
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, AfterValidator, field_validator
 
-UTCDatetime = Annotated[datetime, Field(description="Timezone-aware UTC datetime (RFC 3339)")]
+def _ensure_utc(v: datetime) -> datetime:
+    if v.tzinfo is None or v.utcoffset() is None:
+        raise ValueError("MUST be timezone-aware (UTC)")
+    return v.astimezone(UTC)
+
+UTCDatetime = Annotated[
+    datetime,
+    Field(description="Timezone-aware UTC datetime (RFC 3339)"),
+    AfterValidator(_ensure_utc),
+]
 
 
 class StrictModel(BaseModel):
@@ -129,7 +138,7 @@ class VersionedModel(StrictModel):
     `schema_version` enables forward/backward replay (Pipeline Spec §7)."""
 
     schema_version: Literal["1.0"] = "1.0"
-    created_at: UTCDatetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    created_at: UTCDatetime = Field(default_factory=lambda: datetime.now(UTC))
     correlation_id: UUID = Field(
         default_factory=uuid4,
         description="UUID4 for log correlation; equals the LangGraph run_id when emitted by an agent node.",
@@ -140,7 +149,7 @@ class VersionedModel(StrictModel):
     def _must_be_utc(cls, v: datetime) -> datetime:
         if v.tzinfo is None or v.utcoffset() is None:
             raise ValueError("created_at MUST be timezone-aware (UTC)")
-        return v.astimezone(timezone.utc)
+        return v.astimezone(UTC)
 ```
 
 #### 3.1 Why `frozen=True`?
