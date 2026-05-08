@@ -541,6 +541,8 @@ class SafetyOutput(VersionedModel):
             raise ValueError("any HIGH severity flag MUST force recommended_action='block'")
         if self.passed and self.recommended_action != "approve":
             raise ValueError("passed=True implies recommended_action='approve'")
+        if not self.passed and self.recommended_action == "approve":
+            raise ValueError("passed=False forbids recommended_action='approve'")
         if not self.wechat_policy_safe and self.recommended_action == "approve":
             raise ValueError("wechat_policy_safe=False forbids 'approve'")
         return self
