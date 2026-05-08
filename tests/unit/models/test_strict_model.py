@@ -1,6 +1,6 @@
 """Tests for StrictModel, VersionedModel, TraceMetadata, and related base classes.
 
-TDD Red phase — all tests FAIL until Step 2 (Green) implements the classes.
+TDD Green phase — tests drive the implementation of base classes in models/base.py.
 
 References:
     - Doc #7 §3 (StrictModel, VersionedModel)
@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 import pytest
 
-from pred17ator.models.base import (  # type: ignore[attr-defined]
+from pred17ator.models.base import (
     Citation,
     CostBreakdown,
     StrictModel,
@@ -37,64 +37,64 @@ class TestStrictModel:
     """Verify StrictModel invariants per Doc #7 §3."""
 
     def test_frozen_raises_on_assignment(self) -> None:
-        class S(StrictModel):  # type: ignore[misc]
+        class S(StrictModel):
             x: int
 
         s = S(x=1)
         with pytest.raises(ValidationError, match="frozen"):
-            s.x = 2
+            s.x = 2  # type: ignore[misc]
 
     def test_extra_fields_rejected(self) -> None:
-        class S(StrictModel):  # type: ignore[misc]
+        class S(StrictModel):
             x: int
 
         with pytest.raises(ValidationError, match="extra"):
-            S(x=1, y=2)
+            S(x=1, y=2)  # type: ignore[call-arg]
 
     def test_strict_rejects_string_as_int(self) -> None:
-        class S(StrictModel):  # type: ignore[misc]
+        class S(StrictModel):
             x: int
 
         with pytest.raises(ValidationError):
-            S(x="1")
+            S(x="1")  # type: ignore[arg-type]
 
     def test_strict_rejects_bool_as_str(self) -> None:
-        class S(StrictModel):  # type: ignore[misc]
+        class S(StrictModel):
             x: str
 
         with pytest.raises(ValidationError):
-            S(x=True)
+            S(x=True)  # type: ignore[arg-type]
 
     def test_str_strip_whitespace(self) -> None:
-        class S(StrictModel):  # type: ignore[misc]
+        class S(StrictModel):
             name: str
 
         s = S(name="  hello  ")
         assert s.name == "hello"
 
     def test_populate_by_name(self) -> None:
-        class S(StrictModel):  # type: ignore[misc]
+        class S(StrictModel):
             value: int = Field(alias="val")
 
-        s = S(val=42)
+        s = S(val=42)  # type: ignore[call-arg]
         assert s.value == 42
 
     def test_validate_default_true(self) -> None:
-        class S(StrictModel):  # type: ignore[misc]
+        class S(StrictModel):
             x: int = Field(default=-1, ge=0)
 
         with pytest.raises(ValidationError):
             S()
 
     def test_populate_by_name_uses_field_name(self) -> None:
-        class S(StrictModel):  # type: ignore[misc]
+        class S(StrictModel):
             value: int = Field(alias="val")
 
         s = S(value=42)
         assert s.value == 42
 
     def test_ser_json_timedelta_iso8601(self) -> None:
-        class S(StrictModel):  # type: ignore[misc]
+        class S(StrictModel):
             duration: timedelta
 
         s = S(duration=timedelta(hours=1, minutes=30))
@@ -102,7 +102,7 @@ class TestStrictModel:
         assert "PT1H30M" in json_str or "1H30M" in json_str
 
     def test_ser_json_bytes_base64(self) -> None:
-        class S(StrictModel):  # type: ignore[misc]
+        class S(StrictModel):
             data: bytes
 
         s = S(data=b"hello")
@@ -132,21 +132,21 @@ class TestVersionedModel:
     """Verify VersionedModel fields and validators per Doc #7 §3."""
 
     def test_schema_version_default(self) -> None:
-        class V(VersionedModel):  # type: ignore[misc]
+        class V(VersionedModel):
             pass
 
         v = V()
         assert v.schema_version == "1.0"
 
     def test_schema_version_rejects_invalid(self) -> None:
-        class V(VersionedModel):  # type: ignore[misc]
+        class V(VersionedModel):
             pass
 
         with pytest.raises(ValidationError):
-            V(schema_version="2.0")
+            V(schema_version="2.0")  # type: ignore[arg-type]
 
     def test_created_at_defaults_to_utc(self) -> None:
-        class V(VersionedModel):  # type: ignore[misc]
+        class V(VersionedModel):
             pass
 
         v = V()
@@ -154,14 +154,14 @@ class TestVersionedModel:
         assert v.created_at.utcoffset() is not None
 
     def test_created_at_rejects_naive_datetime(self) -> None:
-        class V(VersionedModel):  # type: ignore[misc]
+        class V(VersionedModel):
             pass
 
         with pytest.raises(ValidationError, match="timezone-aware"):
             V(created_at=datetime(2026, 1, 1))  # noqa: DTZ001
 
     def test_created_at_normalizes_to_utc(self) -> None:
-        class V(VersionedModel):  # type: ignore[misc]
+        class V(VersionedModel):
             pass
 
         est = datetime(2026, 1, 1, 12, 0, tzinfo=ZoneInfo("US/Eastern"))
@@ -171,7 +171,7 @@ class TestVersionedModel:
         assert v.created_at.hour == 17  # EST is UTC-5
 
     def test_correlation_id_is_uuid4(self) -> None:
-        class V(VersionedModel):  # type: ignore[misc]
+        class V(VersionedModel):
             pass
 
         v = V()
@@ -315,7 +315,7 @@ class TestCitation:
                 title="Example",
                 accessed_at=datetime.now(UTC),
                 snippet="text",
-                source_type="invalid",
+                source_type="invalid",  # type: ignore[arg-type]
             )
 
     def test_accessed_at_rejects_naive_datetime(self) -> None:
@@ -341,7 +341,7 @@ class TestEvolve:
     """Verify evolve() helper per Doc #7 §3.2."""
 
     def test_returns_new_instance_with_updates(self) -> None:
-        class S(StrictModel):  # type: ignore[misc]
+        class S(StrictModel):
             x: int
             y: str
 
@@ -351,7 +351,7 @@ class TestEvolve:
         assert updated.y == "a"
 
     def test_original_unchanged(self) -> None:
-        class S(StrictModel):  # type: ignore[misc]
+        class S(StrictModel):
             x: int
 
         original = S(x=1)
@@ -359,9 +359,9 @@ class TestEvolve:
         assert original.x == 1
 
     def test_result_is_frozen(self) -> None:
-        class S(StrictModel):  # type: ignore[misc]
+        class S(StrictModel):
             x: int
 
         updated = evolve(S(x=1), x=2)
         with pytest.raises(ValidationError, match="frozen"):
-            updated.x = 3
+            updated.x = 3  # type: ignore[misc]
