@@ -599,6 +599,127 @@ flowchart TD
 7. **`evolve()` helper** has no exact signature in Doc #7 — only prose `evolve(model, **kwargs)` at line 153 and a re-export at Appendix A line 1152. Signature must be inferred: `def evolve(model: StrictModel, **kwargs: Any) -> StrictModel` returning `model.model_copy(update=kwargs)`.
 8. **`models/__init__.py` re-exports** must be updated to expose the public API per Doc #7 Appendix A (adapted for `models/` paths).
 
+---
+
+## TASK-004 — Domain Pydantic models (Writer/Critic/Safety/Topic/Research/Visual/Routing/Publish)
+
+### 1. Task ID
+
+**TASK-004** — Domain Pydantic models (`WriterOutput`, `CriticOutput`, `SafetyOutput`, `RoutingDecision`, etc.)
+
+| Field | Value |
+|-------|-------|
+| Phase | Phase 0 — Foundations |
+| Dependencies | TASK-003 (base classes) |
+| Estimated Effort | Medium — 3-4 dev-days |
+| Actual Effort | In-Progress |
+| Source Documents | Doc #7 §9-§17, §22; PRD §Data Models; Doc #9 CT-writer-001..003, CT-safety-001..002, CT-routing-001..002; ADR-0006 |
+| Status | In-Progress |
+
+### 2. Execution Plan
+
+| Step | Action | Detail |
+|------|--------|--------|
+| **0** | **Resolve specification drift** | **(a) ErrorEnvelope dependency:** `PublishReceipt.error` references `ErrorEnvelope` from `models/errors.py` (Doc #7 §22), which is not in TASK-004's original scope per `implementation_plan.md`. **Resolution:** create minimal `models/errors.py` containing only `ErrorEnvelope` (the data model). Full exception hierarchy deferred. **(b) VisualOutput._matches_threshold hardcodes 0.85:** CLIP threshold is hardcoded per Doc #7 §14. Config externalization is a future concern (BR-05). **Resolution:** implement as-is per Doc #7, add TODO comment. **(c) TrendSignal.platform union:** `Platform | Literal["web", "rss"]` — union of Literals works correctly in Pydantic v2 strict mode. **Resolution:** no drift, implement as-is. **(d) HumanCheckpointDecision.timeout_tier:** `Literal[0, 1, 2, 3]` integer literals under strict=True. **Resolution:** no drift, implement as-is. Test that strings are rejected. |
+| **1** | **Write failing tests (Red)** | Create 11 test files in `tests/unit/models/` covering all contract test IDs from Doc #9 §8.2: **test_errors.py** (~5 tests): ErrorEnvelope construction, extra-forbid, defaults, nested cause, JSON round-trip (CT-error-001). **test_writer.py** (~16 tests): PRD verbatim payload acceptance (CT-writer-001), extra-field rejection (CT-writer-002), auto-derived word_count + trace==unset (CT-writer-003), XThread 280-char limit, MediumAdaptation tags constraints, confidence_score bounds, frozen-anchor field count, JSON round-trip. **test_critic.py** (~12 tests): Rubric weights frozen 25/20/20/15/10/5/5 (CT-critic-001), rubric min/max_length=7, weighted_average math validator, dimension Literal values, score/rationale bounds, quality_band values, JSON round-trip. **test_safety.py** (~14 tests): recommended_action values (CT-safety-001), five PRD-frozen fields + Doc #7 additions have defaults (CT-safety-002), category 7-value Literal, high-severity-forces-block, passed-true-implies-approve, wechat-unsafe-forbids-approve, risk_score bounds, description/snippet length, JSON round-trip. **test_routing.py** (~9 tests): next_node exactly 12 PRD literals (CT-routing-001), re_invoke_nodes subset validator (CT-routing-002), reason length, max_iterations_remaining ge=0, non-breaking additions defaults, cost_cap default 20, JSON round-trip. **test_scout.py** (~15 tests): TrendSignal platform union (5 values), virality/sentiment bounds, sample_posts max_length, captured_at naive rejection, ScoutOutput signals min_length=1, TopicProposal citations min_length=1, virality/mood bounds, JSON round-trips. **test_research.py** (~10 tests): ResearchClaim citations min_length=1, confidence bounds, ResearchBrief key_facts min_length=3, summary max_length=4000, topic_id UUID, defaults, JSON round-trips. **test_visual.py** (~13 tests): VisualAsset image-requires-dimensions, video-requires-duration, mime_type 4 values, provider 2 values, clip_similarity bounds, VisualOutput style_consistency_passed matches threshold (>=0.85), assets min_length=1, JSON round-trips. **test_user.py** (~13 tests): UserFeedback sentiment values, free_text max_length=4000, is_pii_redacted default True, received_at naive rejection, HumanCheckpointDecision not-approved-requires-feedback, auto_paused-only-tier-3, timeout_tier strict-mode (string rejected), channel 5 values, JSON round-trips. **test_publisher.py** (~14 tests): PublishRequest safety_gate requires approve (CT-publisher-001), WeChat requires policy_safe, Medium no WeChat check, PublishReceipt status 4 values, error can be ErrorEnvelope, PublisherOutput all_succeeded consistency validator, receipts min_length=1, JSON round-trips. **test_analyst.py** (~12 tests): EngagementMetrics all non-negative, captured_at naive rejection, AnalyticsReport with PublishReceipt, delta_vs_baseline dict, learnings default empty, JSON round-trips. |
+| **2** | **Implement all modules (Green)** | Implement in dependency order per Doc #7 §9-§17, §22. **Layer 1 — `models/errors.py`:** `ErrorEnvelope(StrictModel)` — code, message, severity, retryable, cause (self-referencing), context, occurred_at. **Layer 2 — independent modules (any order):** `models/writer.py` — MediumAdaptation, WeChatAdaptation, XThreadAdaptation (with `_within_x_limit` field_validator), WriterOutput(VersionedModel) (with `_derive_word_count` model_validator mode="after", auto-derives word_count from draft_markdown). `models/critic.py` — RubricScore(StrictModel) (7-value dimension Literal, weight, score, rationale, evidence), CriticOutput(VersionedModel) (with `_matches_rubric_math` field_validator, tolerance 0.5). `models/safety.py` — SafetyFlag(StrictModel) (7-value category Literal, severity, description, source_text_snippet, rule_id, confidence), SafetyOutput(VersionedModel) (with `_action_consistent` model_validator: high→block, passed→approve, wechat-unsafe→not-approve). `models/routing.py` — RoutingDecision(VersionedModel) (NextNode, `_re_invoke_in_node_set` field_validator subset of {researcher, writer, visual, editor, critic, safety}). `models/scout.py` — TrendSignal(StrictModel) (platform union `Platform | Literal["web", "rss"]`), ScoutOutput(VersionedModel), TopicProposal(VersionedModel). `models/research.py` — ResearchClaim(StrictModel), ResearchBrief(VersionedModel). `models/visual.py` — VisualAsset(StrictModel) (`_kind_dimensions` model_validator: image→dimensions required, video→duration required), VisualOutput(VersionedModel) (`_matches_threshold` field_validator: style_consistency_passed == avg_clip_similarity >= 0.85). `models/user.py` — UserFeedback(VersionedModel), HumanCheckpointDecision(VersionedModel) (`_consistency` model_validator: not-approved→feedback required, auto_paused→tier 3 only). **Layer 3 — `models/publisher.py`:** PublishRequest(StrictModel) (`_safety_gate` model_validator: recommended_action=="approve", WeChat→wechat_policy_safe), PublishReceipt(VersionedModel), PublisherOutput(VersionedModel) (`_matches_receipts` field_validator). **Layer 4 — `models/analyst.py`:** EngagementMetrics(StrictModel), AnalyticsReport(VersionedModel). |
+| **3** | **Update `models/__init__.py` re-exports** | Per Doc #7 Appendix A, add re-exports for all new public names from errors, writer, critic, safety, routing, scout, research, visual, user, publisher, analyst modules. Update `__all__` correspondingly. |
+| **4** | **Refactor** | Extract constants: `_X_POST_CHAR_LIMIT = 280` (writer.py), `_RE_INVOKE_ALLOWED` set (routing.py), `_SUCCESS_STATUSES` set (publisher.py). Ensure no duplicated Literal lists between models and base.py aliases. Verify no circular imports. |
+| **5** | **Update documents** | Update `docs/implementation_plan.md` TASK-004 status to Done. Update this summary with actual results and commit IDs. Note ErrorEnvelope scope expansion. |
+| **6** | **Final validation** | `uv run pytest tests/unit/models/ -v`; `uv run ruff check .`; `uv run mypy --strict src/`; `uv run python -c "from pred17ator.models import *"` (no circular imports). Verify all contract test IDs covered: CT-writer-001..003, CT-critic-001, CT-safety-001..002, CT-routing-001..002, CT-publisher-001, CT-error-001. |
+
+### 3. Specification Drift Analysis
+
+**Drift #1: ErrorEnvelope dependency for PublishReceipt**
+- **Doc #7 §15** (PublishReceipt): Field `error: ErrorEnvelope | None = None` references `ErrorEnvelope` from `models/errors.py` (Doc #7 §22).
+- **implementation_plan.md**: TASK-004 scope does not include `models/errors.py` — that module is implicitly part of TASK-009 (Tool Registry) or a separate task.
+- **Impact**: Without ErrorEnvelope, PublishReceipt cannot be properly typed. Using `Any` would violate the project's strict-typing policy.
+- **Resolution**: Create minimal `models/errors.py` containing only `ErrorEnvelope(StrictModel)` — the data model needed by PublishReceipt. Full exception hierarchy (`Pred17atorError`, `ContractViolation`, etc.) and `ERROR_CODES` registry deferred to a future task. This is a scope expansion that must be documented.
+
+**Drift #2: VisualOutput._matches_threshold hardcodes 0.85**
+- **Doc #7 §14** (VisualOutput): Validator `_matches_threshold` hardcodes `style_consistency_passed == (avg_clip_similarity >= 0.85)`.
+- **Doc #12 §10**: Suggests CLIP threshold should be configurable (BR-05).
+- **Impact**: The threshold value 0.85 is frozen in the model validator code. Externalizing it requires config injection which is not yet implemented.
+- **Resolution**: Implement exactly per Doc #7 (hardcoded 0.85). Add a TODO comment noting this should be externalized to config when the CLIP tool is implemented (BR-05). This is not a breaking change — it can be refactored later without affecting the contract.
+
+**Drift #3: TrendSignal.platform union type**
+- **Doc #7 §13.1**: `platform: Platform | Literal["web", "rss"]` — union of `Literal["medium", "wechat", "x"]` and `Literal["web", "rss"]`.
+- **Actual behavior**: Pydantic v2 resolves union-of-Literals to the effective set of 5 values at validation time. Works correctly under `strict=True`.
+- **Resolution**: No drift. Implement as-is. Test all 5 values accepted and "instagram" rejected.
+
+**Drift #4: HumanCheckpointDecision.timeout_tier with strict=True**
+- **Doc #7 §17**: `timeout_tier: Literal[0, 1, 2, 3] = 0` — integer literals.
+- **Potential issue**: Under `strict=True`, Pydantic v2 rejects `True` for `Literal[1]` (bool ≠ int) and `"0"` (string ≠ int). This is the desired strict behavior.
+- **Resolution**: No drift. Implement as-is. Test that string "0" and bool True are rejected.
+
+### 4. Module Dependency Order
+
+```
+Layer 0: base.py              (DONE — TASK-003)
+Layer 1: errors.py            (minimal ErrorEnvelope)
+Layer 2: writer.py            (MediumAdaptation, WeChatAdaptation, XThreadAdaptation, WriterOutput)
+         critic.py            (RubricScore, CriticOutput)
+         safety.py            (SafetyFlag, SafetyOutput)
+         routing.py           (RoutingDecision)
+         scout.py             (TrendSignal, ScoutOutput, TopicProposal)
+         research.py          (ResearchClaim, ResearchBrief)
+         visual.py            (VisualAsset, VisualOutput)
+         user.py              (UserFeedback, HumanCheckpointDecision)
+Layer 3: publisher.py         (PublishRequest, PublishReceipt, PublisherOutput)
+         -- imports: WriterOutput, VisualOutput, SafetyOutput, ErrorEnvelope
+Layer 4: analyst.py           (EngagementMetrics, AnalyticsReport)
+         -- imports: PublishReceipt
+```
+
+Layer 2 modules are independent of each other (all import only from base.py). Publisher imports from writer, visual, safety, errors. Analyst imports from publisher.
+
+### 5. Files to Create and Modify
+
+**New source files (7):**
+- `src/pred17ator/models/errors.py` — Minimal ErrorEnvelope
+- `src/pred17ator/models/scout.py` — TrendSignal, ScoutOutput, TopicProposal
+- `src/pred17ator/models/research.py` — ResearchClaim, ResearchBrief
+- `src/pred17ator/models/visual.py` — VisualAsset, VisualOutput
+- `src/pred17ator/models/user.py` — UserFeedback, HumanCheckpointDecision
+- `src/pred17ator/models/publisher.py` — PublishRequest, PublishReceipt, PublisherOutput
+- `src/pred17ator/models/analyst.py` — EngagementMetrics, AnalyticsReport
+
+**New test files (11):**
+- `tests/unit/models/test_errors.py`
+- `tests/unit/models/test_writer.py`
+- `tests/unit/models/test_critic.py`
+- `tests/unit/models/test_safety.py`
+- `tests/unit/models/test_routing.py`
+- `tests/unit/models/test_scout.py`
+- `tests/unit/models/test_research.py`
+- `tests/unit/models/test_visual.py`
+- `tests/unit/models/test_user.py`
+- `tests/unit/models/test_publisher.py`
+- `tests/unit/models/test_analyst.py`
+
+**Modified files (5):**
+- `src/pred17ator/models/writer.py` — Replace stub with full implementation
+- `src/pred17ator/models/critic.py` — Replace stub with full implementation
+- `src/pred17ator/models/safety.py` — Replace stub with full implementation
+- `src/pred17ator/models/routing.py` — Replace stub with full implementation
+- `src/pred17ator/models/__init__.py` — Add all new re-exports
+
+### 8. Git Commit ID
+
+> Not yet committed. Awaiting user approval of execution plan.
+
+### 9. Critical Notes
+
+1. **ErrorEnvelope is a scope expansion.** The original TASK-004 scope does not include `models/errors.py`. Only `ErrorEnvelope(StrictModel)` is needed — the full exception hierarchy (9 classes) and `ERROR_CODES` registry are deferred. This must be documented in the commit message.
+2. **Frozen anchor enforcement.** `WriterOutput` (6 PRD-frozen fields), `SafetyOutput` (5 PRD-frozen fields), `RoutingDecision` (4 PRD-frozen fields), `SafetyFlag.category` (7-value Literal), and `NextNode` (12-value Literal) are frozen anchors per Doc #7 line 72. Tests must verify exact field counts and Literal values match PRD verbatim.
+3. **`WriterOutput.wechat.censorship_safe` is advisory only** (ADR-0027, BR-01). Tests must explicitly assert it does NOT gate publishing — that is enforced only by `PublishRequest._safety_gate` which checks `SafetyOutput.recommended_action`.
+4. **`WriterOutput._derive_word_count` uses `object.__setattr__`** to mutate a frozen model inside a `model_validator(mode="after")`. This is a known Pydantic v2 pattern for computed fields but may surprise maintainers. Add an explanatory comment.
+5. **Module-by-module TDD.** Given the large scope (~130 tests, 28+ models), the Red-Green cycle is applied per module (not all-Red-then-all-Green). Each module is tested and verified before moving to the next. Commits are made per layer or per logical group.
+6. **Strict mode + bool/int overlap.** `Literal[1]` rejects `True` under strict mode because `True` is `bool`, not `int`. Test explicitly for `HumanCheckpointDecision.timeout_tier`.
+7. **Cross-module validators.** `SafetyOutput._action_consistent` (3 cross-field invariants), `PublisherOutput._matches_receipts` (consistency with receipt statuses), `HumanCheckpointDecision._consistency` (feedback required when not approved) — these are complex validators requiring careful edge-case testing.
+8. **`PublishRequest` is a StrictModel, not VersionedModel.** Per Doc #7 §15, it is an input envelope (not an agent output), so it does not carry `schema_version`/`created_at`/`correlation_id`. All other models in this task are `VersionedModel` subclasses.
+9. **`models/tools.py` and `models/state.py` are NOT in scope.** These are TASK-009 and TASK-005 respectively. The `__init__.py` update should NOT include them. `models/memory.py` and `models/enums.py` stubs are also left untouched.
+
 <!-- Template for future tasks — copy and fill in:
 
 ## TASK-NNN — [Title]
