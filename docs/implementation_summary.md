@@ -585,7 +585,8 @@ flowchart TD
 | `b73a386` | 2 | TDD Green phase: implement all base classes in `models/base.py` |
 | `462c66c` | 3 | `models/__init__.py` re-exports (17 public names) |
 | — | 4 | Refactor: no-op (code already clean from TDD process) |
-| — | 5 | Document updates: plan status, summary results, Doc #7 UTCDatetime fix, stale reference cleanup |
+| `f8e58e1` | 5 | Document updates: plan status to Done, summary results, commit IDs |
+| `293cae9` | 5a | Doc defect fixes: Doc #7 UTCDatetime update, stale reference cleanup, plan-vs-reality corrections |
 
 ### 9. Critical Notes
 
