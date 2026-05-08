@@ -524,7 +524,7 @@ flowchart TD
 4. **CI uses `setup-uv@v5`.** ADR-0030 requires uv >= 0.11.10 for Python 3.13.13 support.
 5. **langgraph-checkpoint upgraded 2.1.2 → 4.0.3, langgraph-checkpoint-sqlite upgraded 2.0.11 → 3.0.3.** Resolves CVE-2025-64439, CVE-2026-27794, and CVE-2025-67644. The pyproject.toml pin was updated from `>=2.0,<3.0` to `>=3.0.1` to allow the fix versions. pip-audit now exits 0 with no known vulnerabilities.
 6. **`types-PyYAML>=6.0` added to dev dependencies.** Required for `mypy --strict` to resolve `yaml` import stubs in `tests/meta/test_ci_config.py`.
-7. **Next task: TASK-003** (Pydantic v2 base classes). No blockers.
+7. **Next task: TASK-004** (Domain Pydantic models). No blockers. TASK-003 complete.
 
 ---
 
@@ -539,9 +539,9 @@ flowchart TD
 | Phase | Phase 0 — Foundations |
 | Dependencies | TASK-001 (scaffold) |
 | Estimated Effort | Small — 1 dev-day |
-| Actual Effort | In-Progress |
+| Actual Effort | Small — 1 dev-day |
 | Source Documents | Doc #7 §3, §4, §24; PRD §Data Models & Schemas; ADR-0006 |
-| Status | In-Progress |
+| Status | Done |
 
 ### 2. Execution Plan
 
@@ -578,7 +578,14 @@ flowchart TD
 
 ### 8. Git Commit ID
 
-> Not yet committed. Awaiting user approval of execution plan.
+| Commit | Step | Description |
+|--------|------|-------------|
+| `c8b0236` | 0a/0b/0c | Doc #7 specification drift resolution: `schemas/` → `models/`, flatten layout, fix `span_id` → `node_name` |
+| `b8520ce` | 1 | TDD Red phase: 33 failing tests across 7 test classes |
+| `b73a386` | 2 | TDD Green phase: implement all base classes in `models/base.py` |
+| `462c66c` | 3 | `models/__init__.py` re-exports (17 public names) |
+| — | 4 | Refactor: no-op (code already clean from TDD process) |
+| — | 5 | Document updates (this update) |
 
 ### 9. Critical Notes
 

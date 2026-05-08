@@ -157,6 +157,8 @@ flowchart TD
 - Refactor: extract a `STRICT_CONFIG` `ConfigDict` constant; ensure no public attribute is mutable.
 **Dependencies:** TASK-001
 **Estimated Effort:** Small — 1 dev-day
+**Actual Effort:** Small — 1 dev-day
+**Status:** Done
 **Validation Steps:** `uv run pytest tests/unit/models/test_strict_model.py -q` green; `mypy --strict src/pred17ator/models/base.py` clean.
 **Risks / Notes:** Pydantic v2 `frozen=True` + `validate_assignment=True` interaction must be verified with a real assignment-in-place test (real logic, not mocks).
 
