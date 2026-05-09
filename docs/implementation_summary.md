@@ -830,7 +830,7 @@ Additional non-model tests: 122 layout (TASK-001) + 33 meta (TASK-002) = 155. **
 | `87e66c1` | 2 | TDD Green phase: all 11 modules + evaluation fixes (551 tests) |
 | `ff2e123` | 3 | Refactor: extract _X_POST_CHAR_LIMIT, verify no duplication |
 | `56af392` | 4 | Docs: update TASK-004 status to Done |
-| *(uncommitted)* | 5/5a | Re-evaluation fixes: exception hierarchy, new tests, Doc #7 updates, summary restructure |
+| `60769d3` | 5/5a | Re-evaluation fixes: exception hierarchy, 49 new tests, Doc #7 updates, summary restructure |
 
 ### 9. Critical Notes
 
@@ -842,7 +842,7 @@ Additional non-model tests: 122 layout (TASK-001) + 33 meta (TASK-002) = 155. **
 6. **Cross-module validators are defense-in-depth.** `SafetyOutput._action_consistent` (4 invariants), `PublisherOutput._matches_receipts`, `HumanCheckpointDecision._consistency` — complex validators requiring careful edge-case testing.
 7. **`PublishRequest` is a StrictModel, not VersionedModel.** Per Doc #7 §15, it is an input envelope without `schema_version`/`created_at`/`correlation_id`.
 8. **`models/tools.py` and `models/state.py` are NOT in scope.** Deferred to TASK-009 and TASK-005 respectively.
-9. **Step 5/5a re-evaluation fixes are uncommitted.** All code changes from the two re-evaluation rounds (exception hierarchy, new tests, Doc #7 updates, implementation_summary.md restructure) are in the working tree but not yet committed.
+9. **Step 5/5a committed as `60769d3`.** Includes exception hierarchy (10 classes), 49 new tests, Doc #7 spec updates, and implementation_summary.md restructure to §1-§9 pattern.
 
 <!-- Template for future tasks — copy and fill in:
 
