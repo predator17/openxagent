@@ -1,0 +1,64 @@
+# P-01 — Trend & Mood Scout: Signal Extraction
+# References: PRD Trend Scout; Doc #8 P-01
+id: P-01.scout.signal_extract
+version: "1.0"
+title: "Scout Signal Extraction"
+agent: scout
+purpose: |
+  Ingest raw social signals (keywords, posts, sentiment) from X, RSS,
+  and internal memory; normalise them into structured TrendSignal objects
+  and emit a ScoutOutput envelope.
+prd_refs:
+  - "PRD Trend & Mood Scout"
+feature_refs:
+  - F-01
+  - BR-03
+pipeline_stage: S-01-scout
+mode: json
+language: en
+model_route: scout_primary
+fallback_chain:
+  - grok-4
+  - claude-opus
+temperature: 0.3
+max_output_tokens: 2048
+allowed_tools:
+  - x_search
+  - rss_fetch
+  - memory_query
+variables:
+  - name: query_keywords
+    type: str
+    required: true
+    sanitize: strip_control+length_cap
+  - name: time_window_hours
+    type: int
+    required: false
+    default: 24
+    sanitize: strip_control
+  - name: platform_filter
+    type: str
+    required: false
+    default: "all"
+    sanitize: strip_control
+messages:
+  - role: system
+    content: |
+      You are the Trend & Mood Scout agent for a content-creation pipeline.
+      Your job is to discover trending topics, assess their virality and
+      sentiment, and return structured signal objects.
+  - role: user
+    content: |
+      Scan for trending signals matching these keywords:
+      {{ query_keywords | tojson }}
+
+      Time window: last {{ time_window_hours }} hours.
+      Platform filter: {{ platform_filter }}.
+
+      Return a JSON object matching the ScoutOutput schema with at least
+      one TrendSignal. Each signal must include keyword, platform,
+      virality_score (0-1), sentiment_score (-1 to 1), and up to 10
+      sample posts.
+metadata:
+  owner: "@prompt-eng"
+  created_at: "2026-05-10"

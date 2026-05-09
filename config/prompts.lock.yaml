@@ -1,0 +1,8 @@
+# Prompt version pinning -- updated by scripts/promote_prompt.py
+# Invariant: every prompt loaded MUST appear here (fail-closed design per Doc #8 S6)
+locks:
+  P-01.scout.signal_extract: "1.0"
+  P-03.supervisor.route: "1.0"
+  P-05.topic.select: "1.0"
+  P-09.writer.draft_medium: "1.0"
+  P-30.guardrails.injection_check: "1.0"

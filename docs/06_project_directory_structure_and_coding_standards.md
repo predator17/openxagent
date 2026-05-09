@@ -236,11 +236,11 @@ pred17ator/
 │           ├── ids.py                # idempotency-key builder
 │           ├── retry.py              # tenacity wrappers + circuit breaker
 │           └── time.py               # tz-aware now(), monotonic budgets
-├── prompts/                          # YAML prompts (Git-tracked, semver per file)
-│   ├── supervisor/v1.yaml
-│   ├── writer/v1.yaml
-│   ├── critic/v1.yaml
-│   └── …
+├── prompts/                          # YAML prompts (Git-tracked, per Doc #8 §3)
+│   ├── v1.0/<agent>/<purpose>.yaml   # one file per prompt (e.g. writer/draft_medium.yaml)
+│   ├── v1.0/_macros/                 # Jinja2 macros (injection_guard.j2, etc.)
+│   ├── v1.0/_examples/              # few-shot example YAML files
+│   └── CHANGELOG-prompts.md         # prompt changelog (BR-19 analogue)
 ├── config/                           # Runtime configuration (YAML; loaded by settings.py)
 │   ├── default.yaml                  # cycle bounds 3/2/5/2, thresholds, fallback chain
 │   ├── dev.yaml
@@ -480,7 +480,7 @@ ignore_missing_imports = true
 | File-level singletons | `lower_snake` instance, `PascalCase` class | `settings = Settings()` | `Settings = Settings()` |
 | Agent module file | matches agent name in PRD §High-Level Architecture exactly | `visual_artist.py` | `visualdirector.py` |
 | Tool module file | `<verb>_<noun>.py` | `web_search.py`, `chroma_upsert.py` | `WebSearch.py` |
-| Prompt YAML | `<agent>/v<major>.<minor>.yaml` | `prompts/writer/v1.2.yaml` | `prompts/writer_latest.yaml` |
+| Prompt YAML | `<agent>/<purpose>.yaml` under `prompts/v1.0/` | `prompts/v1.0/writer/draft_medium.yaml` | `prompts/writer_latest.yaml` |
 | Config YAML keys | `lower_snake` | `cycle_bounds.editor_critic: 3` | `CycleBounds.EditorCritic` |
 | Mermaid node ids | matches `RouteAction` / agent name (PascalCase) | `Supervisor`, `Critic` | `qc1`, `node_a` |
 | Logger name | dotted package path | `logger = structlog.get_logger("pred17ator.agents.writer")` | `logger = structlog.get_logger("writer")` |
@@ -843,11 +843,11 @@ llm_fallback_chain:     # PRD §Tech Stack
 
 | Rule | Statement |
 |------|-----------|
-| R-PRM-01 | One prompt per file; filename `<agent>/v<MAJOR>.<MINOR>.yaml`. |
-| R-PRM-02 | Each file carries front-matter: `id`, `version`, `model_target`, `temperature`, `max_tokens`, `created_by`, `prd_refs`, `last_evaluated`, `golden_set_score`. |
-| R-PRM-03 | Prompts use **Jinja2** templating with autoescape on; user-supplied content is wrapped in `{{ user_input | safe_quote }}` (injection-guard filter). |
+| R-PRM-01 | One prompt per file; filename `<purpose>.yaml` under `prompts/v1.0/<agent>/` (Doc #8 §3–§4). |
+| R-PRM-02 | Each file carries metadata fields per Doc #8 §4 canonical schema: `id`, `version`, `agent`, `mode`, `output_schema`, `model_route`, `temperature`, `max_output_tokens`, `variables`, `messages`, `allowed_tools`, etc. |
+| R-PRM-03 | Prompts use **Jinja2** templating with autoescape on; user-supplied content passes through the variable-sanitisation pipeline (Doc #8 §11: NFKC normalise → strip control → strip HTML → Jinja escape → length cap → injection guard → PII redact). |
 | R-PRM-04 | Major version bump (`v1.x → v2.0`) requires an A/B comparison report (`docs/adr/00NN-prompt-vXX.md`) showing non-regression on the golden set. |
-| R-PRM-05 | Prompts are loaded by `llm/prompts.py` exclusively; no inline f-strings building prompts in agent code. |
+| R-PRM-05 | Prompts are loaded by `llm/prompts.py` exclusively via the `PromptLoader` class (Doc #8 §6); no inline f-strings building prompts in agent code. |
 
 ---
 

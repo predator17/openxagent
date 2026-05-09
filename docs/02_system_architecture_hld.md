@@ -633,9 +633,9 @@ flowchart LR
 
 - Directory: `/prompts/` — Git-tracked, **YAML + Jinja2** templates.
 - Versioning: `prompts/v1.0/` with `CHANGELOG-prompts.md`.
-- Loaded at runtime via `PromptTemplate.from_yaml()`; **no hard-coded strings** in code.
-- Per-agent layout: `prompts/v1.0/<agent>/system.yaml`, `<agent>/user.j2`, `<agent>/examples/*.yaml`.
-- Each prompt YAML carries metadata: `id`, `version`, `model_target`, `output_schema`, `injection_guard_required: bool`.
+- Loaded at runtime via `PromptLoader` in `llm/prompts.py` (Doc #8 §6); **no hard-coded strings** in code.
+- Per-agent layout: `prompts/v1.0/<agent>/<purpose>.yaml` (e.g. `prompts/v1.0/writer/draft_medium.yaml`), with Jinja2 macros in `_macros/` and few-shot examples in `_examples/` (Doc #8 §3).
+- Each prompt YAML carries metadata: `id`, `version`, `agent`, `mode`, `output_schema`, `model_route`, `variables` with sanitisation contract, `messages` with Jinja2 body, `allowed_tools` (Doc #8 §4).
 
 #### 9.2 Tool Registry (PRD §Agent Tool Registry)
 

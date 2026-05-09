@@ -42,15 +42,14 @@ pred17ator/
 │   ├── models/              # Pydantic contracts (WriterOutput, etc.)
 │   ├── tools/               # registry.py + platform adapters
 │   ├── memory/              # chroma_store.py
-│   ├── prompts/             # YAML + Jinja2 (loaded via PromptLoader)
 │   ├── config/              # routing-v*.yaml, models.yaml, thresholds.yaml
-│   ├── llm/                 # gateway.py + providers
+│   ├── llm/                 # gateway.py + providers; prompts.py (PromptLoader)
 │   ├── safety/              # injection_guard.py, pii.py
 │   ├── observability/       # langfuse_exporter.py
 │   ├── ui/                  # Streamlit components
 │   └── utils/               # ids.py, retry.py
 ├── tests/                   # mirrors src/ structure
-├── prompts/                 # v1.0/ with CHANGELOG-prompts.md
+├── prompts/                 # v1.0/<agent>/<purpose>.yaml + CHANGELOG-prompts.md (Doc #8)
 ├── config/                  # YAML configs with CHANGELOG-config.md
 ├── eval/                    # golden_dataset.json, style_calibration/
 ├── docs/                    # all numbered documents

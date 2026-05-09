@@ -212,12 +212,13 @@ flowchart TD
 **Source Documents:** Doc #8 §3–§7, §11; PRD §Prompt Strategy; ADR-0016; BR-05, BR-14.
 **Acceptance Criteria:**
 - Red: tests assert (a) loading a sample `prompts/v1.0/scout/signal_extract.yaml`, (b) rejecting templates whose declared `output_format` doesn't match the bound Pydantic model, (c) sanitisation strips control chars / applies `pii_redact` markers, (d) `allowed_tools` whitelist enforced at render time.
-- Green: minimal `pred17ator/prompts/loader.py`.
+- Green: minimal implementation in `pred17ator/llm/prompts.py` (per Doc #6 R-PRM-05).
 - Refactor: separate cache layer; prompt id → file path resolver.
 **Dependencies:** TASK-006, TASK-004
 **Estimated Effort:** Medium — 3 dev-days
-**Validation Steps:** `pytest tests/unit/prompts/ -q` with at least 5 real YAML fixtures (P-01, P-03, P-05, P-09, P-30).
+**Validation Steps:** `pytest tests/unit/llm/test_prompts.py -q` with at least 5 real YAML fixtures (P-01, P-03, P-05, P-09, P-30).
 **Risks / Notes:** No string concatenation of prompts in production code (BR-05).
+**Status:** Done (2026-05-10)
 
 **Task ID:** TASK-008
 **Title:** LLM Gateway — OpenRouter primary + LiteLLM fallback chain

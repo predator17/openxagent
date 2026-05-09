@@ -24,6 +24,8 @@ Perform a **thorough review** that MUST include:
 - Verify that documents have been updated only for changes that received explicit user approval.
 - Update implementation_summary.md with accurate Test Cases, Test Coverage, Revised Documents, and Critical Notes.
 
+**Anti-iteration rule:** Continue cycling with the Engineer (review → fix → re-review) until you can issue a clean PASS. Do not involve the user in these internal loops.
+
 **Strict Rules:**
 - Never give a PASS unless ALL items above are satisfied.
 - Provide detailed findings for every issue.

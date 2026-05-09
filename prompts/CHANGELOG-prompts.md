@@ -1,0 +1,15 @@
+# Prompt Changelog
+
+All notable changes to prompt YAML files are documented here.
+Format follows [Keep a Changelog](https://keepachangelog.com/).
+
+## [1.0.0] - 2026-05-10
+
+### Added
+- P-01.scout.signal_extract v1.0 -- Trend & Mood Scout signal extraction prompt.
+- P-03.supervisor.route v1.0 -- Supervisor LLM fallback routing prompt.
+- P-05.topic.select v1.0 -- Topic Selector ranking prompt.
+- P-09.writer.draft_medium v1.0 -- Writer Medium article draft prompt.
+- P-30.guardrails.injection_check v1.0 -- Pre-Supervisor injection guard prompt.
+- Initial prompt directory structure under `prompts/v1.0/`.
+- `_macros/` directory for future Jinja2 macro templates.

@@ -1,0 +1,55 @@
+# P-05 — Topic Selector: Select Topic
+# References: PRD Topic Selector; Doc #8 P-05
+id: P-05.topic.select
+version: "1.0"
+title: "Topic Selection"
+agent: topic
+purpose: |
+  Given a ScoutOutput with trend signals, propose a ranked topic
+  suitable for content creation. Return a TopicProposal with angle,
+  target platform, projected engagement, and citations.
+prd_refs:
+  - "PRD Topic Selector"
+feature_refs:
+  - F-02
+  - BR-03
+pipeline_stage: S-02-topic
+mode: json
+language: en
+model_route: topic_primary
+fallback_chain:
+  - grok-4
+  - claude-opus
+temperature: 0.5
+max_output_tokens: 2048
+allowed_tools:
+  - memory_query
+variables:
+  - name: scout_signals
+    type: str
+    required: true
+    sanitize: strip_control+length_cap
+  - name: locale
+    type: str
+    required: false
+    default: "en"
+    sanitize: strip_control
+messages:
+  - role: system
+    content: |
+      You are the Topic Selector agent. Given trend signals from the Scout,
+      propose the best topic for content creation. Consider virality,
+      audience relevance, and content potential.
+  - role: user
+    content: |
+      Scout signals:
+      {{ scout_signals | tojson }}
+
+      Locale: {{ locale }}
+
+      Return a JSON object matching the TopicProposal schema with title,
+      angle, target_platform, rationale, virality_score, mood_alignment,
+      projected_engagement, and at least one citation.
+metadata:
+  owner: "@prompt-eng"
+  created_at: "2026-05-10"

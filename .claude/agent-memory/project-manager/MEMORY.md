@@ -1,2 +1,5 @@
 - [PM pre-QA review checklist](feedback_pm_review_checklist.md) — Mandatory checklist before QA dispatch: file sizes, __init__.py re-exports, production integration tests, YAML↔Pydantic sync, feature coverage. Learned from TASK-006 where PM missed 3 issues that QA caught.
 - [Compact after every push](feedback_compact_after_push.md) — After user approves commit+push, always ask Coordinator to trigger /compact to free context window.
+- [Mandatory task execution workflow](feedback_task_workflow.md) — Plan → user review → drift resolution → team dispatch → multi-round review → user sign-off. Never skip steps or decide on user's behalf on "Ask First" matters.
+- [Project-scoped files only](feedback_project_scoped_only.md) — All memories, agent prompts, config must go under project `.claude/`, never `~/.claude/` or system-wide paths.
+- [Always dispatch through Coordinator](feedback_always_use_coordinator.md) — Never dispatch Engineer/QA directly. Always invoke Coordinator for all team orchestration.

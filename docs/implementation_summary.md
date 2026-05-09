@@ -18,6 +18,7 @@
 | 4 | TASK-004 | Domain Pydantic models | Done | 2026-05-09 |
 | 5 | TASK-005 | GraphState TypedDict + reducers | Done | 2026-05-09 |
 | 6 | TASK-006 | Config loader & versioned YAML governance | Done | 2026-05-09 |
+| 7 | TASK-007 | Prompt loader (YAML + Jinja2 + structured-output binding) | Done | 2026-05-10 |
 
 > **Note:** Test count revised from 106 to 122 after adding 8 sub-packages to `REQUIRED_INIT_PACKAGES` (tools.search, tools.images, tools.publishing, tools.memory, tools.analytics, llm.providers, ui.components, ui.pages).
 
@@ -1420,3 +1421,420 @@ Invalid semver suffixes (pre-release tags, build metadata, non-numeric) are reje
 7. **`config/prompts.lock.yaml` is not in scope.** Referenced in Doc #8 §6 but belongs to TASK-007 (Prompt Loader).
 8. **QA review caught a critical bug in Round 1.** The production `routing-v1.0.yaml` could not load through `get_config("routing")` because the YAML had `description` fields that the Pydantic model rejected. Integration tests for production YAML files were added to prevent regression.
 9. **Next task: TASK-007** (Prompt loader — YAML + Jinja2 + structured-output binding). Depends on TASK-006 and TASK-004. No blockers.
+
+---
+
+## TASK-007 — Prompt loader (YAML + Jinja2 + structured-output binding)
+
+### 1. Task ID
+
+**TASK-007** — Prompt loader (YAML + Jinja2 + structured-output binding)
+
+| Field | Value |
+|-------|-------|
+| Phase | Phase 0 — Foundations |
+| Dependencies | TASK-006 (Done), TASK-004 (Done) |
+| Source Documents | PRD §Prompt Strategy; Doc #8 §3–§7, §11; ADR-0016; BR-05, BR-14 |
+| Status | Done |
+
+### 2. Execution Plan
+
+#### 2.1 Specification Drift Analysis
+
+| # | Item | Resolution |
+|---|------|------------|
+| 1 | **CLAUDE.md lists `src/pred17ator/prompts/`** as prompt loader location with description "YAML + Jinja2 (loaded via PromptLoader)". Doc #6 §5 line 212 and R-PRM-05 specify `llm/prompts.py` exclusively. | Update CLAUDE.md: `src/pred17ator/prompts/` → describe `prompts/` as project-root YAML template storage; `llm/prompts.py` is the loader. No separate `src/pred17ator/prompts/` package. |
+| 2 | **Prompt file naming conflict** — Doc #2 §9.1: `prompts/v1.0/<agent>/system.yaml` (version in directory); Doc #6 R-PRM-01: `<agent>/v<major>.<minor>.yaml` (version in filename); Doc #8 §4: `prompts/v1.0/<agent>/<purpose>.yaml` with `id`/`version` fields internally. | Doc #8 is authoritative per user decision (2026-05-10). Update Doc #2 §9.1 and Doc #6 §18.2 R-PRM-01 to align with Doc #8 naming. |
+| 3 | **`PromptTemplate.from_yaml()` vs `PromptLoader`** — Doc #2 §9.1 references `PromptTemplate.from_yaml()`; Doc #8 §6 defines `PromptLoader` class with `load()` and `render()` methods. | Follow Doc #8 §6 `PromptLoader` pattern. |
+| 4 | **Implementation plan says `pred17ator/prompts/loader.py`** — but Doc #6 R-PRM-05 mandates `llm/prompts.py` exclusively. | Implementation goes in `llm/prompts.py`. Update implementation_plan.md TASK-007 acceptance criteria to reflect correct path. |
+| 5 | **Implementation plan validation says `tests/unit/prompts/`** — but code lives in `llm/`, so tests should mirror `tests/unit/llm/`. | Tests go in `tests/unit/llm/test_prompts.py` mirroring source location. Update validation step. |
+| 6 | **Missing output models** — Doc #8 §7 registry maps P-28→`RedactedText`, P-29→`StyleKeywords`, P-30→`InjectionVerdict`. None exist yet. | Register only models that exist: ScoutOutput, RoutingDecision, TopicProposal, WriterOutput, etc. P-30 fixture uses `mode: text` to avoid model binding. Future models added when their agents are implemented. |
+| 7 | **`strip_html` sanitization dependency** — Doc #8 §11 stage 3 needs HTML stripping. Neither `bleach` nor `nh3` is a current dependency. | Implement basic tag stripping via regex for MVP (no new dependency). Production upgrade path documented as TODO. |
+
+#### 2.2 Implementation Steps
+
+| Step | Action | Detail |
+|------|--------|--------|
+| **0** | Specification drift resolution | Update CLAUDE.md, Doc #2 §9.1, Doc #6 §18.2 R-PRM-01, implementation_plan.md TASK-007 |
+| **1** | Create directory structure | `prompts/v1.0/<agent>/` (5 agents), `prompts/v1.0/_macros/` (empty dir for future), `prompts/CHANGELOG-prompts.md`, `config/prompts.lock.yaml` |
+| **2** | Write YAML prompt fixtures | 5 real fixtures: P-01 (scout/signal_extract), P-03 (supervisor/route), P-05 (topic/select), P-09 (writer/draft_medium), P-30 (guardrails/injection_check) |
+| **3** | TDD Red — write failing tests | ~60 tests: YAML loading, Pydantic model validation, closed-world variables, Jinja2 rendering, sanitization pipeline (7 stages), output-model registry, lockfile pinning, `allowed_tools` enforcement, cache behavior |
+| **4** | TDD Green — implement | Pydantic models (`PromptFile`, `VariableSpec`, `MessageSpec`, `RenderedPrompt`), `PromptLoader` class, sanitization pipeline, output-model registry |
+| **5** | Refactor | Separate cache layer, extract prompt-id-to-path resolver, ensure no circular imports, update `llm/__init__.py` exports |
+| **6** | Update docs | `implementation_plan.md` status → Done, `implementation_summary.md` §3–§9 |
+| **7** | Final validation | `uv run pytest tests/unit/llm/test_prompts.py -v`; `ruff check .`; `mypy --strict src/`; `yamllint config/ prompts/` |
+
+#### 2.3 Prompt YAML Canonical Schema (Doc #8 §4)
+
+Each prompt YAML follows this structure (example: P-09):
+
+```yaml
+id: P-09.writer.draft_medium
+version: "1.0"
+title: "Writer Draft — Medium"
+agent: writer
+purpose: |
+  Generate a polished Medium article draft...
+prd_refs: [PRD §Writer]
+feature_refs: [F-04, BR-03]
+pipeline_stage: S-05-write
+mode: json
+language: en
+model_route: writer_primary
+fallback_chain:
+  - grok-4
+  - claude-opus
+temperature: 0.7
+max_output_tokens: 4096
+allowed_tools: []
+variables:
+  - name: topic_proposal
+    type: TopicProposal
+    required: true
+  - name: research_brief
+    type: ResearchBrief
+    required: true
+  - name: locale
+    type: str
+    required: false
+    default: "en"
+    sanitize: strip_control+length_cap
+messages:
+  - role: system
+    content: |
+      You are the Writer agent...
+  - role: user
+    content: |
+      Write a Medium article about: {{ topic_proposal | tojson }}
+metadata:
+  owner: "@prompt-eng"
+  created_at: "2026-05-10"
+```
+
+#### 2.4 Pydantic Models
+
+| Model | Fields | Source |
+|-------|--------|--------|
+| `VariableSpec` | `name: str`, `type: str`, `required: bool`, `default: Any = None`, `sanitize: str | None = None` | Doc #8 §4 |
+| `MessageSpec` | `role: Literal["system", "developer", "user"]`, `content: str` | Doc #8 §4 |
+| `PromptFile` | `id: str`, `version: str`, `title: str`, `agent: str`, `purpose: str`, `prd_refs: list[str]`, `feature_refs: list[str]`, `pipeline_stage: str`, `output_schema: str | None`, `mode: Literal["json","text","tool_call"]`, `language: Literal["en","zh"]`, `model_route: str`, `fallback_chain: list[str]`, `temperature: float = 0.7`, `top_p: float = 0.95`, `max_output_tokens: int = 4096`, `input_token_budget: int = 8000`, `variables: list[VariableSpec]`, `few_shot_examples: list[str] = []`, `allowed_tools: list[str] = []`, `messages: list[MessageSpec]`, `metadata: dict[str, Any] = {}` | Doc #8 §4, §6 |
+| `RenderedPrompt` | `prompt_id: str`, `version: str`, `messages: list[MessageSpec]`, `bound_model: type[StrictModel] | None`, `rendered_at: datetime`, `allowed_tools: list[str] = []` | Doc #8 §6 |
+
+All models extend `StrictModel` (frozen, `extra="forbid"`, strict).
+
+#### 2.5 PromptLoader API
+
+```python
+class PromptLoader:
+    """Loads, validates, caches, and renders prompt YAML files.
+
+    References:
+        - PRD §Prompt Strategy
+        - Doc #8 §3–§7, §11
+        - ADR-0016
+    """
+
+    _CACHE: ClassVar[dict[str, PromptFile]] = {}
+
+    def __init__(self, root: Path, lockfile: Path) -> None: ...
+
+    def load(self, prompt_id: str) -> PromptFile:
+        """Load prompt by ID. Checks lockfile pin, validates YAML, caches."""
+
+    def render(self, prompt_id: str, **vars: Any) -> RenderedPrompt:
+        """Load, validate vars (closed-world), sanitize, render Jinja2."""
+
+    @staticmethod
+    def validate_lockfile(lockfile: Path, root: Path) -> list[str]:
+        """Verify every pinned prompt file exists. Returns missing IDs."""
+```
+
+#### 2.6 Variable Sanitization Pipeline (Doc #8 §11)
+
+```mermaid
+flowchart LR
+    S1["1. NFKC<br/>normalize"] --> S2["2. Strip<br/>control"]
+    S2 --> S3["3. Strip<br/>HTML"]
+    S3 --> S4["4. Jinja<br/>escape"]
+    S4 --> S5["5. Length<br/>cap 32K"]
+    S5 --> S6["6. Injection<br/>guard"]
+    S6 --> S7["7. PII<br/>redact"]
+```
+
+| Stage | Filter | Applies to | Implementation |
+|-------|--------|-----------|----------------|
+| 1 | `nfkc_normalise` | Every string | `unicodedata.normalize("NFKC", s)` |
+| 2 | `strip_control` | Every string | Regex: drop C0/C1, zero-width (U+200B–U+200F), RTL/LRM/PDI, Tag block (U+E0000–U+E007F) |
+| 3 | `strip_html` | If `sanitize` contains `strip_html` | Basic regex tag stripping (MVP, no external dep) |
+| 4 | `jinja_escape` | Every interpolated string | Jinja2 `autoescape=True` (built-in) |
+| 5 | `length_cap(32768)` | Every string | Truncate + raise if exceeds configurable cap |
+| 6 | `injection_guard` | If `sanitize` contains `injection_guard` | Regex blocklist + unicode tag detection; raises on hit |
+| 7 | `pii_redact` | If `sanitize` contains `pii_redact` | Placeholder marker `[REDACTED-PII]` (MVP) |
+
+Filter chain declared in YAML `sanitize:` as `+`-delimited string (e.g. `strip_control+length_cap`). Unknown names raise `UnknownSanitiserError`.
+
+#### 2.7 Output-Model Registry (Doc #8 §7)
+
+Maps prompt IDs to bound Pydantic output models for `mode: json` prompts:
+
+| Prompt ID | Agent | Bound Model | Available |
+|-----------|-------|-------------|-----------|
+| P-01.scout.signal_extract | Scout | `ScoutOutput` | Yes |
+| P-03.supervisor.route | Supervisor | `RoutingDecision` | Yes |
+| P-05.topic.select | Topic Selector | `TopicProposal` | Yes |
+| P-09.writer.draft_medium | Writer | `WriterOutput` | Yes |
+| P-30.guardrails.injection_check | Guardrails | — | `mode: text` (no binding) |
+
+Registry validation: if `mode: json` and `output_schema` doesn't resolve to a real Pydantic model, raise `PromptValidationError`.
+
+#### 2.8 Prompt Fixture Files
+
+| File | Prompt ID | Agent | Mode | Source |
+|------|-----------|-------|------|--------|
+| `prompts/v1.0/scout/signal_extract.yaml` | P-01.scout.signal_extract | scout | json | PRD §Scout; Doc #8 §7 |
+| `prompts/v1.0/supervisor/route.yaml` | P-03.supervisor.route | supervisor | json | PRD §Supervisor; Doc #8 §7 |
+| `prompts/v1.0/topic/select.yaml` | P-05.topic.select | topic | json | PRD §Topic; Doc #8 §7 |
+| `prompts/v1.0/writer/draft_medium.yaml` | P-09.writer.draft_medium | writer | json | PRD §Writer; Doc #8 §7 |
+| `prompts/v1.0/guardrails/injection_check.yaml` | P-30.guardrails.injection_check | guardrails | text | PRD §Security; Doc #8 §7 |
+
+#### 2.9 Lockfile Format (`config/prompts.lock.yaml`)
+
+```yaml
+# Prompt version pinning — updated by scripts/promote_prompt.py
+# Invariant: every prompt loaded MUST appear here (fail-closed)
+locks:
+  P-01.scout.signal_extract: "1.0"
+  P-03.supervisor.route: "1.0"
+  P-05.topic.select: "1.0"
+  P-09.writer.draft_medium: "1.0"
+  P-30.guardrails.injection_check: "1.0"
+```
+
+Loading a prompt not present in the lockfile raises `PromptNotPinnedError` (fail-closed design per Doc #8 §6).
+
+#### 2.10 File Inventory
+
+| File | Type | Purpose |
+|------|------|---------|
+| `src/pred17ator/llm/prompts.py` | Python (replace stub) | PromptLoader class (load/render) |
+| `src/pred17ator/llm/_registry.py` | Python (new) | Output-model registry, path resolver, Jinja2 env, PromptNotPinnedError |
+| `src/pred17ator/llm/_models.py` | Python (new) | Pydantic models (VariableSpec, MessageSpec, PromptFile, RenderedPrompt) |
+| `src/pred17ator/llm/_sanitizers.py` | Python (new) | 7-stage sanitization pipeline + exceptions |
+| `src/pred17ator/llm/__init__.py` | Python (update) | 9 re-exports |
+| `tests/unit/llm/test_prompts.py` | Python (new) | 99 unit tests across 19 test classes |
+| `prompts/v1.0/scout/signal_extract.yaml` | YAML (new) | P-01 fixture |
+| `prompts/v1.0/supervisor/route.yaml` | YAML (new) | P-03 fixture |
+| `prompts/v1.0/topic/select.yaml` | YAML (new) | P-05 fixture |
+| `prompts/v1.0/writer/draft_medium.yaml` | YAML (new) | P-09 fixture |
+| `prompts/v1.0/guardrails/injection_check.yaml` | YAML (new) | P-30 fixture |
+| `prompts/v1.0/_macros/` | Directory (new) | Placeholder for Jinja2 macros |
+| `prompts/CHANGELOG-prompts.md` | Markdown (new) | Prompt changelog (BR-19 analogue) |
+| `config/prompts.lock.yaml` | YAML (new) | Prompt version pinning lockfile |
+
+#### 2.11 Business Rules
+
+- **BR-05**: No hard-coded prompts or strings in production code. All loaded from `prompts/` YAML via `PromptLoader`.
+- **BR-14**: Tool whitelist enforced — `allowed_tools` in prompt YAML limits which tools the LLM may invoke.
+- **R-PRM-01**: One prompt per file; filename `<purpose>.yaml` under `prompts/v1.0/<agent>/`.
+- **R-PRM-02**: Each file carries metadata: `id`, `version`, `model_route`, `temperature`, `max_output_tokens`.
+- **R-PRM-03**: Prompts use Jinja2 with autoescape; user content wrapped in sanitization filters.
+- **R-PRM-05**: Prompts loaded by `llm/prompts.py` exclusively; no inline f-strings in agent code.
+
+#### 2.12 Risks
+
+| Risk | Likelihood | Mitigation |
+|------|-----------|------------|
+| Sanitization pipeline complexity (7 stages) | Medium | Composable filter chain; each stage independently testable |
+| Jinja2 sandboxing bypass | Low | `SandboxedEnvironment`; no arbitrary includes; `StrictUndefined` |
+| Large scope for single task | Medium | Focus on 5 fixtures + core loader; additional prompts added incrementally |
+| `strip_html` without external lib may miss edge cases | Low | MVP regex suffices for known inputs; production upgrade to `nh3` documented |
+| Missing output models for some prompts | Low | Use `mode: text` for prompts without models; registry extensible |
+| `llm/prompts.py` file size — may exceed 300 lines | Medium | Extract sanitization into `_sanitizers.py` if loader exceeds 300 lines |
+
+### 3. Execution Summary
+
+**What was done:**
+
+- Specification drift resolution (Step 0): Updated CLAUDE.md, Doc #2 §9.1, Doc #6 §5/§9/§18.2, implementation_plan.md TASK-007 to align with Doc #8 as authoritative prompt spec.
+- Created prompt directory structure: `prompts/v1.0/{scout,supervisor,topic,writer,guardrails}/` + `_macros/` placeholder.
+- Authored 5 YAML prompt fixtures per Doc #8 canonical schema: P-01, P-03, P-05, P-09, P-30.
+- Created `config/prompts.lock.yaml` with fail-closed pinning; created `prompts/CHANGELOG-prompts.md`.
+- TDD Red: wrote 84 failing tests across 16 test classes.
+- TDD Green: implemented PromptLoader with load()/render(), Pydantic models, 7-stage sanitization pipeline, output-model registry, lockfile enforcement.
+- Refactor: extracted `_sanitizers.py` (186→192 lines), `_models.py` (94→96 lines), `_registry.py` (115 lines) from `prompts.py`. All files under 300-line limit.
+- PM Review: found `prompts.py` at 358 lines exceeding 300-line Doc #6 limit. Dispatched fix — extracted `_registry.py`, bringing `prompts.py` to 266→295 lines.
+- QA Round 1: **FAIL** — 3 HIGH findings (sanitiser name recognition, allowed_tools enforcement, output_schema mismatch validation).
+- QA Fix pass: resolved all 3 HIGH findings, added 15 new tests.
+- QA Round 2: **PASS** — all findings resolved, no new issues, all 5 acceptance criteria verified.
+
+**What changed from the plan:**
+
+- Production code split across 5 files (prompts.py, _registry.py, _sanitizers.py, _models.py, __init__.py) instead of 1 to meet Doc #6 file-size guidelines.
+- `RenderedPrompt` gained `allowed_tools: list[str]` field during QA fix pass (HIGH-2).
+- `render()` gained `tools: list[str] | None = None` parameter for tool whitelist enforcement.
+- Output-schema / bound-model mismatch validation added during QA fix pass (HIGH-3).
+- `nfkc_normalise` and `jinja_escape` accepted as recognised sanitiser names during QA fix pass (HIGH-1).
+- Final test count: 99 prompt tests (84 initial + 15 QA fixes) out of 879 total.
+
+**Blocking issues:** None.
+
+### 4. Implementation Details
+
+#### 4.1 Package Architecture
+
+```mermaid
+flowchart TD
+    subgraph "src/pred17ator/llm/"
+        INIT["__init__.py<br/>(30 lines, 9 re-exports)"]
+        MAIN["prompts.py<br/>(295 lines)<br/>PromptLoader"]
+        REG["_registry.py<br/>(115 lines)<br/>registry, resolver, Jinja2 env"]
+        MOD["_models.py<br/>(96 lines)<br/>VariableSpec, MessageSpec,<br/>PromptFile, RenderedPrompt"]
+        SAN["_sanitizers.py<br/>(192 lines)<br/>7-stage pipeline"]
+    end
+
+    MAIN --> REG
+    MAIN --> MOD
+    MAIN --> SAN
+    INIT --> MAIN
+    INIT --> SAN
+
+    subgraph "models/"
+        SM["StrictModel"]
+    end
+    MOD --> SM
+
+    subgraph "models/{routing,scout,writer}.py"
+        SO["ScoutOutput"]
+        RD["RoutingDecision"]
+        TP["TopicProposal"]
+        WO["WriterOutput"]
+    end
+    REG -.->|"deferred import"| SO
+    REG -.-> RD
+    REG -.-> TP
+    REG -.-> WO
+
+    subgraph "prompts/v1.0/"
+        P1["scout/signal_extract.yaml"]
+        P3["supervisor/route.yaml"]
+        P5["topic/select.yaml"]
+        P9["writer/draft_medium.yaml"]
+        P30["guardrails/injection_check.yaml"]
+    end
+    MAIN -->|"yaml.safe_load"| P1
+    MAIN --> P3
+    MAIN --> P5
+    MAIN --> P9
+    MAIN --> P30
+
+    LOCK["config/prompts.lock.yaml"]
+    MAIN --> LOCK
+
+    subgraph "tests/unit/llm/"
+        TEST["test_prompts.py<br/>(99 tests, 19 classes)"]
+    end
+    TEST --> MAIN
+```
+
+#### 4.2 File Size Compliance
+
+| File | Lines | Limit | Status |
+|------|-------|-------|--------|
+| `prompts.py` | 295 | 300 | OK |
+| `_registry.py` | 115 | 300 | OK |
+| `_sanitizers.py` | 192 | 300 | OK |
+| `_models.py` | 96 | 300 | OK |
+| `__init__.py` | 30 | 300 | OK |
+
+#### 4.3 Output-Model Registry (Doc #8 §7)
+
+| Prompt ID | Agent | Bound Model | Mode |
+|-----------|-------|-------------|------|
+| P-01.scout.signal_extract | scout | `ScoutOutput` | json |
+| P-03.supervisor.route | supervisor | `RoutingDecision` | json |
+| P-05.topic.select | topic | `TopicProposal` | json |
+| P-09.writer.draft_medium | writer | `WriterOutput` | json |
+| P-30.guardrails.injection_check | guardrails | — | text (no binding) |
+
+Deferred imports avoid circular dependency between `llm/` and `models/`. Schema-model mismatch validated at render time.
+
+#### 4.4 Sanitization Pipeline (Doc #8 §11)
+
+7 stages in strict order:
+
+| Stage | Filter | Scope | Implementation |
+|-------|--------|-------|----------------|
+| 1 | `nfkc_normalise` | Baseline (always) | `unicodedata.normalize("NFKC", s)` |
+| 2 | `strip_control` | Baseline (always) | Regex: C0/C1, zero-width, bidi, unicode tags |
+| 3 | `strip_html` | Opt-in | Regex tag stripping (MVP, no external dep) |
+| 4 | `jinja_escape` | Built-in | `SandboxedEnvironment(autoescape=True)` |
+| 5 | `length_cap` | Opt-in | Raise if exceeds 32,768 chars |
+| 6 | `injection_guard` | Opt-in | Blocklist + unicode tag detection; raises on hit |
+| 7 | `pii_redact` | Opt-in | Email/phone → `[REDACTED-PII]` marker |
+
+All sanitiser names from Doc #8 §11 accepted (including `nfkc_normalise`, `jinja_escape` as pass-throughs). Unknown names raise `UnknownSanitiserError`.
+
+### 5. Test Cases
+
+99 tests across 19 test classes:
+
+| Class | Count | Coverage Area |
+|-------|-------|--------------|
+| `TestVariableSpec` | 5 | Pydantic model: minimal, all fields, frozen, extra, strict |
+| `TestMessageSpec` | 6 | Roles, frozen, extra |
+| `TestPromptFile` | 8 | Validation, defaults, frozen, mode, language |
+| `TestRenderedPrompt` | 3 | Creation, frozen, extra |
+| `TestYamlLoading` | 6 | All 5 fixtures + nonexistent |
+| `TestLockfilePinning` | 3 | Unpinned, version mismatch, matching version |
+| `TestClosedWorldVariables` | 4 | Missing required, extra vars, defaults, all provided |
+| `TestJinja2Rendering` | 4 | Interpolation, StrictUndefined, autoescape, tojson |
+| `TestSanitizationPipeline` | 16 | All 7 stages + chaining + edge cases |
+| `TestOutputModelRegistry` | 6 | 4 model bindings + text mode + invalid schema |
+| `TestAllowedTools` | 4 | Tool declarations across prompts |
+| `TestCacheBehavior` | 2 | Cache hit, cache miss |
+| `TestAcceptanceCriteria` | 5 | Direct AC verification (AC1–AC5) |
+| `TestEdgeCases` | 6 | Empty string, unicode, UTC, malformed YAML |
+| `TestValidateLockfile` | 2 | Valid and invalid lockfiles |
+| `TestPromptIdResolution` | 3 | Path resolution for P-01, P-30, malformed |
+| `TestRecognisedDoc8Sanitisers` | 5 | `nfkc_normalise` and `jinja_escape` accepted alone, chained, together |
+| `TestAllowedToolsEnforcement` | 7 | Disallowed rejected, allowed passes, empty/None skip, RenderedPrompt carries tools |
+| `TestOutputSchemaMismatch` | 3 | Registry-bound mismatch rejected, matching passes, no schema skips |
+
+### 6. Test Coverage
+
+| Metric | Value |
+|--------|-------|
+| Prompt-specific tests | 99 |
+| Full suite tests | 879 |
+| All tests passed | 879 (100%) |
+| ruff check | All checks passed |
+| mypy --strict | Success: 0 errors in 78 source files |
+| yamllint config/ prompts/ | Clean |
+
+### 7. Revised Documents
+
+| Document | Section(s) Changed | Reason |
+|----------|-------------------|--------|
+| `CLAUDE.md` | Project Structure tree | Removed `src/pred17ator/prompts/`; added `prompts.py` to `llm/` description; updated `prompts/` to Doc #8 layout |
+| `docs/02_system_architecture_hld.md` | §9.1 Prompt Library | Updated loader to `PromptLoader` in `llm/prompts.py`; updated file layout to Doc #8 naming |
+| `docs/06_project_directory_structure_and_coding_standards.md` | §5 tree, §9 naming, §18.2 R-PRM-01..05 | Aligned prompt naming, directory layout, and rules with Doc #8 |
+| `docs/implementation_plan.md` | TASK-007 | Status → Done; acceptance criteria corrected to `llm/prompts.py` and `tests/unit/llm/` |
+| `docs/implementation_summary.md` | TOC, §1–§9 | Full TASK-007 execution record |
+| `config/CHANGELOG-config.md` | New entry | Added `prompts.lock.yaml` entry |
+| `prompts/CHANGELOG-prompts.md` | New file | Created with initial v1.0.0 entry |
+
+### 8. Git Commit ID
+
+*Pending user instruction to commit.*
+
+### 9. Critical Notes
+
+1. **5-module split**: Production code split into `prompts.py` (295), `_registry.py` (115), `_sanitizers.py` (192), `_models.py` (96), `__init__.py` (30). All under 300-line Doc #6 limit.
+2. **Deferred imports in registry**: `_build_registry()` uses deferred imports to avoid circular dependency between `llm/` and `models/`.
+3. **No new dependencies**: `strip_html` uses regex (MVP). Future upgrade to `nh3` for production robustness.
+4. **Sandboxed Jinja2**: `SandboxedEnvironment` + `StrictUndefined` + `autoescape=True` per Doc #8 §5.
+5. **Fail-closed lockfile**: Any prompt not pinned in `config/prompts.lock.yaml` raises `PromptNotPinnedError`.
+6. **QA review required 2 rounds**: Round 1 caught 3 HIGH findings (sanitiser names, tool enforcement, schema mismatch). All resolved in Round 2.
+7. **`allowed_tools` enforcement at render time**: `render()` accepts optional `tools` parameter; validates against prompt's `allowed_tools` whitelist. `RenderedPrompt` carries the whitelist for downstream consumers.
+8. **Missing output models**: P-28 (RedactedText), P-29 (StyleKeywords), P-30 (InjectionVerdict) have no Pydantic models yet. P-30 uses `mode: text` to bypass binding. Future models added when their agents are implemented.
+9. **Next task: TASK-008** (LLM Gateway — OpenRouter primary + LiteLLM fallback chain). Depends on TASK-006. No blockers.

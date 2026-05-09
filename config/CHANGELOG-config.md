@@ -37,6 +37,13 @@ entry here and a semver-bumped filename (for versioned configs).
 ## [models] - 2026-05-09
 
 ### Added
-- `models.yaml` — per-agent model routing with primary model, temperature,
+- `models.yaml` -- per-agent model routing with primary model, temperature,
   and token limits.
   Source: Doc #8 section 15.
+
+## [prompts.lock] - 2026-05-10
+
+### Added
+- `prompts.lock.yaml` -- prompt version pinning lockfile for fail-closed
+  prompt loading (TASK-007). Maps prompt IDs to approved versions.
+  Source: Doc #8 section 6.
