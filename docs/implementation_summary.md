@@ -1825,7 +1825,7 @@ All sanitiser names from Doc #8 §11 accepted (including `nfkc_normalise`, `jinj
 
 ### 8. Git Commit ID
 
-*Pending user instruction to commit.*
+`ebe2c42`
 
 ### 9. Critical Notes
 
