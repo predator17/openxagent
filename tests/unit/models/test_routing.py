@@ -13,7 +13,7 @@ from __future__ import annotations
 from pydantic import ValidationError
 import pytest
 
-from pred17ator.models.routing import RoutingDecision  # type: ignore[attr-defined]
+from pred17ator.models.routing import RoutingDecision
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -45,7 +45,7 @@ class TestRoutingDecision:
     def test_next_node_twelve_prd_literals_ct_routing_001(self, node: str) -> None:
         """CT-routing-001: next_node ∈ exactly the 12 PRD v1.4 literals."""
         rd = RoutingDecision(
-            next_node=node,
+            next_node=node,  # type: ignore[arg-type]
             reason=f"Routing to {node}",
             max_iterations_remaining=5,
         )
@@ -54,14 +54,16 @@ class TestRoutingDecision:
     def test_next_node_literal_count_is_twelve(self) -> None:
         """Verify NextNode Literal has exactly 12 values per PRD v1.4."""
         json_schema = RoutingDecision.model_json_schema()
-        enum_values = json_schema["properties"]["next_node"]["enum"]
+        ref = json_schema["properties"]["next_node"]["$ref"]
+        def_name = ref.split("/")[-1]
+        enum_values = json_schema["$defs"][def_name]["enum"]
         msg = f"NextNode should have 12 values, got {len(enum_values)}: {enum_values}"
         assert len(enum_values) == 12, msg
 
     def test_invalid_next_node_rejected(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="literal"):
             RoutingDecision(
-                next_node="invalid_node",
+                next_node="invalid_node",  # type: ignore[arg-type]
                 reason="Bad route",
                 max_iterations_remaining=5,
             )
@@ -118,7 +120,7 @@ class TestRoutingDecision:
         assert len(rd.reason) == 400
 
     def test_max_iterations_remaining_non_negative(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
             RoutingDecision(
                 next_node="end",
                 reason="Done",
@@ -126,7 +128,7 @@ class TestRoutingDecision:
             )
 
     def test_cost_so_far_usd_non_negative(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
             RoutingDecision(
                 next_node="end",
                 reason="Done",
@@ -135,7 +137,7 @@ class TestRoutingDecision:
             )
 
     def test_cost_cap_usd_non_negative(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
             RoutingDecision(
                 next_node="end",
                 reason="Done",
@@ -179,7 +181,7 @@ class TestRoutingDecision:
                 next_node="end",
                 reason="Done",
                 max_iterations_remaining=0,
-                extra=True,
+                extra=True,  # type: ignore[call-arg]
             )
 
     def test_json_roundtrip(self) -> None:

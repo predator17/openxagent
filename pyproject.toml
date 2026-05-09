@@ -97,6 +97,7 @@ ignore = [
 "tests/**"    = ["S101", "D", "ANN", "PLR2004"]
 "scripts/**"  = ["T201", "D"]
 "src/pred17ator/ui/**" = ["T201"]
+"src/pred17ator/models/**" = ["TC001", "TC003", "TRY003", "PLR2004", "SIM102"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["pred17ator"]

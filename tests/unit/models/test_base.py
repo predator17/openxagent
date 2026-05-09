@@ -1,0 +1,399 @@
+"""Tests for base models — CostBreakdown, TraceMetadata, Citation, VersionedModel.
+
+These validators were previously untested directly (E-H1, E-H2).
+
+References:
+    - Doc #7 §3 (StrictModel, VersionedModel), §4 (type aliases)
+    - Doc #7 §7 (CostBreakdown, TraceMetadata, Citation)
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
+
+from pydantic import ValidationError
+import pytest
+
+from pred17ator.models.base import (
+    Citation,
+    CostBreakdown,
+    TraceMetadata,
+    evolve,
+)
+from pred17ator.models.writer import (
+    MediumAdaptation,
+    WeChatAdaptation,
+    WriterOutput,
+    XThreadAdaptation,
+)
+
+
+def _make_writer_output(**overrides: object) -> WriterOutput:
+    defaults = {
+        "draft_markdown": "test",
+        "medium": MediumAdaptation(title="T", subtitle="S", tags=["t"]),
+        "wechat": WeChatAdaptation(
+            title="T",
+            summary="S",
+            wechat_friendly_hooks=["h"],
+            censorship_safe=True,
+        ),
+        "x_thread": XThreadAdaptation(thread_posts=["p"]),
+        "confidence_score": 0.5,
+        "sources": [],
+    }
+    defaults.update(overrides)
+    return WriterOutput(**defaults)  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------
+# CostBreakdown
+# ---------------------------------------------------------------------------
+
+
+class TestCostBreakdown:
+    def test_valid_construction(self) -> None:
+        cb = CostBreakdown(llm_usd=0.01, media_usd=0.02, tools_usd=0.03, total_usd=0.06)
+        assert cb.llm_usd == 0.01
+        assert cb.media_usd == 0.02
+        assert cb.tools_usd == 0.03
+        assert cb.total_usd == 0.06
+
+    def test_total_must_match_component_sum(self) -> None:
+        with pytest.raises(ValidationError, match="total_usd"):
+            CostBreakdown(llm_usd=0.01, media_usd=0.02, tools_usd=0.0, total_usd=0.05)
+
+    def test_total_must_match_within_tolerance(self) -> None:
+        tol = CostBreakdown(llm_usd=0.0100001, tools_usd=0.0, total_usd=0.01)
+        assert abs(tol.total_usd - tol.llm_usd) < 1e-6
+
+    def test_total_mismatch_beyond_tolerance(self) -> None:
+        with pytest.raises(ValidationError, match="total_usd"):
+            CostBreakdown(llm_usd=0.01, media_usd=0.0, tools_usd=0.0, total_usd=0.02)
+
+    def test_llm_usd_negative_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
+            CostBreakdown(llm_usd=-0.01, total_usd=-0.01)
+
+    def test_media_usd_negative_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
+            CostBreakdown(llm_usd=0.0, media_usd=-0.01, total_usd=0.0)
+
+    def test_tools_usd_negative_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
+            CostBreakdown(llm_usd=0.0, tools_usd=-0.01, total_usd=0.0)
+
+    def test_total_usd_negative_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
+            CostBreakdown(llm_usd=0.0, total_usd=-0.01)
+
+    def test_defaults_media_and_tools_zero(self) -> None:
+        cb = CostBreakdown(llm_usd=0.05, total_usd=0.05)
+        assert cb.media_usd == 0.0
+        assert cb.tools_usd == 0.0
+
+    def test_model_id_default_none(self) -> None:
+        cb = CostBreakdown(llm_usd=0.0, total_usd=0.0)
+        assert cb.model_id is None
+
+    def test_model_id_with_value(self) -> None:
+        cb = CostBreakdown(llm_usd=0.0, total_usd=0.0, model_id="gpt-4o")
+        assert cb.model_id == "gpt-4o"
+
+    def test_all_zero_ok(self) -> None:
+        cb = CostBreakdown(llm_usd=0.0, total_usd=0.0)
+        assert cb.total_usd == 0.0
+
+    def test_extra_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="Extra inputs"):
+            CostBreakdown(llm_usd=0.0, total_usd=0.0, extra=True)  # type: ignore[call-arg]
+
+
+# ---------------------------------------------------------------------------
+# TraceMetadata
+# ---------------------------------------------------------------------------
+
+
+class TestTraceMetadata:
+    def test_valid_construction(self) -> None:
+        tm = TraceMetadata(
+            run_id=uuid4(),
+            node_name="writer",
+            iteration=1,
+            cost=CostBreakdown(llm_usd=0.01, total_usd=0.01),
+            latency_ms=500,
+        )
+        assert tm.node_name == "writer"
+        assert tm.iteration == 1
+        assert tm.latency_ms == 500
+
+    def test_iteration_negative_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
+            TraceMetadata(
+                run_id=uuid4(),
+                node_name="writer",
+                iteration=-1,
+                cost=CostBreakdown(llm_usd=0.0, total_usd=0.0),
+                latency_ms=0,
+            )
+
+    def test_latency_ms_negative_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
+            TraceMetadata(
+                run_id=uuid4(),
+                node_name="writer",
+                iteration=0,
+                cost=CostBreakdown(llm_usd=0.0, total_usd=0.0),
+                latency_ms=-1,
+            )
+
+    def test_iteration_zero_ok(self) -> None:
+        tm = TraceMetadata(
+            run_id=uuid4(),
+            node_name="writer",
+            iteration=0,
+            cost=CostBreakdown(llm_usd=0.0, total_usd=0.0),
+            latency_ms=0,
+        )
+        assert tm.iteration == 0
+
+    def test_latency_ms_zero_ok(self) -> None:
+        tm = TraceMetadata(
+            run_id=uuid4(),
+            node_name="writer",
+            iteration=0,
+            cost=CostBreakdown(llm_usd=0.0, total_usd=0.0),
+            latency_ms=0,
+        )
+        assert tm.latency_ms == 0
+
+    def test_parent_run_id_default_none(self) -> None:
+        tm = TraceMetadata(
+            run_id=uuid4(),
+            node_name="writer",
+            iteration=0,
+            cost=CostBreakdown(llm_usd=0.0, total_usd=0.0),
+            latency_ms=0,
+        )
+        assert tm.parent_run_id is None
+
+    def test_unset_sentinel(self) -> None:
+        tm = TraceMetadata.unset()
+        assert tm.run_id == UUID(int=0)
+        assert tm.node_name == "unset"
+        assert tm.iteration == 0
+        assert tm.latency_ms == 0
+        assert tm.cost.total_usd == 0.0
+
+    def test_extra_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="Extra inputs"):
+            TraceMetadata(
+                run_id=uuid4(),
+                node_name="writer",
+                iteration=0,
+                cost=CostBreakdown(llm_usd=0.0, total_usd=0.0),
+                latency_ms=0,
+                extra=True,  # type: ignore[call-arg]
+            )
+
+    def test_json_roundtrip(self) -> None:
+        rid = uuid4()
+        tm = TraceMetadata(
+            run_id=rid,
+            node_name="critic",
+            iteration=3,
+            cost=CostBreakdown(llm_usd=0.02, total_usd=0.02),
+            latency_ms=1000,
+        )
+        json_str = tm.model_dump_json()
+        restored = TraceMetadata.model_validate_json(json_str)
+        assert restored.run_id == rid
+        assert restored.node_name == "critic"
+        assert restored.iteration == 3
+        assert restored.latency_ms == 1000
+        assert restored.cost.llm_usd == 0.02
+
+
+# ---------------------------------------------------------------------------
+# Citation
+# ---------------------------------------------------------------------------
+
+
+class TestCitation:
+    def test_valid_construction(self) -> None:
+        c = Citation(
+            url="https://example.com",
+            title="Test Source",
+            accessed_at=datetime.now(UTC),
+            snippet="A test snippet",
+            source_type="web",
+        )
+        assert c.url == "https://example.com"
+        assert c.source_type == "web"
+
+    def test_snippet_max_length_500(self) -> None:
+        with pytest.raises(ValidationError, match="at most 500"):
+            Citation(
+                url="https://example.com",
+                title="Test",
+                accessed_at=datetime.now(UTC),
+                snippet="x" * 501,
+                source_type="web",
+            )
+
+    def test_snippet_at_max_500_ok(self) -> None:
+        c = Citation(
+            url="https://example.com",
+            title="Test",
+            accessed_at=datetime.now(UTC),
+            snippet="x" * 500,
+            source_type="web",
+        )
+        assert len(c.snippet) == 500
+
+    _SOURCE_TYPES = ("web", "x", "wechat", "rss", "internal_memory")
+
+    @pytest.mark.parametrize("source_type", _SOURCE_TYPES)
+    def test_source_type_five_values(self, source_type: str) -> None:
+        c = Citation(
+            url="https://example.com",
+            title="Test",
+            accessed_at=datetime.now(UTC),
+            snippet="snippet",
+            source_type=source_type,  # type: ignore[arg-type]
+        )
+        assert c.source_type == source_type
+
+    def test_source_type_invalid_rejected(self) -> None:
+        with pytest.raises(ValidationError):
+            Citation(
+                url="https://example.com",
+                title="Test",
+                accessed_at=datetime.now(UTC),
+                snippet="snippet",
+                source_type="invalid",  # type: ignore[arg-type]
+            )
+
+    def test_accessed_at_naive_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="timezone"):
+            Citation(
+                url="https://example.com",
+                title="Test",
+                accessed_at=datetime(2026, 1, 1, 12, 0, 0),  # noqa: DTZ001
+                snippet="snippet",
+                source_type="web",
+            )
+
+    def test_extra_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="Extra inputs"):
+            Citation(
+                url="https://example.com",
+                title="Test",
+                accessed_at=datetime.now(UTC),
+                snippet="snippet",
+                source_type="web",
+                extra=True,  # type: ignore[call-arg]
+            )
+
+    def test_json_roundtrip(self) -> None:
+        c = Citation(
+            url="https://example.com/article",
+            title="Article Title",
+            accessed_at=datetime(2026, 3, 15, 10, 30, 0, tzinfo=UTC),
+            snippet="A brief excerpt",
+            source_type="web",
+        )
+        json_str = c.model_dump_json()
+        restored = Citation.model_validate_json(json_str)
+        assert restored.url == c.url
+        assert restored.title == c.title
+        assert restored.snippet == c.snippet
+        assert restored.source_type == "web"
+
+
+# ---------------------------------------------------------------------------
+# VersionedModel — created_at timezone enforcement
+# ---------------------------------------------------------------------------
+
+
+class TestVersionedModel:
+    def test_schema_version_default(self) -> None:
+        wo = _make_writer_output()
+        assert wo.schema_version == "1.0"
+
+    def test_correlation_id_default_uuid4(self) -> None:
+        wo = _make_writer_output()
+        assert wo.correlation_id is not None
+        assert isinstance(wo.correlation_id, UUID)
+
+    def test_created_at_defaults_to_utc_now(self) -> None:
+        wo = _make_writer_output()
+        assert wo.created_at.tzinfo is not None
+
+    def test_created_at_naive_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="timezone"):
+            _make_writer_output(
+                created_at=datetime(2026, 1, 1, 12, 0, 0),  # noqa: DTZ001
+            )
+
+    def test_schema_version_invalid_rejected(self) -> None:
+        with pytest.raises(ValidationError):
+            _make_writer_output(
+                schema_version="2.0",
+            )
+
+
+# ---------------------------------------------------------------------------
+# StrictModel — frozen / extra-forbid / strict
+# ---------------------------------------------------------------------------
+
+
+class TestStrictModel:
+    def test_frozen_rejects_attribute_assignment(self) -> None:
+        cb = CostBreakdown(llm_usd=0.0, total_usd=0.0)
+        with pytest.raises(ValidationError, match="frozen"):
+            cb.llm_usd = 0.01  # type: ignore[misc]
+
+    def test_extra_fields_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="Extra inputs"):
+            CostBreakdown(
+                llm_usd=0.0,
+                total_usd=0.0,
+                unknown="bad",  # type: ignore[call-arg]
+            )
+
+    def test_strict_rejects_string_for_int(self) -> None:
+        with pytest.raises(ValidationError):
+            TraceMetadata(
+                run_id=uuid4(),
+                node_name="test",
+                iteration="1",  # type: ignore[arg-type]
+                cost=CostBreakdown(llm_usd=0.0, total_usd=0.0),
+                latency_ms=0,
+            )
+
+    def test_strict_rejects_string_for_float(self) -> None:
+        with pytest.raises(ValidationError):
+            CostBreakdown(
+                llm_usd="0.01",  # type: ignore[arg-type]
+                total_usd="0.01",  # type: ignore[arg-type]
+            )
+
+
+# ---------------------------------------------------------------------------
+# evolve() helper
+# ---------------------------------------------------------------------------
+
+
+class TestEvolve:
+    def test_returns_new_instance_with_updates(self) -> None:
+        cb = CostBreakdown(llm_usd=0.01, total_usd=0.01)
+        cb2 = evolve(cb, llm_usd=0.02, total_usd=0.02)
+        assert cb2.llm_usd == 0.02
+        assert cb.llm_usd == 0.01  # original unchanged
+
+    def test_returns_same_type(self) -> None:
+        cb = CostBreakdown(llm_usd=0.01, total_usd=0.01)
+        cb2 = evolve(cb, llm_usd=0.02, total_usd=0.02)
+        assert type(cb2) is CostBreakdown

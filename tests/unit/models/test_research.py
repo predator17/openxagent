@@ -15,7 +15,7 @@ from pydantic import ValidationError
 import pytest
 
 from pred17ator.models.base import Citation, CostBreakdown, TraceMetadata
-from pred17ator.models.research import (  # type: ignore[import-not-found]
+from pred17ator.models.research import (
     ResearchBrief,
     ResearchClaim,
 )
@@ -75,7 +75,7 @@ class TestResearchClaim:
             )
 
     def test_confidence_upper_bound(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="less than or equal to 1"):
             ResearchClaim(
                 claim="Test",
                 confidence=1.5,
@@ -83,7 +83,7 @@ class TestResearchClaim:
             )
 
     def test_confidence_lower_bound(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
             ResearchClaim(
                 claim="Test",
                 confidence=-0.1,
@@ -110,7 +110,7 @@ class TestResearchClaim:
                 claim="Test",
                 confidence=0.5,
                 citations=[_citation()],
-                extra=True,
+                extra=True,  # type: ignore[call-arg]
             )
 
     def test_json_roundtrip(self) -> None:
@@ -225,7 +225,7 @@ class TestResearchBrief:
                 key_facts=[_claim("A"), _claim("B"), _claim("C")],
                 summary="Summary",
                 trace=_trace(),
-                extra=True,
+                extra=True,  # type: ignore[call-arg]
             )
 
     def test_json_roundtrip(self) -> None:

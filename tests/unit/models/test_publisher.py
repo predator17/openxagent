@@ -19,15 +19,15 @@ from pred17ator.models.base import (
     CostBreakdown,
     TraceMetadata,
 )
-from pred17ator.models.errors import ErrorEnvelope  # type: ignore[import-not-found]
-from pred17ator.models.publisher import (  # type: ignore[import-not-found]
+from pred17ator.models.errors import ErrorEnvelope
+from pred17ator.models.publisher import (
     PublisherOutput,
     PublishReceipt,
     PublishRequest,
 )
-from pred17ator.models.safety import SafetyOutput  # type: ignore[attr-defined]
-from pred17ator.models.visual import VisualOutput  # type: ignore[import-not-found]
-from pred17ator.models.writer import (  # type: ignore[attr-defined]
+from pred17ator.models.safety import SafetyOutput
+from pred17ator.models.visual import VisualAsset, VisualOutput
+from pred17ator.models.writer import (
     MediumAdaptation,
     WeChatAdaptation,
     WriterOutput,
@@ -79,14 +79,14 @@ def _make_safety(**overrides: object) -> SafetyOutput:
         "trace": _trace("safety"),
     }
     defaults.update(overrides)
-    return SafetyOutput(**defaults)
+    return SafetyOutput(**defaults)  # type: ignore[arg-type]
 
 
 def _make_receipt(status: str = "published") -> PublishReceipt:
     return PublishReceipt(
         platform="medium",
         external_id="ext-123",
-        status=status,
+        status=status,  # type: ignore[arg-type]
         cost_usd=0.01,
         latency_ms=200,
         idempotency_key="key-123",
@@ -163,12 +163,35 @@ class TestPublishRequest:
                 idempotency_key="key-1",
             )
 
+    def test_wechat_rejected_when_policy_unsafe_even_if_action_approve(self) -> None:
+        """WeChat gate defense-in-depth: policy_unsafe blocks publish.
+
+        SafetyOutput already forbids approve+wechat_policy_safe=False, so
+        we use model_construct to bypass SafetyOutput validators and test
+        PublishRequest's own defense-in-depth check independently.
+        """
+        valid_safety = _make_safety(wechat_policy_safe=True)
+        bypassed = SafetyOutput.model_construct(
+            passed=True,
+            risk_score=0.1,
+            recommended_action="approve",
+            wechat_policy_safe=False,
+            flags=[],
+            trace=valid_safety.trace,
+        )
+        with pytest.raises(ValidationError, match="wechat_policy_safe"):
+            PublishRequest(
+                platform="wechat",
+                draft=_make_writer(),
+                visuals=None,
+                safety=bypassed,
+                idempotency_key="key-1",
+            )
+
     def test_with_visual_output(self) -> None:
         """Cross-module: PublishRequest accepts VisualOutput."""
-        import pred17ator.models.visual as _v
-
-        asset = _v.VisualAsset(
-            asset_id="00000000-0000-0000-0000-000000000099",
+        asset = VisualAsset(
+            asset_id=UUID("00000000-0000-0000-0000-000000000099"),
             kind="image",
             uri="https://cdn.example.com/img.png",
             mime_type="image/png",
@@ -201,9 +224,9 @@ class TestPublishRequest:
         assert pr.visuals is not None
 
     def test_platform_invalid_rejected(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="literal"):
             PublishRequest(
-                platform="instagram",
+                platform="instagram",  # type: ignore[arg-type]
                 draft=_make_writer(),
                 visuals=None,
                 safety=_make_safety(),
@@ -218,7 +241,7 @@ class TestPublishRequest:
                 visuals=None,
                 safety=_make_safety(),
                 idempotency_key="key-1",
-                extra=True,
+                extra=True,  # type: ignore[call-arg]
             )
 
 
@@ -237,7 +260,7 @@ class TestPublishReceipt:
         assert r.status == status
 
     def test_invalid_status_rejected(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="literal"):
             _make_receipt(status="unknown")
 
     def test_error_can_be_error_envelope(self) -> None:
@@ -270,7 +293,7 @@ class TestPublishReceipt:
         assert r.url is None
 
     def test_cost_usd_non_negative(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
             PublishReceipt(
                 platform="medium",
                 external_id="ext-1",
@@ -282,7 +305,7 @@ class TestPublishReceipt:
             )
 
     def test_latency_ms_non_negative(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
             PublishReceipt(
                 platform="medium",
                 external_id="ext-1",

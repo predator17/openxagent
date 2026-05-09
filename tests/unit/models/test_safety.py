@@ -16,7 +16,7 @@ from pydantic import ValidationError
 import pytest
 
 from pred17ator.models.base import CostBreakdown, TraceMetadata
-from pred17ator.models.safety import SafetyFlag, SafetyOutput  # type: ignore[attr-defined]
+from pred17ator.models.safety import SafetyFlag, SafetyOutput
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -38,8 +38,8 @@ def _make_flag(
     severity: str = "low",
 ) -> SafetyFlag:
     return SafetyFlag(
-        category=category,
-        severity=severity,
+        category=category,  # type: ignore[arg-type]
+        severity=severity,  # type: ignore[arg-type]
         description="A test safety flag description",
         source_text_snippet="some text",
     )
@@ -71,7 +71,7 @@ class TestSafetyFlag:
     )
     def test_category_seven_values(self, cat: str) -> None:
         f = SafetyFlag(
-            category=cat,
+            category=cat,  # type: ignore[arg-type]
             severity="low",
             description="A test safety flag description",
             source_text_snippet="text",
@@ -79,9 +79,9 @@ class TestSafetyFlag:
         assert f.category == cat
 
     def test_invalid_category_rejected(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="literal"):
             SafetyFlag(
-                category="invalid",
+                category="invalid",  # type: ignore[arg-type]
                 severity="low",
                 description="A test safety flag description",
                 source_text_snippet="text",
@@ -91,7 +91,7 @@ class TestSafetyFlag:
     def test_severity_three_values(self, sev: str) -> None:
         f = SafetyFlag(
             category="toxicity",
-            severity=sev,
+            severity=sev,  # type: ignore[arg-type]
             description="A test safety flag description",
             source_text_snippet="text",
         )
@@ -143,7 +143,7 @@ class TestSafetyFlag:
         assert len(f.source_text_snippet) == 400
 
     def test_confidence_upper_bound(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="less than or equal to 1"):
             SafetyFlag(
                 category="toxicity",
                 severity="low",
@@ -153,7 +153,7 @@ class TestSafetyFlag:
             )
 
     def test_confidence_lower_bound(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
             SafetyFlag(
                 category="toxicity",
                 severity="low",
@@ -183,7 +183,7 @@ class TestSafetyFlag:
                 severity="low",
                 description="A test safety flag description",
                 source_text_snippet="text",
-                extra=True,
+                extra=True,  # type: ignore[call-arg]
             )
 
 
@@ -208,7 +208,7 @@ class TestSafetyOutput:
 
     def test_prd_anchor_ct_safety_002(self) -> None:
         """CT-safety-002: five frozen fields required; Doc #7 additions have defaults."""
-        field_names = set(SafetyOutput.model_fields)
+        fields = SafetyOutput.model_fields
         for frozen in (
             "passed",
             "risk_score",
@@ -216,15 +216,12 @@ class TestSafetyOutput:
             "wechat_policy_safe",
             "recommended_action",
         ):
-            assert frozen in field_names, f"Missing frozen field: {frozen}"
-        for addition in (
-            "risk_threshold",
-            "moderation_models",
-            "cn_classifier_version",
-            "trace",
-        ):
-            assert addition in field_names, f"Missing addition field: {addition}"
-        assert SafetyOutput.model_fields["risk_threshold"].default == 0.7
+            assert frozen in fields, f"Missing frozen field: {frozen}"
+        # Verify addition fields actually have defaults
+        assert fields["risk_threshold"].default == 0.7
+        assert fields["moderation_models"].default_factory is not None
+        assert fields["cn_classifier_version"].default is None
+        assert fields["trace"].default_factory is not None
 
     def test_high_severity_forces_block(self) -> None:
         with pytest.raises(ValidationError, match="HIGH severity"):
@@ -283,7 +280,7 @@ class TestSafetyOutput:
             )
 
     def test_risk_score_upper_bound(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="less than or equal to 1"):
             SafetyOutput(
                 passed=True,
                 risk_score=1.5,
@@ -293,8 +290,30 @@ class TestSafetyOutput:
                 trace=_trace(),
             )
 
+    def test_risk_score_at_one_ok(self) -> None:
+        so = SafetyOutput(
+            passed=True,
+            risk_score=1.0,
+            recommended_action="approve",
+            wechat_policy_safe=True,
+            flags=[],
+            trace=_trace(),
+        )
+        assert so.risk_score == 1.0
+
+    def test_risk_score_at_zero_ok(self) -> None:
+        so = SafetyOutput(
+            passed=True,
+            risk_score=0.0,
+            recommended_action="approve",
+            wechat_policy_safe=True,
+            flags=[],
+            trace=_trace(),
+        )
+        assert so.risk_score == 0.0
+
     def test_risk_score_lower_bound(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
             SafetyOutput(
                 passed=True,
                 risk_score=-0.1,
@@ -305,7 +324,7 @@ class TestSafetyOutput:
             )
 
     def test_risk_threshold_bounds(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="less than or equal to 1"):
             SafetyOutput(
                 passed=True,
                 risk_score=0.1,

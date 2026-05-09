@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pydantic import ValidationError
 import pytest
 
-from pred17ator.models.errors import ErrorEnvelope  # type: ignore[import-not-found]
+from pred17ator.models.errors import ErrorEnvelope
 
 
 def _utc_now() -> datetime:
@@ -77,7 +77,7 @@ class TestErrorEnvelope:
                 severity="low",
                 retryable=False,
                 occurred_at=_utc_now(),
-                unknown_field="bad",
+                unknown_field="bad",  # type: ignore[call-arg]
             )
 
     @pytest.mark.parametrize("severity", ["low", "medium", "high"])
@@ -85,7 +85,7 @@ class TestErrorEnvelope:
         env = ErrorEnvelope(
             code="E001",
             message="test",
-            severity=severity,
+            severity=severity,  # type: ignore[arg-type]
             retryable=False,
             occurred_at=_utc_now(),
         )
@@ -96,7 +96,7 @@ class TestErrorEnvelope:
             ErrorEnvelope(
                 code="E001",
                 message="test",
-                severity="critical",
+                severity="critical",  # type: ignore[arg-type]
                 retryable=False,
                 occurred_at=_utc_now(),
             )

@@ -15,7 +15,7 @@ from pydantic import ValidationError
 import pytest
 
 from pred17ator.models.base import Citation, CostBreakdown, TraceMetadata
-from pred17ator.models.scout import (  # type: ignore[import-not-found]
+from pred17ator.models.scout import (
     ScoutOutput,
     TopicProposal,
     TrendSignal,
@@ -60,7 +60,7 @@ def _make_signal(**overrides: object) -> TrendSignal:
         "captured_at": _utc_now(),
     }
     defaults.update(overrides)
-    return TrendSignal(**defaults)
+    return TrendSignal(**defaults)  # type: ignore[arg-type]
 
 
 # ---------------------------------------------------------------------------
@@ -75,15 +75,15 @@ class TestTrendSignal:
         assert ts.platform == platform
 
     def test_invalid_platform_rejected(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="literal"):
             _make_signal(platform="instagram")
 
     def test_virality_score_upper_bound(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="less than or equal to 1"):
             _make_signal(virality_score=1.5)
 
     def test_virality_score_lower_bound(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
             _make_signal(virality_score=-0.1)
 
     def test_sentiment_score_lower_bound(self) -> None:
@@ -95,11 +95,11 @@ class TestTrendSignal:
         assert ts.sentiment_score == 1.0
 
     def test_sentiment_score_below_lower_rejected(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="greater than or equal to"):
             _make_signal(sentiment_score=-1.1)
 
     def test_sentiment_score_above_upper_rejected(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="less than or equal to"):
             _make_signal(sentiment_score=1.1)
 
     def test_sample_posts_max_length(self) -> None:
@@ -162,7 +162,7 @@ class TestScoutOutput:
             ScoutOutput(
                 signals=[_make_signal()],
                 trace=_trace(),
-                extra=True,
+                extra=True,  # type: ignore[call-arg]
             )
 
     def test_json_roundtrip(self) -> None:
@@ -208,7 +208,7 @@ class TestTopicProposal:
             )
 
     def test_virality_score_upper_bound(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="less than or equal to 1"):
             TopicProposal(
                 title="Test",
                 angle="Angle",
@@ -222,7 +222,7 @@ class TestTopicProposal:
             )
 
     def test_virality_score_lower_bound(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
             TopicProposal(
                 title="Test",
                 angle="Angle",
@@ -264,7 +264,7 @@ class TestTopicProposal:
         assert tp.mood_alignment == 1.0
 
     def test_mood_alignment_below_lower_rejected(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="greater than or equal to"):
             TopicProposal(
                 title="Test",
                 angle="Angle",
@@ -278,7 +278,7 @@ class TestTopicProposal:
             )
 
     def test_projected_engagement_non_negative(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
             TopicProposal(
                 title="Test",
                 angle="Angle",
@@ -292,11 +292,11 @@ class TestTopicProposal:
             )
 
     def test_target_platform_invalid_rejected(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="literal"):
             TopicProposal(
                 title="Test",
                 angle="Angle",
-                target_platform="instagram",
+                target_platform="instagram",  # type: ignore[arg-type]
                 rationale="Rationale",
                 virality_score=0.5,
                 mood_alignment=0.0,

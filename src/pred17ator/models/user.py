@@ -1,0 +1,62 @@
+"""User feedback and human-checkpoint contracts — UserFeedback, HumanCheckpointDecision.
+
+References:
+    - PRD Human Checkpoint
+    - Doc #7 §17
+    - ATs: AT-066..AT-071
+"""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import Field, model_validator
+
+from pred17ator.models.base import UTCDatetime, VersionedModel
+
+
+class UserFeedback(VersionedModel):
+    """Structured feedback captured at the Human Checkpoint interrupt.
+
+    Fields:
+        free_text: Raw user comment (max 4 000 chars).
+        section_targets: Sections the feedback applies to.
+        sentiment: Tri-valued user disposition.
+        requested_re_invokes: Agent nodes the user wants re-run.
+        is_pii_redacted: Whether PII scrubbing has been applied.
+        received_at: Timestamp when feedback was received (UTC).
+    """
+
+    free_text: str = Field(max_length=4_000)
+    section_targets: list[str] = Field(default_factory=list)
+    sentiment: Literal["approve", "revise", "reject"]
+    requested_re_invokes: list[str] = Field(default_factory=list)
+    is_pii_redacted: bool = True
+    received_at: UTCDatetime
+
+
+class HumanCheckpointDecision(VersionedModel):
+    """Decision record emitted by the Human Checkpoint node.
+
+    Fields:
+        approved: Whether the gate is passed.
+        feedback: Optional structured feedback payload.
+        timeout_tier: Escalation tier (0 = no timeout, 3 = auto-pause).
+        auto_paused: True when the system paused due to timeout exhaustion.
+        channel: Notification channel used for the checkpoint.
+    """
+
+    approved: bool
+    feedback: UserFeedback | None = None
+    timeout_tier: Literal[0, 1, 2, 3] = 0
+    auto_paused: bool = False
+    channel: Literal["telegram", "discord", "slack", "email", "ui"] = "ui"
+
+    @model_validator(mode="after")
+    def _consistency(self) -> HumanCheckpointDecision:
+        """Enforce cross-field invariants for the checkpoint decision."""
+        if not self.approved and self.feedback is None:
+            raise ValueError("approved=False requires feedback payload")
+        if self.auto_paused and self.timeout_tier != 3:
+            raise ValueError("auto_paused only valid at timeout_tier == 3")
+        return self

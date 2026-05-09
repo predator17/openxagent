@@ -15,7 +15,7 @@ from pydantic import ValidationError
 import pytest
 
 from pred17ator.models.base import CostBreakdown, TraceMetadata
-from pred17ator.models.user import (  # type: ignore[import-not-found]
+from pred17ator.models.user import (
     HumanCheckpointDecision,
     UserFeedback,
 )
@@ -46,7 +46,7 @@ def _make_feedback(**overrides: object) -> UserFeedback:
         "received_at": _utc_now(),
     }
     defaults.update(overrides)
-    return UserFeedback(**defaults)
+    return UserFeedback(**defaults)  # type: ignore[arg-type]
 
 
 # ---------------------------------------------------------------------------
@@ -61,7 +61,7 @@ class TestUserFeedback:
         assert uf.sentiment == sentiment
 
     def test_invalid_sentiment_rejected(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="literal"):
             _make_feedback(sentiment="unknown")
 
     def test_free_text_max_length(self) -> None:
@@ -164,21 +164,21 @@ class TestHumanCheckpointDecision:
         with pytest.raises(ValidationError):
             HumanCheckpointDecision(
                 approved=True,
-                timeout_tier="0",
+                timeout_tier="0",  # type: ignore[arg-type]
             )
 
     @pytest.mark.parametrize("tier", [0, 1, 2, 3])
     def test_timeout_tier_values(self, tier: int) -> None:
-        hcd = HumanCheckpointDecision(approved=True, timeout_tier=tier)
+        hcd = HumanCheckpointDecision(approved=True, timeout_tier=tier)  # type: ignore[arg-type]
         assert hcd.timeout_tier == tier
 
     def test_timeout_tier_invalid_rejected(self) -> None:
         with pytest.raises(ValidationError):
-            HumanCheckpointDecision(approved=True, timeout_tier=4)
+            HumanCheckpointDecision(approved=True, timeout_tier=4)  # type: ignore[arg-type]
 
     @pytest.mark.parametrize("channel", ["telegram", "discord", "slack", "email", "ui"])
     def test_channel_five_values(self, channel: str) -> None:
-        hcd = HumanCheckpointDecision(approved=True, channel=channel)
+        hcd = HumanCheckpointDecision(approved=True, channel=channel)  # type: ignore[arg-type]
         assert hcd.channel == channel
 
     def test_channel_default_ui(self) -> None:
@@ -191,7 +191,7 @@ class TestHumanCheckpointDecision:
 
     def test_extra_rejected(self) -> None:
         with pytest.raises(ValidationError, match="Extra inputs"):
-            HumanCheckpointDecision(approved=True, extra=True)
+            HumanCheckpointDecision(approved=True, extra=True)  # type: ignore[call-arg]
 
     def test_versioned_model_defaults(self) -> None:
         hcd = HumanCheckpointDecision(approved=True)

@@ -16,7 +16,7 @@ from pydantic import ValidationError
 import pytest
 
 from pred17ator.models.base import CostBreakdown, TraceMetadata
-from pred17ator.models.critic import CriticOutput, RubricScore  # type: ignore[attr-defined]
+from pred17ator.models.critic import CriticOutput, RubricScore
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -36,7 +36,7 @@ _FROZEN_WEIGHTS = [0.25, 0.20, 0.20, 0.15, 0.10, 0.05, 0.05]
 
 def _make_rubric() -> list[RubricScore]:
     return [
-        RubricScore(dimension=d, weight=w, score=80.0, rationale="x" * 20, evidence=[])
+        RubricScore(dimension=d, weight=w, score=80.0, rationale="x" * 20, evidence=[])  # type: ignore[arg-type]
         for d, w in zip(_FROZEN_DIMENSIONS, _FROZEN_WEIGHTS, strict=True)
     ]
 
@@ -70,20 +70,20 @@ class TestRubricScore:
 
     @pytest.mark.parametrize("dim", _FROZEN_DIMENSIONS)
     def test_dimension_seven_values(self, dim: str) -> None:
-        rs = RubricScore(dimension=dim, weight=0.1, score=50.0, rationale="x" * 20)
+        rs = RubricScore(dimension=dim, weight=0.1, score=50.0, rationale="x" * 20)  # type: ignore[arg-type]
         assert rs.dimension == dim
 
     def test_invalid_dimension_rejected(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="literal"):
             RubricScore(
-                dimension="invalid_dim",
+                dimension="invalid_dim",  # type: ignore[arg-type]
                 weight=0.1,
                 score=50.0,
                 rationale="x" * 20,
             )
 
     def test_weight_upper_bound(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="less than or equal to 1"):
             RubricScore(
                 dimension="engagement_potential",
                 weight=1.1,
@@ -92,7 +92,7 @@ class TestRubricScore:
             )
 
     def test_weight_lower_bound(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
             RubricScore(
                 dimension="engagement_potential",
                 weight=-0.1,
@@ -101,7 +101,7 @@ class TestRubricScore:
             )
 
     def test_score_upper_bound(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="less than or equal to 100"):
             RubricScore(
                 dimension="engagement_potential",
                 weight=0.25,
@@ -110,7 +110,7 @@ class TestRubricScore:
             )
 
     def test_score_lower_bound(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
             RubricScore(
                 dimension="engagement_potential",
                 weight=0.25,
@@ -126,6 +126,15 @@ class TestRubricScore:
                 score=50.0,
                 rationale="short",
             )
+
+    def test_rationale_at_min_10_ok(self) -> None:
+        rs = RubricScore(
+            dimension="engagement_potential",
+            weight=0.25,
+            score=50.0,
+            rationale="x" * 10,
+        )
+        assert len(rs.rationale) == 10
 
     def test_rationale_max_length(self) -> None:
         with pytest.raises(ValidationError, match="at most 600"):
@@ -152,7 +161,7 @@ class TestRubricScore:
                 weight=0.25,
                 score=50.0,
                 rationale="x" * 20,
-                extra=True,
+                extra=True,  # type: ignore[call-arg]
             )
 
 
@@ -217,7 +226,7 @@ class TestCriticOutput:
     def test_weighted_average_mismatch_rejected(self) -> None:
         rubric = _make_rubric()
         expected = sum(r.weight * r.score for r in rubric)
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="diverges from"):
             CriticOutput(
                 iteration=1,
                 overall_score=80.0,
@@ -238,7 +247,7 @@ class TestCriticOutput:
             weighted_average=wa,
             rubric=rubric,
             factual_accuracy_pct=90.0,
-            quality_band=band,
+            quality_band=band,  # type: ignore[arg-type]
             trace=_trace(),
         )
         assert co.quality_band == band
@@ -246,21 +255,21 @@ class TestCriticOutput:
     def test_quality_band_invalid_rejected(self) -> None:
         rubric = _make_rubric()
         wa = sum(r.weight * r.score for r in rubric)
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="literal"):
             CriticOutput(
                 iteration=1,
                 overall_score=80.0,
                 weighted_average=wa,
                 rubric=rubric,
                 factual_accuracy_pct=90.0,
-                quality_band="blue",
+                quality_band="blue",  # type: ignore[arg-type]
                 trace=_trace(),
             )
 
     def test_overall_score_upper_bound(self) -> None:
         rubric = _make_rubric()
         wa = sum(r.weight * r.score for r in rubric)
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="less than or equal to 100"):
             CriticOutput(
                 iteration=1,
                 overall_score=101.0,
@@ -274,7 +283,7 @@ class TestCriticOutput:
     def test_overall_score_lower_bound(self) -> None:
         rubric = _make_rubric()
         wa = sum(r.weight * r.score for r in rubric)
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
             CriticOutput(
                 iteration=1,
                 overall_score=-1.0,
@@ -288,7 +297,7 @@ class TestCriticOutput:
     def test_factual_accuracy_pct_upper_bound(self) -> None:
         rubric = _make_rubric()
         wa = sum(r.weight * r.score for r in rubric)
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="less than or equal to 100"):
             CriticOutput(
                 iteration=1,
                 overall_score=80.0,
@@ -302,7 +311,7 @@ class TestCriticOutput:
     def test_factual_accuracy_pct_lower_bound(self) -> None:
         rubric = _make_rubric()
         wa = sum(r.weight * r.score for r in rubric)
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
             CriticOutput(
                 iteration=1,
                 overall_score=80.0,

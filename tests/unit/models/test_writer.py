@@ -14,7 +14,7 @@ from pydantic import ValidationError
 import pytest
 
 from pred17ator.models.base import TraceMetadata
-from pred17ator.models.writer import (  # type: ignore[attr-defined]
+from pred17ator.models.writer import (
     MediumAdaptation,
     WeChatAdaptation,
     WriterOutput,
@@ -88,7 +88,7 @@ class TestMediumAdaptation:
 
     def test_extra_rejected(self) -> None:
         with pytest.raises(ValidationError, match="Extra inputs"):
-            MediumAdaptation(title="T", subtitle="S", tags=["a"], extra=True)
+            MediumAdaptation(title="T", subtitle="S", tags=["a"], extra=True)  # type: ignore[call-arg]
 
 
 # ---------------------------------------------------------------------------
@@ -137,7 +137,7 @@ class TestWeChatAdaptation:
                 summary="S",
                 wechat_friendly_hooks=["h"],
                 censorship_safe=True,
-                extra=True,
+                extra=True,  # type: ignore[call-arg]
             )
 
 
@@ -181,7 +181,7 @@ class TestXThreadAdaptation:
 
     def test_extra_rejected(self) -> None:
         with pytest.raises(ValidationError, match="Extra inputs"):
-            XThreadAdaptation(thread_posts=["post"], extra=True)
+            XThreadAdaptation(thread_posts=["post"], extra=True)  # type: ignore[call-arg]
 
 
 # ---------------------------------------------------------------------------
@@ -214,7 +214,7 @@ class TestWriterOutput:
                 x_thread=_make_x_thread(),
                 confidence_score=0.5,
                 sources=[],
-                unknown_field="bad",
+                unknown_field="bad",  # type: ignore[call-arg]
             )
 
     def test_auto_derive_word_count_ct_writer_003(self) -> None:
@@ -230,6 +230,39 @@ class TestWriterOutput:
         assert wo.word_count == 5
         assert wo.trace == TraceMetadata.unset()
 
+    def test_word_count_empty_string_stays_zero(self) -> None:
+        wo = WriterOutput(
+            draft_markdown="",
+            medium=_make_medium(),
+            wechat=_make_wechat(),
+            x_thread=_make_x_thread(),
+            confidence_score=0.9,
+            sources=[],
+        )
+        assert wo.word_count == 0
+
+    def test_word_count_whitespace_only_stays_zero(self) -> None:
+        wo = WriterOutput(
+            draft_markdown="   \n\t  ",
+            medium=_make_medium(),
+            wechat=_make_wechat(),
+            x_thread=_make_x_thread(),
+            confidence_score=0.9,
+            sources=[],
+        )
+        assert wo.word_count == 0
+
+    def test_word_count_single_word(self) -> None:
+        wo = WriterOutput(
+            draft_markdown="hello",
+            medium=_make_medium(),
+            wechat=_make_wechat(),
+            x_thread=_make_x_thread(),
+            confidence_score=0.9,
+            sources=[],
+        )
+        assert wo.word_count == 1
+
     def test_explicit_word_count_preserved(self) -> None:
         wo = WriterOutput(
             draft_markdown="one two three",
@@ -243,7 +276,7 @@ class TestWriterOutput:
         assert wo.word_count == 42
 
     def test_confidence_score_upper_bound(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="less than or equal to 1"):
             WriterOutput(
                 draft_markdown="text",
                 medium=_make_medium(),
@@ -254,7 +287,7 @@ class TestWriterOutput:
             )
 
     def test_confidence_score_negative_rejected(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
             WriterOutput(
                 draft_markdown="text",
                 medium=_make_medium(),
@@ -275,9 +308,20 @@ class TestWriterOutput:
         )
         assert wo.confidence_score == 0.0
 
+    def test_confidence_score_one_ok(self) -> None:
+        wo = WriterOutput(
+            draft_markdown="text",
+            medium=_make_medium(),
+            wechat=_make_wechat(),
+            x_thread=_make_x_thread(),
+            confidence_score=1.0,
+            sources=[],
+        )
+        assert wo.confidence_score == 1.0
+
     def test_frozen_anchor_six_prd_fields(self) -> None:
         """PRD-frozen: draft_markdown, medium, wechat, x_thread, confidence_score, sources."""
-        field_names = set(WriterOutput.model_fields)
+        fields = WriterOutput.model_fields
         required_fields = (
             "draft_markdown",
             "medium",
@@ -286,8 +330,10 @@ class TestWriterOutput:
             "confidence_score",
             "sources",
         )
-        for required in required_fields:
-            assert required in field_names, f"Missing PRD-frozen field: {required}"
+        for name in required_fields:
+            assert name in fields, f"Missing PRD-frozen field: {name}"
+        assert fields["draft_markdown"].annotation is str
+        assert fields["confidence_score"].annotation is float
 
     def test_citations_default_empty(self) -> None:
         wo = WriterOutput(
@@ -309,7 +355,7 @@ class TestWriterOutput:
             x_thread=_make_x_thread(),
             confidence_score=0.9,
             sources=[],
-            primary_language=lang,
+            primary_language=lang,  # type: ignore[arg-type]
         )
         assert wo.primary_language == lang
 

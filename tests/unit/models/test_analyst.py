@@ -14,12 +14,12 @@ from uuid import UUID
 from pydantic import ValidationError
 import pytest
 
-from pred17ator.models.analyst import (  # type: ignore[import-not-found]
+from pred17ator.models.analyst import (
     AnalyticsReport,
     EngagementMetrics,
 )
 from pred17ator.models.base import CostBreakdown, TraceMetadata
-from pred17ator.models.publisher import PublishReceipt  # type: ignore[import-not-found]
+from pred17ator.models.publisher import PublishReceipt
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -50,7 +50,7 @@ def _make_metrics(**overrides: object) -> EngagementMetrics:
         "captured_at": _utc_now(),
     }
     defaults.update(overrides)
-    return EngagementMetrics(**defaults)
+    return EngagementMetrics(**defaults)  # type: ignore[arg-type]
 
 
 def _make_receipt() -> PublishReceipt:
@@ -83,19 +83,19 @@ class TestEngagementMetrics:
         assert m.impressions == 1000
 
     def test_impressions_non_negative(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
             _make_metrics(impressions=-1)
 
     def test_likes_non_negative(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
             _make_metrics(likes=-1)
 
     def test_comments_non_negative(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
             _make_metrics(comments=-1)
 
     def test_shares_non_negative(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
             _make_metrics(shares=-1)
 
     def test_saves_optional(self) -> None:
@@ -103,7 +103,7 @@ class TestEngagementMetrics:
         assert m.saves is None
 
     def test_saves_non_negative(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
             _make_metrics(saves=-1)
 
     def test_watch_time_optional(self) -> None:
@@ -111,11 +111,11 @@ class TestEngagementMetrics:
         assert m.watch_time_s is None
 
     def test_watch_time_non_negative(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
             _make_metrics(watch_time_s=-1.0)
 
     def test_platform_invalid_rejected(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="literal"):
             _make_metrics(platform="instagram")
 
     def test_captured_at_naive_rejected(self) -> None:
@@ -202,7 +202,7 @@ class TestAnalyticsReport:
                 metrics=[_make_metrics()],
                 delta_vs_baseline={},
                 trace=_trace(),
-                extra=True,
+                extra=True,  # type: ignore[call-arg]
             )
 
     def test_json_roundtrip(self) -> None:
