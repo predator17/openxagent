@@ -1,0 +1,286 @@
+"""Pydantic config models for YAML validation (R-CFG-02).
+
+All models inherit ``extra="forbid"`` and ``frozen=True`` from
+:class:`pred17ator.models.base.StrictModel`.
+
+References:
+    - PRD Configuration Versioning
+    - Doc #6 sections 16, 18
+    - BR-05, BR-18, BR-19
+"""
+
+from __future__ import annotations
+
+from pred17ator.models.base import StrictModel
+
+# ---------------------------------------------------------------------------
+# default.yaml models
+# ---------------------------------------------------------------------------
+
+
+class CycleBoundsConfig(StrictModel):
+    """Cycle-bound limits for editor-critic, visual-artist, etc.
+
+    References:
+        - Doc #6 section 18.1
+        - PRD High-Level Architecture
+    """
+
+    editor_critic: int
+    visual_artist: int
+    researcher: int
+    writer_safety: int
+
+
+class ThresholdsConfig(StrictModel):
+    """Quality thresholds for CLIP, Spearman, Safety precision/recall.
+
+    References:
+        - Doc #6 section 18.1
+        - PRD NFRs
+    """
+
+    clip_min: float
+    critic_spearman_min: float
+    safety_precision_min: float
+    safety_recall_min: float
+
+
+class CostConfig(StrictModel):
+    """Cost control thresholds.
+
+    References:
+        - Doc #6 section 18.1
+        - BR-18 ($20 cap)
+    """
+
+    per_run_cap_usd: float
+    warn_pct: float
+    expected_per_run_min_usd: float
+    expected_per_run_max_usd: float
+
+
+class HumanCheckpointConfig(StrictModel):
+    """Human checkpoint escalation configuration.
+
+    References:
+        - Doc #6 section 18.1
+        - PRD High-Level Architecture
+    """
+
+    escalation_minutes: list[int]
+    channels: list[str]
+
+
+class DefaultConfig(StrictModel):
+    """Aggregated default runtime configuration.
+
+    Validates the full structure of ``config/default.yaml``.
+
+    References:
+        - Doc #6 section 18.1
+    """
+
+    cycle_bounds: CycleBoundsConfig
+    thresholds: ThresholdsConfig
+    cost: CostConfig
+    human_checkpoint: HumanCheckpointConfig
+    llm_fallback_chain: list[str]
+
+
+# ---------------------------------------------------------------------------
+# routing-v*.yaml models
+# ---------------------------------------------------------------------------
+
+
+class RoutingRule(StrictModel):
+    """A single deterministic routing rule for the Supervisor.
+
+    References:
+        - Doc #4 FR-12.1
+    """
+
+    condition: str
+    next_node: str
+    priority: int
+    description: str
+
+
+class RoutingConfig(StrictModel):
+    """Supervisor routing rules configuration.
+
+    References:
+        - Doc #4 FR-12.1
+        - PRD Supervisor Design
+    """
+
+    rules: list[RoutingRule]
+    default_node: str
+
+
+# ---------------------------------------------------------------------------
+# thresholds.yaml models
+# ---------------------------------------------------------------------------
+
+
+class VisualThresholdsConfig(StrictModel):
+    """Image-visual quality thresholds.
+
+    References:
+        - PRD Evaluation
+        - PRD NFRs
+    """
+
+    clip_min: float
+    aesthetic_score_min: float
+    max_generation_attempts: int
+
+
+class CriticThresholdsConfig(StrictModel):
+    """Critic evaluation thresholds.
+
+    References:
+        - PRD Evaluation
+    """
+
+    spearman_min: float
+    min_coherence_score: float
+    min_factual_accuracy: float
+
+
+class SafetyThresholdsConfig(StrictModel):
+    """Safety evaluation thresholds.
+
+    References:
+        - PRD NFRs
+    """
+
+    precision_min: float
+    recall_min: float
+    injection_confidence: float
+    pii_detection_threshold: float
+
+
+class WriterThresholdsConfig(StrictModel):
+    """Writer quality thresholds.
+
+    References:
+        - PRD NFRs
+    """
+
+    min_readability_score: float
+    max_repetition_ratio: float
+    min_word_count: int
+    max_word_count: int
+
+
+class FullThresholdsConfig(StrictModel):
+    """Quality thresholds for all evaluation stages.
+
+    Validates the full structure of ``config/thresholds.yaml``.
+
+    References:
+        - Doc #6 section 18.1
+        - PRD NFRs
+    """
+
+    visual: VisualThresholdsConfig
+    critic: CriticThresholdsConfig
+    safety: SafetyThresholdsConfig
+    writer: WriterThresholdsConfig
+
+
+# ---------------------------------------------------------------------------
+# models.yaml models
+# ---------------------------------------------------------------------------
+
+
+class ModelRoutingEntry(StrictModel):
+    """Per-agent model routing entry.
+
+    References:
+        - Doc #8 section 15
+    """
+
+    model: str
+    temperature: float
+    max_tokens: int
+    timeout_seconds: int
+
+
+class ModelsConfig(StrictModel):
+    """Per-agent model routing configuration.
+
+    Validates the full structure of ``config/models.yaml``.
+
+    References:
+        - Doc #8 section 15
+        - PRD Tech Stack
+    """
+
+    defaults: ModelRoutingEntry
+    agents: dict[str, ModelRoutingEntry]
+
+
+# ---------------------------------------------------------------------------
+# safety-cn-v*.yaml models
+# ---------------------------------------------------------------------------
+
+
+class SafetyCnKeywordConfig(StrictModel):
+    """Keyword detection thresholds for China/WeChat safety.
+
+    References:
+        - Doc #4 AC-09.4
+    """
+
+    match_threshold: float
+    max_false_positive_rate: float
+
+
+class SafetyCnSentimentConfig(StrictModel):
+    """Sentiment guardrails for China/WeChat safety.
+
+    References:
+        - Doc #4 AC-09.4
+    """
+
+    max_negative_score: float
+    require_neutral_or_positive: bool
+
+
+class SafetyCnComplianceConfig(StrictModel):
+    """Regulatory compliance for China/WeChat safety.
+
+    References:
+        - PRD AC-09.4
+    """
+
+    require_real_name_attribution: bool
+    max_content_length_chars: int
+    require_source_citation: bool
+
+
+class SafetyCnConfig(StrictModel):
+    """WeChat/China-specific safety thresholds.
+
+    Validates the full structure of
+    ``config/safety-cn-v1.0.yaml``.
+
+    References:
+        - Doc #4 AC-09.4
+    """
+
+    blocked_categories: list[str]
+    keyword_detection: SafetyCnKeywordConfig
+    sentiment: SafetyCnSentimentConfig
+    compliance: SafetyCnComplianceConfig
+
+
+# ---------------------------------------------------------------------------
+# Type alias for any config model
+# ---------------------------------------------------------------------------
+
+AnyConfigModel = (
+    DefaultConfig | RoutingConfig | FullThresholdsConfig | ModelsConfig | SafetyCnConfig
+)

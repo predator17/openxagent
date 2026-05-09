@@ -1,0 +1,31 @@
+---
+# config/thresholds.yaml
+# Quality thresholds for all evaluation stages.
+# Every threshold has a PRD anchor comment (R-CFG-01).
+# Source: Doc 6 18.1; PRD NFRs; PRD Evaluation
+
+# Image-visual quality (PRD Evaluation; Phase 2+)
+visual:
+  clip_min: 0.85               # PRD Evaluation - CLIP similarity floor
+  aesthetic_score_min: 0.70    # Minimum aesthetic quality score
+  max_generation_attempts: 3   # PRD NFRs - retry budget for image gen
+
+# Critic evaluation (PRD Evaluation)
+critic:
+  spearman_min: 0.70           # PRD Evaluation - Spearman rho floor
+  min_coherence_score: 0.75    # Minimum coherence score
+  min_factual_accuracy: 0.90   # Minimum factual accuracy score
+
+# Safety evaluation (PRD NFRs)
+safety:
+  precision_min: 0.95          # PRD NFRs - safety precision floor
+  recall_min: 0.95             # PRD NFRs - safety recall floor
+  injection_confidence: 0.90   # Prompt injection detection threshold
+  pii_detection_threshold: 0.95  # PII detection confidence floor
+
+# Writer quality (PRD NFRs)
+writer:
+  min_readability_score: 60.0  # Flesch readability minimum
+  max_repetition_ratio: 0.15   # Maximum text repetition ratio
+  min_word_count: 300          # Minimum article word count
+  max_word_count: 5000         # Maximum article word count

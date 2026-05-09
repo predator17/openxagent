@@ -1,0 +1,42 @@
+# Changelog — config/
+
+All notable changes to configuration files in `config/` are documented here.
+Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+This file is governed by **BR-19**: every config change must have a corresponding
+entry here and a semver-bumped filename (for versioned configs).
+
+---
+
+## [default] - 2026-05-09
+
+### Added
+- `default.yaml` — baseline runtime config with cycle bounds, thresholds,
+  cost cap, human checkpoint escalation, and LLM fallback chain.
+  Source: Doc #6 section 18.1.
+
+## [routing-v1.0] - 2026-05-09
+
+### Added
+- `routing-v1.0.yaml` — Supervisor deterministic routing rules.
+  Source: PRD Supervisor Design; Doc #4 FR-12.1.
+
+## [safety-cn-v1.0] - 2026-05-09
+
+### Added
+- `safety-cn-v1.0.yaml` — WeChat/China-specific safety thresholds.
+  Source: Doc #4 AC-09.4.
+
+## [thresholds] - 2026-05-09
+
+### Added
+- `thresholds.yaml` — quality thresholds for visual, critic, safety,
+  and writer evaluation stages.
+  Source: Doc #6 section 18.1; PRD NFRs.
+
+## [models] - 2026-05-09
+
+### Added
+- `models.yaml` — per-agent model routing with primary model, temperature,
+  and token limits.
+  Source: Doc #8 section 15.

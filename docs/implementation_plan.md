@@ -203,6 +203,8 @@ flowchart TD
 **Estimated Effort:** Small — 2 dev-days
 **Validation Steps:** `pytest tests/unit/config/ -q`; lint `config/*.yaml` via `yamllint`.
 **Risks / Notes:** No hard-coded thresholds anywhere in code (BR-05).
+**Status:** Done (2026-05-09)
+**Completion Notes:** 780 tests pass (62 config tests), ruff/mypy --strict/yamllint clean. 5 config domains (default, routing, thresholds, models, safety-cn) loadable via `get_config()`. QA-reviewed (2 rounds). Package split into 4 files: exceptions.py, models.py (20 Pydantic models), loader.py, __init__.py (25 re-exports).
 
 **Task ID:** TASK-007
 **Title:** Prompt loader (YAML + Jinja2 + structured-output binding)

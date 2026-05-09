@@ -1,0 +1,2 @@
+- [PM pre-QA review checklist](feedback_pm_review_checklist.md) — Mandatory checklist before QA dispatch: file sizes, __init__.py re-exports, production integration tests, YAML↔Pydantic sync, feature coverage. Learned from TASK-006 where PM missed 3 issues that QA caught.
+- [Compact after every push](feedback_compact_after_push.md) — After user approves commit+push, always ask Coordinator to trigger /compact to free context window.

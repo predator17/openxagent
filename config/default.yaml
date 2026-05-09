@@ -1,0 +1,41 @@
+---
+# config/default.yaml
+# Baseline runtime configuration for the pred17ator system.
+# Every threshold/limit has a PRD anchor comment (R-CFG-01).
+# Validated at startup against Pydantic StrictModel (R-CFG-02).
+
+cycle_bounds:             # PRD High-Level Architecture; HLD 7
+  editor_critic: 3
+  visual_artist: 2
+  researcher: 5
+  writer_safety: 2
+
+thresholds:               # PRD Evaluation; PRD NFRs
+  clip_min: 0.85          # PRD Evaluation - CLIP similarity
+  critic_spearman_min: 0.70  # PRD Evaluation - Spearman rho
+  safety_precision_min: 0.95  # PRD NFRs - Safety precision
+  safety_recall_min: 0.95  # PRD NFRs - Safety recall
+
+cost:                     # PRD NFRs; BR-18
+  per_run_cap_usd: 20.0  # PRD NFRs - hard cap
+  warn_pct: 0.80         # BR-18 - 80% warning threshold
+  expected_per_run_min_usd: 6.0  # PRD NFRs - lower bound
+  expected_per_run_max_usd: 12.0  # PRD NFRs - upper bound
+
+human_checkpoint:         # PRD High-Level Architecture
+  escalation_minutes:
+    - 30
+    - 60
+    - 120
+  channels:
+    - "telegram"
+    - "discord"
+    - "slack"
+    - "email"
+
+llm_fallback_chain:       # PRD Tech Stack; Doc 4 FR-07
+  - grok-4
+  - claude-opus
+  - zhipu-glm
+  - minimax
+  - deepseek

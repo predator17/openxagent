@@ -17,6 +17,7 @@
 | 3 | TASK-003 | Pydantic v2 base classes (StrictModel, VersionedModel, TraceMetadata) | Done | 2026-05-07 |
 | 4 | TASK-004 | Domain Pydantic models | Done | 2026-05-09 |
 | 5 | TASK-005 | GraphState TypedDict + reducers | Done | 2026-05-09 |
+| 6 | TASK-006 | Config loader & versioned YAML governance | Done | 2026-05-09 |
 
 > **Note:** Test count revised from 106 to 122 after adding 8 sub-packages to `REQUIRED_INIT_PACKAGES` (tools.search, tools.images, tools.publishing, tools.memory, tools.analytics, llm.providers, ui.components, ui.pages).
 
@@ -1098,3 +1099,324 @@ Tests verify these fields are absent from `GraphState.__annotations__` and from 
 9. **`_ITERATION_KEY_VALUES` single-source-of-truth**: The iteration counter keys are defined as a tuple constant in `models/base.py` and imported by `state.py`. The `IterationKey` Literal type alias lists the same values for type-checking. Both must stay in sync — the tuple is the runtime authority.
 10. **`merge_state` caller is string-based (deferred to TASK-027)**: BR-02 enforcement uses `caller: str` which any agent could bypass by passing `caller="supervisor"`. This is acceptable for TASK-005 scope. TASK-027 (Graph Builder) enforces BR-02 structurally via LangGraph graph topology — only the Supervisor node has write edges to `iteration_count` and `routing_decision`.
 11. **Next task: TASK-006** (Config loader & versioned YAML governance). No blockers.
+
+---
+
+## TASK-006 — Config loader & versioned YAML governance
+
+### 1. Task ID
+
+**TASK-006** — Config loader & versioned YAML governance
+
+| Field | Value |
+|-------|-------|
+| Phase | Phase 0 — Foundations |
+| Dependencies | TASK-001 (Done) |
+| Source Documents | PRD §Configuration Versioning, §Prompt Strategy; Doc #6 §16, §18; Doc #4 F-15 (FR-15.1–15.5, AC-15.1–15.3); ADR-0016; BR-05, BR-19 |
+| Status | Done |
+
+### 2. Execution Plan
+
+#### 2.1 Specification Drift Analysis
+
+| # | Item | Resolution |
+|---|------|------------|
+| 1 | **Doc #6 §16 says `pydantic-settings` reads YAML** — `BaseSettings` is for env var merging, not YAML file loading. | Loader uses regular `StrictModel` for YAML validation; `settings.py` BaseSettings merges env vars on top. Both coexist: loader validates YAML structure, BaseSettings provides env overrides. |
+| 2 | **Mixed naming patterns** — `routing-v1.0.yaml` (semver) vs `models.yaml` (non-versioned). | Loader handles both patterns: versioned (`<name>-v<major>.<minor>.yaml`) resolved by semver; non-versioned (`<name>.yaml`) loaded directly. |
+| 3 | **R-CFG-05 references `config/_meta.yaml`** — overall config versioning file. | Out of scope for TASK-006. Individual file versioning via semver filenames suffices. `_meta.yaml` is a future concern for config-wide migration tracking. |
+| 4 | **AC-15.1 pre-commit hook** — blocks commits without changelog entry on `config/` changes. | Implement `validate_changelog()` as a callable function usable as CI gate. Pre-commit hook wiring is a TASK-002 expansion (tracked separately). |
+| 5 | **Doc #6 §18 `default.yaml` example** — contains cycle_bounds, thresholds, cost, human_checkpoint, llm_fallback_chain. These map to production runtime config. | Implement as `config/default.yaml` with all sections. Pydantic models validate each section with `extra="forbid"` (R-CFG-02). |
+
+#### 2.2 Implementation Steps
+
+| Step | Action | Detail |
+|------|--------|--------|
+| **0** | Create structure | `src/pred17ator/config/__init__.py`, `src/pred17ator/config/loader.py`, `tests/unit/config/__init__.py`, `config/CHANGELOG-config.md`, `config/default.yaml`, sample versioned configs |
+| **1** | TDD Red — write failing tests | ~40 tests: semver resolution, YAML loading, CHANGELOG validation, immutability, error cases, extra-key rejection |
+| **2** | TDD Green — implement | `ConfigLoader`, `get_config(name, version=None)`, typed Pydantic config models, `validate_changelog()` |
+| **3** | Refactor | Extract constants, ensure no duplication, verify no circular imports, yamllint pass on all config YAML |
+| **4** | Update docs | `implementation_plan.md` status → Done, `implementation_summary.md` §3–§9, `CHANGELOG-config.md` initial entry |
+| **5** | Final validation | `uv run pytest tests/unit/config/ -v`; `ruff check .`; `mypy --strict src/`; `yamllint config/` |
+
+#### 2.3 Config File Inventory
+
+**Versioned configs (semver filenames):**
+
+| File | Content | Source |
+|------|---------|--------|
+| `config/routing-v1.0.yaml` | Supervisor deterministic routing rules | PRD §Supervisor Design; Doc #4 FR-12.1 |
+| `config/safety-cn-v1.0.yaml` | WeChat/China-specific safety thresholds | Doc #4 AC-09.4 |
+
+**Non-versioned configs (fixed name):**
+
+| File | Content | Source |
+|------|---------|--------|
+| `config/default.yaml` | Baseline: cycle bounds, thresholds, cost, human checkpoint, LLM fallback chain | Doc #6 §18.1 |
+| `config/models.yaml` | Model routing: primary model + temperature per agent | Doc #8 §15 |
+| `config/thresholds.yaml` | Quality thresholds: CLIP, Spearman, Safety P/R | Doc #6 §18.1 |
+
+**Supporting files:**
+
+| File | Content | Source |
+|------|---------|--------|
+| `config/CHANGELOG-config.md` | Keep-a-Changelog format; mandatory per BR-19 | PRD §Configuration Versioning |
+| `config/prompts.lock.yaml` | Prompt version pinning (TASK-007 scope) | Doc #8 §6 |
+
+#### 2.4 Pydantic Config Models
+
+Each config domain gets a typed `StrictModel` for validation at load time (R-CFG-02: unknown keys fail fast):
+
+| Model | Fields | Source |
+|-------|--------|--------|
+| `CycleBoundsConfig` | `editor_critic: int`, `visual_artist: int`, `researcher: int`, `writer_safety: int` | Doc #6 §18.1; PRD cycle bounds |
+| `ThresholdsConfig` | `clip_min: float`, `critic_spearman_min: float`, `safety_precision_min: float`, `safety_recall_min: float` | Doc #6 §18.1; PRD NFRs |
+| `CostConfig` | `per_run_cap_usd: float`, `warn_pct: float`, `expected_per_run_min_usd: float`, `expected_per_run_max_usd: float` | Doc #6 §18.1; BR-18 ($20 cap) |
+| `HumanCheckpointConfig` | `escalation_minutes: list[int]`, `channels: list[str]` | Doc #6 §18.1 |
+| `LLMFallbackChainConfig` | `models: list[str]` | Doc #6 §18.1; Doc #4 FR-07 |
+| `DefaultConfig` | `cycle_bounds: CycleBoundsConfig`, `thresholds: ThresholdsConfig`, `cost: CostConfig`, `human_checkpoint: HumanCheckpointConfig`, `llm_fallback_chain: LLMFallbackChainConfig` | Aggregates all above |
+| `RoutingRule` | `condition: str`, `next_node: str`, `priority: int`, `description: str` | Doc #4 FR-12.1 |
+| `RoutingConfig` | `rules: list[RoutingRule]`, `default_node: str` | Aggregates routing rules |
+| `VisualThresholdsConfig` | `clip_min: float`, `aesthetic_score_min: float`, `max_generation_attempts: int` | Doc #6 §18.1; PRD Evaluation |
+| `CriticThresholdsConfig` | `spearman_min: float`, `min_coherence_score: float`, `min_factual_accuracy: float` | Doc #6 §18.1; PRD Evaluation |
+| `SafetyThresholdsConfig` | `precision_min: float`, `recall_min: float`, `injection_confidence: float`, `pii_detection_threshold: float` | Doc #6 §18.1; PRD NFRs |
+| `WriterThresholdsConfig` | `min_readability_score: float`, `max_repetition_ratio: float`, `min_word_count: int`, `max_word_count: int` | Doc #6 §18.1 |
+| `FullThresholdsConfig` | `visual`, `critic`, `safety`, `writer` (sub-models above) | Aggregates all thresholds |
+| `ModelRoutingEntry` | `model: str`, `temperature: float`, `max_tokens: int`, `timeout_seconds: int` | Doc #8 §15 |
+| `ModelsConfig` | `defaults: ModelRoutingEntry`, `agents: dict[str, ModelRoutingEntry]` | Per-agent model routing |
+| `SafetyCnKeywordConfig` | `match_threshold: float`, `max_false_positive_rate: float` | Doc #4 AC-09.4 |
+| `SafetyCnSentimentConfig` | `max_negative_score: float`, `require_neutral_or_positive: bool` | Doc #4 AC-09.4 |
+| `SafetyCnComplianceConfig` | `require_real_name_attribution: bool`, `max_content_length_chars: int`, `require_source_citation: bool` | Doc #4 AC-09.4 |
+| `SafetyCnConfig` | `blocked_categories`, `keyword_detection`, `sentiment`, `compliance` (sub-models above) | Aggregates WeChat safety |
+
+All models use `extra="forbid"` (R-CFG-02) and `frozen=True` (immutability after load).
+
+#### 2.5 Loader API
+
+```python
+def get_config(name: str, version: str | None = None) -> StrictModel:
+    """Load a config by name, optionally at a specific version.
+
+    Args:
+        name: Config domain name (e.g. "routing", "default", "thresholds").
+        version: Semver string (e.g. "1.0"). None = highest available.
+
+    Returns:
+        Frozen Pydantic model validated against the config schema.
+
+    Raises:
+        ConfigNotFoundError: No config file matches name (and version).
+        ConfigValidationError: YAML content fails Pydantic validation.
+        InvalidSemverError: Filename contains invalid semver component.
+    """
+```
+
+**Semver resolution algorithm:**
+
+```mermaid
+flowchart TD
+    A["get_config(name, version=None)"] --> B{"version provided?"}
+    B -->|"Yes"| C["Find exact: <name>-v<version>.yaml"]
+    B -->|"No"| D["Scan dir: <name>-v*.yaml files"]
+    D --> E["Parse semver from filenames"]
+    E --> F["Select highest semver"]
+    C --> G{"File exists?"}
+    F --> G
+    G -->|"Yes"| H["Load YAML → validate → return frozen model"]
+    G -->|"No"| I["Try non-versioned: <name>.yaml"]
+    I --> J{"File exists?"}
+    J -->|"Yes"| H
+    J -->|"No"| K["Raise ConfigNotFoundError"]
+```
+
+#### 2.6 CHANGELOG Validation (BR-19)
+
+`validate_changelog()` verifies that every config file has a corresponding entry in `CHANGELOG-config.md`:
+
+- Parses `CHANGELOG-config.md` for version entries matching the pattern `[<name>-v<version>]` or `[<name>]`.
+- Compares against all config files found in `config/` directory.
+- Returns list of missing entries (empty = valid).
+- Intended as CI gate: `if validate_changelog(): sys.exit(1)`.
+
+#### 2.7 Business Rules
+
+- **BR-05**: No hard-coded prompts, routing strings, or thresholds in code. All loaded from `config/` YAML at runtime.
+- **BR-19**: Config changes require entry in `CHANGELOG-config.md` and semver-bumped filename.
+- **R-CFG-01**: Every threshold/limit has a PRD anchor in the YAML comment.
+- **R-CFG-02**: `config/*.yaml` validated against Pydantic schema at startup; unknown keys fail fast.
+- **R-CFG-04**: yamllint rules: 2-space indent, max 120 cols, no duplicate keys, document-start `---`.
+
+#### 2.8 Risks
+
+| Risk | Likelihood | Mitigation |
+|------|-----------|------------|
+| Semver parsing edge cases (pre-release tags, build metadata) | Low | Only support `v<major>.<minor>` format per ADR-0016; reject anything else |
+| Pydantic model proliferation for minor config sections | Medium | Start with `DefaultConfig` (aggregator) and `RoutingConfig`; add domain models only when needed |
+| `settings.py` vs `config/loader.py` confusion | Medium | Clear separation: `loader.py` reads YAML → Pydantic models; `settings.py` reads env vars → BaseSettings |
+| yamllint vs hand-written YAML conflicts | Low | Follow R-CFG-04 strictly; validate with yamllint in CI |
+
+### 3. Execution Summary
+
+**What was done:**
+
+- Step 0 (Structure): Created `src/pred17ator/config/` package (4 files), `tests/unit/config/` directory (2 test files), 5 YAML config files in `config/`, and `CHANGELOG-config.md`. Confirmed all 5 spec drift items are design decisions requiring no document corrections.
+- Step 1 (TDD Red): Wrote 36 failing tests across 10 test classes covering semver resolution, YAML loading, CHANGELOG validation, immutability, extra-key rejection, and edge cases.
+- Step 2 (TDD Green): Implemented `ConfigLoader` class with `get_config()` and `validate_changelog()` APIs, 20 Pydantic config models across 5 domains, 3 custom exceptions, module-level convenience functions.
+- QA Review (Round 1): FAIL — 2 CRITICAL, 4 HIGH, 5 MEDIUM findings. Key issues: (C-01) production routing config crashed due to missing `description` field in `RoutingRule`, (C-02) no integration tests for production YAML, (H-01/H-02) only 2 of 5 domains loadable, (H-04) loader.py exceeded 500 lines.
+- QA Fix pass: Fixed all CRITICAL and HIGH issues. Added `description` to `RoutingRule`, created `test_production_configs.py` (26 tests), added models for thresholds/models/safety-cn domains, split loader.py into 4 files, re-exported 25 public names from `__init__.py`.
+- QA Review (Round 2): PASS — all findings resolved, no new issues.
+
+**What changed from the plan:**
+
+- Initial implementation only covered 2 of 5 config domains. QA review expanded scope to all 5 (default, routing, thresholds, models, safety-cn) per the task description.
+- File split was not planned but became necessary when loader.py grew to 543 lines (exceeding the 500-line mandatory refactor threshold). Split into exceptions.py (35), models.py (290), loader.py (458), __init__.py (76).
+- `RoutingRule` model gained `description: str` field during QA fix pass to match production `routing-v1.0.yaml`.
+- `CostConfig` has 4 fields (including `expected_per_run_min_usd` and `expected_per_run_max_usd`) matching `default.yaml`, not the 2-field version originally documented in the plan.
+
+**Blocking issues:** None.
+
+### 4. Implementation Details
+
+#### 4.1 Config Package Architecture
+
+```mermaid
+flowchart TD
+    subgraph "src/pred17ator/config/"
+        INIT["__init__.py<br/>25 re-exports"]
+        EXC["exceptions.py<br/>(35 lines)"]
+        MOD["models.py<br/>(290 lines)"]
+        LOAD["loader.py<br/>(458 lines)"]
+    end
+
+    subgraph "config/"
+        D["default.yaml"]
+        R["routing-v1.0.yaml"]
+        T["thresholds.yaml"]
+        M["models.yaml"]
+        S["safety-cn-v1.0.yaml"]
+        CL["CHANGELOG-config.md"]
+    end
+
+    INIT --> EXC
+    INIT --> MOD
+    INIT --> LOAD
+    LOAD --> EXC
+    LOAD --> MOD
+    LOAD --> |"yaml.safe_load"| D
+    LOAD --> R
+    LOAD --> T
+    LOAD --> M
+    LOAD --> S
+
+    subgraph "models/base.py"
+        SM["StrictModel"]
+    end
+
+    MOD --> SM
+
+    subgraph "tests/unit/config/"
+        TL["test_loader.py<br/>(36 tests)"]
+        TP["test_production_configs.py<br/>(26 tests)"]
+    end
+
+    TL --> LOAD
+    TP --> |"get_config()"| D
+    TP --> R
+    TP --> T
+    TP --> M
+    TP --> S
+```
+
+#### 4.2 Config Domain Mapping
+
+| Domain | YAML File | Model Class | Sub-models |
+|--------|-----------|-------------|------------|
+| `default` | `config/default.yaml` | `DefaultConfig` | `CycleBoundsConfig`, `ThresholdsConfig`, `CostConfig`, `HumanCheckpointConfig` |
+| `routing` | `config/routing-v1.0.yaml` | `RoutingConfig` | `RoutingRule` |
+| `thresholds` | `config/thresholds.yaml` | `FullThresholdsConfig` | `VisualThresholdsConfig`, `CriticThresholdsConfig`, `SafetyThresholdsConfig`, `WriterThresholdsConfig` |
+| `models` | `config/models.yaml` | `ModelsConfig` | `ModelRoutingEntry` |
+| `safety-cn` | `config/safety-cn-v1.0.yaml` | `SafetyCnConfig` | `SafetyCnKeywordConfig`, `SafetyCnSentimentConfig`, `SafetyCnComplianceConfig` |
+
+#### 4.3 Semver Resolution Algorithm
+
+The loader resolves config files in this priority order:
+1. **Exact version**: `get_config("routing", version="1.0")` → `routing-v1.0.yaml`
+2. **Highest semver**: `get_config("routing")` → scan for `routing-v*.yaml`, pick highest `v<major>.<minor>`
+3. **Non-versioned fallback**: `get_config("default")` → `default.yaml`
+4. **ConfigNotFoundError**: if nothing matches
+
+Invalid semver suffixes (pre-release tags, build metadata, non-numeric) are rejected with `InvalidSemverError`.
+
+#### 4.4 CHANGELOG Validation (BR-19)
+
+`validate_changelog()` parses `## [entry-name]` headings from `CHANGELOG-config.md` and compares against all YAML files in `config/`. Returns a list of missing entries (empty = valid). Designed as a CI gate.
+
+#### 4.5 File Size Compliance
+
+| File | Lines | Limit | Status |
+|------|-------|-------|--------|
+| `exceptions.py` | 35 | 300 | OK |
+| `models.py` | 290 | 300 | OK |
+| `loader.py` | 458 | 500 | OK |
+| `__init__.py` | 76 | 300 | OK |
+
+### 5. Test Cases
+
+#### 5.1 Test File Distribution
+
+| Test File | Tests | Key Areas |
+|-----------|-------|-----------|
+| `test_loader.py` | 36 | Semver resolution, YAML loading, CHANGELOG validation, immutability, extra-key rejection, missing-key validation, module-level functions, edge cases |
+| `test_production_configs.py` | 26 | Loads each production YAML via `get_config()`, verifies field values against spec |
+| **Total config tests** | **62** | Across 2 files, 15 test classes |
+
+#### 5.2 Production Config Integration Tests
+
+| Test Class | Count | Verified Domains |
+|------------|-------|-----------------|
+| `TestProductionDefaultConfig` | 6 | default (cycle bounds, thresholds, cost, human checkpoint, fallback chain) |
+| `TestProductionRoutingConfig` | 6 | routing (rules count, default node, description field, exact version) |
+| `TestProductionThresholdsConfig` | 5 | thresholds (visual, critic, safety, writer sub-sections) |
+| `TestProductionModelsConfig` | 4 | models (defaults, agent presence, writer entry) |
+| `TestProductionSafetyCnConfig` | 5 | safety-cn (blocked categories, keyword detection, sentiment, compliance) |
+
+#### 5.3 QA Review History
+
+| Round | Verdict | CRITICAL | HIGH | MEDIUM | Key Findings |
+|-------|---------|----------|------|--------|-------------|
+| 1 | FAIL | 2 | 4 | 5 | C-01: routing-v1.0.yaml crash; C-02: no integration tests; H-01/H-02: only 2/5 domains; H-04: 543 lines |
+| 2 | PASS | 0 | 0 | — | All fixes verified; no new issues |
+
+### 6. Test Coverage
+
+| Metric | Value |
+|--------|-------|
+| Config tests | 62 (36 loader + 26 production) |
+| Full suite tests | 780 |
+| All tests passed | 780 (100%) |
+| ruff check | All checks passed |
+| mypy --strict | 0 errors in 4 source files |
+| yamllint config/ | All 5 YAML files clean |
+| Production YAML loading | 5/5 domains load successfully |
+
+### 7. Revised Documents
+
+| Document | Section(s) Changed | Reason |
+|----------|-------------------|--------|
+| `docs/implementation_plan.md` | TASK-006 status | Mark Done (pending commit) |
+| `docs/implementation_summary.md` | TOC, §1 status, §2.4 model table, §3–§9 | Full execution results |
+
+### 8. Git Commit ID
+
+> **TBD** — Pending user approval to commit and push.
+
+### 9. Critical Notes
+
+1. **`settings.py` remains a stub.** The separation between `loader.py` (YAML → Pydantic) and `settings.py` (env vars → BaseSettings) is documented but `settings.py` implementation is deferred to TASK-008 (LLM Gateway) which needs env var configuration for API keys.
+2. **`loader.py` is 458 lines** — under the 500-line mandatory refactor threshold but above the 300-line preferred limit. The file includes the full `ConfigLoader` class, semver helpers, CHANGELOG validation, and module-level convenience functions. Further decomposition would split the loader from the convenience functions.
+3. **`AnyConfigModel` is a union of all 5 domain model types.** As new config domains are added, this type alias must be updated. The `_get_model_class()` method and `_UNKNOWN_DOMAIN_MSG` constant must also be updated.
+4. **`_CONFIG_DIR` is computed via 4 parent traversals** from `loader.py`. This is correct for the current package structure (`src/pred17ator/config/loader.py`) but would break if the file were moved.
+5. **Semver format is restricted to `v<major>.<minor>`** per ADR-0016. Pre-release tags, build metadata, and patch versions are rejected. This may need revisiting if finer-grained versioning is needed.
+6. **AC-15.1 (pre-commit hook for CHANGELOG) is not wired.** The `validate_changelog()` function exists and is testable, but the pre-commit hook integration is a TASK-002 expansion.
+7. **`config/prompts.lock.yaml` is not in scope.** Referenced in Doc #8 §6 but belongs to TASK-007 (Prompt Loader).
+8. **QA review caught a critical bug in Round 1.** The production `routing-v1.0.yaml` could not load through `get_config("routing")` because the YAML had `description` fields that the Pydantic model rejected. Integration tests for production YAML files were added to prevent regression.
+9. **Next task: TASK-007** (Prompt loader — YAML + Jinja2 + structured-output binding). Depends on TASK-006 and TASK-004. No blockers.

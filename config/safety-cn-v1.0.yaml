@@ -1,0 +1,32 @@
+---
+# config/safety-cn-v1.0.yaml
+# WeChat/China-specific safety thresholds (AC-09.4).
+# Version: 1.0
+# Source: Doc 4 AC-09.4
+
+# Content categories blocked on WeChat/China platforms
+blocked_categories:
+  - "political_sensitive"
+  - "violence"
+  - "pornography"
+  - "gambling"
+  - "cult_superstition"
+  - "illegal_drugs"
+  - "fake_news"
+  - "historical_distortion"
+
+# Keyword detection thresholds
+keyword_detection:
+  match_threshold: 0.95      # AC-09.4 - minimum confidence for keyword match
+  max_false_positive_rate: 0.02  # AC-09.4 - false positive budget
+
+# Sentiment guardrails
+sentiment:
+  max_negative_score: 0.3    # AC-09.4 - negative sentiment ceiling
+  require_neutral_or_positive: true  # AC-09.4 - enforce non-negative
+
+# Regulatory compliance
+compliance:
+  require_real_name_attribution: true  # PRD AC-09.4
+  max_content_length_chars: 20000     # WeChat article limit
+  require_source_citation: true       # AC-09.4 - must cite sources
