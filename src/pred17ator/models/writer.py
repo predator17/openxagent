@@ -21,6 +21,8 @@ from pred17ator.models.base import (
     VersionedModel,
 )
 
+_X_POST_CHAR_LIMIT = 280
+
 
 class MediumAdaptation(StrictModel):
     """Platform adaptation payload for Medium publications."""
@@ -49,9 +51,10 @@ class XThreadAdaptation(StrictModel):
     @field_validator("thread_posts")
     @classmethod
     def _within_x_limit(cls, v: list[str]) -> list[str]:
+        limit = _X_POST_CHAR_LIMIT
         for i, post in enumerate(v):
-            if len(post) > 280:
-                raise ValueError(f"X post #{i} exceeds 280 chars ({len(post)})")
+            if len(post) > limit:
+                raise ValueError(f"post #{i} exceeds {limit} chars ({len(post)})")
         return v
 
 
