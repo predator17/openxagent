@@ -56,6 +56,13 @@ UTCDatetime = Annotated[
 # Type aliases (Doc #7 §4) -------------------------------------------------
 type ContentId = str
 type ThreadId = str
+_ITERATION_KEY_VALUES: tuple[str, str, str, str] = (
+    "editor_critic",
+    "researcher",
+    "human_editor",
+    "safety",
+)
+
 type IterationKey = Literal["editor_critic", "researcher", "human_editor", "safety"]
 type Platform = Literal["medium", "wechat", "x"]
 type Severity = Literal["low", "medium", "high"]

@@ -178,9 +178,10 @@ flowchart TD
 **Risks / Notes:** `WriterOutput.wechat.censorship_safe` is **advisory only**; tests must explicitly assert that no production code path treats it as a publish gate (BR-01, ADR-0027). ErrorEnvelope scope expansion — only data model implemented, full exception hierarchy deferred.
 
 **Task ID:** TASK-005
+**Status:** Done (2026-05-09)
 **Title:** `GraphState` TypedDict + reducers
 **Description:** **TDD.** Implement `GraphState(TypedDict, total=False)` per PRD §Data Models with `add_messages` for `messages`, `operator.add` reducers for `critic_history` & `feedback_history`, overwrite semantics elsewhere, and the single-writer invariant for `iteration_count` and `routing_decision` (BR-02). Provide a helper `merge_state(prev, partial)` that mirrors LangGraph's reducer dispatch and is the unit-of-test.
-**Source Documents:** PRD §Data Models — GraphState; Doc #7 §15; HLD §6, §4.3 (allowed reads/writes); BR-02, BR-15.
+**Source Documents:** PRD §Data Models — GraphState; HLD §6.1 (GraphState verbatim), §4.3 (allowed reads/writes); BR-02, BR-15.
 **Acceptance Criteria:**
 - Red: tests verify (a) message append, (b) critic_history append, (c) overwrite for `current_draft`, (d) `iteration_count` mutation only via Supervisor-tagged path raises `RuntimeError` otherwise, (e) ephemeral fields (`tool_cache`) are NOT in the checkpoint dict.
 - Green: minimal implementation in `src/pred17ator/graph/state.py`.

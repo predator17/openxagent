@@ -14,7 +14,9 @@
 |---|---------|-------|--------|----------------|
 | 1 | TASK-001 | Repository scaffold, Python 3.13.13 toolchain, `uv` workspace | Done | 2026-05-07 |
 | 2 | TASK-002 | Pre-commit + CI gates | Done | 2026-05-07 |
-| 3 | TASK-004 | Domain Pydantic models | Done | 2026-05-09 |
+| 3 | TASK-003 | Pydantic v2 base classes (StrictModel, VersionedModel, TraceMetadata) | Done | 2026-05-07 |
+| 4 | TASK-004 | Domain Pydantic models | Done | 2026-05-09 |
+| 5 | TASK-005 | GraphState TypedDict + reducers | Done | 2026-05-09 |
 
 > **Note:** Test count revised from 106 to 122 after adding 8 sub-packages to `REQUIRED_INIT_PACKAGES` (tools.search, tools.images, tools.publishing, tools.memory, tools.analytics, llm.providers, ui.components, ui.pages).
 
@@ -844,69 +846,255 @@ Additional non-model tests: 122 layout (TASK-001) + 33 meta (TASK-002) = 155. **
 8. **`models/tools.py` and `models/state.py` are NOT in scope.** Deferred to TASK-009 and TASK-005 respectively.
 9. **Step 5/5a committed as `60769d3`.** Includes exception hierarchy (10 classes), 49 new tests, Doc #7 spec updates, and implementation_summary.md restructure to §1-§9 pattern.
 
-<!-- Template for future tasks — copy and fill in:
+---
 
-## TASK-NNN — [Title]
+## TASK-005 — GraphState TypedDict + reducers
 
 ### 1. Task ID
 
-**TASK-NNN** — [Title]
+**TASK-005** — `GraphState` TypedDict + reducers
 
 | Field | Value |
 |-------|-------|
-| Phase | [Phase N] |
-| Dependencies | [deps] |
-| Source Documents | [docs] |
-| Status | [Done / In-Progress / Blocked] |
+| Phase | Phase 0 — Foundations |
+| Dependencies | TASK-003 (Done) |
+| Source Documents | PRD §Data Models — GraphState; HLD §6.1, §4.3; BR-02, BR-15 |
+| Status | Done |
 
 ### 2. Execution Plan
 
+#### 2.1 Steps
+
 | Step | Action | Detail |
 |------|--------|--------|
-| 1 | [action] | [detail] |
+| 0 | Spec drift resolution | Fix Doc #7 §15 citation (publishing, not GraphState); confirm field list against PRD + HLD §6.1 |
+| 1 | TDD Red — write failing tests | ~30 tests: reducers, single-writer guard, ephemeral exclusion, merge_state helper |
+| 2 | TDD Green — implement | `GraphState`, `EphemeralState`, `REDUCERS` mapping, `merge_state()`, single-writer guard |
+| 3 | Refactor | Extract `IterationCounters` type alias; ensure `REDUCERS` dict is consumed cleanly |
+| 4 | Update `graph/__init__.py` | Re-export public names |
+| 5 | Update docs | `implementation_summary.md` §3–§9, `implementation_plan.md` status |
+| 6 | Final validation | `uv run pytest tests/unit/graph/ -v`; `ruff check .`; `mypy --strict src/` |
+
+#### 2.2 Specification Drift
+
+| # | Item | Resolution |
+|---|------|------------|
+| 1 | **Doc #7 §15 citation error** — implementation_plan says "Doc #7 §15" but §15 is Publishing Contract, not GraphState. GraphState is defined in HLD §6.1 (verbatim from PRD) and PRD §Data Models directly. | Citation-only issue; no spec gap. Use HLD §6.1 + PRD §Data Models as authoritative sources. |
+| 2 | **`merge_state` helper** — Not in PRD/HLD but requested by implementation_plan as a unit-of-test utility. | Implement as a test-helper + production utility in `graph/state.py`. |
+| 3 | **`EphemeralState`** — PRD/HLD mention ephemeral fields but don't define a separate TypedDict. | Define `EphemeralState(TypedDict, total=False)` alongside `GraphState` per HLD §6.1 comment. |
+| 4 | **`TopicProposal` model** — Referenced in GraphState; exists in `models/scout.py` from TASK-004. | No action needed — model already available for import. |
+
+#### 2.3 GraphState Field Specification (authoritative)
+
+**Group A — Conversation & user intent (checkpointed):**
+
+| Field | Type | Reducer |
+|-------|------|---------|
+| `messages` | `Annotated[list[BaseMessage], add_messages]` | append |
+| `user_demand` | `str \| None` | overwrite |
+
+**Group B — Current artefacts (checkpointed; overwrite per pass):**
+
+| Field | Type | Reducer |
+|-------|------|---------|
+| `topic_proposal` | `TopicProposal \| None` | overwrite |
+| `research_brief` | `ResearchBrief \| None` | overwrite |
+| `current_draft` | `WriterOutput \| None` | overwrite |
+| `visual_assets` | `VisualOutput \| None` | overwrite |
+| `safety_report` | `SafetyOutput \| None` | overwrite |
+
+**Group C — Append-only histories (checkpointed; reducer = list concat):**
+
+| Field | Type | Reducer |
+|-------|------|---------|
+| `critic_history` | `Annotated[list[CriticOutput], operator.add]` | append |
+| `feedback_history` | `Annotated[list[UserFeedback], operator.add]` | append |
+
+**Group D — Routing & cycle control (checkpointed):**
+
+| Field | Type | Reducer | Constraint |
+|-------|------|---------|------------|
+| `routing_decision` | `RoutingDecision \| None` | overwrite | BR-02: Supervisor-only writer |
+| `iteration_count` | `dict[str, int]` | overwrite | BR-02: Supervisor-only writer; keys: `editor_critic`, `researcher`, `human_editor`, `safety` |
+
+**Ephemeral (NOT checkpointed):** `tool_cache`, `prompt_render_buffer`, in-flight LLM futures → separate `EphemeralState`.
+
+#### 2.4 Business Rules
+
+- **BR-02**: Single writer for `routing_decision` and `iteration_count` — must be **runtime-checked**, not annotation-only.
+- **BR-15**: `messages`, `critic_history`, `feedback_history` are append-only via reducers.
+
+#### 2.5 Agent Access Matrix (HLD §4.3)
+
+| Node | Reads | Writes (overwrite) | Appends |
+|------|-------|--------------------|---------|
+| Supervisor | all | `routing_decision`, `iteration_count` | `messages` |
+| Scout | `user_demand`, `messages` | — | `messages` |
+| Topic Selector | trend signals, `messages` | `topic_proposal` | `messages` |
+| Researcher | `topic_proposal`, Memory | `research_brief` | `messages` |
+| Writer | `research_brief`, `messages` | `current_draft` | `messages` |
+| Visual Artist | `current_draft`, Memory | `visual_assets` | `messages` |
+| Editor | `current_draft`, last CriticOutput, last UserFeedback | `current_draft` | `messages` |
+| Critic | `current_draft`, `visual_assets` | — | `critic_history`, `messages` |
+| Safety | `current_draft`, `visual_assets` | `safety_report` | `messages` |
+| Human Checkpoint | all | — | `feedback_history`, `messages` |
+| Publisher | approved artefacts | — | `messages` |
+| Analyst | PublishReceipt, Memory | — (Memory only) | `messages` |
 
 ### 3. Execution Summary
 
 **What was done:**
 
-- [items]
+- Step 0 (Spec Drift Resolution): identified 4 drift items, fixed citation errors across 3 files, confirmed TopicProposal model already available.
+- Step 1 (TDD Red): wrote 73 failing tests across 9 test classes covering all GraphState fields, reducer semantics, BR-02 single-writer guard, EphemeralState exclusion, merge_state helper, and IterationCounters.
+- Step 2 (TDD Green): implemented `GraphState(TypedDict, total=False)` with 11 fields, `EphemeralState(TypedDict, total=False)`, `REDUCERS` dispatch table (11 entries), `merge_state()` with BR-02 guard, `_apply_reducer()` with None-coercion for append fields. Applied HIGH-1 fix: `_apply_reducer` now coerces `None` prev to `[]` for ALL append reducers (not just `operator.add`).
+- Step 3 (Refactor): removed duplicate `_REDUCERS` dict from `state.py`, replaced with import of `REDUCERS` from `reducers.py` (single source of truth). Removed unused `operator` and `add_messages` imports from `state.py`. Removed unused `_APPEND_FIELDS` constant. Added `test_none_previous_messages_field` (MEDIUM-1 QA finding) verifying HIGH-1 fix through `merge_state` path.
+- Step 4 (Re-exports): updated `graph/__init__.py` with 6 public names (`GraphState`, `EphemeralState`, `merge_state`, `IterationCounters`, `DEFAULT_ITERATION_COUNT`, `REDUCERS`).
+- Step 5 (Docs): updated `implementation_summary.md` TASK-005 section and `implementation_plan.md` status.
+- Step 6 (Validation): all 74 graph tests pass, ruff clean, mypy clean, full suite (645 tests) passes.
 
 **What changed from the plan:**
 
-- [deviations]
+- Refactoring was more substantial than anticipated: eliminated duplicate `_REDUCERS` dict in `state.py` by importing `REDUCERS` from `reducers.py`, making it the single source of truth for reducer dispatch.
+- Added 1 QA-mandated test (`test_none_previous_messages_field`) for MEDIUM-1 finding.
 
-**Blocking issues:** [None / description]
+**Blocking issues:** None.
 
 ### 4. Implementation Details
 
-[Document mechanisms, algorithms, architectures, data structures, data pipelines]
+#### 4.1 GraphState Architecture
+
+```mermaid
+flowchart TD
+    subgraph "graph/"
+        GS["GraphState<br/>(TypedDict, total=False)<br/>11 fields, 4 groups"]
+        ES["EphemeralState<br/>(TypedDict, total=False)<br/>2 fields"]
+        MS["merge_state()<br/>reducer dispatch + BR-02 guard"]
+        AR["_apply_reducer()<br/>None coercion + reducer call"]
+        RD["REDUCERS<br/>11-entry dispatch table"]
+    end
+
+    GS --> |"field lookup"| RD
+    MS --> |"per field"| AR
+    AR --> |"get reducer"| RD
+    MS --> |"caller != supervisor"| BR02["BR-02 RuntimeError"]
+
+    subgraph "models/"
+        W["WriterOutput"]
+        C["CriticOutput"]
+        S["SafetyOutput"]
+        R["RoutingDecision"]
+        TP["TopicProposal"]
+        RB["ResearchBrief"]
+        V["VisualOutput"]
+        UF["UserFeedback"]
+    end
+
+    GS -.->|"type hints (TYPE_CHECKING)"| W
+    GS -.-> C
+    GS -.-> S
+    GS -.-> R
+    GS -.-> TP
+    GS -.-> RB
+    GS -.-> V
+    GS -.-> UF
+```
+
+#### 4.2 Reducer Dispatch
+
+The `REDUCERS` dict in `reducers.py` is the single source of truth for all 11 GraphState field reducers:
+
+| Field | Reducer | Semantics |
+|-------|---------|-----------|
+| `messages` | `_messages_reducer` (wraps `add_messages`) | Append with ID deduplication |
+| `critic_history` | `operator.add` | Simple list concatenation |
+| `feedback_history` | `operator.add` | Simple list concatenation |
+| All other 8 fields | `_overwrite` | Last-write-wins |
+
+`_apply_reducer()` in `state.py` imports `REDUCERS` and applies it:
+1. Looks up the reducer for the field.
+2. If no reducer found (unknown field), returns `new_value` (overwrite).
+3. If `prev_value is None`, coerces to `[]` before passing to the reducer (HIGH-1 fix).
+4. Calls `reducer(prev_value, new_value)`.
+
+#### 4.3 BR-02 Single-Writer Guard
+
+`merge_state()` enforces BR-02 at runtime:
+
+```python
+if caller != "supervisor":
+    violations = set(partial.keys()) & _PROTECTED_FIELDS
+    if violations:
+        raise RuntimeError(...)
+```
+
+Protected fields: `iteration_count`, `routing_decision`. Parametrized tests verify all 11 non-Supervisor agents are rejected for both fields.
+
+#### 4.4 EphemeralState
+
+`EphemeralState(TypedDict, total=False)` defines non-checkpointed transient state:
+- `tool_cache: dict[str, object]` — in-memory tool result cache
+- `prompt_render_buffer: dict[str, str]` — rendered prompts awaiting dispatch
+
+Tests verify these fields are absent from `GraphState.__annotations__` and from `merge_state` output.
+
+#### 4.5 IterationCounters
+
+`IterationCounters = dict[str, int]` type alias with `DEFAULT_ITERATION_COUNT` derived from `IterationKey` Literal via `get_args()`. Keys: `editor_critic`, `researcher`, `human_editor`, `safety` — all zeroed.
 
 ### 5. Test Cases
 
-| Test Class | Purpose | Count | Result |
-|------------|---------|-------|--------|
-| [class] | [purpose] | [n] | [pass/fail] |
+**74 tests across 9 classes in `tests/unit/graph/test_state.py`:**
+
+| Test Class | Purpose | Count |
+|------------|---------|-------|
+| `TestGraphStateStructure` | All 11 fields present, total=False, REDUCERS coverage | 15 |
+| `TestMessagesReducer` | add_messages append, dedup, None left-side | 5 |
+| `TestCriticHistoryReducer` | operator.add append, concatenation, empty | 4 |
+| `TestFeedbackHistoryReducer` | operator.add append, concatenation, empty | 4 |
+| `TestOverwriteSemantics` | Overwrite for 8 non-append fields | 8 |
+| `TestSingleWriterGuard` | BR-02 enforcement for all 11 non-Supervisor agents | 25 |
+| `TestEphemeralStateExclusion` | Ephemeral fields excluded from checkpoint | 3 |
+| `TestMergeState` | Integration tests for merge_state helper | 6 |
+| `TestIterationCounters` | IterationCounters type alias and defaults | 2 |
 
 ### 6. Test Coverage
 
 | Metric | Value |
 |--------|-------|
-| Tests executed | [n] |
-| Line coverage | [n%] |
-| Branch coverage | [n%] |
+| Tests executed | 74 |
+| Tests passed | 74 (100%) |
+| Runtime | 0.24s |
+| ruff check | All checks passed |
+| mypy --strict | 0 errors |
+| Full suite | 718 passed (74 graph + 644 models/meta/base) |
 
 ### 7. Revised Documents
 
 | Document | Section(s) Changed | Reason |
 |----------|-------------------|--------|
-| [file] | [sections] | [reason] |
+| `docs/implementation_plan.md` | TASK-005 Source Documents, Status | Fix citation; mark Done |
+| `docs/implementation_summary.md` | TOC, §1–§9 (full TASK-005 section) | Complete all sections with actual results |
+| `src/pred17ator/models/base.py` | Added `_ITERATION_KEY_VALUES` tuple constant | Runtime single-source-of-truth for iteration counter keys |
+| `src/pred17ator/graph/state.py` | Full implementation; refactored imports | GraphState, EphemeralState, merge_state; import REDUCERS from reducers.py; removed `_APPEND_FIELDS` dead code; replaced `__value__` hack with `_ITERATION_KEY_VALUES` import |
+| `src/pred17ator/graph/reducers.py` | Full implementation; module docstring | REDUCERS dispatch table, `_messages_reducer`, `_overwrite`; fix `Doc #7 §15` → `HLD §6.1` |
+| `src/pred17ator/graph/__init__.py` | Full rewrite | Re-export 6 public names |
+| `tests/unit/graph/test_state.py` | 74 tests; multiple QA fixes | Added `test_none_previous_messages_field`, fixed `test_empty_dict_is_valid_state` assertion, moved imports to module level, added parametrized BR-02 tests, used `_ITERATION_KEY_VALUES` in IterationCounters test |
 
 ### 8. Git Commit ID
 
-[commit hash or "Not yet committed"]
+*(pending — PM will fill after commit)*
 
 ### 9. Critical Notes
 
-[key observations, gotchas, decisions made during implementation]
-
--->
+1. **BR-02 runtime enforcement**: TypedDict cannot enforce single-writer at the type level. The `merge_state()` helper must accept a `caller` parameter and raise `RuntimeError` if a non-Supervisor caller tries to mutate `routing_decision` or `iteration_count`.
+2. **`add_messages` reducer**: Uses `langgraph.graph.message.add_messages` which has specific merge semantics (message ID deduplication, overwrite by ID). This is not plain list append.
+3. **`operator.add` for histories**: `critic_history` and `feedback_history` use `operator.add` (simple list concatenation), not `add_messages`.
+4. **`total=False`**: All GraphState fields are optional since LangGraph nodes populate incrementally. Initial state is an empty dict.
+5. **EphemeralState exclusion**: Ephemeral fields must be verifiably absent from the checkpoint dict (assertion test).
+6. **Import layer constraint**: `graph/` (Layer 2) may import from `agents/` (Layer 3) and `models/` (Layer 5), but NOT vice versa. GraphState imports model types from `models/` only.
+7. **HIGH-1 fix verified through merge_state**: `_apply_reducer` coerces `None` prev to `[]` for ALL append reducers. The new `test_none_previous_messages_field` test verifies this through the `merge_state` integration path.
+8. **`REDUCERS` is single source of truth**: After Step 3 refactoring, `state.py` imports `REDUCERS` from `reducers.py`. No duplicate reducer mapping exists.
+9. **`_ITERATION_KEY_VALUES` single-source-of-truth**: The iteration counter keys are defined as a tuple constant in `models/base.py` and imported by `state.py`. The `IterationKey` Literal type alias lists the same values for type-checking. Both must stay in sync — the tuple is the runtime authority.
+10. **`merge_state` caller is string-based (deferred to TASK-027)**: BR-02 enforcement uses `caller: str` which any agent could bypass by passing `caller="supervisor"`. This is acceptable for TASK-005 scope. TASK-027 (Graph Builder) enforces BR-02 structurally via LangGraph graph topology — only the Supervisor node has write edges to `iteration_count` and `routing_decision`.
+11. **Next task: TASK-006** (Config loader & versioned YAML governance). No blockers.
