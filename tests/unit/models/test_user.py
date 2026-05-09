@@ -1,7 +1,5 @@
 """Tests for UserFeedback and HumanCheckpointDecision.
 
-TDD Red phase — tests define expected behaviour; implementation follows in Step 2.
-
 References:
     - Doc #7 §17 (UserFeedback, HumanCheckpointDecision)
 """
@@ -9,12 +7,10 @@ References:
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from uuid import UUID
 
 from pydantic import ValidationError
 import pytest
 
-from pred17ator.models.base import CostBreakdown, TraceMetadata
 from pred17ator.models.user import (
     HumanCheckpointDecision,
     UserFeedback,
@@ -27,16 +23,6 @@ from pred17ator.models.user import (
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
-
-
-def _trace() -> TraceMetadata:
-    return TraceMetadata(
-        run_id=UUID("00000000-0000-0000-0000-000000000001"),
-        node_name="human",
-        iteration=1,
-        cost=CostBreakdown(llm_usd=0.0, total_usd=0.0),
-        latency_ms=0,
-    )
 
 
 def _make_feedback(**overrides: object) -> UserFeedback:
@@ -93,6 +79,31 @@ class TestUserFeedback:
     def test_extra_rejected(self) -> None:
         with pytest.raises(ValidationError, match="Extra inputs"):
             _make_feedback(extra=True)
+
+    def test_requested_re_invokes_valid_subset(self) -> None:
+        uf = _make_feedback(
+            requested_re_invokes=["writer", "editor"],
+        )
+        assert uf.requested_re_invokes == ["writer", "editor"]
+
+    def test_requested_re_invokes_invalid_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="invalid nodes"):
+            _make_feedback(
+                requested_re_invokes=["supervisor", "publisher"],
+            )
+
+    @pytest.mark.parametrize("node", ["writer", "visual", "editor", "researcher"])
+    def test_requested_re_invokes_four_valid_values(self, node: str) -> None:
+        uf = _make_feedback(requested_re_invokes=[node])
+        assert uf.requested_re_invokes == [node]
+
+    def test_free_text_min_length_1(self) -> None:
+        with pytest.raises(ValidationError, match="at least 1"):
+            _make_feedback(free_text="")
+
+    def test_free_text_single_char_ok(self) -> None:
+        uf = _make_feedback(free_text="A")
+        assert uf.free_text == "A"
 
     def test_versioned_model_defaults(self) -> None:
         uf = _make_feedback()
@@ -160,8 +171,17 @@ class TestHumanCheckpointDecision:
         )
         assert hcd.auto_paused is True
 
+    def test_approved_and_auto_paused_mutually_exclusive(self) -> None:
+        with pytest.raises(ValidationError, match="mutually exclusive"):
+            HumanCheckpointDecision(
+                approved=True,
+                feedback=_make_feedback(),
+                timeout_tier=3,
+                auto_paused=True,
+            )
+
     def test_timeout_tier_strict_mode_string_rejected(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="Input should be"):
             HumanCheckpointDecision(
                 approved=True,
                 timeout_tier="0",  # type: ignore[arg-type]
@@ -173,7 +193,7 @@ class TestHumanCheckpointDecision:
         assert hcd.timeout_tier == tier
 
     def test_timeout_tier_invalid_rejected(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="literal"):
             HumanCheckpointDecision(approved=True, timeout_tier=4)  # type: ignore[arg-type]
 
     @pytest.mark.parametrize("channel", ["telegram", "discord", "slack", "email", "ui"])

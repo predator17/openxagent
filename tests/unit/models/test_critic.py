@@ -1,7 +1,5 @@
 """Tests for CriticOutput and RubricScore.
 
-TDD Red phase — tests define expected behaviour; implementation follows in Step 2.
-
 References:
     - Doc #7 §10 (CriticOutput, RubricScore)
     - Doc #9 CT-critic-001 (frozen rubric weights)
@@ -164,6 +162,24 @@ class TestRubricScore:
                 extra=True,  # type: ignore[call-arg]
             )
 
+    def test_rubric_score_zero_ok(self) -> None:
+        rs = RubricScore(
+            dimension="engagement_potential",
+            weight=0.25,
+            score=0.0,
+            rationale="x" * 20,
+        )
+        assert rs.score == 0.0
+
+    def test_rubric_score_hundred_ok(self) -> None:
+        rs = RubricScore(
+            dimension="engagement_potential",
+            weight=0.25,
+            score=100.0,
+            rationale="x" * 20,
+        )
+        assert rs.score == 100.0
+
 
 # ---------------------------------------------------------------------------
 # CriticOutput
@@ -172,13 +188,81 @@ class TestRubricScore:
 
 class TestCriticOutput:
     def test_rubric_weights_frozen_ct_critic_001(self) -> None:
-        """CT-critic-001: rubric weights frozen 25/20/20/15/10/5/5."""
-        rubric = _make_rubric()
-        weights = [r.weight for r in rubric]
-        assert weights == [0.25, 0.20, 0.20, 0.15, 0.10, 0.05, 0.05]
-        assert abs(sum(weights) - 1.0) < 1e-6
+        """CT-critic-001: model rejects rubric with wrong frozen weights."""
+        rubric = list(_make_rubric())
+        # Replace engagement_potential weight (should be 0.25) with 0.50
+        rubric[0] = RubricScore(
+            dimension="engagement_potential",
+            weight=0.50,
+            score=80.0,
+            rationale="x" * 20,
+        )
+        wa = sum(r.weight * r.score for r in rubric)
+        with pytest.raises(ValidationError, match="weight must be"):
+            CriticOutput(
+                iteration=1,
+                overall_score=80.0,
+                weighted_average=wa,
+                rubric=rubric,
+                factual_accuracy_pct=90.0,
+                quality_band="green",
+                trace=_trace(),
+            )
 
-    def test_rubric_exactly_seven(self) -> None:
+    def test_rubric_weights_sum_to_one(self) -> None:
+        """Valid rubric with frozen weights passes validation."""
+        rubric = _make_rubric()
+        wa = sum(r.weight * r.score for r in rubric)
+        co = CriticOutput(
+            iteration=1,
+            overall_score=80.0,
+            weighted_average=wa,
+            rubric=rubric,
+            factual_accuracy_pct=90.0,
+            quality_band="green",
+            trace=_trace(),
+        )
+        assert co.weighted_average == wa
+
+    def test_duplicate_dimensions_rejected(self) -> None:
+        """Rubric with duplicate dimensions is rejected."""
+        dup = [
+            RubricScore(
+                dimension="engagement_potential",
+                weight=0.25,
+                score=80.0,
+                rationale="x" * 20,
+            ),
+            RubricScore(
+                dimension="engagement_potential",
+                weight=0.25,
+                score=70.0,
+                rationale="y" * 20,
+            ),
+        ]
+        rest = [
+            RubricScore(
+                dimension=d,  # type: ignore[arg-type]
+                weight=w,
+                score=50.0,
+                rationale="z" * 20,
+            )
+            for d, w in zip(_FROZEN_DIMENSIONS[2:], _FROZEN_WEIGHTS[2:], strict=True)
+        ]
+        entries = dup + rest
+        wa = sum(r.weight * r.score for r in entries)
+        with pytest.raises(ValidationError, match="duplicate rubric dimension"):
+            CriticOutput(
+                iteration=1,
+                overall_score=80.0,
+                weighted_average=wa,
+                rubric=entries,
+                factual_accuracy_pct=90.0,
+                quality_band="green",
+                trace=_trace(),
+            )
+
+    def test_rubric_below_seven_rejected(self) -> None:
         with pytest.raises(ValidationError, match="at least 7"):
             CriticOutput(
                 iteration=1,
@@ -231,6 +315,65 @@ class TestCriticOutput:
                 iteration=1,
                 overall_score=80.0,
                 weighted_average=expected + 10.0,
+                rubric=rubric,
+                factual_accuracy_pct=90.0,
+                quality_band="green",
+                trace=_trace(),
+            )
+
+    def test_weighted_average_tolerance_at_exact_boundary(self) -> None:
+        """±0.5 tolerance: exact boundary is accepted, 0.01 beyond is rejected."""
+        rubric = _make_rubric()
+        expected = sum(r.weight * r.score for r in rubric)
+        co = CriticOutput(
+            iteration=1,
+            overall_score=80.0,
+            weighted_average=expected + 0.5,
+            rubric=rubric,
+            factual_accuracy_pct=90.0,
+            quality_band="green",
+            trace=_trace(),
+        )
+        assert co.weighted_average == expected + 0.5
+
+    def test_weighted_average_tolerance_just_beyond_rejected(self) -> None:
+        rubric = _make_rubric()
+        expected = sum(r.weight * r.score for r in rubric)
+        with pytest.raises(ValidationError, match="diverges from"):
+            CriticOutput(
+                iteration=1,
+                overall_score=80.0,
+                weighted_average=expected + 0.51,
+                rubric=rubric,
+                factual_accuracy_pct=90.0,
+                quality_band="green",
+                trace=_trace(),
+            )
+
+    def test_weighted_average_tolerance_negative_boundary(self) -> None:
+        """±0.5 tolerance: negative boundary (expected - 0.5) is accepted."""
+        rubric = _make_rubric()
+        expected = sum(r.weight * r.score for r in rubric)
+        co = CriticOutput(
+            iteration=1,
+            overall_score=80.0,
+            weighted_average=expected - 0.5,
+            rubric=rubric,
+            factual_accuracy_pct=90.0,
+            quality_band="green",
+            trace=_trace(),
+        )
+        assert co.weighted_average == expected - 0.5
+
+    def test_weighted_average_tolerance_negative_beyond_rejected(self) -> None:
+        """±0.5 tolerance: 0.01 past negative boundary (expected - 0.51) is rejected."""
+        rubric = _make_rubric()
+        expected = sum(r.weight * r.score for r in rubric)
+        with pytest.raises(ValidationError, match="diverges"):
+            CriticOutput(
+                iteration=1,
+                overall_score=80.0,
+                weighted_average=expected - 0.51,
                 rubric=rubric,
                 factual_accuracy_pct=90.0,
                 quality_band="green",
@@ -321,6 +464,81 @@ class TestCriticOutput:
                 quality_band="green",
                 trace=_trace(),
             )
+
+    def test_overall_score_zero_ok(self) -> None:
+        """overall_score=0.0 is accepted at the lower boundary."""
+        rubric = _make_rubric()
+        wa = sum(r.weight * r.score for r in rubric)
+        co = CriticOutput(
+            iteration=1,
+            overall_score=0.0,
+            weighted_average=wa,
+            rubric=rubric,
+            factual_accuracy_pct=90.0,
+            quality_band="green",
+            trace=_trace(),
+        )
+        assert co.overall_score == 0.0
+
+    def test_overall_score_hundred_ok(self) -> None:
+        """overall_score=100.0 is accepted at the upper boundary."""
+        rubric = _make_rubric()
+        wa = sum(r.weight * r.score for r in rubric)
+        co = CriticOutput(
+            iteration=1,
+            overall_score=100.0,
+            weighted_average=wa,
+            rubric=rubric,
+            factual_accuracy_pct=90.0,
+            quality_band="green",
+            trace=_trace(),
+        )
+        assert co.overall_score == 100.0
+
+    def test_factual_accuracy_zero_ok(self) -> None:
+        """factual_accuracy_pct=0.0 is accepted at the lower boundary."""
+        rubric = _make_rubric()
+        wa = sum(r.weight * r.score for r in rubric)
+        co = CriticOutput(
+            iteration=1,
+            overall_score=80.0,
+            weighted_average=wa,
+            rubric=rubric,
+            factual_accuracy_pct=0.0,
+            quality_band="green",
+            trace=_trace(),
+        )
+        assert co.factual_accuracy_pct == 0.0
+
+    def test_factual_accuracy_hundred_ok(self) -> None:
+        """factual_accuracy_pct=100.0 is accepted at the upper boundary."""
+        rubric = _make_rubric()
+        wa = sum(r.weight * r.score for r in rubric)
+        co = CriticOutput(
+            iteration=1,
+            overall_score=80.0,
+            weighted_average=wa,
+            rubric=rubric,
+            factual_accuracy_pct=100.0,
+            quality_band="green",
+            trace=_trace(),
+        )
+        assert co.factual_accuracy_pct == 100.0
+
+    def test_iteration_zero_ok(self) -> None:
+        """iteration=0 is accepted at the lower boundary."""
+        rubric = _make_rubric()
+        wa = sum(r.weight * r.score for r in rubric)
+        co = CriticOutput(
+            iteration=0,
+            overall_score=80.0,
+            weighted_average=wa,
+            rubric=rubric,
+            factual_accuracy_pct=90.0,
+            quality_band="green",
+            trace=_trace(),
+        )
+        assert co.iteration == 0
 
     def test_defaults(self) -> None:
         rubric = _make_rubric()

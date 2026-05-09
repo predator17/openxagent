@@ -29,7 +29,7 @@ _ExtendedPlatform = Platform | Literal["web", "rss"]
 class TrendSignal(StrictModel):
     """A single trending signal captured by the Scout agent."""
 
-    keyword: str
+    keyword: str = Field(min_length=1)
     platform: _ExtendedPlatform
     virality_score: float = Field(ge=0.0, le=1.0)
     sentiment_score: float = Field(ge=-1.0, le=1.0)
@@ -51,10 +51,10 @@ class ScoutOutput(VersionedModel):
 class TopicProposal(VersionedModel):
     """A ranked topic proposal produced by the Topic Selector node."""
 
-    title: str
-    angle: str
+    title: str = Field(min_length=1)
+    angle: str = Field(min_length=1)
     target_platform: Platform
-    rationale: str
+    rationale: str = Field(min_length=1)
     virality_score: float = Field(ge=0.0, le=1.0)
     mood_alignment: float = Field(ge=-1.0, le=1.0)
     projected_engagement: float = Field(ge=0.0)

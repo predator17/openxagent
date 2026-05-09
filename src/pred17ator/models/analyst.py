@@ -1,7 +1,7 @@
 """Performance analytics — EngagementMetrics, AnalyticsReport.
 
 References:
-    - Doc #7 §17 (EngagementMetrics, AnalyticsReport)
+    - Doc #7 §16 (EngagementMetrics, AnalyticsReport)
     - PRD §Performance Analyst
 """
 

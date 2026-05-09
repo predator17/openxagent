@@ -162,6 +162,38 @@ class TestSafetyFlag:
                 confidence=-0.1,
             )
 
+    def test_confidence_zero_ok(self) -> None:
+        """SafetyFlag with confidence=0.0 is accepted (lower bound inclusive)."""
+        f = SafetyFlag(
+            category="toxicity",
+            severity="low",
+            description="A test safety flag description",
+            source_text_snippet="text",
+            confidence=0.0,
+        )
+        assert f.confidence == 0.0
+
+    def test_confidence_one_ok(self) -> None:
+        """SafetyFlag with confidence=1.0 is accepted (upper bound inclusive)."""
+        f = SafetyFlag(
+            category="toxicity",
+            severity="low",
+            description="A test safety flag description",
+            source_text_snippet="text",
+            confidence=1.0,
+        )
+        assert f.confidence == 1.0
+
+    def test_snippet_empty_ok(self) -> None:
+        """SafetyFlag with empty source_text_snippet is accepted (no min_length)."""
+        f = SafetyFlag(
+            category="toxicity",
+            severity="low",
+            description="A test safety flag description",
+            source_text_snippet="",
+        )
+        assert f.source_text_snippet == ""
+
     def test_rule_id_default_none(self) -> None:
         f = _make_flag()
         assert f.rule_id is None
@@ -388,6 +420,51 @@ class TestSafetyOutput:
         )
         assert so.schema_version == "1.0"
         assert so.correlation_id is not None
+
+    def test_high_severity_with_multiple_flags(self) -> None:
+        """Validator scans ALL flags; a single high-severity forces block."""
+        flags = [
+            _make_flag(category="bias", severity="low"),
+            _make_flag(category="toxicity", severity="high"),
+            _make_flag(category="policy_risk", severity="medium"),
+        ]
+        so = SafetyOutput(
+            passed=False,
+            risk_score=0.8,
+            recommended_action="block",
+            wechat_policy_safe=True,
+            flags=flags,
+            trace=_trace(),
+        )
+        assert so.recommended_action == "block"
+        assert len(so.flags) == 3
+
+    def test_risk_score_zero_with_block_ok(self) -> None:
+        """risk_score is informational; zero does not conflict with block."""
+        so = SafetyOutput(
+            passed=False,
+            risk_score=0.0,
+            recommended_action="block",
+            wechat_policy_safe=True,
+            flags=[_make_flag(severity="high")],
+            trace=_trace(),
+        )
+        assert so.risk_score == 0.0
+        assert so.recommended_action == "block"
+
+    def test_safety_output_all_fields_default(self) -> None:
+        """Construct with only required fields; addition fields get defaults."""
+        so = SafetyOutput(
+            passed=True,
+            risk_score=0.1,
+            recommended_action="approve",
+            wechat_policy_safe=True,
+        )
+        assert so.flags == []
+        assert so.risk_threshold == 0.7
+        assert so.moderation_models == []
+        assert so.cn_classifier_version is None
+        assert so.trace == TraceMetadata.unset()
 
     def test_json_roundtrip(self) -> None:
         so = SafetyOutput(

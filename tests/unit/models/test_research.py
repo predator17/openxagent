@@ -1,7 +1,5 @@
 """Tests for ResearchClaim and ResearchBrief.
 
-TDD Red phase — tests define expected behaviour; implementation follows in Step 2.
-
 References:
     - Doc #7 §13 (ResearchClaim, ResearchBrief)
 """
@@ -98,6 +96,14 @@ class TestResearchClaim:
         )
         assert rc.confidence == 0.0
 
+    def test_confidence_one_ok(self) -> None:
+        rc = ResearchClaim(
+            claim="Certain claim",
+            confidence=1.0,
+            citations=[_citation()],
+        )
+        assert rc.confidence == 1.0
+
     def test_construction(self) -> None:
         rc = _claim()
         assert rc.claim == "AI adoption has doubled"
@@ -111,6 +117,14 @@ class TestResearchClaim:
                 confidence=0.5,
                 citations=[_citation()],
                 extra=True,  # type: ignore[call-arg]
+            )
+
+    def test_claim_empty_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="at least 1"):
+            ResearchClaim(
+                claim="",
+                confidence=0.5,
+                citations=[_citation()],
             )
 
     def test_json_roundtrip(self) -> None:
@@ -167,6 +181,15 @@ class TestResearchBrief:
         )
         assert len(rb.summary) == 4000
 
+    def test_summary_empty_ok(self) -> None:
+        rb = ResearchBrief(
+            topic_id=uuid4(),
+            key_facts=[_claim("A"), _claim("B"), _claim("C")],
+            summary="",
+            trace=_trace(),
+        )
+        assert rb.summary == ""
+
     def test_topic_id_uuid(self) -> None:
         tid = uuid4()
         rb = ResearchBrief(
@@ -185,6 +208,16 @@ class TestResearchBrief:
             trace=_trace(),
         )
         assert rb.open_questions == []
+
+    def test_open_questions_with_empty_strings_ok(self) -> None:
+        rb = ResearchBrief(
+            topic_id=uuid4(),
+            key_facts=[_claim("A"), _claim("B"), _claim("C")],
+            summary="A" * 100,
+            open_questions=["", "What about X?"],
+            trace=_trace(),
+        )
+        assert rb.open_questions == ["", "What about X?"]
 
     def test_style_tone_hints_default_empty(self) -> None:
         rb = ResearchBrief(

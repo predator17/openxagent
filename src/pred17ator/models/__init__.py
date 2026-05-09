@@ -24,7 +24,20 @@ from .base import (
     evolve,
 )
 from .critic import CriticOutput, RubricScore
-from .errors import ErrorEnvelope
+from .errors import (
+    ERROR_CODES,
+    BudgetExceededError,
+    CheckpointReplayError,
+    ContractViolation,
+    CycleExhaustedError,
+    ErrorEnvelope,
+    HumanGateBypassError,
+    LLMError,
+    Pred17atorError,
+    RateLimitError,
+    SafetyBlockError,
+    ToolError,
+)
 from .publisher import PublisherOutput, PublishReceipt, PublishRequest
 from .research import ResearchBrief, ResearchClaim
 from .routing import RoutingDecision
@@ -40,35 +53,46 @@ from .writer import (
 )
 
 __all__ = [
+    "ERROR_CODES",
     "AnalyticsReport",
+    "BudgetExceededError",
+    "CheckpointReplayError",
     "Citation",
     "ContentId",
+    "ContractViolation",
     "CostBreakdown",
     "CriticOutput",
+    "CycleExhaustedError",
     "EngagementMetrics",
     "ErrorEnvelope",
     "HumanCheckpointDecision",
+    "HumanGateBypassError",
     "IterationKey",
+    "LLMError",
     "LangCode",
     "MediumAdaptation",
     "ModelId",
     "NextNode",
     "Platform",
+    "Pred17atorError",
     "PublishReceipt",
     "PublishRequest",
     "PublisherOutput",
     "QualityBand",
+    "RateLimitError",
     "ResearchBrief",
     "ResearchClaim",
     "RoutingDecision",
     "RubricScore",
     "SafetyAction",
+    "SafetyBlockError",
     "SafetyFlag",
     "SafetyOutput",
     "ScoutOutput",
     "Severity",
     "StrictModel",
     "ThreadId",
+    "ToolError",
     "TopicProposal",
     "TraceMetadata",
     "TrendSignal",

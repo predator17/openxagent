@@ -1,7 +1,5 @@
 """Tests for VisualAsset and VisualOutput.
 
-TDD Red phase — tests define expected behaviour; implementation follows in Step 2.
-
 References:
     - Doc #7 §14 (VisualAsset, VisualOutput)
 """
@@ -31,7 +29,7 @@ def _trace() -> TraceMetadata:
     )
 
 
-def _make_image_asset(**overrides: object) -> VisualAsset:
+def _make_asset(**overrides: object) -> VisualAsset:
     defaults = {
         "asset_id": uuid4(),
         "kind": "image",
@@ -71,7 +69,7 @@ class TestVisualAsset:
             )
 
     def test_image_with_dimensions_ok(self) -> None:
-        va = _make_image_asset()
+        va = _make_asset()
         assert va.kind == "image"
         assert va.width_px == 1024
         assert va.height_px == 768
@@ -90,7 +88,7 @@ class TestVisualAsset:
             )
 
     def test_video_with_duration_ok(self) -> None:
-        va = _make_image_asset(
+        va = _make_asset(
             kind="video",
             mime_type="video/mp4",
             duration_s=30.0,
@@ -101,62 +99,86 @@ class TestVisualAsset:
         assert va.kind == "video"
         assert va.duration_s == 30.0
 
-    @pytest.mark.parametrize(
-        "mime_type",
-        ["image/png", "image/webp", "image/jpeg", "video/mp4"],
-    )
-    def test_mime_type_four_values(self, mime_type: str) -> None:
-        va = _make_image_asset(mime_type=mime_type)
+    _IMAGE_MIMES = ("image/png", "image/webp", "image/jpeg")
+
+    @pytest.mark.parametrize("mime_type", _IMAGE_MIMES)
+    def test_image_mime_type_three_values(self, mime_type: str) -> None:
+        va = _make_asset(mime_type=mime_type)
         assert va.mime_type == mime_type
+
+    def test_video_mime_type_mp4(self) -> None:
+        va = _make_asset(
+            kind="video",
+            mime_type="video/mp4",
+            duration_s=10.0,
+            width_px=None,
+            height_px=None,
+            provider="minimax-video",
+        )
+        assert va.mime_type == "video/mp4"
 
     def test_invalid_mime_type_rejected(self) -> None:
         with pytest.raises(ValidationError, match="literal"):
-            _make_image_asset(mime_type="image/gif")
+            _make_asset(mime_type="image/gif")
 
-    @pytest.mark.parametrize("provider", ["grok-imagine", "minimax-video"])
-    def test_provider_two_values(self, provider: str) -> None:
-        va = _make_image_asset(provider=provider)
-        assert va.provider == provider
+    def test_provider_grok_imagine(self) -> None:
+        va = _make_asset(provider="grok-imagine")
+        assert va.provider == "grok-imagine"
+
+    def test_provider_minimax_video(self) -> None:
+        va = _make_asset(
+            kind="video",
+            mime_type="video/mp4",
+            duration_s=10.0,
+            width_px=None,
+            height_px=None,
+            provider="minimax-video",
+        )
+        assert va.provider == "minimax-video"
 
     def test_clip_similarity_upper_bound(self) -> None:
         with pytest.raises(ValidationError, match="less than or equal to 1"):
-            _make_image_asset(clip_similarity=1.5)
+            _make_asset(clip_similarity=1.5)
 
     def test_clip_similarity_lower_bound(self) -> None:
         with pytest.raises(ValidationError, match="greater than or equal to 0"):
-            _make_image_asset(clip_similarity=-0.1)
+            _make_asset(clip_similarity=-0.1)
 
     def test_reference_image_ids_default_empty(self) -> None:
-        va = _make_image_asset()
+        va = _make_asset()
         assert va.reference_image_ids == []
 
     def test_style_keywords_default_empty(self) -> None:
-        va = _make_image_asset()
+        va = _make_asset()
         assert va.style_keywords == []
 
     def test_cost_usd_non_negative(self) -> None:
         with pytest.raises(ValidationError, match="greater than or equal to 0"):
-            _make_image_asset(cost_usd=-0.01)
+            _make_asset(cost_usd=-0.01)
 
     def test_vlm_secondary_score_optional(self) -> None:
-        va = _make_image_asset(vlm_secondary_score=0.88)
+        va = _make_asset(vlm_secondary_score=0.88)
         assert va.vlm_secondary_score == 0.88
 
     def test_vlm_secondary_score_default_none(self) -> None:
-        va = _make_image_asset()
+        va = _make_asset()
         assert va.vlm_secondary_score is None
+
+    def test_vlm_secondary_score_zero_ok(self) -> None:
+        va = _make_asset(vlm_secondary_score=0.0)
+        assert va.vlm_secondary_score == 0.0
 
     def test_vlm_secondary_score_upper_bound(self) -> None:
         with pytest.raises(ValidationError, match="less than or equal to 1"):
-            _make_image_asset(vlm_secondary_score=1.5)
+            _make_asset(vlm_secondary_score=1.5)
 
     def test_width_px_ge_1(self) -> None:
         with pytest.raises(ValidationError, match="greater than or equal to 1"):
-            _make_image_asset(width_px=0)
+            _make_asset(width_px=0)
 
     def test_duration_s_non_negative(self) -> None:
         with pytest.raises(ValidationError, match="greater than or equal to 0"):
-            _make_image_asset(
+            _make_asset(
                 kind="video",
                 mime_type="video/mp4",
                 duration_s=-1.0,
@@ -167,7 +189,73 @@ class TestVisualAsset:
 
     def test_extra_rejected(self) -> None:
         with pytest.raises(ValidationError, match="Extra inputs"):
-            _make_image_asset(extra=True)
+            _make_asset(extra=True)
+
+    def test_image_with_video_mime_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="image mime must be image"):
+            _make_asset(kind="image", mime_type="video/mp4")
+
+    def test_video_with_image_mime_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="video mime must be video"):
+            _make_asset(
+                kind="video",
+                mime_type="image/png",
+                duration_s=10.0,
+                width_px=None,
+                height_px=None,
+                provider="minimax-video",
+            )
+
+    def test_image_with_wrong_provider_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="grok"):
+            _make_asset(
+                kind="image",
+                mime_type="image/png",
+                width_px=100,
+                height_px=100,
+                provider="minimax-video",
+            )
+
+    def test_video_with_wrong_provider_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="minimax"):
+            _make_asset(
+                kind="video",
+                mime_type="video/mp4",
+                duration_s=10.0,
+                width_px=None,
+                height_px=None,
+                provider="grok-imagine",
+            )
+
+    def test_prompt_empty_ok(self) -> None:
+        """VisualAsset.prompt has no min_length — empty string is valid."""
+        va = _make_asset(prompt="")
+        assert va.prompt == ""
+
+    def test_width_height_one_ok(self) -> None:
+        """width_px and height_px have ge=1; 1 is the minimum valid boundary."""
+        va = _make_asset(width_px=1, height_px=1)
+        assert va.width_px == 1
+        assert va.height_px == 1
+
+    def test_duration_zero_ok(self) -> None:
+        """duration_s has ge=0.0; 0.0 is the minimum valid boundary."""
+        va = _make_asset(
+            kind="video",
+            mime_type="video/mp4",
+            duration_s=0.0,
+            width_px=None,
+            height_px=None,
+            provider="minimax-video",
+        )
+        assert va.duration_s == 0.0
+
+    def test_image_with_duration_set_ok(self) -> None:
+        """Image assets are not prohibited from setting duration_s in the
+        model validator — only dimensions/mime_type/provider are checked."""
+        va = _make_asset(duration_s=5.0)
+        assert va.kind == "image"
+        assert va.duration_s == 5.0
 
 
 # ---------------------------------------------------------------------------
@@ -186,7 +274,7 @@ class TestVisualOutput:
             )
 
     def test_style_consistency_passed_matches_threshold(self) -> None:
-        asset = _make_image_asset(clip_similarity=0.90)
+        asset = _make_asset(clip_similarity=0.90)
         vo = VisualOutput(
             assets=[asset],
             avg_clip_similarity=0.90,
@@ -196,7 +284,7 @@ class TestVisualOutput:
         assert vo.style_consistency_passed is True
 
     def test_style_consistency_at_exact_threshold_0_85(self) -> None:
-        asset = _make_image_asset(clip_similarity=0.85)
+        asset = _make_asset(clip_similarity=0.85)
         vo = VisualOutput(
             assets=[asset],
             avg_clip_similarity=0.85,
@@ -206,7 +294,7 @@ class TestVisualOutput:
         assert vo.style_consistency_passed is True
 
     def test_style_consistency_just_below_threshold(self) -> None:
-        asset = _make_image_asset(clip_similarity=0.84)
+        asset = _make_asset(clip_similarity=0.84)
         vo = VisualOutput(
             assets=[asset],
             avg_clip_similarity=0.84,
@@ -216,7 +304,7 @@ class TestVisualOutput:
         assert vo.style_consistency_passed is False
 
     def test_style_consistency_below_threshold(self) -> None:
-        asset = _make_image_asset(clip_similarity=0.80)
+        asset = _make_asset(clip_similarity=0.80)
         vo = VisualOutput(
             assets=[asset],
             avg_clip_similarity=0.80,
@@ -226,7 +314,7 @@ class TestVisualOutput:
         assert vo.style_consistency_passed is False
 
     def test_style_consistency_mismatch_rejected(self) -> None:
-        asset = _make_image_asset(clip_similarity=0.70)
+        asset = _make_asset(clip_similarity=0.70)
         with pytest.raises(ValidationError, match="style_consistency_passed"):
             VisualOutput(
                 assets=[asset],
@@ -236,7 +324,7 @@ class TestVisualOutput:
             )
 
     def test_fallback_used_default_false(self) -> None:
-        asset = _make_image_asset(clip_similarity=0.90)
+        asset = _make_asset(clip_similarity=0.90)
         vo = VisualOutput(
             assets=[asset],
             avg_clip_similarity=0.90,
@@ -248,7 +336,7 @@ class TestVisualOutput:
     def test_avg_clip_similarity_upper_bound(self) -> None:
         with pytest.raises(ValidationError, match="less than or equal to 1"):
             VisualOutput(
-                assets=[_make_image_asset()],
+                assets=[_make_asset()],
                 avg_clip_similarity=1.5,
                 style_consistency_passed=True,
                 trace=_trace(),
@@ -257,14 +345,14 @@ class TestVisualOutput:
     def test_avg_clip_similarity_lower_bound(self) -> None:
         with pytest.raises(ValidationError, match="greater than or equal to 0"):
             VisualOutput(
-                assets=[_make_image_asset()],
+                assets=[_make_asset()],
                 avg_clip_similarity=-0.1,
                 style_consistency_passed=False,
                 trace=_trace(),
             )
 
     def test_versioned_model_defaults(self) -> None:
-        asset = _make_image_asset(clip_similarity=0.90)
+        asset = _make_asset(clip_similarity=0.90)
         vo = VisualOutput(
             assets=[asset],
             avg_clip_similarity=0.90,
@@ -274,8 +362,34 @@ class TestVisualOutput:
         assert vo.schema_version == "1.0"
         assert vo.correlation_id is not None
 
+    def test_clip_threshold_float_precision(self) -> None:
+        """0.8499999999 < 0.85, so style_consistency_passed must be False."""
+        asset = _make_asset(clip_similarity=0.8499999999)
+        vo = VisualOutput(
+            assets=[asset],
+            avg_clip_similarity=0.8499999999,
+            style_consistency_passed=False,
+            trace=_trace(),
+        )
+        assert vo.style_consistency_passed is False
+
+    def test_visual_output_multiple_assets(self) -> None:
+        """VisualOutput accepts more than one asset; avg_clip_similarity is
+        the caller-supplied average."""
+        a1 = _make_asset(clip_similarity=0.80)
+        a2 = _make_asset(clip_similarity=0.90)
+        avg = (a1.clip_similarity + a2.clip_similarity) / 2
+        vo = VisualOutput(
+            assets=[a1, a2],
+            avg_clip_similarity=avg,
+            style_consistency_passed=True,
+            trace=_trace(),
+        )
+        assert len(vo.assets) == 2
+        assert vo.avg_clip_similarity == pytest.approx(0.85)
+
     def test_json_roundtrip(self) -> None:
-        asset = _make_image_asset(clip_similarity=0.92)
+        asset = _make_asset(clip_similarity=0.92)
         vo = VisualOutput(
             assets=[asset],
             avg_clip_similarity=0.92,

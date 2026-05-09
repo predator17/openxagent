@@ -22,6 +22,8 @@ from pred17ator.models.base import (
 )
 
 # Type aliases -----------------------------------------------------------------
+# SafetyCategory: DRY alias for the 7-category Literal used in SafetyFlag.
+# Not separately listed in Doc #7 §11 but compatible with the inline spec.
 type SafetyCategory = Literal[
     "toxicity",
     "bias",

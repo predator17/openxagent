@@ -22,7 +22,7 @@ from pred17ator.models.base import (
 class ResearchClaim(StrictModel):
     """A single verified factual claim produced by the Researcher."""
 
-    claim: str
+    claim: str = Field(min_length=1)
     citations: list[Citation] = Field(min_length=1)
     confidence: float = Field(ge=0.0, le=1.0)
 

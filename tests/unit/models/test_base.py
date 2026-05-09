@@ -266,7 +266,7 @@ class TestCitation:
         assert c.source_type == source_type
 
     def test_source_type_invalid_rejected(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="literal"):
             Citation(
                 url="https://example.com",
                 title="Test",
@@ -274,6 +274,16 @@ class TestCitation:
                 snippet="snippet",
                 source_type="invalid",  # type: ignore[arg-type]
             )
+
+    def test_citation_snippet_empty_ok(self) -> None:
+        c = Citation(
+            url="https://example.com",
+            title="Test",
+            accessed_at=datetime.now(UTC),
+            snippet="",
+            source_type="web",
+        )
+        assert c.snippet == ""
 
     def test_accessed_at_naive_rejected(self) -> None:
         with pytest.raises(ValidationError, match="timezone"):
@@ -338,7 +348,7 @@ class TestVersionedModel:
             )
 
     def test_schema_version_invalid_rejected(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="literal"):
             _make_writer_output(
                 schema_version="2.0",
             )
@@ -364,7 +374,7 @@ class TestStrictModel:
             )
 
     def test_strict_rejects_string_for_int(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="Input should be a valid integer"):
             TraceMetadata(
                 run_id=uuid4(),
                 node_name="test",
@@ -374,7 +384,7 @@ class TestStrictModel:
             )
 
     def test_strict_rejects_string_for_float(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="Input should be a valid number"):
             CostBreakdown(
                 llm_usd="0.01",  # type: ignore[arg-type]
                 total_usd="0.01",  # type: ignore[arg-type]
@@ -397,3 +407,31 @@ class TestEvolve:
         cb = CostBreakdown(llm_usd=0.01, total_usd=0.01)
         cb2 = evolve(cb, llm_usd=0.02, total_usd=0.02)
         assert type(cb2) is CostBreakdown
+
+
+# ---------------------------------------------------------------------------
+# StrictModel config — str_strip_whitespace, validate_default
+# ---------------------------------------------------------------------------
+
+
+class TestStrictModelConfig:
+    def test_str_strip_whitespace(self) -> None:
+        """str_strip_whitespace=True strips leading/trailing whitespace."""
+        c = Citation(
+            url="  https://example.com  ",
+            title="  Test Title  ",
+            accessed_at=datetime.now(UTC),
+            snippet="  snippet  ",
+            source_type="web",
+        )
+        assert c.url == "https://example.com"
+        assert c.title == "Test Title"
+        assert c.snippet == "snippet"
+
+    def test_validate_default(self) -> None:
+        """validate_default=True validates default values at construction."""
+        wo = _make_writer_output()
+        # created_at has a default_factory producing datetime.now(UTC).
+        # With validate_default=True the field validator _must_be_utc runs,
+        # guaranteeing tzinfo is present even on default-constructed values.
+        assert wo.created_at.tzinfo is not None

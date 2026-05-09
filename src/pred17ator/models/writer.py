@@ -53,6 +53,8 @@ class XThreadAdaptation(StrictModel):
     def _within_x_limit(cls, v: list[str]) -> list[str]:
         limit = _X_POST_CHAR_LIMIT
         for i, post in enumerate(v):
+            if not post:
+                raise ValueError(f"post #{i} must not be empty")
             if len(post) > limit:
                 raise ValueError(f"post #{i} exceeds {limit} chars ({len(post)})")
         return v
@@ -68,12 +70,14 @@ class WriterOutput(VersionedModel):
     confidence_score: float = Field(ge=0.0, le=1.0)
     sources: list[str]
     citations: list[Citation] = Field(default_factory=list)
-    word_count: int = Field(ge=0, default=0)
+    word_count: int | None = Field(default=None, ge=0)
     primary_language: LangCode = "en"
     trace: TraceMetadata = Field(default_factory=TraceMetadata.unset)
 
     @model_validator(mode="after")
     def _derive_word_count(self) -> WriterOutput:
-        if self.word_count == 0 and self.draft_markdown:
+        if self.word_count is None and self.draft_markdown:
             object.__setattr__(self, "word_count", len(self.draft_markdown.split()))
+        elif self.word_count is None:
+            object.__setattr__(self, "word_count", 0)
         return self

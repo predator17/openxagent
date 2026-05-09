@@ -11,13 +11,15 @@ References:
 
 from __future__ import annotations
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from pred17ator.models.base import NextNode, VersionedModel
 
 _RE_INVOKE_ALLOWED: frozenset[str] = frozenset(
     {"researcher", "writer", "visual", "editor", "critic", "safety"},
 )
+
+_COST_EXCEEDED_MSG = "cost_so_far_usd ({}) exceeds cost_cap_usd ({}) — budget exceeded"
 
 
 class RoutingDecision(VersionedModel):
@@ -57,3 +59,11 @@ class RoutingDecision(VersionedModel):
                 f"re_invoke_nodes contains invalid nodes: {invalid}",
             )
         return v
+
+    @model_validator(mode="after")
+    def _cost_within_cap(self) -> RoutingDecision:
+        """Ensure cumulative spend does not exceed the budget ceiling."""
+        if self.cost_so_far_usd > self.cost_cap_usd:
+            msg = _COST_EXCEEDED_MSG.format(self.cost_so_far_usd, self.cost_cap_usd)
+            raise ValueError(msg)
+        return self

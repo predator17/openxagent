@@ -1,7 +1,5 @@
 """Tests for RoutingDecision.
 
-TDD Red phase — tests define expected behaviour; implementation follows in Step 2.
-
 References:
     - Doc #7 §12 (RoutingDecision)
     - Doc #9 CT-routing-001..002 (next_node literals, re_invoke whitelist)
@@ -166,6 +164,26 @@ class TestRoutingDecision:
         )
         assert rd.fallback_to_llm is True
 
+    def test_cost_so_far_exceeds_cap_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="budget exceeded"):
+            RoutingDecision(
+                next_node="end",
+                reason="Over budget",
+                max_iterations_remaining=0,
+                cost_so_far_usd=25.0,
+                cost_cap_usd=20.0,
+            )
+
+    def test_cost_so_far_equals_cap_ok(self) -> None:
+        rd = RoutingDecision(
+            next_node="end",
+            reason="At budget",
+            max_iterations_remaining=0,
+            cost_so_far_usd=20.0,
+            cost_cap_usd=20.0,
+        )
+        assert rd.cost_so_far_usd == 20.0
+
     def test_versioned_model_defaults(self) -> None:
         rd = RoutingDecision(
             next_node="end",
@@ -183,6 +201,34 @@ class TestRoutingDecision:
                 max_iterations_remaining=0,
                 extra=True,  # type: ignore[call-arg]
             )
+
+    def test_re_invoke_nodes_duplicates_ok(self) -> None:
+        """Duplicates in re_invoke_nodes are accepted (validator only checks subset)."""
+        rd = RoutingDecision(
+            next_node="writer",
+            reason="Re-run writer twice",
+            max_iterations_remaining=3,
+            re_invoke_nodes=["writer", "writer"],
+        )
+        assert rd.re_invoke_nodes == ["writer", "writer"]
+
+    def test_reason_whitespace_strip_interaction(self) -> None:
+        """str_strip_whitespace runs before min_length check: '  ab  ' -> 'ab' (len 2) rejected."""
+        with pytest.raises(ValidationError, match="at least 3"):
+            RoutingDecision(
+                next_node="end",
+                reason="  ab  ",
+                max_iterations_remaining=0,
+            )
+
+    def test_reason_whitespace_strip_accepted(self) -> None:
+        """str_strip_whitespace strips to 'abc' (len 3) which satisfies min_length."""
+        rd = RoutingDecision(
+            next_node="end",
+            reason="  abc  ",
+            max_iterations_remaining=0,
+        )
+        assert rd.reason == "abc"
 
     def test_json_roundtrip(self) -> None:
         rd = RoutingDecision(

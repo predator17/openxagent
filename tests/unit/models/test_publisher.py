@@ -1,7 +1,5 @@
 """Tests for PublishRequest, PublishReceipt, and PublisherOutput.
 
-TDD Red phase — tests define expected behaviour; implementation follows in Step 2.
-
 References:
     - Doc #7 §15 (PublishRequest, PublishReceipt, PublisherOutput)
     - Doc #9 CT-publisher-001 (safety gate)
@@ -233,6 +231,29 @@ class TestPublishRequest:
                 idempotency_key="key-1",
             )
 
+    def test_idempotency_key_empty_ok(self) -> None:
+        """idempotency_key has no min_length; empty string is accepted."""
+        pr = PublishRequest(
+            platform="medium",
+            draft=_make_writer(),
+            visuals=None,
+            safety=_make_safety(),
+            idempotency_key="",
+        )
+        assert pr.idempotency_key == ""
+
+    def test_dry_run_true_ok(self) -> None:
+        """dry_run=True is accepted when safety gate passes."""
+        pr = PublishRequest(
+            platform="medium",
+            draft=_make_writer(),
+            visuals=None,
+            safety=_make_safety(),
+            idempotency_key="key-1",
+            dry_run=True,
+        )
+        assert pr.dry_run is True
+
     def test_extra_rejected(self) -> None:
         with pytest.raises(ValidationError, match="Extra inputs"):
             PublishRequest(
@@ -291,6 +312,20 @@ class TestPublishReceipt:
     def test_url_default_none(self) -> None:
         r = _make_receipt()
         assert r.url is None
+
+    def test_receipt_url_set_ok(self) -> None:
+        """PublishReceipt accepts an explicit url string."""
+        r = PublishReceipt(
+            platform="medium",
+            external_id="ext-123",
+            status="published",
+            url="https://medium.com/@user/post-123",
+            cost_usd=0.01,
+            latency_ms=200,
+            idempotency_key="key-123",
+            trace=_trace(),
+        )
+        assert r.url == "https://medium.com/@user/post-123"
 
     def test_cost_usd_non_negative(self) -> None:
         with pytest.raises(ValidationError, match="greater than or equal to 0"):
@@ -362,6 +397,37 @@ class TestPublisherOutput:
         )
         assert po.all_succeeded is False
 
+    def test_mixed_receipt_statuses_draft_saved_failed(self) -> None:
+        """draft_saved is success but failed is not; all_succeeded must be False."""
+        err = ErrorEnvelope(
+            code="tool.publisher.medium.error",
+            message="Publish failed",
+            severity="high",
+            retryable=False,
+            occurred_at=_utc_now(),
+        )
+        po = PublisherOutput(
+            receipts=[
+                _make_receipt(status="draft_saved"),
+                PublishReceipt(
+                    platform="wechat",
+                    external_id="ext-2",
+                    status="failed",
+                    error=err,
+                    cost_usd=0.02,
+                    latency_ms=300,
+                    idempotency_key="key-fail",
+                    trace=_trace(),
+                ),
+            ],
+            all_succeeded=False,
+        )
+        assert po.all_succeeded is False
+        assert po.receipts[0].status == "draft_saved"
+        assert po.receipts[1].status == "failed"
+        assert po.receipts[1].error is not None
+        assert po.receipts[1].error.code == err.code
+
     def test_scheduled_counts_as_succeeded(self) -> None:
         po = PublisherOutput(
             receipts=[_make_receipt(status="scheduled")],
@@ -389,3 +455,35 @@ class TestPublisherOutput:
         assert restored.receipts[0].platform == "medium"
         assert restored.receipts[0].status == "published"
         assert restored.schema_version == "1.0"
+
+    def test_json_roundtrip_with_failed_receipt(self) -> None:
+        err = ErrorEnvelope(
+            code="tool.publisher.medium.rate_limited",
+            message="Rate limited",
+            severity="high",
+            retryable=True,
+            occurred_at=_utc_now(),
+        )
+        po = PublisherOutput(
+            receipts=[
+                PublishReceipt(
+                    platform="medium",
+                    external_id="ext-1",
+                    status="failed",
+                    error=err,
+                    cost_usd=0.01,
+                    latency_ms=500,
+                    idempotency_key="key-fail",
+                    trace=_trace(),
+                ),
+            ],
+            all_succeeded=False,
+        )
+        json_str = po.model_dump_json()
+        restored = PublisherOutput.model_validate_json(json_str)
+        assert restored.all_succeeded is False
+        assert len(restored.receipts) == 1
+        assert restored.receipts[0].status == "failed"
+        assert restored.receipts[0].error is not None
+        assert restored.receipts[0].error.code == err.code
+        assert restored.receipts[0].error.retryable is True

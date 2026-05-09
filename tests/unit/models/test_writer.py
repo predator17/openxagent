@@ -1,7 +1,5 @@
 """Tests for WriterOutput and platform adaptation models.
 
-TDD Red phase — tests define expected behaviour; implementation follows in Step 2.
-
 References:
     - Doc #7 §9 (WriterOutput, MediumAdaptation, WeChatAdaptation, XThreadAdaptation)
     - Doc #9 CT-writer-001..003 (PRD anchor tests)
@@ -86,6 +84,11 @@ class TestMediumAdaptation:
         )
         assert m.canonical_url == "https://example.com/post"
 
+    def test_medium_adaptation_title_empty_ok(self) -> None:
+        """MediumAdaptation accepts empty title (no min_length on title)."""
+        m = MediumAdaptation(title="", subtitle="sub", tags=["tag"])
+        assert m.title == ""
+
     def test_extra_rejected(self) -> None:
         with pytest.raises(ValidationError, match="Extra inputs"):
             MediumAdaptation(title="T", subtitle="S", tags=["a"], extra=True)  # type: ignore[call-arg]
@@ -130,6 +133,16 @@ class TestWeChatAdaptation:
         )
         assert w.censorship_safe is False
 
+    def test_wechat_adaptation_summary_empty_ok(self) -> None:
+        """WeChatAdaptation accepts empty summary (no min_length on summary)."""
+        w = WeChatAdaptation(
+            title="t",
+            summary="",
+            wechat_friendly_hooks=["h"],
+            censorship_safe=True,
+        )
+        assert w.summary == ""
+
     def test_extra_rejected(self) -> None:
         with pytest.raises(ValidationError, match="Extra inputs"):
             WeChatAdaptation(
@@ -168,6 +181,10 @@ class TestXThreadAdaptation:
         x = XThreadAdaptation(thread_posts=["x" * 280])
         assert len(x.thread_posts[0]) == 280
 
+    def test_x_post_empty_string_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="must not be empty"):
+            XThreadAdaptation(thread_posts=[""])
+
     def test_media_attachments_default_empty(self) -> None:
         x = XThreadAdaptation(thread_posts=["post"])
         assert x.media_attachments == []
@@ -178,6 +195,16 @@ class TestXThreadAdaptation:
             media_attachments=["https://img.example.com/1.png"],
         )
         assert len(x.media_attachments) == 1
+
+    def test_x_thread_media_attachments_empty_strings(self) -> None:
+        """XThreadAdaptation accepts media_attachments with empty strings (no URL validation)."""
+        x = XThreadAdaptation(
+            thread_posts=["post"],
+            media_attachments=["", "http://example.com/img.png"],
+        )
+        assert len(x.media_attachments) == 2
+        assert x.media_attachments[0] == ""
+        assert x.media_attachments[1] == "http://example.com/img.png"
 
     def test_extra_rejected(self) -> None:
         with pytest.raises(ValidationError, match="Extra inputs"):
@@ -242,6 +269,7 @@ class TestWriterOutput:
         assert wo.word_count == 0
 
     def test_word_count_whitespace_only_stays_zero(self) -> None:
+        """Whitespace-only markdown yields 0 words after str_strip_whitespace."""
         wo = WriterOutput(
             draft_markdown="   \n\t  ",
             medium=_make_medium(),
@@ -251,6 +279,31 @@ class TestWriterOutput:
             sources=[],
         )
         assert wo.word_count == 0
+
+    def test_explicit_word_count_zero_preserved(self) -> None:
+        """Explicit word_count=0 should NOT be overridden by auto-derivation."""
+        wo = WriterOutput(
+            draft_markdown="one two three",
+            medium=_make_medium(),
+            wechat=_make_wechat(),
+            x_thread=_make_x_thread(),
+            confidence_score=0.9,
+            sources=[],
+            word_count=0,
+        )
+        assert wo.word_count == 0
+
+    def test_word_count_negative_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
+            WriterOutput(
+                draft_markdown="text",
+                medium=_make_medium(),
+                wechat=_make_wechat(),
+                x_thread=_make_x_thread(),
+                confidence_score=0.9,
+                sources=[],
+                word_count=-5,
+            )
 
     def test_word_count_single_word(self) -> None:
         wo = WriterOutput(
@@ -274,6 +327,19 @@ class TestWriterOutput:
             word_count=42,
         )
         assert wo.word_count == 42
+
+    def test_word_count_explicit_one_preserved(self) -> None:
+        """Explicit word_count=1 is preserved (not overridden by auto-derive)."""
+        wo = WriterOutput(
+            draft_markdown="one two three four five six",
+            medium=_make_medium(),
+            wechat=_make_wechat(),
+            x_thread=_make_x_thread(),
+            confidence_score=0.9,
+            sources=[],
+            word_count=1,
+        )
+        assert wo.word_count == 1
 
     def test_confidence_score_upper_bound(self) -> None:
         with pytest.raises(ValidationError, match="less than or equal to 1"):

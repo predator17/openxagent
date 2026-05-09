@@ -1,7 +1,5 @@
 """Tests for EngagementMetrics and AnalyticsReport.
 
-TDD Red phase — tests define expected behaviour; implementation follows in Step 2.
-
 References:
     - Doc #7 §16 (EngagementMetrics, AnalyticsReport)
 """
@@ -124,6 +122,14 @@ class TestEngagementMetrics:
                 captured_at=datetime(2026, 1, 1, 12, 0, 0),  # noqa: DTZ001
             )
 
+    def test_platform_wechat_ok(self) -> None:
+        m = _make_metrics(platform="wechat")
+        assert m.platform == "wechat"
+
+    def test_platform_x_ok(self) -> None:
+        m = _make_metrics(platform="x")
+        assert m.platform == "x"
+
     def test_extra_rejected(self) -> None:
         with pytest.raises(ValidationError, match="Extra inputs"):
             _make_metrics(extra=True)
@@ -194,6 +200,26 @@ class TestAnalyticsReport:
         assert ar.schema_version == "1.0"
         assert ar.correlation_id is not None
 
+    def test_metrics_empty_list_ok(self) -> None:
+        ar = AnalyticsReport(
+            content_id="c-1",
+            publish_receipts=[_make_receipt()],
+            metrics=[],
+            delta_vs_baseline={},
+            trace=_trace(),
+        )
+        assert ar.metrics == []
+
+    def test_publish_receipts_empty_list_ok(self) -> None:
+        ar = AnalyticsReport(
+            content_id="c-1",
+            publish_receipts=[],
+            metrics=[_make_metrics()],
+            delta_vs_baseline={},
+            trace=_trace(),
+        )
+        assert ar.publish_receipts == []
+
     def test_extra_rejected(self) -> None:
         with pytest.raises(ValidationError, match="Extra inputs"):
             AnalyticsReport(
@@ -206,10 +232,11 @@ class TestAnalyticsReport:
             )
 
     def test_json_roundtrip(self) -> None:
+        m = _make_metrics()
         ar = AnalyticsReport(
             content_id="content-456",
             publish_receipts=[_make_receipt()],
-            metrics=[_make_metrics()],
+            metrics=[m],
             delta_vs_baseline={"shares": 5.0},
             learnings=["Lesson 1"],
             feedback_for_critic_calibration=True,
@@ -224,3 +251,4 @@ class TestAnalyticsReport:
         assert len(restored.publish_receipts) == 1
         assert restored.publish_receipts[0].status == "published"
         assert restored.schema_version == "1.0"
+        assert restored.metrics[0].impressions == m.impressions

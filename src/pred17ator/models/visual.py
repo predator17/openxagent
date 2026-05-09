@@ -36,11 +36,25 @@ class VisualAsset(StrictModel):
 
     @model_validator(mode="after")
     def _kind_dimensions(self) -> VisualAsset:
-        """Enforce kind-specific dimension requirements."""
-        if self.kind == "video" and self.duration_s is None:
-            raise ValueError("video assets MUST set duration_s")
-        if self.kind == "image" and (self.width_px is None or self.height_px is None):
-            raise ValueError("image assets MUST set width_px and height_px")
+        """Enforce kind-specific dimension and type requirements."""
+        if self.kind == "video":
+            if self.duration_s is None:
+                raise ValueError("video assets MUST set duration_s")
+            if not self.mime_type.startswith("video/"):
+                mt = self.mime_type
+                raise ValueError(f"video mime must be video/*, got {mt}")
+            if self.provider != "minimax-video":
+                vpv = self.provider
+                raise ValueError(f"video provider must be minimax, got {vpv}")
+        if self.kind == "image":
+            if self.width_px is None or self.height_px is None:
+                raise ValueError("image assets MUST set width_px and height_px")
+            if not self.mime_type.startswith("image/"):
+                mt = self.mime_type
+                raise ValueError(f"image mime must be image/*, got {mt}")
+            if self.provider != "grok-imagine":
+                ipv = self.provider
+                raise ValueError(f"image provider must be grok, got {ipv}")
         return self
 
 
@@ -57,9 +71,8 @@ class VisualOutput(VersionedModel):
     @classmethod
     def _matches_threshold(cls, v: bool, info: ValidationInfo) -> bool:
         """Ensure style_consistency_passed reflects the CLIP threshold."""
-        avg_clip = info.data.get("avg_clip_similarity", 0.0)
-        expected = avg_clip >= 0.85
-        if v != expected:
+        avg = info.data.get("avg_clip_similarity")
+        if avg is not None and v != (avg >= 0.85):
             raise ValueError(
                 "style_consistency_passed inconsistent with avg_clip_similarity >= 0.85"
             )

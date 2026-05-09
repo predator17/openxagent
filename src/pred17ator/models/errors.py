@@ -1,7 +1,7 @@
-"""Error envelope — structured error representation.
+"""Error envelope and exception hierarchy — structured error representation.
 
 References:
-    - Doc #7 §22 (ErrorEnvelope)
+    - Doc #7 §22 (ErrorEnvelope, exception hierarchy)
 """
 
 from __future__ import annotations
@@ -28,3 +28,83 @@ class ErrorEnvelope(StrictModel):
     cause: ErrorEnvelope | None = None
     context: dict[str, Any] = Field(default_factory=dict)
     occurred_at: UTCDatetime
+
+
+# ---------------------------------------------------------------------------
+# Error code registry (Doc #7 §22.1)
+# ---------------------------------------------------------------------------
+
+ERROR_CODES: frozenset[str] = frozenset(
+    {
+        "tool.publisher.medium.rate_limited",
+        "tool.publisher.wechat.rate_limited",
+        "tool.publisher.x.rate_limited",
+        "tool.publisher.wechat.censored",
+        "tool.publisher.auth_failed",
+        "llm.timeout",
+        "llm.context_too_long",
+        "llm.rate_limited",
+        "safety.prompt_injection",
+        "safety.pii_leak",
+        "safety.toxicity",
+        "safety.wechat_policy",
+        "budget.exceeded",
+        "cycle.exhausted",
+        "human_gate.bypass",
+        "human_gate.timeout",
+        "human_gate.checkpoint_replay",
+        "contract.version_mismatch",
+        "contract.field_missing",
+        "contract.validation_failed",
+    }
+)
+
+
+# ---------------------------------------------------------------------------
+# Exception hierarchy (Doc #7 §22)
+# ---------------------------------------------------------------------------
+
+
+class Pred17atorError(Exception):
+    """Root exception. Carries an ErrorEnvelope (Doc #7 §22)."""
+
+    def __init__(self, envelope: ErrorEnvelope) -> None:
+        """Initialise with an ErrorEnvelope carrying structured error details."""
+        super().__init__(envelope.message)
+        self.envelope = envelope
+
+
+class ContractViolation(Pred17atorError):  # noqa: N818 — Doc #7 mandated name
+    """A Pydantic contract was violated."""
+
+
+class ToolError(Pred17atorError):
+    """A tool invocation failed."""
+
+
+class LLMError(ToolError):
+    """An LLM call failed."""
+
+
+class RateLimitError(LLMError):
+    """The LLM provider returned a rate-limit response."""
+
+
+class SafetyBlockError(Pred17atorError):
+    """Content safety gate blocked the operation."""
+
+
+class CycleExhaustedError(Pred17atorError):
+    """The LangGraph cycle exceeded max_iterations_remaining."""
+
+
+class BudgetExceededError(Pred17atorError):
+    """Campaign spend exceeded the cost_cap_usd ceiling."""
+
+
+class HumanGateBypassError(ContractViolation):
+    """Attempt to bypass the human-in-the-loop checkpoint."""
+
+
+class CheckpointReplayError(Pred17atorError):
+    """Replay of a human-checkpoint decision failed."""

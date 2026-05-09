@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationInfo, field_validator, model_validator
 
 from pred17ator.models.base import (
     Platform,
@@ -68,9 +68,12 @@ class PublisherOutput(VersionedModel):
     receipts: list[PublishReceipt] = Field(min_length=1)
     all_succeeded: bool
 
-    @model_validator(mode="after")
-    def _matches_receipts(self) -> PublisherOutput:
-        expected = all(r.status in _SUCCESS_STATUSES for r in self.receipts)
-        if self.all_succeeded != expected:
+    @field_validator("all_succeeded")
+    @classmethod
+    def _matches_receipts(cls, v: bool, info: ValidationInfo) -> bool:
+        """Ensure all_succeeded is consistent with receipt statuses."""
+        receipts = info.data.get("receipts", [])
+        expected = all(r.status in _SUCCESS_STATUSES for r in receipts)
+        if v != expected:
             raise ValueError("all_succeeded inconsistent with receipt statuses")
-        return self
+        return v

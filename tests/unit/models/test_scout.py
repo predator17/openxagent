@@ -1,7 +1,5 @@
 """Tests for ScoutOutput, TrendSignal, and TopicProposal.
 
-TDD Red phase — tests define expected behaviour; implementation follows in Step 2.
-
 References:
     - Doc #7 §13 (TrendSignal, ScoutOutput, TopicProposal)
 """
@@ -120,6 +118,26 @@ class TestTrendSignal:
         with pytest.raises(ValidationError, match="Extra inputs"):
             _make_signal(extra=True)
 
+    def test_keyword_empty_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="at least 1"):
+            _make_signal(keyword="")
+
+    def test_virality_score_zero_ok(self) -> None:
+        ts = _make_signal(virality_score=0.0)
+        assert ts.virality_score == 0.0
+
+    def test_virality_score_one_ok(self) -> None:
+        ts = _make_signal(virality_score=1.0)
+        assert ts.virality_score == 1.0
+
+    def test_sample_posts_empty_ok(self) -> None:
+        ts = _make_signal(sample_posts=[])
+        assert ts.sample_posts == []
+
+    def test_keyword_whitespace_strip(self) -> None:
+        ts = _make_signal(keyword="  AI  ")
+        assert ts.keyword == "AI"
+
 
 # ---------------------------------------------------------------------------
 # ScoutOutput
@@ -141,6 +159,16 @@ class TestScoutOutput:
         )
         assert len(so.signals) == 1
         assert so.sanitized is True
+
+    def test_scout_output_multiple_signals(self) -> None:
+        so = ScoutOutput(
+            signals=[
+                _make_signal(keyword="AI"),
+                _make_signal(keyword="Blockchain"),
+            ],
+            trace=_trace(),
+        )
+        assert len(so.signals) == 2
 
     def test_sanitized_default_true(self) -> None:
         so = ScoutOutput(
@@ -291,6 +319,20 @@ class TestTopicProposal:
                 trace=_trace("topic"),
             )
 
+    def test_projected_engagement_zero_ok(self) -> None:
+        tp = TopicProposal(
+            title="Test",
+            angle="Angle",
+            target_platform="x",
+            rationale="Rationale",
+            virality_score=0.5,
+            mood_alignment=0.0,
+            projected_engagement=0.0,
+            citations=[_citation()],
+            trace=_trace("topic"),
+        )
+        assert tp.projected_engagement == 0.0
+
     def test_target_platform_invalid_rejected(self) -> None:
         with pytest.raises(ValidationError, match="literal"):
             TopicProposal(
@@ -319,6 +361,48 @@ class TestTopicProposal:
         )
         assert tp.title == "AI Trends 2026"
         assert tp.target_platform == "medium"
+
+    def test_title_empty_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="at least 1"):
+            TopicProposal(
+                title="",
+                angle="Angle",
+                target_platform="x",
+                rationale="Reason",
+                virality_score=0.5,
+                mood_alignment=0.0,
+                projected_engagement=100.0,
+                citations=[_citation()],
+                trace=_trace("topic"),
+            )
+
+    def test_angle_empty_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="at least 1"):
+            TopicProposal(
+                title="Test",
+                angle="",
+                target_platform="x",
+                rationale="Reason",
+                virality_score=0.5,
+                mood_alignment=0.0,
+                projected_engagement=100.0,
+                citations=[_citation()],
+                trace=_trace("topic"),
+            )
+
+    def test_rationale_empty_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="at least 1"):
+            TopicProposal(
+                title="Test",
+                angle="Angle",
+                target_platform="x",
+                rationale="",
+                virality_score=0.5,
+                mood_alignment=0.0,
+                projected_engagement=100.0,
+                citations=[_citation()],
+                trace=_trace("topic"),
+            )
 
     def test_versioned_model_defaults(self) -> None:
         tp = TopicProposal(

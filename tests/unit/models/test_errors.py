@@ -1,9 +1,7 @@
-"""Tests for ErrorEnvelope — minimal error data model.
-
-TDD Red phase — tests define expected behaviour; implementation follows in Step 2.
+"""Tests for ErrorEnvelope and exception hierarchy.
 
 References:
-    - Doc #7 §22 (ErrorEnvelope)
+    - Doc #7 §22 (ErrorEnvelope, exception hierarchy)
     - Doc #9 CT-error-001 (JSON round-trip)
 """
 
@@ -14,7 +12,20 @@ from datetime import UTC, datetime
 from pydantic import ValidationError
 import pytest
 
-from pred17ator.models.errors import ErrorEnvelope
+from pred17ator.models.errors import (
+    ERROR_CODES,
+    BudgetExceededError,
+    CheckpointReplayError,
+    ContractViolation,
+    CycleExhaustedError,
+    ErrorEnvelope,
+    HumanGateBypassError,
+    LLMError,
+    Pred17atorError,
+    RateLimitError,
+    SafetyBlockError,
+    ToolError,
+)
 
 
 def _utc_now() -> datetime:
@@ -142,6 +153,37 @@ class TestErrorEnvelope:
         )
         assert env.cause is None
 
+    def test_nested_cause_chain(self) -> None:
+        """Three-level cause chain survives JSON round-trip."""
+        inner = ErrorEnvelope(
+            code="inner.error",
+            message="innermost failure",
+            severity="low",
+            retryable=False,
+            occurred_at=_utc_now(),
+        )
+        middle = ErrorEnvelope(
+            code="middle.error",
+            message="middle failure",
+            severity="medium",
+            retryable=True,
+            cause=inner,
+            occurred_at=_utc_now(),
+        )
+        outer = ErrorEnvelope(
+            code="outer.error",
+            message="outer failure",
+            severity="high",
+            retryable=False,
+            cause=middle,
+            occurred_at=_utc_now(),
+        )
+        restored = ErrorEnvelope.model_validate_json(outer.model_dump_json())
+        assert restored.cause is not None
+        assert restored.cause.code == "middle.error"
+        assert restored.cause.cause is not None
+        assert restored.cause.cause.code == "inner.error"
+
     def test_json_roundtrip_ct_error_001(self) -> None:
         """CT-error-001: ErrorEnvelope round-trips via JSON without information loss."""
         inner = ErrorEnvelope(
@@ -175,3 +217,83 @@ class TestErrorEnvelope:
         assert restored.cause.severity == inner.severity
         assert restored.cause.retryable == inner.retryable
         assert restored.cause.context == inner.context
+
+
+# ---------------------------------------------------------------------------
+# Exception hierarchy (Doc #7 §22)
+# ---------------------------------------------------------------------------
+
+
+class TestExceptionHierarchy:
+    def test_pred17ator_error_is_base(self) -> None:
+        assert issubclass(Pred17atorError, Exception)
+
+    def test_contract_violation_inherits(self) -> None:
+        assert issubclass(ContractViolation, Pred17atorError)
+
+    def test_tool_error_inherits(self) -> None:
+        assert issubclass(ToolError, Pred17atorError)
+
+    def test_llm_error_inherits_tool_error(self) -> None:
+        assert issubclass(LLMError, ToolError)
+
+    def test_rate_limit_error_inherits_llm(self) -> None:
+        assert issubclass(RateLimitError, LLMError)
+
+    def test_safety_block_error_inherits(self) -> None:
+        assert issubclass(SafetyBlockError, Pred17atorError)
+
+    def test_cycle_exhausted_error_inherits(self) -> None:
+        assert issubclass(CycleExhaustedError, Pred17atorError)
+
+    def test_budget_exceeded_error_inherits(self) -> None:
+        assert issubclass(BudgetExceededError, Pred17atorError)
+
+    def test_human_gate_bypass_inherits_contract(self) -> None:
+        assert issubclass(HumanGateBypassError, ContractViolation)
+
+    def test_checkpoint_replay_inherits(self) -> None:
+        assert issubclass(CheckpointReplayError, Pred17atorError)
+
+    def test_all_exceptions_are_instantiable(self) -> None:
+        env = ErrorEnvelope(
+            code="test.error",
+            message="test message",
+            severity="medium",
+            retryable=False,
+            occurred_at=_utc_now(),
+        )
+        for cls in (
+            Pred17atorError,
+            ContractViolation,
+            ToolError,
+            LLMError,
+            RateLimitError,
+            SafetyBlockError,
+            CycleExhaustedError,
+            BudgetExceededError,
+            HumanGateBypassError,
+            CheckpointReplayError,
+        ):
+            exc = cls(env)
+            assert str(exc) == "test message"
+            assert exc.envelope is env
+
+
+class TestErrorCodes:
+    def test_error_codes_is_frozenset(self) -> None:
+        assert isinstance(ERROR_CODES, frozenset)
+
+    def test_error_codes_not_empty(self) -> None:
+        assert len(ERROR_CODES) > 0
+
+    def test_error_codes_format(self) -> None:
+        """All codes follow <layer>.<component>.<reason> pattern."""
+        for code in ERROR_CODES:
+            parts = code.split(".")
+            assert len(parts) >= 2, f"code '{code}' has no dot separator"
+            assert all(p for p in parts), f"code '{code}' has empty segment"
+
+    def test_error_codes_registry_count(self) -> None:
+        """Catch accidental additions/removals from the registry."""
+        assert len(ERROR_CODES) == 20

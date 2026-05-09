@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from pred17ator.models.base import UTCDatetime, VersionedModel
 
@@ -27,12 +27,22 @@ class UserFeedback(VersionedModel):
         received_at: Timestamp when feedback was received (UTC).
     """
 
-    free_text: str = Field(max_length=4_000)
+    free_text: str = Field(min_length=1, max_length=4_000)
     section_targets: list[str] = Field(default_factory=list)
     sentiment: Literal["approve", "revise", "reject"]
     requested_re_invokes: list[str] = Field(default_factory=list)
     is_pii_redacted: bool = True
     received_at: UTCDatetime
+
+    @field_validator("requested_re_invokes")
+    @classmethod
+    def _re_invokes_subset(cls, v: list[str]) -> list[str]:
+        """Ensure values are subset of allowed re-invoke targets (Doc #7 §17)."""
+        allowed = {"writer", "visual", "editor", "researcher"}
+        invalid = set(v) - allowed
+        if invalid:
+            raise ValueError(f"requested_re_invokes contains invalid nodes: {invalid}")
+        return v
 
 
 class HumanCheckpointDecision(VersionedModel):
@@ -59,4 +69,6 @@ class HumanCheckpointDecision(VersionedModel):
             raise ValueError("approved=False requires feedback payload")
         if self.auto_paused and self.timeout_tier != 3:
             raise ValueError("auto_paused only valid at timeout_tier == 3")
+        if self.approved and self.auto_paused:
+            raise ValueError("approved+auto_paused are mutually exclusive")
         return self

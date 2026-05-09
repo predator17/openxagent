@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import Field, ValidationInfo, field_validator
+from pydantic import Field, ValidationInfo, field_validator, model_validator
 
 from pred17ator.models.base import (
     Citation,
@@ -36,6 +36,16 @@ _RubricDimension = Literal[
     "platform_optimization",
     "visual_synergy",
 ]
+
+_FROZEN_WEIGHTS: dict[str, float] = {
+    "engagement_potential": 0.25,
+    "clarity_readability": 0.20,
+    "emotional_resonance": 0.20,
+    "trend_mood_alignment": 0.15,
+    "factual_accuracy": 0.10,
+    "platform_optimization": 0.05,
+    "visual_synergy": 0.05,
+}
 
 
 class RubricScore(StrictModel):
@@ -108,3 +118,21 @@ class CriticOutput(VersionedModel):
             )
             raise ValueError(detail)
         return v
+
+    @model_validator(mode="after")
+    def _frozen_rubric_invariants(self) -> CriticOutput:
+        """Enforce frozen weights and unique dimensions (Doc #7 §10.1)."""
+        seen: set[str] = set()
+        for entry in self.rubric:
+            if entry.dimension in seen:
+                raise ValueError(f"duplicate rubric dimension: {entry.dimension}")
+            seen.add(entry.dimension)
+            expected_w = _FROZEN_WEIGHTS.get(entry.dimension)
+            if expected_w is not None and abs(entry.weight - expected_w) > 1e-6:
+                raise ValueError(
+                    f"dimension '{entry.dimension}' weight must be {expected_w}, got {entry.weight}"
+                )
+        weight_sum = sum(r.weight for r in self.rubric)
+        if abs(weight_sum - 1.0) > 1e-6:
+            raise ValueError(f"rubric weights must sum to 1.0, got {weight_sum}")
+        return self

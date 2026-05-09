@@ -405,6 +405,8 @@ class XThreadAdaptation(StrictModel):
     @classmethod
     def _within_x_limit(cls, v):
         for i, post in enumerate(v):
+            if not post:
+                raise ValueError(f"X post #{i} must not be empty")
             if len(post) > 280:
                 raise ValueError(f"X post #{i} exceeds 280 chars ({len(post)})")
         return v
@@ -422,15 +424,17 @@ class WriterOutput(VersionedModel):
     # All fields below are OPTIONAL at construction; PRD-shaped payloads
     # round-trip without modification (see CI test `test_prd_writer_output_roundtrip`).
     citations:         list[Citation] = Field(default_factory=list)   # structured form of `sources`
-    word_count:        int            = Field(ge=0, default=0)        # auto-derived in `_derive_word_count`
+    word_count:        int | None     = Field(default=None, ge=0)    # auto-derived in `_derive_word_count` when None
     primary_language:  LangCode       = "en"
     trace:             TraceMetadata  = Field(default_factory=TraceMetadata.unset)
 
     @model_validator(mode="after")
     def _derive_word_count(self) -> WriterOutput:
-        # If caller didn't supply a value (PRD-shaped payload), derive it.
-        if self.word_count == 0 and self.draft_markdown:
+        # If caller didn't supply a value (None sentinel), derive it.
+        if self.word_count is None and self.draft_markdown:
             object.__setattr__(self, "word_count", len(self.draft_markdown.split()))
+        elif self.word_count is None:
+            object.__setattr__(self, "word_count", 0)
         return self
 ```
 
@@ -458,9 +462,9 @@ class RubricScore(StrictModel):
 class CriticOutput(VersionedModel):
     iteration:        int = Field(ge=0)              # mirrors iteration_count["editor_critic"]
     overall_score:    float = Field(ge=0.0, le=100.0)
-    weighted_average: float = Field(ge=0.0, le=100.0)  # MUST equal Σ(weight·score)
     delta_vs_previous: float | None = None             # for ΔCritic ≥ 5% guard (PRD line 82)
     rubric:           list[RubricScore] = Field(min_length=7, max_length=7)
+    weighted_average: float = Field(ge=0.0, le=100.0)  # MUST equal Σ(weight·score)
     rubric_failures:  list[str] = Field(default_factory=list)
     revise_suggestions: list[str] = Field(default_factory=list)
     factual_accuracy_pct: float = Field(ge=0.0, le=100.0)  # gates Researcher re-invoke (PRD line 83)
@@ -478,6 +482,8 @@ class CriticOutput(VersionedModel):
                 raise ValueError(f"weighted_average {v} ≠ Σ(weight·score) {expected:.2f}")
         return v
 ```
+
+> **Field ordering note.** `rubric` MUST appear before `weighted_average` because `field_validator("weighted_average")` reads `info.data.get("rubric")`, which only contains fields validated earlier in the field order. If `rubric` were declared after `weighted_average`, the validator would always receive an empty list.
 
 #### 10.1 Mandatory rubric weights (PRD §Quality Critic Rubric)
 
@@ -581,6 +587,12 @@ class RoutingDecision(VersionedModel):
         if bad:
             raise ValueError(f"re_invoke_nodes contains invalid nodes: {bad}")
         return v
+
+    @model_validator(mode="after")
+    def _cost_within_cap(self):
+        if self.cost_so_far_usd > self.cost_cap_usd:
+            raise ValueError(f"cost_so_far_usd ({self.cost_so_far_usd}) exceeds cost_cap_usd ({self.cost_cap_usd}) — budget exceeded")
+        return self
 ```
 
 #### 12.1 Supervisor I/O contract
@@ -618,7 +630,7 @@ def supervisor_node(state: GraphState) -> dict[str, Any]:
 ```python
 # src/pred17ator/models/scout.py
 class TrendSignal(StrictModel):
-    keyword: str
+    keyword: str = Field(min_length=1)
     platform: Platform | Literal["web", "rss"]
     virality_score:   float = Field(ge=0.0, le=1.0)
     sentiment_score:  float = Field(ge=-1.0, le=1.0)   # bipolar
@@ -631,10 +643,10 @@ class ScoutOutput(VersionedModel):
     trace: TraceMetadata
 
 class TopicProposal(VersionedModel):
-    title: str
-    angle: str
+    title: str = Field(min_length=1)
+    angle: str = Field(min_length=1)
     target_platform: Platform
-    rationale: str
+    rationale: str = Field(min_length=1)
     virality_score:   float = Field(ge=0.0, le=1.0)
     mood_alignment:   float = Field(ge=-1.0, le=1.0)
     projected_engagement: float = Field(ge=0.0)        # proxy units; calibrated by Analyst
@@ -649,7 +661,7 @@ class TopicProposal(VersionedModel):
 ```python
 # src/pred17ator/models/research.py
 class ResearchClaim(StrictModel):
-    claim: str
+    claim: str = Field(min_length=1)
     citations: list[Citation] = Field(min_length=1)   # PRD: 100% cited
     confidence: float = Field(ge=0.0, le=1.0)
 
@@ -686,10 +698,20 @@ class VisualAsset(StrictModel):
 
     @model_validator(mode="after")
     def _kind_dimensions(self) -> VisualAsset:
-        if self.kind == "video" and self.duration_s is None:
-            raise ValueError("video assets MUST set duration_s")
-        if self.kind == "image" and (self.width_px is None or self.height_px is None):
-            raise ValueError("image assets MUST set width_px and height_px")
+        if self.kind == "video":
+            if self.duration_s is None:
+                raise ValueError("video assets MUST set duration_s")
+            if not self.mime_type.startswith("video/"):
+                raise ValueError(f"video assets MUST have video/* mime_type, got {self.mime_type}")
+            if self.provider != "minimax-video":
+                raise ValueError(f"video assets MUST use provider 'minimax-video', got '{self.provider}'")
+        if self.kind == "image":
+            if self.width_px is None or self.height_px is None:
+                raise ValueError("image assets MUST set width_px and height_px")
+            if not self.mime_type.startswith("image/"):
+                raise ValueError(f"image assets MUST have image/* mime_type, got {self.mime_type}")
+            if self.provider != "grok-imagine":
+                raise ValueError(f"image assets MUST use provider 'grok-imagine', got '{self.provider}'")
         return self
 
 class VisualOutput(VersionedModel):
@@ -793,12 +815,21 @@ class AnalyticsReport(VersionedModel):
 ```python
 # src/pred17ator/models/user.py
 class UserFeedback(VersionedModel):
-    free_text: str = Field(max_length=4_000)
+    free_text: str = Field(min_length=1, max_length=4_000)
     section_targets: list[str] = Field(default_factory=list)   # e.g. ["section_2", "title"]
     sentiment: Literal["approve", "revise", "reject"]
     requested_re_invokes: list[str] = Field(default_factory=list)  # ⊆ {"writer","visual","editor","researcher"}
     is_pii_redacted: bool = True
     received_at: UTCDatetime
+
+    @field_validator("requested_re_invokes")
+    @classmethod
+    def _re_invokes_subset(cls, v):
+        allowed = {"writer", "visual", "editor", "researcher"}
+        invalid = set(v) - allowed
+        if invalid:
+            raise ValueError(f"requested_re_invokes contains invalid nodes: {invalid}")
+        return v
 
 class HumanCheckpointDecision(VersionedModel):
     """Emitted by the Human Checkpoint node when a user resolves an interrupt."""
@@ -814,6 +845,8 @@ class HumanCheckpointDecision(VersionedModel):
             raise ValueError("approved=False requires feedback payload")
         if self.auto_paused and self.timeout_tier != 3:
             raise ValueError("auto_paused only valid at timeout_tier == 3")
+        if self.approved and self.auto_paused:
+            raise ValueError("approved=True and auto_paused=True are mutually exclusive")
         return self
 ```
 
