@@ -14,7 +14,7 @@
 |---|---------|-------|--------|----------------|
 | 1 | TASK-001 | Repository scaffold, Python 3.13.13 toolchain, `uv` workspace | Done | 2026-05-07 |
 | 2 | TASK-002 | Pre-commit + CI gates | Done | 2026-05-07 |
-| 3 | TASK-004 | Domain Pydantic models | In-Progress (Steps 0-2 done, evaluation pending fixes) | 2026-05-09 |
+| 3 | TASK-004 | Domain Pydantic models | Done | 2026-05-09 |
 
 > **Note:** Test count revised from 106 to 122 after adding 8 sub-packages to `REQUIRED_INIT_PACKAGES` (tools.search, tools.images, tools.publishing, tools.memory, tools.analytics, llm.providers, ui.components, ui.pages).
 
@@ -613,9 +613,9 @@ flowchart TD
 | Phase | Phase 0 — Foundations |
 | Dependencies | TASK-003 (base classes) |
 | Estimated Effort | Medium — 3-4 dev-days |
-| Actual Effort | ~3 dev-days (Steps 0-2 complete, evaluation pending fixes) |
+| Actual Effort | ~3 dev-days |
 | Source Documents | Doc #7 §9-§17, §22; PRD §Data Models; Doc #9 CT-writer-001..003, CT-safety-001..002, CT-routing-001..002; ADR-0006 |
-| Status | In-Progress — Steps 0-2 done, evaluation findings pending fixes before Step 3 |
+| Status | Done |
 
 ### 2. Execution Plan
 
@@ -718,11 +718,12 @@ Layer 2 modules are independent of each other (all import only from base.py). Pu
 | `841374e` | 0 | Docs: fix SafetyOutput._action_consistent spec bug (4th invariant) |
 | `6907bae` | 1 | TDD Red phase: 11 test files, ~341 test methods |
 | `c915096` | 1a | TDD Red phase: conftest.py collect_ignore for pre-push hook |
-| — | 2 | TDD Green phase: implement all 11 modules (not yet committed) |
+| `87e66c1` | 2 | TDD Green phase: all 11 modules + evaluation fixes (551 tests) |
+| `ff2e123` | 3 | Refactor: extract _X_POST_CHAR_LIMIT, verify no duplication |
 
 ### 9. Execution Summary
 
-**What was done (Steps 0-2):**
+**What was done (Steps 0-3):**
 
 - Step 0: Fixed SafetyOutput spec bug in Doc #7 — added 4th invariant (`passed=False` forbids `recommended_action="approve"`). Committed as `841374e`.
 - Step 1: Created 11 test files with ~341 test methods covering all Doc #7 §9–§17 models and all contract test IDs (CT-writer-001..003, CT-critic-001, CT-safety-001..002, CT-routing-001..002, CT-publisher-001, CT-error-001). Committed as `6907bae`.
@@ -734,11 +735,13 @@ Layer 2 modules are independent of each other (all import only from base.py). Pu
 - Updated `models/__init__.py` with 46 re-exports covering all new public names.
 - Added ruff per-file-ignores for `models/**` (TC001, TC003, TRY003, PLR2004, SIM102) — these rules conflict with Pydantic model patterns.
 - Removed conftest.py collect_ignore (all modules now implemented).
+- Step 2 also includes evaluation fixes: created test_base.py (45 tests), converted model_validator to field_validator per Doc #7 spec in 4 files, added match= patterns to ~56 weak assertions, fixed safety.py moderation_models type, added edge case tests (word_count, CLIP 0.85, confidence_score=1.0, publisher WeChat gate), strengthened frozen anchor assertions.
+- Step 3: Extracted `_X_POST_CHAR_LIMIT` constant in writer.py. `_RE_INVOKE_ALLOWED` and `_SUCCESS_STATUSES` were already extracted. No duplicated Literal lists. No circular imports.
 
-**Validation results (Step 2 current state):**
-- `uv run pytest tests/ -q` → 496 passed
+**Validation results (final):**
+- `uv run pytest tests/ -q` → 551 passed
 - `uv run ruff check .` → All checks passed
-- `uv run mypy --strict --config-file=pyproject.toml src/ tests/` → 0 errors across 88 files
+- `uv run mypy --strict --config-file=pyproject.toml src/ tests/` → 0 errors across 89 files
 - `uv run python -c "from pred17ator.models import *"` → OK (no circular imports)
 
 **What changed from the plan:**
@@ -749,7 +752,9 @@ Layer 2 modules are independent of each other (all import only from base.py). Pu
 - mypy pre-commit hook reports `import-not-found` for non-existent modules, but local `uv run mypy` reports `import-untyped` — different environments. Required environment-specific `# type: ignore` comments during Red phase.
 - Added `pyproject.toml` per-file-ignores for `src/pred17ator/models/**` — Pydantic models need runtime imports (TC001/TC003), use spec-defined error messages (TRY003), and embed PRD threshold values (PLR2004).
 
-**Steps remaining:** 3 (refactor), 4 (document updates), 5 (final validation + commit).
+**Steps remaining:** 4 (document updates — in progress), 5 (final validation).
+
+**What changed from the plan:**
 
 ### 10. Evaluation Findings (Steps 1-2 Review)
 

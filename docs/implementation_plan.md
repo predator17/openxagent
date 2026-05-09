@@ -172,8 +172,10 @@ flowchart TD
 - Refactor: shared `Score` and `Severity` types; no duplicated literal lists between models and `RoutingDecision`.
 **Dependencies:** TASK-003
 **Estimated Effort:** Medium — 3–4 dev-days
+**Actual Effort:** ~3 dev-days
+**Status:** Done — 551 tests pass, ruff/mypy --strict clean, all contract test IDs covered. Commits: `841374e` (Step 0), `6907bae` (Step 1), `87e66c1` (Step 2), `ff2e123` (Step 3).
 **Validation Steps:** `pytest tests/unit/models/ -q`; verify CT-writer-003 & CT-safety-002 pass against PRD-shaped fixture JSONs in `tests/fixtures/prd_anchors/`.
-**Risks / Notes:** `WriterOutput.wechat.censorship_safe` is **advisory only**; tests must explicitly assert that no production code path treats it as a publish gate (BR-01, ADR-0027).
+**Risks / Notes:** `WriterOutput.wechat.censorship_safe` is **advisory only**; tests must explicitly assert that no production code path treats it as a publish gate (BR-01, ADR-0027). ErrorEnvelope scope expansion — only data model implemented, full exception hierarchy deferred.
 
 **Task ID:** TASK-005
 **Title:** `GraphState` TypedDict + reducers
