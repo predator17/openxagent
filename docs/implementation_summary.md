@@ -224,7 +224,9 @@ The following documents were updated during TASK-001 execution:
 | `LICENSE` | File deleted | Project is not open source — switched to proprietary `pyproject.toml` license field |
 | `pyproject.toml` | `license` field | `{ file = "LICENSE" }` → `{ text = "Proprietary — All rights reserved." }` |
 
-### 8. Git Commit ID
+### 7. Git Commit ID
+
+`08287a6` — feat: implement TASK-010
 
 `564e328` — `feat: implement TASK-001 — repository scaffold, Python 3.13.13 toolchain, uv workspace`
 
@@ -514,7 +516,9 @@ flowchart TD
 | `docs/10_architecture_decision_records.md` (additional fixes) | §12.2 `main`→`master` | Align branch reference |
 | `docs/12_security_and_compliance_specification.md` (additional fixes) | §16.1 `main`→`master` | Align branch reference |
 
-### 8. Git Commit ID
+### 7. Git Commit ID
+
+`08287a6` — feat: implement TASK-010
 
 > `a61d075` — feat: implement TASK-002 — pre-commit hooks, CI gates, and dependency upgrades
 
@@ -576,7 +580,9 @@ flowchart TD
 - **Doc #7 lines 335-342**: `TraceMetadata` fields are `run_id`, `parent_run_id`, `node_name`, `iteration`, `cost`, `latency_ms`. No `span_id` field exists.
 - **Resolution**: Update Doc #7 line 428 to say `node_name == "unset"`. Implement `unset()` as a `@classmethod` returning a sentinel TraceMetadata with `run_id=UUID(int=0)`, `node_name="unset"`, `iteration=0`, `cost=CostBreakdown(llm_usd=0.0, total_usd=0.0)`, `latency_ms=0`.
 
-### 8. Git Commit ID
+### 7. Git Commit ID
+
+`08287a6` — feat: implement TASK-010
 
 | Commit | Step | Description |
 |--------|------|-------------|
@@ -825,7 +831,9 @@ Additional non-model tests: 122 layout (TASK-001) + 33 meta (TASK-002) = 155. **
 | `docs/implementation_plan.md` | TASK-004 status, acceptance criteria | Marked Done |
 | `docs/implementation_summary.md` | Full TASK-004 section (this document) | Execution results and restructure to match §1-§9 pattern |
 
-### 8. Git Commit ID
+### 7. Git Commit ID
+
+`08287a6` — feat: implement TASK-010
 
 | Commit | Step | Description |
 |--------|------|-------------|
@@ -1084,7 +1092,9 @@ Tests verify these fields are absent from `GraphState.__annotations__` and from 
 | `src/pred17ator/graph/__init__.py` | Full rewrite | Re-export 6 public names |
 | `tests/unit/graph/test_state.py` | 74 tests; multiple QA fixes | Added `test_none_previous_messages_field`, fixed `test_empty_dict_is_valid_state` assertion, moved imports to module level, added parametrized BR-02 tests, used `_ITERATION_KEY_VALUES` in IterationCounters test |
 
-### 8. Git Commit ID
+### 7. Git Commit ID
+
+`08287a6` — feat: implement TASK-010
 
 `51be901`
 
@@ -1407,7 +1417,9 @@ Invalid semver suffixes (pre-release tags, build metadata, non-numeric) are reje
 | `docs/implementation_plan.md` | TASK-006 status | Mark Done (pending commit) |
 | `docs/implementation_summary.md` | TOC, §1 status, §2.4 model table, §3–§9 | Full execution results |
 
-### 8. Git Commit ID
+### 7. Git Commit ID
+
+`08287a6` — feat: implement TASK-010
 
 `12ccf20`
 
@@ -1824,7 +1836,9 @@ All sanitiser names from Doc #8 §11 accepted (including `nfkc_normalise`, `jinj
 | `config/CHANGELOG-config.md` | New entry | Added `prompts.lock.yaml` entry |
 | `prompts/CHANGELOG-prompts.md` | New file | Created with initial v1.0.0 entry |
 
-### 8. Git Commit ID
+### 7. Git Commit ID
+
+`08287a6` — feat: implement TASK-010
 
 `ebe2c42`
 
@@ -2013,6 +2027,8 @@ flowchart TD
 | `pyproject.toml` | `[project.dependencies]` | Added `litellm>=1.40` |
 
 ### 7. Git Commit ID
+
+`08287a6` — feat: implement TASK-010
 
 `e4b5661`
 
@@ -2216,6 +2232,8 @@ flowchart TD
 
 ### 7. Git Commit ID
 
+`08287a6` — feat: implement TASK-010
+
 `7b4c38d`
 
 ### 8. Critical Notes
@@ -2372,7 +2390,7 @@ TOTAL                                                 144      7     32      5  
 
 ### 7. Git Commit ID
 
-_Pending — PM will commit._
+`08287a6` — feat: implement TASK-010
 
 ### 8. Critical Notes
 
