@@ -616,6 +616,8 @@ PRD §NFRs: **hard $20 cap per campaign**, warn at 80 %.
 
 Every span MUST carry tags: `campaign_id`, `agent`, `model`, `prompt_id@version`, `iteration`. Without all five, the call is **rejected** by LiteLLM (`MissingCostTags`).
 
+> **Unified tag set (TASK-010):** The observability `CostTags` model captures the union of this section and Doc #13 §4.3: `{thread_id, campaign_id, agent, model, prompt_version, phase, iteration}`. Required: `thread_id`, `agent`, `campaign_id`. Optional: `model`, `prompt_version`, `phase`, `iteration`. Both tag sources are satisfied.
+
 ---
 
 ### 17. Security Hardening & Patch Cadence

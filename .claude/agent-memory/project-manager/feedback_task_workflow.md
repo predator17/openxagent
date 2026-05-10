@@ -13,6 +13,10 @@ For every new task the user requests, follow this exact workflow without deviati
 5. **User final review**: Present results and ask for approval to commit/push.
 6. **Pause on decisions**: If anything requires user decision per CLAUDE.md or project documents (new dependencies, scope changes, architectural choices), immediately pause and escalate. Never decide on behalf of the user on matters that CLAUDE.md marks as "Ask First" or "Never".
 
+**Additional hard rules:**
+- **Do NOT commit or push** without direct user instruction. Never run `git commit` or `git push` unless the user explicitly says to.
+- **Keep memory updated**: Check project-level `.claude/agent-memory/project-manager/` at the start of every conversation. Update memories when learning new preferences.
+
 **Why:** User explicitly established this workflow on 2026-05-10 to ensure no steps are skipped and no unauthorized decisions are made.
 
 **How to apply:** Every task starts with documentation, not code. Divergence from this sequence is a blocker.

@@ -249,6 +249,7 @@ flowchart TD
 **Risks / Notes:** Stubs must raise, not return placeholders, to prevent silent passes.
 
 **Task ID:** TASK-010
+**Status:** In-Progress
 **Title:** Logging, tracing & Langfuse exporter with PII redaction
 **Description:** **TDD.** Implement `observability/` per HLD §14 and Doc #11/§13: structured JSON logging (`structlog`), Langfuse exporter with **10 % production sampling** (100 % on errors and Safety blocks), and a redaction middleware that scrubs PII before any export (BR-06, BR-18). Cost-attribution tags (LiteLLM call id, agent name, thread id) propagate into every span.
 **Source Documents:** PRD §Observability, §NFRs; HLD §14; Doc #11 §14 (Monitoring & Observability Stack); Doc #13 §3 (Quality KPI Tree), §11 (Observability Architecture); ADR-0019; BR-06, BR-18.

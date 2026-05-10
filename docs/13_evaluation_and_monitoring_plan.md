@@ -148,6 +148,8 @@ pred17ator_latency_full_cycle_seconds_bucket{le="2700"}
 #### 4.3 Tag contract
 Every LiteLLM call MUST carry tags `{thread_id, agent, prompt_version, campaign_id, phase}`; the Supervisor MUST refuse to dispatch a node that did not register tags (Pipeline Spec §Tool I/O Contracts; ADR-0017).
 
+> **Unified tag set (TASK-010):** The observability `CostTags` model captures the union of this section and Doc #11 §16.3: `{thread_id, campaign_id, agent, model, prompt_version, phase, iteration}`. Required: `thread_id`, `agent`, `campaign_id`. Optional: `model`, `prompt_version`, `phase`, `iteration`. Both tag sources are satisfied.
+
 ---
 
 ### 5. Golden Dataset Governance
@@ -372,10 +374,12 @@ flowchart LR
     Tempo --> Graf
     Loki --> Graf
     classDef pii fill:#FF4444,stroke:#FF4444,color:#fff
-    Redact[PIIRedactionProcessor] --> LF
+    Redact[PIIRedactionProcessor<br/>observability/redaction.py] --> LF
     Agent --> Redact
     class Redact pii
 ```
+
+> **Implementation note (TASK-010):** `PIIRedactionProcessor` is initially implemented as a Langfuse SDK callback pre-filter in `observability/redaction.py`, not an OTel `SpanProcessor`. The class name, behavior (pre-export redaction, drop on failure), and invariant are preserved. Full OTel `SpanProcessor` integration is the migration path for a future task.
 
 #### 11.2 Stream split
 * **Metrics → Prometheus** (numeric, low-cardinality, 90 d).
@@ -387,7 +391,7 @@ flowchart LR
 For every campaign, the Critic emits `langfuse.score(name="quality_overall", value=…)`; Safety emits `name="safety_action"` (categorical); CLIP emits `name="clip_cosine"`. These scores are queryable cross-trace and feed dashboard G-01 directly.
 
 #### 11.4 PII redaction (re-stated invariant)
-`PIIRedactionProcessor` runs **before** the Langfuse exporter (PRD §Observability; Doc #12 §18); failure of the processor must drop the trace, not export it un-redacted. Tested by AT-093.
+`PIIRedactionProcessor` runs **before** the Langfuse exporter (PRD §Observability; Doc #12 §18); failure of the processor must drop the trace, not export it un-redacted. Implemented as a Langfuse SDK callback pre-filter in TASK-010 (`observability/redaction.py`); OTel `SpanProcessor` migration path preserved. Tested by AT-093.
 
 #### 11.5 Sampling
 * Production traces: **10 % sampled** (PRD §Observability) by `thread_id` hash mod 10 (deterministic — same thread always sampled or not).

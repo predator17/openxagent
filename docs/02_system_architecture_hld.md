@@ -156,7 +156,7 @@ pred17ator/
 ├── prompts/               # Git-tracked YAML + Jinja2 templates (see §9)
 ├── config/                # routing-v*.yaml, models.yaml, safety-cn.yaml, thresholds.yaml
 ├── eval/                  # golden_dataset.json, style_calibration/, regression gates
-├── observability/         # langfuse_exporter.py, redaction.py
+├── observability/         # logging_config.py, redaction.py, langfuse_exporter.py, metrics.py
 ├── ui/                    # Streamlit chat + dashboard (MVP)
 └── tests/                 # unit, contract (graph edges), integration (frozen LLM), e2e
 ```

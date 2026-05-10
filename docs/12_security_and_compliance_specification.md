@@ -785,7 +785,8 @@ Outbound log filter (structlog processor) enforces secret-shape regex; any match
 > **PRD anchor:** "PII redaction before Langfuse export. Trace sampling 10 % in production."
 
 #### 18.1 PII-redactor pipeline (pre-export)
-- Mandatory OTel SpanProcessor `PIIRedactionProcessor` runs before Langfuse exporter.
+- Mandatory `PIIRedactionProcessor` runs before Langfuse export. TASK-010 implements this as a Langfuse SDK callback pre-filter (`observability/redaction.py`); the OTel `SpanProcessor` interface is preserved as the migration path for full OTel integration. The class name, behavior (pre-export redaction, drop on failure), and invariant are identical regardless of carrier.
+- **Scope note:** TASK-010 implements a regex-based PII scrubber (email, phone, API key, IP, CC) for trace payloads. The full redaction pipeline (regex + spaCy NER + Grok-4 moderation P-28) for storage-time redaction lands in TASK-012 (`memory/pii.py`). Both use the same redaction tokens from §13.1.
 - Pipeline = §13.2 redaction; secret-scrubber (SC-031) layered on top.
 - Failure to redact → drop span + alert (`RedactionFailed`).
 

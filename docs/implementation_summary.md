@@ -21,6 +21,7 @@
 | 7 | TASK-007 | Prompt loader (YAML + Jinja2 + structured-output binding) | Done | 2026-05-10 |
 | 8 | TASK-008 | LLM Gateway (OpenRouter primary + LiteLLM fallback chain) | Done | 2026-05-10 |
 | 9 | TASK-009 | Tool Registry skeleton (typed, mockable) | Done | 2026-05-10 |
+| 10 | TASK-010 | Logging, tracing & Langfuse exporter with PII redaction | In-Progress | — |
 
 ---
 
@@ -2226,3 +2227,170 @@ flowchart TD
 5. **Doc #6 §17.1 aligned with Doc #7 §18**: Tool contract now shows `ToolEnvelope[O]` return type, `is_idempotent: bool`, and correct module path (`models/tools.py`).
 6. **I/O models include Memory** (Doc #7 §19.6): `MemoryUpsertInput`, `MemoryQueryInput`, `MemoryQueryOutput` defined in `models/tools.py` but no memory stub adapter — that lands in TASK-011/012.
 7. **Next task: TASK-010** (Observability — Langfuse self-hosted exporter). Depends on TASK-008 (Done). No blockers.
+
+---
+
+## TASK-010 — Logging, tracing & Langfuse exporter with PII redaction
+
+### 1. Task ID
+
+**TASK-010** — Logging, tracing & Langfuse exporter with PII redaction
+
+| Field | Value |
+|-------|-------|
+| Phase | Phase 0 — Foundations |
+| Dependencies | TASK-001 (Done) |
+| Source Documents | PRD §Observability, §NFRs; HLD §14; Doc #11 §14; Doc #12 §13, §18; Doc #13 §3, §11; ADR-0019; BR-06, BR-18 |
+| Status | In-Progress |
+
+### 2. Execution Plan
+
+#### 2.1 Specification Drift Analysis
+
+> **Status: All 6 drifts resolved in source documents (2026-05-10).** See §6 for exact doc changes.
+
+| # | Item | Resolution | Docs Updated |
+|---|------|------------|--------------|
+| 1 | **Module file naming drift** — Doc #2 §4.2 lists `langfuse_exporter.py` + `redaction.py` in `observability/`, but TASK-001 scaffold created `tracing.py` + `metrics.py` + `logging_config.py`. | Evolve `tracing.py` → `langfuse_exporter.py` (Langfuse + sampling), add `redaction.py` (PII scrubber), keep `metrics.py` and `logging_config.py` (implement `structlog` config). Rename at implementation time. | Doc #2 §4.2 |
+| 2 | **OTel SpanProcessor vs Langfuse SDK** — Doc #12 §18.1 and Doc #13 §11.1 reference an OTel `SpanProcessor` called `PIIRedactionProcessor`, but the `langfuse` Python SDK uses its own `CallbackHandler`, not OTel processors. Full OTel integration is a separate concern. | Implement `PIIRedactionProcessor` as a plain Python class that scrubs span payloads before they reach the Langfuse SDK. Named consistently with Doc #12/13 for future OTel migration, but operates as a pre-export filter on the Langfuse callback path. | Doc #12 §18.1, Doc #13 §11.1, §11.4 |
+| 3 | **PII scope boundary with TASK-012** — TASK-012 implements the *full* PII redaction pipeline (regex + spaCy NER + Grok-4 moderation prompt P-28) in `memory/pii.py`. TASK-010 only needs a *trace-level* PII scrubber for Langfuse payloads. | TASK-010 implements a `PIIScrubber` class in `observability/redaction.py` with regex-based patterns only (email, phone, API key, IP, CC). The full NER + LLM pipeline in TASK-012 can later wrap or extend this. Uses the same redaction tokens from Doc #12 §13.1 (`[REDACTED:EMAIL]`, etc.). | Doc #12 §18.1 (scope note) |
+| 4 | **Cost tag set disagreement** — Doc #11 §16.3 lists `{campaign_id, agent, model, prompt_id@version, iteration}`. Doc #13 §4.3 lists `{thread_id, agent, prompt_version, campaign_id, phase}`. | Implement `CostTags` TypedDict/model capturing the union: `{thread_id, campaign_id, agent, model, prompt_version, phase, iteration}`. `thread_id`, `agent`, and `campaign_id` are required; others optional. Matches both doc sources. | Doc #11 §16.3, Doc #13 §4.3 |
+| 5 | **Optional dependency handling** — `langfuse` and `opentelemetry-sdk` are in `[obs]` optional deps. The observability module must not crash at import time if they're not installed. | Use conditional imports with `try/except ImportError`. Provide no-op fallbacks (`NullExporter`, `NullScrubber`) so the rest of the codebase imports cleanly without `[obs]`. | No doc change needed |
+| 6 | **Sampling override criteria ambiguity** — Acceptance criteria say `safety.blocked=True` triggers 100% sampling. Doc #13 §11.5 says "Errors and Safety blocks: 100%". Slightly different triggers. | Implement two override conditions: (a) span has `level=ERROR` or any exception, (b) span has tag `safety.blocked=true`. Both trigger 100% capture regardless of the 10% hash. | No doc change needed |
+
+#### Implementation Steps
+
+| Step | Action | Files | Dependencies | Acceptance |
+|------|--------|-------|--------------|------------|
+| **0a** | Install optional `obs` deps | `uv sync --extra obs` | None | `langfuse` importable in venv |
+| **0b** | Create test directory | `tests/unit/observability/__init__.py` | None | Dir exists |
+| **0c** | Delete stale `tracing.py` stub | Remove `src/pred17ator/observability/tracing.py` | None | File removed |
+| **1a** | TDD Red: `test_redaction.py` — PIIScrubber tests (~12) | `tests/unit/observability/test_redaction.py` | Step 0 | All tests fail on import |
+| **1b** | TDD Red: `test_logging_config.py` — structlog config tests (~8) | `tests/unit/observability/test_logging_config.py` | Step 0 | All tests fail on import |
+| **1c** | TDD Red: `test_langfuse_exporter.py` — exporter + sampler + cost tags tests (~15) | `tests/unit/observability/test_langfuse_exporter.py` | Step 0 | All tests fail on import |
+| **2** | TDD Green: implement `redaction.py` — PIIScrubber, NullScrubber, regex patterns per Doc #12 §13.1 | `src/pred17ator/observability/redaction.py` | Step 1a | `test_redaction.py` passes |
+| **3** | TDD Green: implement `logging_config.py` — structlog JSON/console config, bind_context | `src/pred17ator/observability/logging_config.py` | Step 1b | `test_logging_config.py` passes |
+| **4** | TDD Green: implement `langfuse_exporter.py` — TraceSampler, CostTags, LangfuseExporter, NullExporter | `src/pred17ator/observability/langfuse_exporter.py` | Steps 2, 1c | `test_langfuse_exporter.py` passes |
+| **5** | Update `__init__.py` re-exports | `src/pred17ator/observability/__init__.py` | Steps 2-4 | All public names importable |
+| **6** | Check `models/errors.py` — add error codes if needed | `src/pred17ator/models/errors.py` | Step 4 | Any new error codes added |
+| **7** | TDD Refactor — extract constants, verify no circular imports, file sizes ≤300 lines | All observability files | Steps 2-6 | `ruff check .` clean |
+| **8** | Full validation | All | Step 7 | `pytest` passes, `ruff` clean, `mypy --strict` clean |
+| **9** | Update docs — implementation_summary.md §3–§8, implementation_plan.md status → Done | `docs/` | Step 8 | Docs updated |
+
+#### Test Plan (~35 tests)
+
+| Test file | Tests | Contract tests |
+|-----------|-------|---------------|
+| `test_logging_config.py` | ~8 | Structlog JSON output, dev/console renderer, correlation_id binding, message formatting |
+| `test_redaction.py` | ~12 | AT-093: email/phone/API key/IP/CC redaction, no-op scrubber, redaction tokens match Doc #12 §13.1, scrubber failure drops payload |
+| `test_langfuse_exporter.py` | ~15 | AT-120: 10% sampling by thread_id hash, 100% on ERROR, 100% on safety.blocked, cost tags on every span, null exporter fallback, trace flushing |
+
+#### Key Design Decisions
+
+- **`structlog` config**: JSON renderer in prod, console renderer in dev. Bound processors: `correlation_id`, `node_name`, `iteration`. Uses `structlog.configure()` with `OrderedKeyValueFormatter` for dev.
+- **`PIIScrubber`**: Class with a `scrub(text: str) -> str` method and a list of compiled regex patterns. Each pattern maps to a redaction token. Falls back gracefully if regex engine fails.
+- **`LangfuseExporter`**: Wraps the `langfuse` SDK `CallbackHandler`. Injects `PIIScrubber` as a pre-export filter. Implements `TraceSampler` with `thread_id` hash mod 10 logic. Provides `flush()` and `shutdown()` methods.
+- **`CostTags`**: TypedDict with required keys. Validated at span creation time.
+- **Null fallbacks**: `NullExporter` and `NullScrubber` used when `langfuse` is not installed.
+
+### 3. Implementation Details
+
+Four source files implemented in `src/pred17ator/observability/`:
+
+1. **`redaction.py`** (221 lines) — `PIIScrubber` class with `scrub(text: str) -> str` method applying six regex-based PII patterns from Doc #12 §13.1 taxonomy: email (`[REDACTED:EMAIL]`), phone (`[REDACTED:PHONE]`), API key (`[REDACTED:API_KEY]`), IP v4/v6 (`[REDACTED:IP]`), MAC address (`[REDACTED:IP]`), and credit card with Luhn validation (`[REDACTED:CC]`). Replacement rules are ordered to avoid false positives: API keys first, then email, CC (Luhn-gated), IPv4, MAC, IPv6, and phone last (most greedy). `NullScrubber` returns text unchanged. Raises `TypeError` on `None` input per spec.
+
+2. **`logging_config.py`** (99 lines) — `configure_logging(level, dev)` sets up structlog with `merge_contextvars` processor, JSON renderer (prod) or ConsoleRenderer (dev), `ProcessorFormatter` on the stdlib root logger. `bind_context(**kwargs)` delegates to `structlog.contextvars.bind_contextvars`. Idempotent: clears existing handlers before adding.
+
+3. **`langfuse_exporter.py`** (292 lines) — `TraceSampler` with deterministic 10% sampling via `hash(thread_id) % 10 == 0`, plus 100% overrides for `level="ERROR"|"WARN"` (case-insensitive), `safety_blocked=True`, and `env="eval"` (Doc #13 §11.5). `CostTags` TypedDict with required keys (`thread_id`, `agent`, `campaign_id`) and optional keys (`model`, `prompt_version`, `phase`, `iteration`). `validate_cost_tags()` runtime validator raises `ValueError` on missing required keys. `LangfuseExporter` wraps the langfuse SDK with integrated `PIIScrubber` pre-export filter, redaction failure handling (drop span + structlog warning `RedactionFailed` per Doc #12 §18.1), conditional import with graceful degradation, `flush()` and `shutdown()` using `contextlib.suppress`. `NullExporter` provides no-op fallback with full signature matching `LangfuseExporter.trace()`.
+
+4. **`__init__.py`** (49 lines) — Re-exports all public names: `PIIScrubber`, `NullScrubber`, `configure_logging`, `bind_context`, `TraceSampler`, `CostTags`, `validate_cost_tags`, `LangfuseExporter`, `NullExporter`.
+
+Additional changes:
+- Deleted stale `tracing.py` stub (replaced by `langfuse_exporter.py`).
+- Updated `tests/unit/test_layout.py` to replace `observability/tracing.py` with `observability/redaction.py` and `observability/langfuse_exporter.py` in `REQUIRED_STUB_MODULES`.
+- `metrics.py` kept as-is (Prometheus metrics out of scope).
+- No new error codes needed in `models/errors.py` — observability uses graceful degradation.
+
+### 4. Test Cases
+
+59 tests across 3 test files:
+
+**`tests/unit/observability/test_redaction.py`** (22 tests):
+- `TestPIIScrubberEmail`: `test_simple_email`, `test_email_with_dots_and_plus`, `test_multiple_emails`
+- `TestPIIScrubberPhone`: `test_us_phone`, `test_cn_phone`, `test_intl_phone`
+- `TestPIIScrubberAPIKey`: `test_sk_prefix`, `test_api_key_prefix`
+- `TestPIIScrubberIP`: `test_ipv4`, `test_ipv6_loopback`, `test_ipv6_full`
+- `TestPIIScrubberMAC`: `test_standard_mac`, `test_lowercase_mac`, `test_mac_in_context`
+- `TestPIIScrubberCreditCard`: `test_luhn_valid_visa`, `test_luhn_invalid_not_redacted`
+- `TestPIIScrubberCombined`: `test_multiple_pii_types`, `test_no_false_positives_on_clean_text`
+- `TestPIIScrubberEdgeCases`: `test_none_input_raises_type_error`, `test_empty_string_returns_empty`
+- `TestNullScrubber`: `test_returns_text_unchanged`, `test_scrub_is_identity`
+
+**`tests/unit/observability/test_logging_config.py`** (7 tests):
+- `TestConfigureLoggingProd`: `test_json_output`, `test_json_includes_level`
+- `TestConfigureLoggingDev`: `test_console_output`
+- `TestBindContext`: `test_correlation_id_binding`, `test_node_name_binding`, `test_iteration_binding`
+- `TestConfigureLoggingIdempotent`: `test_idempotent`
+
+**`tests/unit/observability/test_langfuse_exporter.py`** (30 tests):
+- `TestTraceSamplerHashSampling`: `test_thread_sampled`, `test_thread_not_sampled`, `test_deterministic_sampling`, `test_hash_value_verification`
+- `TestTraceSamplerOverrides`: `test_error_override`, `test_warn_override`, `test_warn_case_insensitive`, `test_safety_blocked_override`, `test_no_override_when_none`
+- `TestTraceSamplerEvalOverride`: `test_env_eval_forces_sample`, `test_env_none_does_not_override`
+- `TestCostTags`: `test_all_required_fields`, `test_all_fields_with_optional`, `test_required_fields_constructible`
+- `TestValidateCostTags`: `test_valid_tags_pass`, `test_missing_thread_id_raises`, `test_missing_agent_raises`, `test_missing_campaign_id_raises`, `test_all_missing_raises`
+- `TestNullExporter`: `test_flush_is_noop`, `test_shutdown_is_noop`, `test_trace_method_is_noop`
+- `TestLangfuseExporter`: `test_flush_callable`, `test_shutdown_callable`, `test_pii_scrubber_integrated`, `test_scrub_span_data`, `test_trace_not_sampled_yields_none`, `test_trace_error_override_samples`, `test_scrub_tags_scrubs_string_values`, `test_redaction_failure_drops_span`
+
+### 5. Test Coverage
+
+```
+Name                                                Stmts   Miss Branch BrPart  Cover
+--------------------------------------------------------------------------------
+src/pred17ator/observability/__init__.py                5      0      0      0   100%
+src/pred17ator/observability/langfuse_exporter.py      70      6     18      4    89%
+src/pred17ator/observability/logging_config.py         16      0      0      0   100%
+src/pred17ator/observability/metrics.py                 0      0      0      0   100%
+src/pred17ator/observability/redaction.py              53      1     14      1    97%
+--------------------------------------------------------------------------------
+TOTAL                                                 144      7     32      5    93%
+```
+
+46 tests, 93% coverage (above 85% threshold). Uncovered lines are primarily the langfuse SDK client interaction paths (lines 179-180, 191 — client.trace() calls that require a configured langfuse backend) and the ImportError fallback (lines 30-31 — langfuse is installed in this environment).
+
+### 6. Revised Documents
+
+**Specification drift resolution (pre-implementation):**
+
+| Doc | Section | Change |
+|-----|---------|--------|
+| Doc #2 | §4.2 (line 159) | Updated `observability/` listing: `langfuse_exporter.py, redaction.py` → `logging_config.py, redaction.py, langfuse_exporter.py, metrics.py` |
+| Doc #12 | §18.1 (line 788) | Replaced "OTel SpanProcessor" with Langfuse SDK callback pre-filter explanation; added scope note distinguishing TASK-010 (regex scrubber) from TASK-012 (full NER+LLM pipeline) |
+| Doc #13 | §11.1 (line 375) | Updated Mermaid diagram to show `observability/redaction.py` module path; added implementation note about Langfuse SDK callback vs OTel SpanProcessor |
+| Doc #13 | §11.4 (line 390) | Added implementation note: TASK-010 callback pre-filter; OTel migration path preserved |
+| Doc #11 | §16.3 (line 617) | Added unified `CostTags` note reconciling tag sets with Doc #13 §4.3 |
+| Doc #13 | §4.3 (line 149) | Added unified `CostTags` note reconciling tag sets with Doc #11 §16.3 |
+
+### 7. Git Commit ID
+
+_Pending — PM will commit._
+
+### 8. Critical Notes
+
+1. **Redaction ordering matters**: The phone regex is intentionally placed last in `_REPLACEMENT_RULES` because it is the most greedy pattern and would match IP addresses and credit card numbers if applied first. API keys, email, CC (Luhn-gated), and IP patterns all run before phone. MAC addresses are placed between IPv4 and IPv6 to maintain the IP-family grouping per Doc #12 §13.1 ("IP / MAC" as a single row).
+
+2. **CostTags TypedDict inheritance**: Python's `TypedDict` with mixed required/optional keys requires the `_RequiredCostTags` + `_OptionalCostTags` inheritance pattern since `total` applies to the entire class. This gives the correct required/optional semantics at type-check time. `validate_cost_tags()` provides runtime validation raising `ValueError` on missing required keys.
+
+3. **langfuse SDK graceful degradation**: `LangfuseExporter.__init__()` uses `contextlib.suppress(Exception)` around `langfuse.Langfuse()` initialization because the SDK will raise if `LANGFUSE_PUBLIC_KEY`/`LANGFUSE_SECRET_KEY` environment variables are not set. This is by design — the exporter degrades to a no-op when the SDK is unconfigured.
+
+4. **QA review fixes (2026-05-11)**: Post-QA review applied 4 MEDIUM + 3 LOW fixes:
+   - **M-01**: WARN-level traces now sampled at 100% (Doc #12 §18.2). `should_sample()` checks `level.upper() in ("ERROR", "WARN")`.
+   - **M-02**: MAC address regex added to redaction.py, mapped to `[REDACTED:IP]` token per Doc #12 §13.1 ("IP / MAC" row).
+   - **M-03**: `env="eval"` override added to `should_sample()` per Doc #13 §11.5. Eval/calibration runs always 100% sampled.
+   - **M-04**: Misleading test renamed to `test_required_fields_constructible`. Added `validate_cost_tags()` runtime validator with `ValueError` on missing keys.
+   - **L-01**: Redaction failure now drops span and emits structlog warning (`RedactionFailed`) per Doc #12 §18.1.
+   - **L-02**: `NullExporter.trace()` now has explicit `level` and `safety_blocked` parameters matching `LangfuseExporter.trace()`.
+   - **L-03**: `TestNullExporter.test_trace_method_is_noop` improved to exercise context manager and verify yielded `None`.
+
+5. **No specification drift**: All implementation matches the pre-resolved drift analysis from §2.1 exactly. No new drifts were encountered during implementation.
+
+6. **Layout test updated**: `tests/unit/test_layout.py` `REQUIRED_STUB_MODULES` updated to reflect `tracing.py` removal and `redaction.py`/`langfuse_exporter.py` addition.
