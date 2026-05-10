@@ -200,12 +200,14 @@ class ModelRoutingEntry(StrictModel):
 
     References:
         - Doc #8 section 15
+        - ADR-0009 (fallback chain)
     """
 
     model: str
     temperature: float
     max_tokens: int
     timeout_seconds: int
+    fallback_chain: list[str] = []  # noqa: RUF012
 
 
 class ModelsConfig(StrictModel):

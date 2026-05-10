@@ -47,3 +47,16 @@ entry here and a semver-bumped filename (for versioned configs).
 - `prompts.lock.yaml` -- prompt version pinning lockfile for fail-closed
   prompt loading (TASK-007). Maps prompt IDs to approved versions.
   Source: Doc #8 section 6.
+
+## [models] - 2026-05-10
+
+### Changed
+- `models.yaml` -- migrated to full OpenRouter model slugs (e.g. `x-ai/grok-4`,
+  `anthropic/claude-opus-4-7`, `zhipu/glm-4-plus`, `minimax/maximize`,
+  `deepseek/deepseek-chat`). Added per-agent `fallback_chain` field per
+  ADR-0009 (frozen chain order) and ADR-0010 (high-stakes model preference).
+  Source: TASK-008 drift resolution.
+
+### Added
+- `ModelRoutingEntry.fallback_chain` -- optional per-agent fallback chain
+  list in `config/models.py`. Defaults to empty (uses global default chain).

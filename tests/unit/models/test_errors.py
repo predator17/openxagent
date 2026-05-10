@@ -296,4 +296,4 @@ class TestErrorCodes:
 
     def test_error_codes_registry_count(self) -> None:
         """Catch accidental additions/removals from the registry."""
-        assert len(ERROR_CODES) == 20
+        assert len(ERROR_CODES) == 22

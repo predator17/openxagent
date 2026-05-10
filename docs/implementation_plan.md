@@ -221,6 +221,7 @@ flowchart TD
 **Status:** Done (2026-05-10)
 
 **Task ID:** TASK-008
+**Status:** Done (2026-05-10)
 **Title:** LLM Gateway — OpenRouter primary + LiteLLM fallback chain
 **Description:** **TDD.** Implement `pred17ator/llm/gateway.py` exposing `complete(prompt, model_route, schema)`-style API on top of `litellm`, with the fallback chain Grok-4 → Claude Opus → Zhipu GLM → MiniMax → DeepSeek (BR-12, ADR-0009), per-call cost tagging for LiteLLM dashboard, structured-output enforcement against the bound Pydantic model, and tool-whitelist validation (P-31).
 **Source Documents:** PRD §Tech Stack, §Error Handling; HLD §10; ADR-0009, ADR-0010; BR-12, BR-14; Doc #8 §6.

@@ -41,6 +41,7 @@ repos:
           - "types-PyYAML"
           - "types-jinja2"
           - "pytest>=8.3"
+          - "litellm>=1.40"
         args: ["--strict", "--config-file=pyproject.toml"]
 
   # --- Security lint ---

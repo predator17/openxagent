@@ -1,79 +1,131 @@
 ---
 # config/models.yaml
-# Model routing: primary model + temperature per agent.
-# Source: Doc 8 15; PRD Tech Stack
+# Model routing: primary model, temperature, fallback chain per agent.
+# Source: Doc #8 §15; ADR-0009 (fallback chain order frozen); ADR-0010 (high-stakes).
 
 # Default model settings applied when agent not listed below
 defaults:
-  model: "grok-4"
+  model: "x-ai/grok-4"
   temperature: 0.7
   max_tokens: 4096
   timeout_seconds: 120
+  fallback_chain:
+    - "x-ai/grok-4"
+    - "anthropic/claude-opus-4-7"
+    - "zhipu/glm-4-plus"
+    - "minimax/maximize"
+    - "deepseek/deepseek-chat"
 
-# Per-agent model routing (Doc 8 15)
+# Per-agent model routing (Doc #8 §15, ADR-0010)
 agents:
   supervisor:
-    model: "grok-4"
+    model: "x-ai/grok-4"
     temperature: 0.3
     max_tokens: 2048
     timeout_seconds: 30       # PRD NFRs - p95 200ms decision budget
+    fallback_chain:
+      - "x-ai/grok-4"
+      - "anthropic/claude-opus-4-7"
+      - "deepseek/deepseek-chat"
 
   scout:
-    model: "grok-4"
+    model: "x-ai/grok-4"
     temperature: 0.5
     max_tokens: 4096
     timeout_seconds: 60
+    fallback_chain:
+      - "x-ai/grok-4"
+      - "anthropic/claude-opus-4-7"
+      - "deepseek/deepseek-chat"
 
   topic_selector:
-    model: "grok-4"
+    model: "x-ai/grok-4"
     temperature: 0.4
     max_tokens: 2048
     timeout_seconds: 30
+    fallback_chain:
+      - "x-ai/grok-4"
+      - "anthropic/claude-opus-4-7"
+      - "deepseek/deepseek-chat"
 
   researcher:
-    model: "claude-opus"
+    model: "anthropic/claude-opus-4-7"
     temperature: 0.3
     max_tokens: 8192
     timeout_seconds: 120
+    fallback_chain:
+      - "anthropic/claude-opus-4-7"
+      - "x-ai/grok-4"
+      - "zhipu/glm-4-plus"
+      - "deepseek/deepseek-chat"
 
   writer:
-    model: "claude-opus"
+    model: "anthropic/claude-opus-4-7"
     temperature: 0.7
     max_tokens: 8192
     timeout_seconds: 180
+    fallback_chain:
+      - "anthropic/claude-opus-4-7"
+      - "x-ai/grok-4"
+      - "zhipu/glm-4-plus"
+      - "deepseek/deepseek-chat"
 
   visual_artist:
-    model: "grok-4"
+    model: "x-ai/grok-4"
     temperature: 0.8
     max_tokens: 4096
     timeout_seconds: 120
+    fallback_chain:
+      - "x-ai/grok-4"
+      - "anthropic/claude-opus-4-7"
+      - "deepseek/deepseek-chat"
 
   editor:
-    model: "claude-opus"
+    model: "anthropic/claude-opus-4-7"
     temperature: 0.5
     max_tokens: 8192
     timeout_seconds: 120
+    fallback_chain:
+      - "anthropic/claude-opus-4-7"
+      - "x-ai/grok-4"
+      - "deepseek/deepseek-chat"
 
   critic:
-    model: "claude-opus"
+    model: "anthropic/claude-opus-4-7"
     temperature: 0.2
     max_tokens: 4096
     timeout_seconds: 60
+    fallback_chain:
+      - "anthropic/claude-opus-4-7"
+      - "x-ai/grok-4"
+      - "deepseek/deepseek-chat"
 
   safety:
-    model: "grok-4"
+    model: "anthropic/claude-opus-4-7"
     temperature: 0.1
     max_tokens: 4096
     timeout_seconds: 60
+    fallback_chain:
+      - "anthropic/claude-opus-4-7"
+      - "x-ai/grok-4"
+      - "deepseek/deepseek-chat"
 
   publisher:
-    model: "grok-4"
+    model: "x-ai/grok-4"
     temperature: 0.3
     max_tokens: 2048
     timeout_seconds: 60
+    fallback_chain:
+      - "x-ai/grok-4"
+      - "anthropic/claude-opus-4-7"
+      - "deepseek/deepseek-chat"
 
   analyst:
-    model: "grok-4"
+    model: "x-ai/grok-4"
     temperature: 0.3
     max_tokens: 4096
     timeout_seconds: 120
+    fallback_chain:
+      - "x-ai/grok-4"
+      - "anthropic/claude-opus-4-7"
+      - "deepseek/deepseek-chat"

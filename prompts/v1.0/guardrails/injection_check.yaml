@@ -19,8 +19,8 @@ mode: text
 language: en
 model_route: guardrails_primary
 fallback_chain:
-  - grok-4
-  - claude-opus
+  - "x-ai/grok-4"
+  - "anthropic/claude-opus-4-7"
 temperature: 0.0
 max_output_tokens: 512
 allowed_tools: []

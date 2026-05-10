@@ -3,3 +3,4 @@
 - [Mandatory task execution workflow](feedback_task_workflow.md) — Plan → user review → drift resolution → team dispatch → multi-round review → user sign-off. Never skip steps or decide on user's behalf on "Ask First" matters.
 - [Project-scoped files only](feedback_project_scoped_only.md) — All memories, agent prompts, config must go under project `.claude/`, never `~/.claude/` or system-wide paths.
 - [Always dispatch through Coordinator](feedback_always_use_coordinator.md) — Never dispatch Engineer/QA directly. Always invoke Coordinator for all team orchestration.
+- [QA loops until zero defects](feedback_qa_until_zero_defects.md) — QA rounds continue until zero findings of ANY severity. No fixed round count. Learned from TASK-008.

@@ -19,8 +19,7 @@
 | 5 | TASK-005 | GraphState TypedDict + reducers | Done | 2026-05-09 |
 | 6 | TASK-006 | Config loader & versioned YAML governance | Done | 2026-05-09 |
 | 7 | TASK-007 | Prompt loader (YAML + Jinja2 + structured-output binding) | Done | 2026-05-10 |
-
-> **Note:** Test count revised from 106 to 122 after adding 8 sub-packages to `REQUIRED_INIT_PACKAGES` (tools.search, tools.images, tools.publishing, tools.memory, tools.analytics, llm.providers, ui.components, ui.pages).
+| 8 | TASK-008 | LLM Gateway (OpenRouter primary + LiteLLM fallback chain) | Done | 2026-05-10 |
 
 ---
 
@@ -64,7 +63,7 @@ The following plan was proposed and approved prior to execution:
 - Authored a complete `pyproject.toml` with all dependency floors, build system, and tool configurations (ruff, mypy, pytest, import-linter with 5-layer architecture).
 - Pinned Python to **3.13.13** across `.python-version`, `pyproject.toml`, and all documentation.
 - Upgraded `uv` from 0.9.17 to **0.11.10** to gain 3.13.13 support.
-- Wrote 106 parametrized layout tests across 6 test classes.
+- Wrote 106 parametrized layout tests across 6 test classes (later revised to 122 after adding 8 sub-packages to `REQUIRED_INIT_PACKAGES`: tools.search, tools.images, tools.publishing, tools.memory, tools.analytics, llm.providers, ui.components, ui.pages).
 - Fixed specification drift in 5 documents (Doc #6, #10, #11, implementation_plan.md, README.md).
 - Created supporting files: `tests/conftest.py`, `.editorconfig`, `.env.example`, `LICENSE` (MIT).
 
@@ -1837,4 +1836,191 @@ All sanitiser names from Doc #8 §11 accepted (including `nfkc_normalise`, `jinj
 6. **QA review required 2 rounds**: Round 1 caught 3 HIGH findings (sanitiser names, tool enforcement, schema mismatch). All resolved in Round 2.
 7. **`allowed_tools` enforcement at render time**: `render()` accepts optional `tools` parameter; validates against prompt's `allowed_tools` whitelist. `RenderedPrompt` carries the whitelist for downstream consumers.
 8. **Missing output models**: P-28 (RedactedText), P-29 (StyleKeywords), P-30 (InjectionVerdict) have no Pydantic models yet. P-30 uses `mode: text` to bypass binding. Future models added when their agents are implemented.
-9. **Next task: TASK-008** (LLM Gateway — OpenRouter primary + LiteLLM fallback chain). Depends on TASK-006. No blockers.
+
+---
+
+## TASK-008 — LLM Gateway (OpenRouter primary + LiteLLM fallback chain)
+
+### 1. Task ID
+
+**TASK-008** — LLM Gateway — OpenRouter primary + LiteLLM fallback chain
+
+| Field | Value |
+|-------|-------|
+| Phase | Phase 0 — Foundations |
+| Dependencies | TASK-006 (Done) |
+| Source Documents | PRD §Tech Stack, §Error Handling; HLD §10, §15; Doc #7 §20, §22; ADR-0009, ADR-0010, ADR-0012; BR-12, BR-14; Doc #8 §6 |
+| Status | Done |
+
+### 2. Execution Plan
+
+#### 2.1 Specification Drift Analysis
+
+| # | Item | Resolution |
+|---|------|------------|
+| 1 | **`litellm` not declared as a dependency** — ADR-0009 and gateway.py stub reference LiteLLM, but `pyproject.toml` has no `litellm` entry. | Add `litellm>=1.40` to `pyproject.toml` dependencies. The task plan description explicitly says "on top of litellm". This is a missing dependency, not a drift. |
+| 2 | **`models.yaml` uses short slugs** (`grok-4`, `claude-opus`) but Doc #7 §20 uses OpenRouter slugs (`anthropic/claude-opus-4-7`). HLD §10.2 also references `grok-4` as short slug. | Gateway must map short slugs to full OpenRouter slugs. Add a slug-resolution layer. Update `models.yaml` to use full slugs, or add a mapping config. **Decision: update `config/models.yaml` to use full OpenRouter slugs** (e.g. `x-ai/grok-4`, `anthropic/claude-opus-4-7`) for consistency with ADR-0009 and LiteLLM's model routing. This is a config-data change, not a code change. |
+| 3 | **`LLMRequest.messages` typed as `list[BaseMessage]`** in Doc #7 §20 — `BaseMessage` is a LangChain type. The gateway should use our own `MessageSpec` or a dict-based format to avoid coupling to LangChain at the llm/ layer. | Use `list[MessageSpec]` or a gateway-native message format. LiteLLM accepts `list[dict]` with `role`/`content` keys. Avoid importing LangChain types into `llm/gateway.py`. |
+| 4 | **`LLMRequest.response_schema` typed as `type[StrictModel]`** — Pydantic strict mode cannot serialize `type` objects. The `RenderedPrompt.bound_model` already carries this as `type[StrictModel] | None`. | Accept `type[StrictModel] | None` at runtime but don't serialize it in the request model. Make `response_schema` a `str` (class name) with a side-channel for the actual type, or make it a plain attribute (not a Pydantic field). |
+| 5 | **Doc #7 §20.2 says "one corrective re-prompt then escalate to fallback"** but implementation_plan.md says "structured-output validation failure triggers 1 retry then propagates". These are consistent: 1 retry on same model, then fallback chain. | Implement as: validation failure → retry once on same model → if still fails, try next model in chain → if chain exhausted, raise `LLMError`. |
+| 6 | **`config/models.yaml` has no `fallback_chain` field per agent** — The per-agent entries only have `model`, `temperature`, `max_tokens`, `timeout_seconds`. Prompt YAML files have `fallback_chain` but the config doesn't. | Add optional `fallback_chain` field to per-agent config in `models.yaml`. The gateway reads prompt-level `fallback_chain` from `RenderedPrompt` first, falling back to `models.yaml` agent-level chain, then to the global default chain (ADR-0009). |
+| 7 | **`budget.py` stub vs TASK-008 scope** — The implementation plan says TASK-008 is about the gateway, but `budget.py` is a separate stub. TASK-025 covers "Cost Tracker & Budget Cap" explicitly. | Keep `budget.py` as stub. TASK-008 implements the gateway with per-call cost *tagging* (LiteLLM metadata), not budget *enforcement*. Budget enforcement is TASK-025. |
+
+#### 2.2 Architecture Overview
+
+```mermaid
+flowchart TD
+    AGENT["Agent Node"] -->|RenderedPrompt| GW["LLMGateway"]
+    GW -->|resolve model_route| MR["ModelRouter<br/>(config/models.yaml)"]
+    MR -->|primary model| LITELLM["LiteLLM<br/>(OpenRouter proxy)"]
+    LITELLM -->|429/5xx/error| FB["Fallback Chain<br/>Grok→Opus→GLM→MiniMax→DeepSeek"]
+    LITELLM -->|success| RES["LLMResponse"]
+    FB -->|success| RES
+    RES -->|response_schema set?| VAL["Pydantic Validation"]
+    VAL -->|pass| OUT["Return LLMResponse"]
+    VAL -->|fail| RETRY["1 retry on same model"]
+    RETRY -->|fail again| FB
+    GW -.->|cost tags| LANGFUSE["Langfuse (trace)"]
+    GW -.->|cost tags| LITELLM_DASH["LiteLLM Dashboard"]
+```
+
+#### 2.3 Implementation Steps
+
+| Step | Action | Detail |
+|------|--------|--------|
+| **0** | Specification drift resolution | Update `config/models.yaml` with full OpenRouter slugs and `fallback_chain` per agent; add `litellm` to `pyproject.toml` |
+| **1** | TDD Red — write failing tests | ~80 tests: model slug resolution, fallback chain traversal, retry on 429/5xx, structured-output validation + retry, cost tagging, timeout handling, error hierarchy (LLMError/RateLimitError), high-stakes model preference, frozen chain order (AT-080) |
+| **2** | TDD Green — implement | `gateway.py` (LLMGateway, LLMRequest, LLMResponse, ModelRouter), `_fallback.py` (FallbackChain), `llm/__init__.py` re-exports |
+| **3** | Refactor | Extract retry policy as pluggable; ensure no file >300 lines; verify import-linter layers |
+| **4** | Update docs | `implementation_plan.md` TASK-008 status → Done; `implementation_summary.md` §3–§9 |
+| **5** | Final validation | `uv run pytest tests/unit/llm/ -v`; `ruff check .`; `mypy --strict src/` |
+
+#### 2.4 File Plan
+
+| File | Purpose | Est. Lines |
+|------|---------|------------|
+| `src/pred17ator/llm/gateway.py` | LLMGateway class, LiteLLM call orchestration | ~300 |
+| `src/pred17ator/llm/_gateway_types.py` | LLMRequest, LLMResponse, finish-reason mapping (extracted from gateway.py during QA R1 refactoring) | ~90 |
+| `src/pred17ator/llm/_fallback.py` | FallbackChain traversal, retry logic, error classification | ~150 |
+| `src/pred17ator/llm/__init__.py` | Updated re-exports (add LLMGateway, LLMRequest, LLMResponse) | ~40 |
+| `config/models.yaml` | Updated with full slugs + fallback_chain per agent | ~100 |
+| `tests/unit/llm/test_gateway.py` | Gateway + fallback + cost tagging tests | ~500 |
+
+#### 2.5 Key Design Decisions
+
+1. **LiteLLM as the sole call surface** — All calls go through `litellm.completion()`. No direct OpenRouter SDK. This matches ADR-0009 and gives us cost tracking, fallback orchestration, and provider abstraction in one layer.
+
+2. **Fallback chain from config, not hardcoded** — The chain order (ADR-0009 frozen) is defined in `config/models.yaml` as the `fallback_chain` field, with the global default being `[grok-4, claude-opus, zhipu-glm, minimax, deepseek]`. Individual agents and prompts can override.
+
+3. **Structured output via LiteLLM's `response_format`** — When `response_schema` is provided, pass `response_format` to LiteLLM for native JSON mode. Validate the response against the Pydantic model before returning.
+
+4. **Cost tagging via LiteLLM `metadata`** — Every call includes `metadata={"tags": [...]}` for LiteLLM dashboard and Langfuse tracing. Tags are set from `LLMRequest.tags`.
+
+5. **No live LLM calls in CI** — All tests use mocking at the `litellm.completion()` boundary (Doc #9 §6). VCR cassettes considered but mocking preferred for deterministic CI.
+
+### 3. Implementation Details
+
+#### 3.1 File Plan (Final)
+
+| File | Lines | Purpose |
+|------|-------|---------|
+| `src/pred17ator/llm/gateway.py` | 298 | LLMGateway class, LiteLLM call orchestration, structured-output validation |
+| `src/pred17ator/llm/_gateway_types.py` | 87 | LLMRequest, LLMResponse, finish-reason mapping |
+| `src/pred17ator/llm/_fallback.py` | 147 | FallbackChain, FallbackConfig, error classification |
+| `src/pred17ator/llm/__init__.py` | 37 | Re-exports (5 new names) |
+| `config/models.yaml` | 100 | Full OpenRouter slugs + per-agent fallback_chain |
+| `tests/unit/llm/test_gateway.py` | ~1357 | 83 gateway tests |
+
+#### 3.2 Architecture
+
+```mermaid
+flowchart TD
+    AGENT["Agent Node"] -->|"RenderedPrompt + LLMRequest"| GW["LLMGateway"]
+    GW -->|resolve chain| RC["_resolve_fallback_chain<br/>(prompt → config → ADR-0009 default)"]
+    RC -->|chain| FB["FallbackChain.execute()"]
+    FB -->|per model| SR["_call_with_structured_retry<br/>(1 retry on validation fail)"]
+    SR -->|single call| CB["_call_and_build_response"]
+    CB -->|"litellm.completion()"| LT["LiteLLM (OpenRouter)"]
+    LT -->|success| RES["LLMResponse"]
+    SR -->|validation fail ×2| FB
+    FB -->|next model| SR
+    FB -->|all fail| ERR["LLMError(ErrorEnvelope)"]
+    GW -.->|cost tags| TRACE["Langfuse / LiteLLM Dashboard"]
+```
+
+#### 3.3 Key Implementation Decisions
+
+1. **LiteLLM as sole call surface** — `litellm.completion()` for all providers. Cost tracking via `litellm.completion_cost()`.
+2. **FallbackChain delegation** — Gateway delegates chain traversal to `FallbackChain.execute()` via closure. Dead-code elimination (QA R1 Fix #1).
+3. **Structured-output retry** — On validation failure, retry once on same model per Doc #7 §20.2 before escalating (QA R1 Fix #2).
+4. **Proper ErrorEnvelope construction** — All `LLMError` instances carry `ErrorEnvelope` with dotted error codes from registry (QA R1 Fix #3).
+5. **Error classification** — `classify_litellm_error()` maps exceptions to codes: `llm.context_too_long`, `llm.timeout`, `llm.rate_limited`, or `llm.fallback_exhausted`. Uses `isinstance` checks against litellm exception types (QA R3 fix).
+6. **Dict-based messages** — `LLMRequest.messages: list[dict[str, str]]` instead of LangChain `BaseMessage` to avoid coupling.
+7. **Seed forwarding** — `LLMRequest.seed` forwarded to `litellm.completion()` for reproducibility.
+8. **Case-normalized finish reasons** — `map_finish_reason()` uses `raw.lower()` lookup; unknowns map to `"error"`.
+
+### 4. Test Cases
+
+83 gateway tests across 18 test classes:
+
+| Section | Class | Tests | Coverage |
+|---------|-------|-------|----------|
+| A | TestLLMRequestValidation | 7 | Field constraints, strict mode |
+| B | TestLLMResponseValidation | 4 | Content types, finish reasons |
+| C | TestFallbackConfig | 3 | Defaults, custom, frozen |
+| D | TestFallbackChain | 5 | Traversal, max retries, retryable |
+| E | TestGatewayComplete | 5 | Primary success, fallback, exhausted |
+| F | TestStructuredOutput | 7 | JSON parse, schema validation, retry |
+| G | TestChainResolution | 3 | Prompt → config → default priority |
+| H | TestHighStakesModels | 2 | ADR-0010 critic/safety use claude-opus |
+| I | TestFallbackChainOrder | 2 | ADR-0009 frozen order (AT-080) |
+| J | TestErrorHierarchy | 4 | LLMError, RateLimitError hierarchy |
+| K | TestTimeoutHandling | 3 | Timeout forwarding, error on timeout |
+| L | TestCostBreakdownValidation | 4 | Cost sum, model_id tracking |
+| M | TestGatewayInit | 5 | Default config, custom config, cache |
+| N | TestGatewayModelSelection | 3 | Model, temperature, token forwarding |
+| O | TestResponseFormat | 2 | JSON mode when schema provided |
+| P | TestSeedField | 2 | Seed forwarding, None handling |
+| Q | TestFinishReasonMapping | 3 | Unknown → "error", known, case normalization |
+| R | TestClassifyLitellmError | 5 | Error code classification per exception type |
+
+### 5. Test Coverage
+
+| Metric | Value |
+|--------|-------|
+| Total tests | 962 (83 gateway + 99 prompts + 780 other) |
+| Gateway test file | 83 tests, 0 failures |
+| `gateway.py` coverage | ~92% |
+| `_fallback.py` coverage | ~96% |
+| `_gateway_types.py` coverage | 100% |
+| ruff | All checks passed |
+| mypy --strict | Success (80 source files) |
+| File sizes | All ≤300 lines |
+
+### 6. Revised Documents
+
+| Document | Section(s) | Change |
+|----------|-----------|--------|
+| `docs/implementation_summary.md` | TOC + §TASK-008 | Full TASK-008 execution record |
+| `config/models.yaml` | All agents | Migrated to full OpenRouter slugs; added per-agent `fallback_chain` |
+| `config/CHANGELOG-config.md` | [models] entry | Documented slug migration + fallback_chain addition |
+| `src/pred17ator/config/models.py` | `ModelRoutingEntry` | Added `fallback_chain: list[str] = []` |
+| `src/pred17ator/models/errors.py` | `ERROR_CODES` | Added `"llm.fallback_exhausted"`, `"llm.validation_failed"` |
+| `tests/unit/models/test_errors.py` | Registry count | Updated 20 → 22 |
+| `prompts/v1.0/**/*.yaml` | `fallback_chain` fields | Updated short slugs → full OpenRouter slugs |
+| `pyproject.toml` | `[project.dependencies]` | Added `litellm>=1.40` |
+
+### 7. Git Commit ID
+
+*(To be filled after commit)*
+
+### 8. Critical Notes
+
+1. **7 specification drifts resolved**: litellm dependency, slug migration, message format, response_schema type, retry semantics, fallback_chain config, budget scope.
+2. **QA required 4 rounds**: Round 1 found 3 HIGH (FallbackChain dead code, missing same-model retry, broken LLMError.__new__). Round 2 found 2 MEDIUM + 3 LOW (misleading error code, unused retry_on_status, unreachable code, finish reason default, case normalization). Round 3 found 3 MEDIUM + 4 LOW (litellm.Timeout misclassified, fragile string matching, structured retry on non-validation errors, retryable field unused, dead RateLimitError branch, non-standard import, no tests for classify_litellm_error). Round 4: zero findings — PASS.
+3. **Error code expansion**: Added `llm.fallback_exhausted`, `llm.validation_failed`, and `llm.timeout` (activated in R3) to `ERROR_CODES` frozenset (20 → 22). `classify_litellm_error()` now maps 4 error codes: `llm.context_too_long`, `llm.timeout`, `llm.rate_limited`, `llm.fallback_exhausted`.
+4. **`litellm.ContextWindowExceededError`** and other litellm exception types accessed via `contextlib.suppress(AttributeError)` for forward-compatibility.
+5. **Doc #7 §20 drift**: `messages` uses `list[dict[str, str]]` (not `list[BaseMessage]`); `response_schema` is a `complete()` parameter (not a Pydantic field). These are documented design decisions.
+6. **QA docs**: `docs/qa/` directory created during QA review. Contains TASK-007 QA notes — to be deleted post-commit per user instruction.
+7. **Supervisor model note** (QA Round 1 Finding 8): `config/models.yaml` sets Supervisor primary to `x-ai/grok-4` because the deterministic rule engine handles most routing. ADR-0010's "Supervisor LLM fallback" applies only to the ambiguous-case LLM path, which inherits claude-opus via the fallback chain.
+8. **Next task: TASK-009** (Tool Registry skeleton). Depends on TASK-004 (Done). No blockers.

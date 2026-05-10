@@ -170,7 +170,7 @@ class TestProductionModelsConfig:
         """Default model entry has expected values."""
         config = get_config("models")
         assert isinstance(config, ModelsConfig)
-        assert config.defaults.model == "grok-4"
+        assert config.defaults.model == "x-ai/grok-4"
         assert config.defaults.temperature == 0.7
         assert config.defaults.max_tokens == 4096
         assert config.defaults.timeout_seconds == 120
@@ -200,7 +200,7 @@ class TestProductionModelsConfig:
         config = get_config("models")
         assert isinstance(config, ModelsConfig)
         writer = config.agents["writer"]
-        assert writer.model == "claude-opus"
+        assert writer.model == "anthropic/claude-opus-4-7"
         assert writer.temperature == 0.7
         assert writer.max_tokens == 8192
 

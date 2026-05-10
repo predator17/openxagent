@@ -44,6 +44,8 @@ ERROR_CODES: frozenset[str] = frozenset(
         "llm.timeout",
         "llm.context_too_long",
         "llm.rate_limited",
+        "llm.fallback_exhausted",
+        "llm.validation_failed",
         "safety.prompt_injection",
         "safety.pii_leak",
         "safety.toxicity",
