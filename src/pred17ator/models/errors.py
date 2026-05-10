@@ -36,6 +36,7 @@ class ErrorEnvelope(StrictModel):
 
 ERROR_CODES: frozenset[str] = frozenset(
     {
+        "tool.not_allowed",
         "tool.publisher.medium.rate_limited",
         "tool.publisher.wechat.rate_limited",
         "tool.publisher.x.rate_limited",
@@ -82,6 +83,10 @@ class ContractViolation(Pred17atorError):  # noqa: N818 — Doc #7 mandated name
 
 class ToolError(Pred17atorError):
     """A tool invocation failed."""
+
+
+class ToolNotAllowedError(ToolError):
+    """An attempt was made to call a tool not in the BR-14 whitelist."""
 
 
 class LLMError(ToolError):

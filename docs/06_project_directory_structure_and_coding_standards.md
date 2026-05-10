@@ -767,15 +767,16 @@ class Settings(BaseSettings):
 #### 17.1 The `Tool` contract (every external side-effect)
 
 ```python
-# src/pred17ator/tools/base.py
+# src/pred17ator/models/tools.py
 class Tool[I: BaseModel, O: BaseModel](Protocol):
     name: ClassVar[str]                # snake_case, globally unique
     version: ClassVar[str]              # semver of the tool
     input_model: ClassVar[type[I]]
     output_model: ClassVar[type[O]]
     idempotency_key_template: ClassVar[str]  # f"{thread_id}:{stage}:{iteration_count[stage]}"
+    is_idempotent: bool                      # True if tool mutates external state
 
-    async def __call__(self, payload: I, *, idempotency_key: str) -> O: ...
+    async def __call__(self, payload: I, *, idempotency_key: str) -> ToolEnvelope[O]: ...
 ```
 
 | Rule | Statement |

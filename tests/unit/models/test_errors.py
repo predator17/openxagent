@@ -25,6 +25,7 @@ from pred17ator.models.errors import (
     RateLimitError,
     SafetyBlockError,
     ToolError,
+    ToolNotAllowedError,
 )
 
 
@@ -234,6 +235,9 @@ class TestExceptionHierarchy:
     def test_tool_error_inherits(self) -> None:
         assert issubclass(ToolError, Pred17atorError)
 
+    def test_tool_not_allowed_inherits_tool_error(self) -> None:
+        assert issubclass(ToolNotAllowedError, ToolError)
+
     def test_llm_error_inherits_tool_error(self) -> None:
         assert issubclass(LLMError, ToolError)
 
@@ -267,6 +271,7 @@ class TestExceptionHierarchy:
             Pred17atorError,
             ContractViolation,
             ToolError,
+            ToolNotAllowedError,
             LLMError,
             RateLimitError,
             SafetyBlockError,
@@ -296,4 +301,4 @@ class TestErrorCodes:
 
     def test_error_codes_registry_count(self) -> None:
         """Catch accidental additions/removals from the registry."""
-        assert len(ERROR_CODES) == 22
+        assert len(ERROR_CODES) == 23

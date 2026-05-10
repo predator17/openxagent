@@ -235,6 +235,7 @@ flowchart TD
 **Risks / Notes:** Live LLM calls forbidden in CI (Doc #9 §6 frozen replay).
 
 **Task ID:** TASK-009
+**Status:** Done
 **Title:** Tool Registry skeleton (typed, mockable)
 **Description:** **TDD.** Implement `tools/registry.py` per PRD §Agent Tool Registry: a singleton registry that stores `Tool[InModel, OutModel]` entries, enforces signature validation, exposes `list_tools(allowed_for=agent_name)` for the prompt whitelist, and rejects unknown tool names (BR-14, ADR-0014). Provide stub adapters for X search, Grok Imagine, Medium/WeChat/X publish, Content Safety moderation, CLIP similarity (real impls land in later tasks).
 **Source Documents:** PRD §Agent Tool Registry, §Security; HLD §9, §17; BR-14; ADR-0014.

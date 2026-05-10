@@ -39,7 +39,9 @@
       "Bash(ls -la *)",
       "Bash(ls *)",
       "Bash(echo *)",
-      "Bash(for *)"
+      "Bash(for *)",
+      "Bash(source *)",
+      "Bash(for f *)"
     ]
   }
 }

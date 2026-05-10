@@ -20,6 +20,7 @@
 | 6 | TASK-006 | Config loader & versioned YAML governance | Done | 2026-05-09 |
 | 7 | TASK-007 | Prompt loader (YAML + Jinja2 + structured-output binding) | Done | 2026-05-10 |
 | 8 | TASK-008 | LLM Gateway (OpenRouter primary + LiteLLM fallback chain) | Done | 2026-05-10 |
+| 9 | TASK-009 | Tool Registry skeleton (typed, mockable) | Done | 2026-05-10 |
 
 ---
 
@@ -2024,3 +2025,204 @@ flowchart TD
 6. **QA docs**: `docs/qa/` directory created during QA review. Contains TASK-007 QA notes — to be deleted post-commit per user instruction.
 7. **Supervisor model note** (QA Round 1 Finding 8): `config/models.yaml` sets Supervisor primary to `x-ai/grok-4` because the deterministic rule engine handles most routing. ADR-0010's "Supervisor LLM fallback" applies only to the ambiguous-case LLM path, which inherits claude-opus via the fallback chain.
 8. **Next task: TASK-009** (Tool Registry skeleton). Depends on TASK-004 (Done). No blockers.
+
+---
+
+## TASK-009 — Tool Registry skeleton (typed, mockable)
+
+### 1. Task ID
+
+**TASK-009** — Tool Registry skeleton — typed, mockable
+
+| Field | Value |
+|-------|-------|
+| Phase | Phase 0 — Foundations |
+| Dependencies | TASK-004 (Done) |
+| Source Documents | PRD §Agent Tool Registry, §Security; HLD §9, §17; Doc #7 §18–§19, §21–§22; Doc #6 §17; Doc #9 §10; BR-14; ADR-0014 |
+| Status | In-Progress |
+
+### 2. Execution Plan
+
+#### 2.1 Specification Drift Analysis
+
+| # | Item | Resolution |
+|---|------|------------|
+| 1 | **Doc #7 §18 vs Doc #6 §17 — Tool Protocol attribute conflict** — Doc #7 has `is_idempotent: bool`; Doc #6 has `idempotency_key_template: ClassVar[str]`. Both are useful but neither doc mentions the other's attribute. | Include both. `is_idempotent` is a runtime flag; `idempotency_key_template` is a class-level template. Complementary, not conflicting. |
+| 2 | **Doc #7 Appendix A vs import-linter layers — ToolRegistry module location** — Doc #7 Appendix A implies `from .tools import ToolRegistry` in `models/__init__.py`, but import-linter prevents `models/` from importing `tools/`. HLD §4.2 and TASK-009 place ToolRegistry in `tools/registry.py`. | `ToolEnvelope`, `Tool` protocol, I/O models go in `models/tools.py` (contract layer). `ToolRegistry` goes in `tools/registry.py` (implementation layer). `models/__init__.py` does NOT re-export `ToolRegistry` — import-linter prevents it. `tools/__init__.py` re-exports it. |
+| 3 | **`ToolNotAllowedError` not in Doc #7 §22 hierarchy or ERROR_CODES** — TASK-009 acceptance criteria requires it, but the exception class and error code don't exist. | Add `ToolNotAllowedError(ToolError)` to `models/errors.py` and `"tool.not_allowed"` to ERROR_CODES. |
+| 4 | **`list_tools(allowed_for=...)` not in Doc #7 §18.2** — Doc #7 §18.2 has `register()`, `resolve()`, `list()`. TASK-009 requires `list_tools(allowed_for=agent_name)` for BR-14 whitelisting. | Add `list_tools(allowed_for: str | None = None)` to `ToolRegistry`. Store `allowed_for` metadata in `ToolSpec` at registration time. |
+| 5 | **ToolRegistry(StrictModel) with frozen=False and mutable `_tools`** — Doc #7 §18.2 shows `_tools: dict[str, Tool] = {}` (mutable default). Under Pydantic v2, underscore-prefixed attributes must use `PrivateAttr`. | Use `PrivateAttr(default_factory=dict)` with `model_config = ConfigDict(frozen=False, arbitrary_types_allowed=True)`. |
+| 6 | **TASK-009 says "6 stub adapters" but Doc #7 §19 lists 7 tools** — X search (1) + Grok Imagine (1) + Medium/WeChat/X publish (3) + Safety moderation (1) + CLIP similarity (1) = 7. | Implement all 7 stubs. The "6" is a minor counting discrepancy in the task description. |
+| 7 | **I/O model cross-imports** — `SafetyModerationOutput` wraps `SafetyOutput` (from `models/safety.py`). `PublisherOutputEnvelope` wraps `PublishReceipt` (from `models/publisher.py`). `GrokImagineOutput` wraps `VisualAsset` (from `models/visual.py`). These are intra-package imports within `models/` — acceptable per import-linter. | Use relative imports within `models/tools.py`: `from .safety import SafetyOutput`, `from .publisher import PublishReceipt`, etc. |
+
+#### 2.2 Architecture Overview
+
+```mermaid
+flowchart TD
+    AGENT["Agent Node"] -->|"resolve(name)"| REG["ToolRegistry<br/>tools/registry.py"]
+    REG -->|allowed_for check| WHITE["BR-14 Whitelist"]
+    WHITE -->|allowed| TOOL["Tool[In, Out]<br/>(stub adapter)"]
+    WHITE -->|blocked| ERR["ToolNotAllowedError"]
+    TOOL -->|"async __call__(payload, idempotency_key)"| ENV["ToolEnvelope[Out]<br/>models/tools.py"]
+    ENV -->|ok=True| RESULT["Typed Out value"]
+    ENV -->|ok=False| TERR["ErrorEnvelope"]
+
+    subgraph "models/tools.py (Layer 5)"
+        TE["ToolEnvelope[Out_]"]
+        TP["Tool Protocol"]
+        IO["I/O Models: XSearch, GrokImagine,<br/>Publisher, Safety, CLIP, Memory"]
+        SPEC["ToolSpec dataclass"]
+    end
+
+    subgraph "Stub Adapters (Layer 4 — NotImplementedError)"
+        XS["tools/search/x_search.py"]
+        GI["tools/images/grok_imagine.py"]
+        PM["tools/publishing/medium.py"]
+        PW["tools/publishing/wechat.py"]
+        PX["tools/publishing/x.py"]
+        SM["tools/safety.py"]
+        CS["tools/images/clip_similarity.py"]
+    end
+
+    REG -.->|"imports Tool, ToolEnvelope, ToolSpec"| TE
+    TOOL -.->|"imports I/O models"| IO
+```
+
+#### 2.3 Implementation Steps
+
+| Step | Action | Detail |
+|------|--------|--------|
+| **0** | Drift resolution | Add `ToolNotAllowedError` + `"tool.not_allowed"` to `errors.py`; create `models/tools.py` with all I/O models per Doc #7 §19 |
+| **1** | TDD Red — write failing tests | ~50 tests: ToolEnvelope validation (ok/error xor, cost required, attempts), Tool protocol conformance, ToolRegistry CRUD (register, re-register raises, resolve, list, list_tools with allowed_for filter, unregistered tool raises ToolNotAllowedError), I/O model construction/rejection, 7 stub adapters all raise NotImplementedError |
+| **2** | TDD Green — implement | `models/tools.py` (ToolEnvelope, Tool protocol, ToolSpec, make_idempotency_key, I/O models), `tools/registry.py` (ToolRegistry), `tools/base.py` (re-exports), 7 stub adapter files |
+| **3** | Refactor | Verify ToolSpec separation; ensure all files ≤300 lines; verify import-linter layers pass |
+| **4** | Update docs | `implementation_plan.md` TASK-009 status → Done; `implementation_summary.md` §3–§8 |
+| **5** | Final validation | `uv run pytest tests/unit/tools/ tests/unit/models/test_tools.py -v`; `ruff check .`; `mypy --strict src/` |
+
+#### 2.4 File Plan
+
+| File | Purpose | Est. Lines |
+|------|---------|------------|
+| `src/pred17ator/models/tools.py` | ToolEnvelope, Tool protocol, ToolSpec, make_idempotency_key, all I/O models (Doc #7 §18–19) | ~230 |
+| `src/pred17ator/tools/registry.py` | ToolRegistry class (register, resolve, list, list_tools) | ~120 |
+| `src/pred17ator/tools/base.py` | Re-exports from models/tools.py | ~15 |
+| `src/pred17ator/tools/search/x_search.py` | X search stub | ~25 |
+| `src/pred17ator/tools/images/grok_imagine.py` | Grok Imagine stub | ~25 |
+| `src/pred17ator/tools/images/clip_similarity.py` | CLIP similarity stub | ~25 |
+| `src/pred17ator/tools/publishing/medium.py` | Medium publisher stub | ~25 |
+| `src/pred17ator/tools/publishing/wechat.py` | WeChat publisher stub | ~25 |
+| `src/pred17ator/tools/publishing/x.py` | X publisher stub | ~25 |
+| `src/pred17ator/tools/safety.py` | Safety moderation stub | ~25 |
+| `tests/unit/tools/test_registry.py` | ToolRegistry + ToolEnvelope + stub tests | ~300 |
+| `tests/unit/models/test_tools.py` | I/O model validation tests | ~150 |
+
+#### 2.5 Key Design Decisions
+
+1. **I/O models in `models/`, stubs in `tools/`** — Models are pure data contracts (import-linter layer 5). Stubs are tool implementations (layer 4). Stubs import from models, not vice versa. This respects the layered architecture.
+
+2. **ToolRegistry in `tools/registry.py`** — Per HLD §4.2 and TASK-009 requirement. Cannot be in `models/` because import-linter prevents `models/` from importing `tools/`. Doc #7 Appendix A's `from .tools import ToolRegistry` is aspirational; the actual placement must respect layering.
+
+3. **ToolSpec dataclass** — Separates metadata (name, version, allowed_for, is_idempotent, input_model, output_model) from the callable `Tool` instance. `list_tools()` and `resolve()` return `ToolSpec` for inspection without holding a reference to the callable.
+
+4. **Stubs raise NotImplementedError** — Per TASK-009: "Stubs must raise, not return placeholders, to prevent silent passes." All 7 stubs' `async __call__` methods raise immediately.
+
+5. **`allowed_for` stored at registration** — `register(tool, allowed_for=["scout", "writer"])` specifies which agents may use the tool. If not specified or empty, tool is available to all agents. `list_tools(allowed_for="scout")` filters accordingly (BR-14).
+
+6. **async Tool protocol** — Both Doc #7 §18 and Doc #6 §17 specify `async def __call__`. Stubs are async methods that raise. Registry methods are sync (no I/O).
+
+7. **`make_idempotency_key` in `models/tools.py`** — Per Doc #7 §21.1, the canonical key template `f"{thread_id}:{stage}:{iteration}"`. Small utility function colocated with the tool protocol.
+
+### 3. Implementation Details
+
+#### 3.1 File Plan (Final)
+
+| File | Lines | Purpose |
+|------|-------|---------|
+| `src/pred17ator/models/tools.py` | 272 | ToolEnvelope[Out_], Tool Protocol, ToolSpec, make_idempotency_key, all I/O models (Doc #7 §19.1–19.6) |
+| `src/pred17ator/tools/registry.py` | 137 | ToolRegistry class (register, resolve, list, list_tools with allowed_for) |
+| `src/pred17ator/tools/base.py` | 32 | Re-exports from models/tools.py |
+| `src/pred17ator/tools/__init__.py` | 9 | Re-exports ToolRegistry |
+| `src/pred17ator/tools/search/x_search.py` | 42 | X search stub (name="x.search") |
+| `src/pred17ator/tools/images/grok_imagine.py` | 42 | Grok Imagine stub (name="grok.imagine") |
+| `src/pred17ator/tools/images/clip_similarity.py` | 42 | CLIP similarity stub (name="clip.similarity") |
+| `src/pred17ator/tools/publishing/medium.py` | 42 | Medium publisher stub (name="publisher.medium") |
+| `src/pred17ator/tools/publishing/wechat.py` | 42 | WeChat publisher stub (name="publisher.wechat") |
+| `src/pred17ator/tools/publishing/x.py` | 42 | X publisher stub (name="publisher.x") |
+| `src/pred17ator/tools/safety.py` | 42 | Safety moderation stub (name="safety.moderate") |
+| `tests/unit/tools/test_registry.py` | 269 | ToolRegistry tests (18 tests) |
+| `tests/unit/tools/test_stubs.py` | 270 | Stub adapter tests (28 tests) |
+| `tests/unit/models/test_tools.py` | 415 | ToolEnvelope, Tool protocol, ToolSpec, I/O model tests (34 tests) |
+
+#### 3.2 Key Implementation Decisions
+
+1. **I/O models in `models/`, stubs in `tools/`** — Models are pure data contracts (import-linter layer 5). Stubs are tool implementations (layer 4). Stubs import from models, not vice versa.
+2. **ToolRegistry in `tools/registry.py`** — Cannot be in `models/` due to import-linter. Doc #7 Appendix A updated to reflect this.
+3. **ToolSpec frozen dataclass** — Lightweight descriptor separating metadata from callable Tool instances.
+4. **PrivateAttr for mutable `_tools` dict** — Pydantic v2 private attribute with `default_factory=dict`.
+5. **`resolve()` uses proper datetime import** — Not `__import__()` inline (QA R2 fix).
+6. **`allowed_for` filtering** — Empty list means "available to all agents"; non-empty restricts to named agents.
+7. **All 7 stubs raise NotImplementedError** — With descriptive messages for test match= patterns.
+
+### 4. Test Cases
+
+108 tests across 3 test files:
+
+| File | Class | Tests | Coverage |
+|------|-------|-------|----------|
+| `test_tools.py` | TestToolEnvelope | 7 | ok/error xor, cost required, attempts, latency |
+| `test_tools.py` | TestToolProtocol | 1 | runtime_checkable |
+| `test_tools.py` | TestToolSpec | 3 | creation, immutability, fields |
+| `test_tools.py` | TestMakeIdempotencyKey | 2 | correct format, argument validation |
+| `test_tools.py` | TestXSearchModels | 6 | input constraints, output construction |
+| `test_tools.py` | TestGrokImagineModels | 4 | input constraints, aspect ratio |
+| `test_tools.py` | TestPublisherModels | 4 | input/output wrapping |
+| `test_tools.py` | TestSafetyModerationModels | 3 | input/output wrapping |
+| `test_tools.py` | TestClipSimilarityModels | 4 | input bounds, cosine bounds, passed gate |
+| `test_tools.py` | TestMemoryModels | 4 | upsert/query round-trip |
+| `test_registry.py` | TestRegistryRegister | 4 | register, duplicate rejection |
+| `test_registry.py` | TestRegistryResolve | 5 | existing, unknown (ToolNotAllowedError), wildcard, matching version, mismatch raises |
+| `test_registry.py` | TestRegistryList | 2 | list all |
+| `test_registry.py` | TestRegistryListTools | 6 | no filter, agent filter, exclusion, None, open tools |
+| `test_stubs.py` | TestXSearchStub | 4 | is_tool, name/version, idempotent, NotImplementedError |
+| `test_stubs.py` | TestGrokImagineStub | 4 | is_tool, name/version, idempotent, NotImplementedError |
+| `test_stubs.py` | TestMediumPublisherStub | 4 | is_tool, name/version, idempotent, NotImplementedError |
+| `test_stubs.py` | TestWeChatPublisherStub | 4 | is_tool, name/version, idempotent, NotImplementedError |
+| `test_stubs.py` | TestXPublisherStub | 4 | is_tool, name/version, idempotent, NotImplementedError |
+| `test_stubs.py` | TestSafetyModerationStub | 4 | is_tool, name/version, idempotent, NotImplementedError |
+| `test_stubs.py` | TestClipSimilarityStub | 4 | is_tool, name/version, idempotent, NotImplementedError |
+
+### 5. Test Coverage
+
+| Metric | Value |
+|--------|-------|
+| TASK-009 tests | 108 (34 models + 18 registry + 28 stubs + 28 errors) |
+| Full suite | 1042 passed, 0 failed |
+| ruff | All checks passed |
+| mypy --strict | Clean |
+| File sizes | All source ≤272 lines (max: models/tools.py) |
+
+### 6. Revised Documents
+
+| Document | Section(s) | Change |
+|----------|-----------|--------|
+| `src/pred17ator/models/errors.py` | ERROR_CODES, exception hierarchy | Added `"tool.not_allowed"`, `ToolNotAllowedError(ToolError)` |
+| `src/pred17ator/models/__init__.py` | Re-exports | Added ToolNotAllowedError + all models/tools.py public names |
+| `src/pred17ator/tools/__init__.py` | Re-exports | Added ToolRegistry re-export |
+| `docs/07_interface_and_contract_specifications.md` | §22, Appendix A | Added error code + exception; removed ToolRegistry from models import |
+| `docs/06_project_directory_structure_and_coding_standards.md` | §17.1 | Aligned Tool contract with Doc #7 (ToolEnvelope return, is_idempotent, correct file path) |
+| `docs/implementation_plan.md` | TASK-009 | Status → In-Progress |
+| `tests/unit/models/test_errors.py` | Hierarchy, count | Added ToolNotAllowedError test; count 22 → 23 |
+
+### 7. Git Commit ID
+
+_Pending user approval._
+
+### 8. Critical Notes
+
+1. **7 specification drifts resolved**: Tool Protocol attributes, ToolRegistry location, ToolNotAllowedError, list_tools(allowed_for), mutable _tools, 7 stubs vs 6, I/O model imports.
+2. **QA required 3 rounds**: Round 1 found 2 MEDIUM + 4 LOW + 3 INFO (missing __init__.py re-export, version mismatch test, unused helper, missing match= patterns, error code verification, Doc #6/7 drift). Round 2 found 3 LOW + 3 INFO (missing test_idempotent for 6 stubs, inline __import__, Doc #7 Appendix A stale). Round 3: zero findings — PASS.
+3. **Error code expansion**: Added `"tool.not_allowed"` to ERROR_CODES frozenset (22 → 23). `ToolNotAllowedError` inherits from `ToolError` per the exception hierarchy.
+4. **Import-linter constraint**: `ToolRegistry` cannot be re-exported from `models/__init__.py` because `tools/` is in a higher layer. Available via `pred17ator.tools.ToolRegistry` instead. Doc #7 Appendix A updated with explanatory comment.
+5. **Doc #6 §17.1 aligned with Doc #7 §18**: Tool contract now shows `ToolEnvelope[O]` return type, `is_idempotent: bool`, and correct module path (`models/tools.py`).
+6. **I/O models include Memory** (Doc #7 §19.6): `MemoryUpsertInput`, `MemoryQueryInput`, `MemoryQueryOutput` defined in `models/tools.py` but no memory stub adapter — that lands in TASK-011/012.
+7. **Next task: TASK-010** (Observability — Langfuse self-hosted exporter). Depends on TASK-008 (Done). No blockers.

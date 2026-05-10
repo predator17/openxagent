@@ -1102,6 +1102,34 @@ class ErrorEnvelope(StrictModel):
     context: dict[str, Any] = Field(default_factory=dict)  # non-PII, JSON-safe
     occurred_at: UTCDatetime
 
+ERROR_CODES: frozenset[str] = frozenset(
+    {
+        "tool.not_allowed",
+        "tool.publisher.medium.rate_limited",
+        "tool.publisher.wechat.rate_limited",
+        "tool.publisher.x.rate_limited",
+        "tool.publisher.wechat.censored",
+        "tool.publisher.auth_failed",
+        "llm.timeout",
+        "llm.context_too_long",
+        "llm.rate_limited",
+        "llm.fallback_exhausted",
+        "llm.validation_failed",
+        "safety.prompt_injection",
+        "safety.pii_leak",
+        "safety.toxicity",
+        "safety.wechat_policy",
+        "budget.exceeded",
+        "cycle.exhausted",
+        "human_gate.bypass",
+        "human_gate.timeout",
+        "human_gate.checkpoint_replay",
+        "contract.version_mismatch",
+        "contract.field_missing",
+        "contract.validation_failed",
+    }
+)
+
 class Pred17atorError(Exception):
     """Root exception. Carries an ErrorEnvelope."""
     def __init__(self, envelope: ErrorEnvelope) -> None:
@@ -1110,6 +1138,7 @@ class Pred17atorError(Exception):
 
 class ContractViolation(Pred17atorError): ...     # Pydantic / reducer / single-writer breach
 class ToolError(Pred17atorError): ...             # any Tool failure
+class ToolNotAllowedError(ToolError): ...         # tool not in BR-14 whitelist
 class LLMError(ToolError): ...
 class RateLimitError(LLMError): ...
 class SafetyBlockError(Pred17atorError): ...      # raised when safety='block' bypass attempted
@@ -1208,7 +1237,9 @@ from .routing  import RoutingDecision
 from .publisher import PublishRequest, PublishReceipt, PublisherOutput
 from .analyst  import EngagementMetrics, AnalyticsReport
 from .user     import UserFeedback, HumanCheckpointDecision
-from .tools  import Tool, ToolEnvelope, ToolRegistry
+from .tools  import Tool, ToolEnvelope
+# NOTE: ToolRegistry is available via pred17ator.tools.ToolRegistry, not here in models,
+# due to import-linter layering constraints (tools -> models dependency direction).
 from .errors import (
     ErrorEnvelope, Pred17atorError, ContractViolation, ToolError,
     LLMError, RateLimitError, SafetyBlockError, CycleExhaustedError,
