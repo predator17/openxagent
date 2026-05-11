@@ -478,7 +478,9 @@ class TestPrecisionOnCorpus:
             true_pos += tp
             false_pos += fp
 
-        precision = true_pos / (true_pos + false_pos) if (true_pos + false_pos) > 0 else 1.0
+        precision = (
+            true_pos / (true_pos + false_pos) if (true_pos + false_pos) > 0 else 1.0
+        )
         assert precision >= 0.95, f"Precision {precision:.3f} < 0.95 on corpus"
 
     def test_recall_on_corpus(
@@ -520,7 +522,9 @@ class TestPrecisionOnCorpus:
             true_pos += tp
             false_neg += fn
 
-        recall = true_pos / (true_pos + false_neg) if (true_pos + false_neg) > 0 else 1.0
+        recall = (
+            true_pos / (true_pos + false_neg) if (true_pos + false_neg) > 0 else 1.0
+        )
         assert recall >= 0.95, f"Recall {recall:.3f} < 0.95 on corpus"
 
 
@@ -683,7 +687,9 @@ class TestProductionConfig:
         for pattern, token, post_check in rules:
             assert hasattr(pattern, "sub"), "Rule pattern must be compiled"
             assert isinstance(token, str), "Rule token must be a string"
-            assert token.startswith("[REDACTED:"), f"Token '{token}' does not match expected format"
+            assert token.startswith(
+                "[REDACTED:"
+            ), f"Token '{token}' does not match expected format"
             if post_check is not None:
                 assert callable(post_check), "post_check must be callable or None"
 
@@ -701,9 +707,9 @@ class TestProductionConfig:
         }
         found_tokens = {tok for _, tok, _ in rules}
         # All found tokens must be in the expected set
-        assert found_tokens == expected_tokens, (
-            f"Token mismatch: found {found_tokens}, expected {expected_tokens}"
-        )
+        assert (
+            found_tokens == expected_tokens
+        ), f"Token mismatch: found {found_tokens}, expected {expected_tokens}"
 
     def test_no_fallback_triggered(self) -> None:
         """get_rules() loaded from YAML, not fallback patterns.
@@ -719,6 +725,6 @@ class TestProductionConfig:
         dob_pattern = dob_rules[0][0].pattern
         # The YAML DOB regex contains named months;
         # the fallback does NOT (after our DEFECT B fix).
-        assert "January" in dob_pattern, (
-            "DOB regex lacks named-month pattern — likely loaded from fallback, not YAML"
-        )
+        assert (
+            "January" in dob_pattern
+        ), "DOB regex lacks named-month pattern — likely loaded from fallback, not YAML"
