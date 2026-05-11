@@ -179,6 +179,12 @@ layers = [
   "pred17ator.tools | pred17ator.llm | pred17ator.memory | pred17ator.safety",
   "pred17ator.models | pred17ator.utils",
 ]
+ignore_imports = [
+  # safety/pii.py is a documented facade re-export from memory/pii.py (Doc #12 §18.1)
+  "pred17ator.safety.pii -> pred17ator.memory.pii",
+  # memory/pii.py uses LLMGateway for P-28 moderation pass (Doc #12 §13.2)
+  "pred17ator.memory.pii -> pred17ator.llm._gateway_types",
+]
 
 # NOTE: "Agents do not import each other" forbidden contract deferred until
 # agents have concrete implementations. The layered contract above already
