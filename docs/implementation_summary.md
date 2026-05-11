@@ -22,7 +22,7 @@
 | 8 | TASK-008 | LLM Gateway (OpenRouter primary + LiteLLM fallback chain) | Done | 2026-05-10 |
 | 9 | TASK-009 | Tool Registry skeleton (typed, mockable) | Done | 2026-05-10 |
 | 10 | TASK-010 | Logging, tracing & Langfuse exporter with PII redaction | Done | 2026-05-11 |
-| 11 | TASK-011 | Memory layer — Chroma backend, chunking, schema versioning | In-Progress | — |
+| 11 | TASK-011 | Memory layer — Chroma backend, chunking, schema versioning | Done | 2026-05-11 |
 
 ---
 
@@ -2427,7 +2427,7 @@ TOTAL                                                 144      7     32      5  
 | Phase | Phase 0 — Foundations |
 | Dependencies | TASK-001 (Done), TASK-010 (Done — PIIScrubber for pre-storage redaction) |
 | Source Documents | PRD §Memory Layer – Full Specification, §Memory Layer Schema; HLD §8; Doc #3 §10; Doc #4 §15 (F-11); Doc #6 §5, §6; Doc #7 §19.6; Doc #9 TT-memory; ADR-0003 |
-| Status | In-Progress |
+| Status | Done |
 
 ### 2. Execution Plan
 
@@ -2616,7 +2616,7 @@ TOTAL                                     181     13     36      7    91%
 
 ### 7. Git Commit ID
 
-_Pending user approval and commit._
+`90a2419` — feat: implement TASK-011
 
 ### 8. Critical Notes
 

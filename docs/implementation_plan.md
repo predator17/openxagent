@@ -262,7 +262,7 @@ flowchart TD
 **Validation Steps:** `pytest tests/unit/observability/ -q`; manual smoke against a local Langfuse instance.
 **Risks / Notes:** Redaction must be applied **before** Langfuse SDK enqueue, not after.
 
-**Status:** In-Progress
+**Status:** Done
 **Title:** Memory layer — Chroma backend, chunking, schema versioning
 **Description:** **TDD.** Implement `memory/` per PRD §Memory Layer: Chroma local store with `sentence-transformers/all-MiniLM-L6-v2` (384-dim) embeddings, `RecursiveCharacterTextSplitter` (max 512 tokens/chunk), versioned collection names `pred17ator_v{N}`, automated migration on startup, and the schema fields `draft_text`, `visual_references`, `performance_metrics`, `user_feedback_history`, `style_keywords`.
 **Source Documents:** PRD §Memory Layer; HLD §8; ADR-0003; F-11.
