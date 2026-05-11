@@ -587,7 +587,7 @@ def supervisor(state: GraphState) -> dict:
 | Embedding model | `sentence-transformers/all-MiniLM-L6-v2`, **384 dims** |
 | Chunking | LangChain **RecursiveCharacterTextSplitter**, max **512 tokens** per semantic paragraph |
 | Retention | Feedback + style refs **indefinite**; old drafts auto-archived after **90 days** (configurable) |
-| Schema migration | Versioned collection names `pred17ator_v{version}`; automated migration on startup |
+| Schema migration | Versioned collection names `pred17ator_v{version}_{field}`; automated migration on startup |
 | PII handling | Automatic redaction of `user_feedback_history` before storage (regex + Grok-4 moderation prompt) |
 | Backup | Daily cron snapshot `./backups/chroma_YYYYMMDD.tar.gz`; one-command restore; weekly full JSON export `./backups/json/`; on-demand JSON export |
 | Migration to Pinecone | Documented in `docs/migration-pinecone.md` (zero-downtime export/import via JSON dump) |

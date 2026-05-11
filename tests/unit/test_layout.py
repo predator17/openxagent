@@ -110,6 +110,7 @@ REQUIRED_STUB_MODULES = [
     "llm/budget.py",
     "llm/prompts.py",
     "memory/chroma_store.py",
+    "memory/chunking.py",
     "memory/retention.py",
     "memory/backup.py",
     "safety/pii.py",

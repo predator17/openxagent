@@ -479,7 +479,7 @@ Pre-Publisher gate that screens for toxicity, bias, misinformation, and platform
 - FR-11.1 Embedding model `sentence-transformers/all-MiniLM-L6-v2` (384-dim).
 - FR-11.2 Chunking via LangChain `RecursiveCharacterTextSplitter`, max 512 tokens.
 - FR-11.3 TTL: feedback & style refs indefinite; old drafts auto-archived after 90 days (configurable).
-- FR-11.4 Versioned collection names `pred17ator_v{version}`; automated migration on startup.
+- FR-11.4 Versioned collection names `pred17ator_v{version}_{field}`; automated migration on startup.
 - FR-11.5 PII redaction before storage via regex blocklist + Grok-4 moderation prompt (BR-06).
 - FR-11.6 Daily backup `./backups/chroma_YYYYMMDD.tar.gz`; weekly JSON export `./backups/json/`; one-command restore.
 

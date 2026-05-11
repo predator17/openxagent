@@ -39,6 +39,13 @@ from .errors import (
     ToolError,
     ToolNotAllowedError,
 )
+from .memory import (
+    ARCHIVABLE_FIELDS,
+    INDEFINITE_RETENTION_FIELDS,
+    MEMORY_FIELDS,
+    ChromaRecord,
+    CollectionVersion,
+)
 from .publisher import PublisherOutput, PublishReceipt, PublishRequest
 from .research import ResearchBrief, ResearchClaim
 from .routing import RoutingDecision
@@ -76,13 +83,18 @@ from .writer import (
 )
 
 __all__ = [
+    "ARCHIVABLE_FIELDS",
     "ERROR_CODES",
+    "INDEFINITE_RETENTION_FIELDS",
+    "MEMORY_FIELDS",
     "AnalyticsReport",
     "BudgetExceededError",
     "CheckpointReplayError",
+    "ChromaRecord",
     "Citation",
     "ClipSimilarityInput",
     "ClipSimilarityOutput",
+    "CollectionVersion",
     "ContentId",
     "ContractViolation",
     "CostBreakdown",

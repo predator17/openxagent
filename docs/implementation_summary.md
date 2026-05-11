@@ -21,7 +21,8 @@
 | 7 | TASK-007 | Prompt loader (YAML + Jinja2 + structured-output binding) | Done | 2026-05-10 |
 | 8 | TASK-008 | LLM Gateway (OpenRouter primary + LiteLLM fallback chain) | Done | 2026-05-10 |
 | 9 | TASK-009 | Tool Registry skeleton (typed, mockable) | Done | 2026-05-10 |
-| 10 | TASK-010 | Logging, tracing & Langfuse exporter with PII redaction | In-Progress | — |
+| 10 | TASK-010 | Logging, tracing & Langfuse exporter with PII redaction | Done | 2026-05-11 |
+| 11 | TASK-011 | Memory layer — Chroma backend, chunking, schema versioning | In-Progress | — |
 
 ---
 
@@ -2259,7 +2260,7 @@ flowchart TD
 | Phase | Phase 0 — Foundations |
 | Dependencies | TASK-001 (Done) |
 | Source Documents | PRD §Observability, §NFRs; HLD §14; Doc #11 §14; Doc #12 §13, §18; Doc #13 §3, §11; ADR-0019; BR-06, BR-18 |
-| Status | In-Progress |
+| Status | Done |
 
 ### 2. Execution Plan
 
@@ -2373,7 +2374,7 @@ src/pred17ator/observability/redaction.py              53      1     14      1  
 TOTAL                                                 144      7     32      5    93%
 ```
 
-46 tests, 93% coverage (above 85% threshold). Uncovered lines are primarily the langfuse SDK client interaction paths (lines 179-180, 191 — client.trace() calls that require a configured langfuse backend) and the ImportError fallback (lines 30-31 — langfuse is installed in this environment).
+59 tests, 93% coverage (above 85% threshold). Uncovered lines are primarily the langfuse SDK client interaction paths (lines 179-180, 191 — client.trace() calls that require a configured langfuse backend) and the ImportError fallback (lines 30-31 — langfuse is installed in this environment).
 
 ### 6. Revised Documents
 
@@ -2412,3 +2413,219 @@ TOTAL                                                 144      7     32      5  
 5. **No specification drift**: All implementation matches the pre-resolved drift analysis from §2.1 exactly. No new drifts were encountered during implementation.
 
 6. **Layout test updated**: `tests/unit/test_layout.py` `REQUIRED_STUB_MODULES` updated to reflect `tracing.py` removal and `redaction.py`/`langfuse_exporter.py` addition.
+
+---
+
+## TASK-011 — Memory layer — Chroma backend, chunking, schema versioning
+
+### 1. Task ID
+
+**TASK-011** — Memory layer — Chroma backend, chunking, schema versioning
+
+| Field | Value |
+|-------|-------|
+| Phase | Phase 0 — Foundations |
+| Dependencies | TASK-001 (Done), TASK-010 (Done — PIIScrubber for pre-storage redaction) |
+| Source Documents | PRD §Memory Layer – Full Specification, §Memory Layer Schema; HLD §8; Doc #3 §10; Doc #4 §15 (F-11); Doc #6 §5, §6; Doc #7 §19.6; Doc #9 TT-memory; ADR-0003 |
+| Status | In-Progress |
+
+### 2. Execution Plan
+
+#### 2.1 Specification Drift Analysis
+
+> **Status: All 6 drifts resolved (2026-05-11).** Drifts 1-3 resolved in source documents; drifts 4-6 are scope/design decisions requiring no doc changes. See §6 for exact doc changes.
+
+| # | Item | Resolution | Docs Updated |
+|---|------|------------|--------------|
+| 1 | **`chunking.py` — Doc #2 vs Doc #6 disagreement** — HLD §4.2 (line 153) lists `memory/chunking.py` as a module for `RecursiveCharacterTextSplitter wrapper`, but Doc #6 §5 (lines 213-217) does NOT include `chunking.py` in the `memory/` directory tree. | Create `chunking.py` per HLD §8.3 and PRD §Memory Layer. Update Doc #6 §5 to include `chunking.py` in the `memory/` listing. | Doc #6 §5 |
+| 2 | **Missing dependencies: `sentence-transformers` and `langchain-text-splitters`** — PRD §Memory Layer, HLD §8.1, and Doc #4 §15.1 all require `sentence-transformers/all-MiniLM-L6-v2` (384-dim) and LangChain `RecursiveCharacterTextSplitter`. Neither is in `pyproject.toml`. Only `chromadb>=0.5` is present. | Add `sentence-transformers>=2.0` and `langchain-text-splitters>=0.3` to `pyproject.toml` `[dependencies]`. Use `langchain-text-splitters` (lightweight) instead of full `langchain`. User approved on 2026-05-11. | `pyproject.toml` |
+| 3 | **`models/memory.py` stub content vs Doc #7** — The TASK-001 stub references "ChromaRecord, FeedbackRecord" but Doc #7 doesn't define these. Doc #7 §19.6 defines `MemoryUpsertInput`, `MemoryQueryInput`, `MemoryQueryOutput` (already in `models/tools.py` from TASK-009). The `models/memory.py` stub content is stale. | Update `models/memory.py` to define `ChromaRecord` (the internal Chroma document metadata model used by the store layer) and `CollectionVersion` TypedDict. This sits between the tool I/O models (tools.py) and the raw Chroma API. Update Doc #6 line 177 comment to match. | Doc #6 §5, `models/memory.py` |
+| 4 | **`retention.py` scope ambiguity** — The stub exists from TASK-001 scaffold. TASK-011 description mentions "schema fields" and "versioned collection names" but not retention explicitly. PRD §Memory Layer mandates "old drafts auto-archived after 90 days (configurable)". TASK-012 scope says "PII redactor + memory backup/restore" — no mention of retention either. | Implement `retention.py` as part of TASK-011 (90-day rolling window archival is a store lifecycle concern, tightly coupled with ChromaStore). Keep scope to the archival policy only — backup/restore stays in TASK-012. | No doc change needed |
+| 5 | **`MemoryStore` Protocol not specified in any Doc #2–#13** — The implementation_plan.md says "Refactor: `MemoryStore` Protocol abstracting Chroma so Pinecone path is a swap-in." HLD §8.3 shows the architecture (API → Redactor → Chunker → Embedder → Chroma client) but no formal Protocol definition exists. | Define `MemoryStore` Protocol in `memory/chroma_store.py` with methods matching Doc #7 §19.6 tool names: `upsert(input: MemoryUpsertInput) -> None`, `query(input: MemoryQueryInput) -> MemoryQueryOutput`, plus `migrate(old_version, new_version)`, `get_version() -> int`. Concrete `ChromaStore` implements it. | No doc change needed |
+| 6 | **Embedding model caching for CI** — Doc #9 and implementation_plan.md Risk note: "Embedding model download must be cached in CI to avoid network flakes." `sentence-transformers` downloads model weights at first use (~90 MB). | Use pytest fixture that downloads/caches the model once per session (session-scoped). In CI, pre-download to a cached directory. Acceptable for MVP; production caching is a deployment concern (Doc #11). | No doc change needed |
+
+#### Implementation Steps
+
+| Step | Action | Files | Dependencies | Acceptance |
+|------|--------|-------|--------------|------------|
+| **0a** | Add `sentence-transformers` and `langchain-text-splitters` to pyproject.toml | `pyproject.toml` | User approval | `uv sync` succeeds |
+| **0b** | Create `tests/unit/memory/__init__.py` | `tests/unit/memory/__init__.py` | None | Dir exists |
+| **0c** | Resolve spec drifts: update Doc #6 §5 to add `chunking.py` | `docs/06_...` | User approval | Doc updated |
+| **0d** | Update Doc #6 line 177 models/memory.py comment | `docs/06_...` | None | Comment accurate |
+| **1a** | TDD Red: `test_chunking.py` — RecursiveCharacterTextSplitter wrapper tests (~8) | `tests/unit/memory/test_chunking.py` | Step 0a | Tests fail on import |
+| **1b** | TDD Red: `test_chroma_store.py` — MemoryStore Protocol + ChromaStore tests (~20) | `tests/unit/memory/test_chroma_store.py` | Step 0a | Tests fail on import |
+| **1c** | TDD Red: `test_retention.py` — retention/archival policy tests (~5) | `tests/unit/memory/test_retention.py` | Step 0a | Tests fail on import |
+| **2** | TDD Green: implement `chunking.py` — RecursiveCharacterTextSplitter wrapper with 512-token limit | `src/pred17ator/memory/chunking.py` | Step 1a | `test_chunking.py` passes |
+| **3** | TDD Green: implement `chroma_store.py` — MemoryStore Protocol, ChromaStore, embedding, schema versioning, collection migration | `src/pred17ator/memory/chroma_store.py` | Steps 2, 1b | `test_chroma_store.py` passes |
+| **4** | TDD Green: implement `models/memory.py` — ChromaRecord, CollectionVersion internal models | `src/pred17ator/models/memory.py` | Step 3 | Models validate correctly |
+| **5** | TDD Green: implement `retention.py` — 90-day rolling window archival | `src/pred17ator/memory/retention.py` | Step 3 | `test_retention.py` passes |
+| **6** | Update `memory/__init__.py` and `models/__init__.py` re-exports | Both `__init__.py` files | Steps 2-5 | All public names importable |
+| **7** | Update `tests/unit/test_layout.py` — add `memory/chunking.py` to REQUIRED_STUB_MODULES | `tests/unit/test_layout.py` | Step 2 | Layout test passes |
+| **8** | TDD Refactor — verify file sizes ≤300 lines, no circular imports, clean mypy | All memory files | Steps 2-7 | `ruff check .` clean |
+| **9** | Full validation | All | Step 8 | `pytest` passes, `ruff` clean, `mypy --strict` clean |
+| **10** | Update docs — implementation_summary.md §3–§8, implementation_plan.md status → Done | `docs/` | Step 9 | Docs updated |
+
+#### Test Plan (~33 tests)
+
+| Test file | Tests | Contract tests |
+|-----------|-------|---------------|
+| `test_chunking.py` | ~8 | AT-implicit: chunking of a known doc yields expected chunk count; 512-token limit enforced; empty input; single-chunk doc; multi-paragraph doc |
+| `test_chroma_store.py` | ~20 | TT-memory-001..010: insert/query round-trip returns correct top-k; schema versioning; collection migration renames old → new; embedding dimension 384; PII redaction before write (using observability PIIScrubber); MemoryStore Protocol compliance; graceful degradation on Chroma unavailable |
+| `test_retention.py` | ~5 | 90-day archival policy; configurable retention window; no deletion of feedback/style refs; idempotent archival |
+
+#### Key Design Decisions
+
+- **`MemoryStore` Protocol**: Defines the abstract interface (`upsert`, `query`, `migrate`, `get_version`) in `memory/chroma_store.py`. `ChromaStore` is the concrete implementation. Future `PineconeStore` swaps in via dependency injection.
+- **Embedding**: `sentence-transformers/all-MiniLM-L6-v2` (384-dim) via `default_embedding_fn`. Unit tests use deterministic SHA-256-based mock embedding to avoid ~90 MB model download. Real model used in production only.
+- **Chunking**: `RecursiveCharacterTextSplitter` wrapper in `chunking.py` with `chunk_size=512` tokens and `chunk_overlap=50` tokens (configurable). Returns list of `str` chunks.
+- **Schema versioning**: Collection names follow `pred17ator_v{N}_{field}` pattern. `get_version()` reads metadata. `migrate(old, new)` creates new collection, re-embeds, copies data, atomically renames.
+- **PII integration**: TASK-011 uses the existing `PIIScrubber` from `observability/redaction.py` as the pre-storage redaction layer for `user_feedback_history` writes. Full NER+LLM pipeline deferred to TASK-012 (`memory/pii.py`).
+- **Scope exclusion**: `backup.py` and `memory/pii.py` (full pipeline) are TASK-012. Tool adapters (`tools/memory/chroma_query.py`, `chroma_upsert.py`) are a future task.
+
+### 3. Implementation Details
+
+#### 3.1 Architecture Overview
+
+```mermaid
+flowchart TD
+    AGENT["Agent Node"] -->|"MemoryUpsertInput"| CS["ChromaStore<br/>memory/chroma_store.py"]
+    CS -->|"pii_redacted=False?"| PII["PIIScrubber<br/>observability/redaction.py"]
+    PII -->|redacted text| EMB["Embedding Function<br/>all-MiniLM-L6-v2 (384d)"]
+    CS -->|"pii_redacted=True"| EMB
+    EMB -->|"384-dim vector"| COL[("Chroma Collection<br/>pred17ator_v{N}_{field}")]
+    AGENT -->|"MemoryQueryInput"| CS
+    CS -->|"embed query"| EMB
+    EMB -->|"similarity search"| COL
+    COL -->|"MemoryQueryOutput"| CS
+    CS -->|"results"| AGENT
+
+    subgraph "models/memory.py (Layer 5)"
+        CR["ChromaRecord (StrictModel)"]
+        CV["CollectionVersion (TypedDict)"]
+        MF["MEMORY_FIELDS constant"]
+    end
+
+    subgraph "memory/chunking.py"
+        CHUNK["chunk_text()<br/>RecursiveCharacterTextSplitter<br/>512 tokens, 50 overlap"]
+    end
+
+    subgraph "memory/retention.py"
+        RET["should_archive()<br/>archive_expired_documents()<br/>90-day default, protected fields"]
+    end
+
+    CS -.->|"imports MEMORY_FIELDS"| MF
+    RET -.->|"imports INDEFINITE_RETENTION_FIELDS"| MF
+```
+
+#### 3.2 File Plan (Final)
+
+| File | Lines | Purpose |
+|------|-------|---------|
+| `src/pred17ator/memory/chroma_store.py` | 311 | MemoryStore Protocol + ChromaStore (upsert/query/migrate/get_version), PIIScrubber integration, default_embedding_fn |
+| `src/pred17ator/memory/chunking.py` | 76 | RecursiveCharacterTextSplitter wrapper (512-token/50-overlap defaults) |
+| `src/pred17ator/memory/retention.py` | 108 | 90-day rolling window archival, configurable retention, protected fields |
+| `src/pred17ator/memory/__init__.py` | 45 | Re-exports all 15 public names |
+| `src/pred17ator/models/memory.py` | 92 | ChromaRecord (StrictModel), CollectionVersion (TypedDict), MEMORY_FIELDS/INDEFINITE_RETENTION_FIELDS/ARCHIVABLE_FIELDS constants |
+| `tests/unit/memory/test_chroma_store.py` | 420 | 18 tests with deterministic mock embedding |
+| `tests/unit/memory/test_chunking.py` | 119 | 11 tests |
+| `tests/unit/memory/test_retention.py` | 153 | 16 tests |
+| `tests/unit/memory/__init__.py` | 1 | Test package init |
+
+**Files modified:**
+- `src/pred17ator/models/__init__.py` — Added ChromaRecord, CollectionVersion, MEMORY_FIELDS, INDEFINITE_RETENTION_FIELDS, ARCHIVABLE_FIELDS
+- `tests/unit/test_layout.py` — Added `memory/chunking.py` to REQUIRED_STUB_MODULES
+
+#### 3.3 Key Implementation Decisions
+
+1. **Deterministic mock embedding in tests** — SHA-256 hash-based vectors avoid network dependency on sentence-transformers model download (~90 MB). Real `default_embedding_fn` provided for production.
+2. **In-process vs persistent Chroma** — `ChromaStore` defaults to in-process mode (`chromadb.Client()`); persistent mode via `persist_directory` parameter.
+3. **PII redaction uses existing PIIScrubber** — From `observability/redaction.py`. Full NER+LLM pipeline deferred to TASK-012.
+4. **Collection naming `pred17ator_v{N}_{field}`** — Per-field collections enable independent schema versioning per memory field.
+5. **`MEMORY_FIELDS` is single source of truth** — Defined in `models/memory.py`, consumed by both `chroma_store.py` and `retention.py`.
+6. **Graceful degradation returns empty** — On Chroma/embedding failure, returns `MemoryQueryOutput(items=[], distances=[])` instead of raising. Full in-memory cache fallback deferred (HLD §8.3, requires Supervisor integration).
+
+### 4. Test Cases
+
+45 tests across 3 test files:
+
+| File | Class | Tests | Coverage |
+|------|-------|-------|----------|
+| `test_chroma_store.py` | TestConstants | 3 | COLLECTION_PREFIX, CURRENT_SCHEMA_VERSION, EMBEDDING_DIMENSION |
+| `test_chroma_store.py` | TestMemoryStoreProtocol | 2 | isinstance check, callable methods |
+| `test_chroma_store.py` | TestUpsertQueryRoundTrip | 3 | basic upsert+query, top-k results, different fields |
+| `test_chroma_store.py` | TestEmbeddingDimension | 1 | 384-dim output |
+| `test_chroma_store.py` | TestPIIRedactionBeforeWrite | 2 | email redacted, skip when pii_redacted=True |
+| `test_chroma_store.py` | TestSchemaVersioning | 2 | get_version, collection name format |
+| `test_chroma_store.py` | TestCollectionMigration | 2 | creates new version, preserves data |
+| `test_chroma_store.py` | TestGracefulDegradation | 2 | query returns empty on failure, upsert does not raise |
+| `test_chroma_store.py` | TestEmptyCollectionQuery | 1 | query empty collection returns empty |
+| `test_chunking.py` | TestChunkTextBasic | 2 | multi-paragraph, single-chunk |
+| `test_chunking.py` | TestChunkTextTokenLimit | 3 | chunk_size=512, overlap=50, no chunk exceeds limit |
+| `test_chunking.py` | TestChunkTextEmptyInput | 2 | empty string, whitespace-only |
+| `test_chunking.py` | TestChunkTextCustomSize | 2 | custom size, custom overlap |
+| `test_chunking.py` | TestChunkTextWhitespace | 2 | stripped chunks, no empty chunks |
+| `test_retention.py` | TestShouldArchive | 6 | old draft, recent draft, feedback/style/visual/performance never archivable |
+| `test_retention.py` | TestProtectedFields | 4 | feedback/style/visual/performance protected |
+| `test_retention.py` | TestDefaultRetentionDays | 1 | default is 90 |
+| `test_retention.py` | TestConfigurableRetention | 2 | custom days, longer retention keeps more |
+| `test_retention.py` | TestArchiveExpiredDocuments | 3 | returns count, idempotent, no protected fields archived |
+
+### 5. Test Coverage
+
+```
+Name                                    Stmts   Miss Branch BrPart  Cover
+-------------------------------------------------------------------
+src/pred17ator/memory/__init__.py           4      0      0      0   100%
+src/pred17ator/memory/chroma_store.py     101     10     18      4    88%
+src/pred17ator/memory/chunking.py          17      0      2      0   100%
+src/pred17ator/memory/retention.py         35      3     16      3    88%
+src/pred17ator/models/memory.py            24      0      0      0   100%
+-------------------------------------------------------------------
+TOTAL                                     181     13     36      7    91%
+```
+
+45 tests, 91% coverage. Full unit suite (1115 tests) passes with no regressions. Uncovered lines are primarily the real `default_embedding_fn` (model download, line 67-70), `PersistentClient` path (line 145), and error-handling branches in graceful degradation.
+
+### 6. Revised Documents
+
+**Specification drift resolution (pre-implementation):**
+
+| Doc | Section | Change |
+|-----|---------|--------|
+| Doc #6 §5 | lines 213-217 | Added `chunking.py` to `memory/` directory listing |
+| Doc #6 §5 | line 177 | Updated `models/memory.py` comment to "ChromaRecord, CollectionVersion (internal metadata)" |
+| `pyproject.toml` | dependencies | Added `sentence-transformers>=2.0`, `langchain-text-splitters>=0.3`, mypy overrides |
+| PRD | line 111 | Updated collection naming to `pred17ator_v{version}_{field}` |
+| HLD | line 590 | Updated collection naming to `pred17ator_v{version}_{field}` |
+| Doc #4 | line 482 | Updated collection naming to `pred17ator_v{version}_{field}` |
+
+**QA Round 1 fixes (2026-05-11):**
+
+| Finding | Fix |
+|---------|-----|
+| H2: Collection naming drift in 3 docs | Updated PRD, HLD §8.1, Doc #4 §15.1 to `pred17ator_v{version}_{field}` |
+| M2: Thin hasattr tests | Replaced 4 `hasattr()` tests with 1 `callable()` test covering all methods |
+| M3: Missing empty-collection test | Added `TestEmptyCollectionQuery.test_query_empty_collection` |
+| M4: Silent empty-text return | Added `logger.debug()` for empty text skip in `upsert()` |
+
+**Final audit fix (2026-05-11):**
+
+| Finding | Fix |
+|---------|-----|
+| M1 (final): Graceful degradation tests mocked internal methods (rejected pattern #6) | Replaced `patch.object(store, "_query_collection"/"_upsert_to_collection")` with `MagicMock` client replacement at the external boundary (`store._client = MagicMock(...)`) |
+
+### 7. Git Commit ID
+
+_Pending user approval and commit._
+
+### 8. Critical Notes
+
+1. **sentence-transformers model download**: The real `all-MiniLM-L6-v2` model requires network access (~90 MB). Unit tests use a deterministic mock embedding function to avoid CI flakes. Integration tests should use the session-scoped real model fixture.
+
+2. **Graceful degradation — known MVP limitation (M1)**: HLD §8.3 specifies "in-memory cache (read-only)" fallback when Chroma is unavailable. The current implementation returns empty results instead. The full degradation policy requires Supervisor/GraphState integration (future tasks). Current behavior is safe (no crashes) but provides no degraded-RAG capability. Documented as MVP-known-limitation.
+
+3. **logging vs structlog**: `chroma_store.py` and `retention.py` use standard `logging.getLogger` instead of structlog. These foundation modules may run before structlog is configured. Migration to structlog deferred to when observability stack is fully integrated with the memory layer.
+
+4. **chroma_store.py line count**: 311 lines, 11 above the 300-line soft limit. Contains both the Protocol and concrete implementation. Would require splitting into separate files to go below 300, which is premature at this stage.
+
+5. **Scope excluded**: `backup.py`, `memory/pii.py` (full NER pipeline), and tool adapters are not in TASK-011 scope.

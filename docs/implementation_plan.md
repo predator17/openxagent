@@ -249,7 +249,7 @@ flowchart TD
 **Risks / Notes:** Stubs must raise, not return placeholders, to prevent silent passes.
 
 **Task ID:** TASK-010
-**Status:** In-Progress
+**Status:** Done
 **Title:** Logging, tracing & Langfuse exporter with PII redaction
 **Description:** **TDD.** Implement `observability/` per HLD §14 and Doc #11/§13: structured JSON logging (`structlog`), Langfuse exporter with **10 % production sampling** (100 % on errors and Safety blocks), and a redaction middleware that scrubs PII before any export (BR-06, BR-18). Cost-attribution tags (LiteLLM call id, agent name, thread id) propagate into every span.
 **Source Documents:** PRD §Observability, §NFRs; HLD §14; Doc #11 §14 (Monitoring & Observability Stack); Doc #13 §3 (Quality KPI Tree), §11 (Observability Architecture); ADR-0019; BR-06, BR-18.
@@ -262,7 +262,7 @@ flowchart TD
 **Validation Steps:** `pytest tests/unit/observability/ -q`; manual smoke against a local Langfuse instance.
 **Risks / Notes:** Redaction must be applied **before** Langfuse SDK enqueue, not after.
 
-**Task ID:** TASK-011
+**Status:** In-Progress
 **Title:** Memory layer — Chroma backend, chunking, schema versioning
 **Description:** **TDD.** Implement `memory/` per PRD §Memory Layer: Chroma local store with `sentence-transformers/all-MiniLM-L6-v2` (384-dim) embeddings, `RecursiveCharacterTextSplitter` (max 512 tokens/chunk), versioned collection names `pred17ator_v{N}`, automated migration on startup, and the schema fields `draft_text`, `visual_references`, `performance_metrics`, `user_feedback_history`, `style_keywords`.
 **Source Documents:** PRD §Memory Layer; HLD §8; ADR-0003; F-11.

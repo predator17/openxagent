@@ -108,7 +108,7 @@ All tools are Pydantic-validated and mockable for tests.
 - **Backend**: Chroma (local MVP default, `sentence-transformers/all-MiniLM-L6-v2` embedding model, 384 dimensions).
 - **Chunking Strategy**: Draft text split by semantic paragraphs (max 512 tokens per chunk) using LangChain RecursiveCharacterTextSplitter.
 - **Retention / TTL Policy**: Feedback history & style references retained indefinitely; old drafts auto-archived after 90 days (configurable).
-- **Schema Migration**: Versioned collection names (`pred17ator_v{version}`); automated migration script on startup.
+- **Schema Migration**: Versioned collection names (`pred17ator_v{version}_{field}`); automated migration script on startup.
 - **PII Handling**: Automatic redaction of any personally identifiable information in `user_feedback_history` before storage (using local regex + Grok-4 moderation prompt).
 - **Backup / Restore**: Daily cron snapshot (`./backups/chroma_YYYYMMDD.tar.gz`); one-command restore (`chroma restore --backup backups/xxx.tar.gz`); weekly full JSON export to `./backups/json/`; on-demand JSON export of all feedback/style history.
 - **Migration Path to Pinecone**: Documented in `docs/migration-pinecone.md` (zero-downtime export/import via JSON dump).

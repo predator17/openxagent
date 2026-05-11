@@ -174,7 +174,7 @@ pred17ator/
 │       │   ├── critic.py             # CriticOutput
 │       │   ├── safety.py             # SafetyOutput
 │       │   ├── routing.py            # RoutingDecision
-│       │   ├── memory.py             # ChromaRecord, FeedbackRecord, …
+│       │   ├── memory.py             # ChromaRecord, CollectionVersion (internal metadata)
 │       │   └── enums.py              # Phase, ContentType, Platform, RouteAction
 │       ├── graph/                    # LangGraph topology (HLD §5)
 │       │   ├── __init__.py
@@ -213,6 +213,7 @@ pred17ator/
 │       ├── memory/                   # Chroma wrapper + retention policies
 │       │   ├── __init__.py
 │       │   ├── chroma_store.py
+│       │   ├── chunking.py           # RecursiveCharacterTextSplitter wrapper (512 tokens)
 │       │   ├── retention.py          # 90-day rolling window, weekly export
 │       │   └── backup.py             # cron-invokable snapshot/restore
 │       ├── safety/                   # PII redaction, injection guard, WeChat policy
