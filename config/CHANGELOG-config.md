@@ -57,6 +57,14 @@ entry here and a semver-bumped filename (for versioned configs).
   ADR-0009 (frozen chain order) and ADR-0010 (high-stakes model preference).
   Source: TASK-008 drift resolution.
 
+## [pii-rules-v1.0] - 2026-05-11
+
+### Added
+- `pii-rules-v1.0.yaml` -- externalized PII rule definitions for the
+  memory-level redaction pipeline. Regex patterns, redaction tokens,
+  NER entity mappings per Doc #12 ss13.1.
+  Source: TASK-012.
+
 ### Added
 - `ModelRoutingEntry.fallback_chain` -- optional per-agent fallback chain
   list in `config/models.py`. Defaults to empty (uses global default chain).

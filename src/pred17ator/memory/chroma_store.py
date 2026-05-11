@@ -18,13 +18,13 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import chromadb
 
+from pred17ator.memory.pii import MemoryPIIRedactor
 from pred17ator.models.memory import MEMORY_FIELDS
 from pred17ator.models.tools import (
     MemoryQueryInput,
     MemoryQueryOutput,
     MemoryUpsertInput,
 )
-from pred17ator.observability.redaction import PIIScrubber
 
 if TYPE_CHECKING:
     from chromadb.api.models.Collection import Collection
@@ -71,10 +71,11 @@ def default_embedding_fn(texts: list[str]) -> list[list[float]]:
 
 
 # ---------------------------------------------------------------------------
-# PII scrubber singleton for pre-storage redaction
+# PII redactor singleton for pre-storage redaction (Doc #12 ss13.2)
+# gateway=None: storage-level redaction uses regex + NER only (no LLM).
 # ---------------------------------------------------------------------------
 
-_pii_scrubber = PIIScrubber()
+_pii_redactor = MemoryPIIRedactor(gateway=None)
 
 
 # ---------------------------------------------------------------------------
@@ -151,7 +152,7 @@ class ChromaStore:
     def upsert(self, data: MemoryUpsertInput) -> None:
         """Insert or update a document (Doc #7 §19.6 ``memory.upsert``).
 
-        Applies PII redaction via ``PIIScrubber`` when
+        Applies PII redaction via ``MemoryPIIRedactor`` when
         ``data.pii_redacted`` is ``False``.
         """
         text = data.payload.get("text", "")
@@ -164,7 +165,7 @@ class ChromaStore:
 
         # PII redaction for non-redacted content
         if not data.pii_redacted:
-            text = _pii_scrubber.scrub(text)
+            text = _pii_redactor.redact(text, field=data.field)
 
         # Embed the text
         try:

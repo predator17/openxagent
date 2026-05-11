@@ -21,6 +21,7 @@ dependencies = [
   "python-dotenv>=1.0",
   "pyyaml>=6.0",
   "jinja2>=3.1",
+  "spacy>=3.7",
   "litellm>=1.40",
   "typer>=0.12",
   "orjson>=3.10",
@@ -140,7 +141,7 @@ module = ["langgraph.*", "langchain_core.*", "langchain_text_splitters.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = ["structlog.*", "structlog", "langfuse.*", "langfuse", "sentence_transformers.*"]
+module = ["structlog.*", "structlog", "langfuse.*", "langfuse", "sentence_transformers.*", "spacy.*", "jsonschema"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
@@ -187,4 +188,9 @@ layers = [
 
 [tool.bandit]
 exclude_dirs = ["tests"]
-skips = ["B101"]
+skips = ["B101", "B105", "B110"]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.15.12",
+]

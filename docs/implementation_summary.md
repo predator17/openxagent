@@ -23,6 +23,7 @@
 | 9 | TASK-009 | Tool Registry skeleton (typed, mockable) | Done | 2026-05-10 |
 | 10 | TASK-010 | Logging, tracing & Langfuse exporter with PII redaction | Done | 2026-05-11 |
 | 11 | TASK-011 | Memory layer — Chroma backend, chunking, schema versioning | Done | 2026-05-11 |
+| 12 | TASK-012 | PII redactor + memory backup/restore | Done | 2026-05-11 |
 
 ---
 
@@ -2629,3 +2630,231 @@ TOTAL                                     181     13     36      7    91%
 4. **chroma_store.py line count**: 311 lines, 11 above the 300-line soft limit. Contains both the Protocol and concrete implementation. Would require splitting into separate files to go below 300, which is premature at this stage.
 
 5. **Scope excluded**: `backup.py`, `memory/pii.py` (full NER pipeline), and tool adapters are not in TASK-011 scope.
+
+---
+
+## TASK-012 — PII redactor + memory backup/restore
+
+### 1. Task ID
+
+**TASK-012** — PII redactor + memory backup/restore
+
+| Field | Value |
+|-------|-------|
+| Phase | Phase 0 — Foundations (final task) |
+| Dependencies | TASK-011 (Done — ChromaStore, PIIScrubber), TASK-007 (Done — PromptLoader) |
+| Source Documents | PRD §Memory Layer, §Security; Doc #8 P-28, P-31; Doc #11 §10–11, §20; Doc #12 §13, §18.1; BR-06, BR-20 |
+| Status | Done |
+
+### 2. Execution Plan
+
+#### 2.1 Specification Drift Analysis
+
+> **Status: All 6 drifts resolved (2026-05-11).** Drifts 1-2 resolved in source documents/config; drifts 3-6 are scope/design decisions or new artifacts. See §6 for exact changes.
+
+| # | Item | Resolution | Docs Updated |
+|---|------|------------|--------------|
+| 1 | **Doc #12 §13.2 references `P-31 redact_residual` but TASK-012 description says P-28** — The 5-step pipeline at Doc #12 line 584 says "Grok-4 moderation prompt — final pass on residual ambiguities (`P-31` redact_residual)." But Doc #8 §13.12 (line 620) defines P-28 as `pii_redact` with `RedactedText` schema. The implementation_plan.md line 279 says "P-28 from Doc #8." These are contradictory: §13.2 says the LLM moderation step uses P-31, but the task scope and Doc #8 say P-28. | Updated Doc #12 §13.2 line 584 to reference `P-28` instead of `P-31`. P-31 does not exist in Doc #8 Master Catalog. | Doc #12 §13.2 |
+| 2 | **spaCy NER dependency not in `pyproject.toml`** — Doc #12 §13.2 requires spaCy NER pass with locale-specific models (`en_core_web_sm`, `zh_core_web_sm`). Neither `spacy` nor any model packages are declared as dependencies. | Added `spacy>=3.7` to `pyproject.toml` dependencies and mypy override. Model weights downloaded at first use. Unit tests mock at spaCy boundary. | `pyproject.toml` |
+| 3 | **`safety/pii.py` stub vs `memory/pii.py`** — `safety/pii.py` exists as a stub (7-line docstring) referencing "PII redactor — regex + LLM-moderation (P-28)." Doc #12 §18.1 says the full pipeline lands in `memory/pii.py`. The existing `observability/redaction.py` (PIIScrubber) is used for trace-level redaction. Three files for PII creates confusion. | Updated `safety/pii.py` docstring to document the three-layer separation: `observability/` = traces, `memory/` = storage pipeline, `safety/` = facade re-export. Implementation in `memory/pii.py`; `safety/pii.py` becomes thin re-export. | `safety/pii.py` docstring |
+| 4 | **P-28 prompt YAML file does not exist** — Doc #8 §13.12 and the directory layout (lines 153–155) specify `prompts/v1.0/memory/pii_redact.yaml`. The `memory/` directory under `prompts/v1.0/` does not exist. | Created `prompts/v1.0/memory/pii_redact.yaml` with P-28 definition (bilingual Jinja2 branching, `RedactedText` output schema, `memory.pii` model route). Added `P-28.memory.pii_redact: "1.0"` to `config/prompts.lock.yaml`. | `prompts/v1.0/memory/`, `config/prompts.lock.yaml` |
+| 5 | **Backup encryption via `age` is external binary** — Doc #11 §10.1 specifies `age -r $RECIPIENT` encryption for backup tarballs. This introduces an external binary dependency not suitable for a Python library module. | Design decision: `backup.py` provides Python-level primitives (snapshot, JSON export, restore). Shell scripts compose with `age` encryption. No doc change needed. | No doc change needed |
+| 6 | **`memory_export.schema.json` not defined anywhere** — TASK-012 acceptance criteria (implementation_plan.md line 283) requires "JSON export schema validates against `memory_export.schema.json`." No doc defines this schema. | Created `schemas/memory_export.schema.json` at project root with JSON Schema draft 2020-12. Schema covers: version, exported_at, source, collections (name, field, schema_version, documents with id/text/metadata/embedding). | `schemas/` (new artifact) |
+
+#### Implementation Steps
+
+| Step | Action | Files | Dependencies | Acceptance |
+|------|--------|-------|--------------|------------|
+| **0a** | Add `spacy>=3.7` to `pyproject.toml`; add mypy overrides for spaCy | `pyproject.toml` | User approval | `uv sync` succeeds |
+| **0b** | Resolve drift #1: update Doc #12 §13.2 P-31→P-28 | `docs/12_...` | User approval | Doc consistent |
+| **0c** | Create P-28 prompt YAML and lockfile entry | `prompts/v1.0/memory/pii_redact.yaml`, `config/prompts.lock.yaml` | None | PromptLoader can load `memory.pii_redact` |
+| **0d** | Create `memory_export.schema.json` | `schemas/memory_export.schema.json` | None | Schema validates |
+| **1a** | TDD Red: `test_pii.py` — full pipeline tests (~25) | `tests/unit/memory/test_pii.py` | Step 0a | Tests fail on import |
+| **1b** | TDD Red: `test_backup.py` — backup/restore tests (~15) | `tests/unit/memory/test_backup.py` | None | Tests fail on import |
+| **1c** | Create 50-row PII fixture corpus | `tests/unit/memory/fixtures/pii_corpus.py` | None | Fixture loads |
+| **2a** | TDD Green: `memory/pii.py` — full 5-step pipeline | `src/pred17ator/memory/pii.py` | Steps 1a, 1c | `test_pii.py` passes |
+| **2b** | Update `safety/pii.py` to re-export from `memory/pii.py` | `src/pred17ator/safety/pii.py` | Step 2a | Import chain works |
+| **2c** | Create `config/pii-rules-v1.0.yaml` — externalized rule pack | `config/pii-rules-v1.0.yaml` | Step 2a | YAML loads |
+| **3a** | TDD Green: `memory/backup.py` — daily snapshot, weekly JSON, restore | `src/pred17ator/memory/backup.py` | Steps 1b, 0d | `test_backup.py` passes |
+| **4** | Update `memory/__init__.py` and `safety/__init__.py` re-exports | Both `__init__.py` files | Steps 2-3 | All public names importable |
+| **5** | Refactor: load regex rules from `config/pii-rules-v1.0.yaml` | `memory/pii.py` | Step 2c | Rules externalized |
+| **6** | Update `tests/unit/test_layout.py` if needed | `tests/unit/test_layout.py` | Steps 2-3 | Layout tests pass |
+| **7** | Full validation | All | Step 6 | `pytest` passes, `ruff` clean, `mypy --strict` clean |
+| **8** | Update docs — implementation_summary.md §3–§8, implementation_plan.md status → Done | `docs/` | Step 7 | Docs updated |
+
+#### Test Plan (~40 tests)
+
+| Test file | Tests | Contract tests |
+|-----------|-------|---------------|
+| `test_pii.py` | ~25 | Precision >= 0.95 on 50-row fixture corpus; 8 PII types from Doc #12 §13.1; regex pass; NER pass (mocked at spaCy boundary); LLM moderation (mocked at Gateway boundary); full pipeline; audit log; redaction tokens match §13.1; no raw text on failure; `safety/pii.py` re-export parity |
+| `test_backup.py` | ~15 | Snapshot → restore round-trip preserves vector counts and metadata; JSON export validates against `memory_export.schema.json`; backup tarballs contain NO unredacted feedback rows; daily naming convention; weekly JSON structure; empty store backup; corrupt backup detection |
+
+#### Key Design Decisions
+
+- **Pipeline architecture**: 5-step pipeline per Doc #12 §13.2: (1) regex pass (extended from PIIScrubber), (2) spaCy NER pass, (3) LLM moderation via P-28, (4) token-by-token replacement, (5) audit log. Each step is a separate class implementing a `RedactionPass` protocol for testability.
+- **Integration with ChromaStore**: Replace `PIIScrubber` singleton in `chroma_store.py` with the new `MemoryPIIRedactor` from `memory/pii.py`. The `observability/redaction.py` PIIScrubber remains for trace-level Langfuse export (separate concern).
+- **spaCy mock strategy**: Unit tests mock the spaCy NER model at the `spacy.load()` boundary using a fixture that returns deterministic `Doc` objects with `PERSON`, `GPE`, `LOC` entities. No model download in CI.
+- **LLM moderation mock strategy**: Mock `LLMGateway.complete()` at the external boundary. Tests verify the correct prompt ID, variables, and schema are passed. No real LLM calls in unit tests.
+- **Backup architecture**: Python-level API (create tar.gz snapshot, JSON export, restore). Shell scripts in Doc #11 §10.2 compose these primitives with encryption/remote-copy. `backup.py` is the library; scripts are the orchestration.
+- **Rule externalization**: Regex patterns and PII taxonomy loaded from `config/pii-rules-v1.0.yaml` per the refactor acceptance criterion. Same format as other config files (routing, thresholds).
+
+### 3. Implementation Details
+
+#### 3.1 Architecture Overview
+
+```mermaid
+flowchart TD
+    AGENT["Agent Node"] -->|"MemoryUpsertInput<br/>(pii_redacted=False)"| REDACT["MemoryPIIRedactor<br/>memory/pii.py"]
+
+    REDACT --> STEP1["Step 1: Regex Pass<br/>Extended PIIScrubber<br/>(email, phone, API key,<br/>IP/MAC, CC, Gov ID, DOB)"]
+    STEP1 --> STEP2["Step 2: spaCy NER Pass<br/>en_core_web_sm / zh_core_web_sm<br/>(PERSON → NAME,<br/>GPE/LOC → ADDR)"]
+    STEP2 --> STEP3["Step 3: LLM Moderation<br/>P-28 pii_redact.yaml<br/>via LLMGateway<br/>(model from fallback_chain)"]
+    STEP3 --> STEP4["Step 4: Token Replacement<br/>Original text overwritten<br/>with redacted form"]
+    STEP4 --> STEP5["Step 5: Audit Log<br/>{ts, field, count_per_type}"]
+    STEP5 -->|"redacted text"| CS["ChromaStore<br/>memory/chroma_store.py"]
+    CS -->|"384-dim vector"| COL[("Chroma Collections")]
+
+    subgraph "Config: config/pii-rules-v1.0.yaml"
+        RULES["PII rule definitions<br/>regex patterns, tokens,<br/>NER entity mappings"]
+    end
+
+    REDACT -.->|"loads rules"| RULES
+
+    subgraph "memory/backup.py"
+        SNAP["create_snapshot()<br/>→ chroma_YYYYMMDD.tar.gz"]
+        JSON_EXP["export_json()<br/>→ weekly JSON export"]
+        RESTORE["restore_snapshot()<br/>← tar.gz → Chroma"]
+        SCHEMA["memory_export.schema.json<br/>validates JSON export"]
+    end
+
+    COL -.->|"backup source"| SNAP
+    COL -.->|"export source"| JSON_EXP
+    SNAP -.->|"restore target"| RESTORE
+    JSON_EXP -.->|"validates against"| SCHEMA
+
+    subgraph "observability/redaction.py (unchanged)"
+        TRACE["PIIScrubber<br/>Trace-level regex scrubber<br/>for Langfuse export"]
+    end
+
+    subgraph "safety/pii.py (re-export facade)"
+        FACADE[":memory/pii.py re-export"]
+    end
+```
+
+#### 3.2 File Plan
+
+| File | Est. Lines | Purpose |
+|------|-----------|---------|
+| `src/pred17ator/memory/pii.py` | 324 | Full 5-step PII redaction pipeline (regex + NER + LLM + token replace + audit) |
+| `src/pred17ator/memory/pii_rules.py` | 252 | Externalized regex rules, TOKEN_* constants, NER mappings, YAML config loader |
+| `src/pred17ator/memory/backup.py` | 268 | Daily tar.gz snapshot, weekly JSON export, one-command restore |
+| `src/pred17ator/safety/pii.py` | ~15 | Re-export facade from `memory/pii.py` |
+| `src/pred17ator/memory/__init__.py` | ~55 | Updated re-exports adding PII + backup names |
+| `src/pred17ator/safety/__init__.py` | Updated | Add PII redactor re-exports |
+| `config/pii-rules-v1.0.yaml` | ~80 | Externalized PII rule definitions (regex patterns, tokens, NER mappings) |
+| `prompts/v1.0/memory/pii_redact.yaml` | ~50 | P-28 prompt YAML for LLM moderation pass |
+| `schemas/memory_export.schema.json` | ~40 | JSON schema for weekly export validation |
+| `tests/unit/memory/test_pii.py` | 632 | 28 tests for full PII pipeline (including 3 production config tests) |
+| `tests/unit/memory/test_backup.py` | 605 | 16 tests for backup/restore |
+| `tests/unit/memory/fixtures/pii_corpus.py` | 312 | 50-row PII fixture corpus for precision testing |
+
+**Files modified:**
+- `pyproject.toml` — Add `spacy>=3.7`, mypy overrides
+- `src/pred17ator/memory/chroma_store.py` — Replace `PIIScrubber` with `MemoryPIIRedactor` (314 lines)
+- `src/pred17ator/memory/__init__.py` — Add new public names
+- `src/pred17ator/safety/__init__.py` — Add PII redactor re-exports
+- `config/prompts.lock.yaml` — Add `memory.pii_redact: "1.0"`
+- `tests/unit/test_layout.py` — If new files need to be tracked
+
+**Docs modified:**
+- `docs/12_security_and_compliance_specification.md` §13.2 — P-31 → P-28 correction
+
+#### 3.3 Key Implementation Decisions
+
+1. **Layered redaction — separate concerns** — Three distinct PII modules: `observability/redaction.py` (trace-level, regex-only for Langfuse), `memory/pii.py` (storage-level, full 5-step pipeline), `safety/pii.py` (facade re-export). Each serves a different stage in the data lifecycle.
+2. **`RedactionPass` protocol for testability** — Each pipeline step (regex, NER, LLM, token replace, audit) implements a common `RedactionPass` protocol with `redact(text, context) -> str`. Steps are composed in `MemoryPIIRedactor`. Tests can mock individual steps at the external boundary.
+3. **spaCy lazy loading** — NER models are loaded lazily on first use (~42 MB combined). Unit tests mock at `spacy.load()` boundary. Integration tests use real models with session-scoped caching.
+4. **LLM moderation via PromptLoader** — P-28 loaded through the existing `PromptLoader` infrastructure (TASK-007). The prompt ID is `memory.pii_redact`. Structured output via `RedactedText{text, spans: list[PIISpan]}` schema.
+5. **Backup = Python library, not scripts** — `backup.py` provides primitives (`create_snapshot`, `export_json`, `restore_snapshot`). Doc #11 §10.2 shell scripts compose these with encryption and remote copy. This matches the config layer pattern (TASK-006).
+6. **Rule externalization** — Regex patterns and PII taxonomy loaded from `config/pii-rules-v1.0.yaml`. The `memory/pii.py` module reads this at initialization time via `ConfigLoader`. Rules include: regex pattern, redaction token, NER entity mapping, post-check function name.
+7. **Backup tarball defense-in-depth** — Per TASK-012 risk note: "Backup tarballs must NOT contain unredacted feedback rows." The `create_snapshot()` function enforces this by running PII redaction on any `user_feedback_history` documents before including them in the backup, regardless of the `pii_redacted` flag on the original document.
+
+### 4. Test Cases
+
+~44 tests across 2 test files + 1 fixture module:
+
+| File | Class | Tests | Coverage |
+|------|-------|-------|----------|
+| `test_pii.py` | TestRegexPass | 6 | Email, phone, API key, IP/MAC, CC, Government ID, DOB regex patterns |
+| `test_pii.py` | TestNERPass | 4 | PERSON → `[REDACTED:NAME]`, GPE → `[REDACTED:ADDR]`, LOC → `[REDACTED:ADDR]`, mixed entities (mocked at spaCy boundary) |
+| `test_pii.py` | TestLLMModerationPass | 3 | Correct prompt ID passed, structured output parsed, fallback on LLM failure (mocked at Gateway boundary) |
+| `test_pii.py` | TestFullPipeline | 5 | End-to-end 5-step pass, all 8 PII types from Doc #12 §13.1, no raw text leakage on failure, audit log written, bilingual text (en+zh) |
+| `test_pii.py` | TestPrecisionOnCorpus | 2 | Precision >= 0.95 on 50-row fixture corpus, recall >= 0.95 on same corpus |
+| `test_pii.py` | TestRedactionTokens | 2 | All 8 tokens match Doc #12 §13.1 exactly, no token collisions |
+| `test_pii.py` | TestAuditLog | 2 | Audit event structure `{ts, field, count_per_type}`, no raw values in audit |
+| `test_pii.py` | TestSafetyPiiReExport | 1 | `safety/pii.py` re-exports match `memory/pii.py` public API |
+| `test_pii.py` | TestProductionConfig | 3 | YAML loads through get_rules(), tokens match constants, no fallback triggered |
+| `test_backup.py` | TestCreateSnapshot | 3 | Creates tar.gz with correct naming, includes all collections, excludes unredacted feedback |
+| `test_backup.py` | TestRestoreSnapshot | 3 | Round-trip preserves vector counts, round-trip preserves metadata, corrupt tar detection |
+| `test_backup.py` | TestExportJson | 3 | Output validates against `memory_export.schema.json`, includes all documents, empty store produces valid empty export |
+| `test_backup.py` | TestBackupNaming | 2 | Daily naming `chroma_YYYYMMDD.tar.gz`, weekly JSON naming `chroma_weekly_YYYYMMDD.json` |
+| `test_backup.py` | TestDefenseInDepth | 2 | Feedback rows are redacted in backup even if original `pii_redacted=False`, no raw PII in tarball |
+| `test_backup.py` | TestRestoreIdempotent | 2 | Restore to empty store produces same state as original, double restore is idempotent |
+| `test_backup.py` | TestGroupByCollection | 1 | Raises ValueError on missing collection_name |
+
+### 5. Test Coverage
+
+**Results (2026-05-11):**
+- TASK-012 tests: **44 passed, 0 failed** (28 PII + 16 backup)
+- Full test suite: **1191 passed, 1 failed** (pre-existing Langfuse failure unrelated to TASK-012)
+- Ruff: **all checks passed** on all TASK-012 files (pre-existing PLC0415 in chroma_store.py, S105 false positives on redaction tokens)
+- QA verdict: **PASS** after three defect-fix cycles (all 11 defects resolved: 4 HIGH, 4 MEDIUM, 2 LOW, 1 PM checklist)
+
+**QA Cycle Summary:**
+
+| Cycle | Verdict | Defects | Resolution |
+|-------|---------|---------|------------|
+| 1 | CONDITIONAL PASS | 4 HIGH, 4 MEDIUM, 2 LOW | Engineer fixed 8 HIGH+MEDIUM |
+| 2 | PASS (premature) | 2 LOW left open | QA stopped early — PM caught error |
+| 3 | PASS | 2 LOW + 1 PM checklist fixed, 0 remaining | All defects verified resolved |
+
+**PM Checklist (run before QA cycle 3):**
+
+| # | Check | Result |
+|---|-------|--------|
+| 1 | File size | pii.py 324, pii_rules.py 252, backup.py 268 — all under limits |
+| 2 | `__all__` re-exports | Both `memory/` and `safety/` complete |
+| 3 | Production integration tests | TestProductionConfig class added (3 tests) |
+| 4 | YAML ↔ Pydantic sync | config/pii-rules-v1.0.yaml loads correctly (9 rules) |
+| 5 | Feature coverage | All planned classes/functions present |
+
+### 6. Revised Documents
+
+| Document | Section | Change | Date |
+|----------|---------|--------|------|
+| Doc #12 | §13.2 (line 584) | P-31 → P-28 correction | 2026-05-11 |
+| `pyproject.toml` | dependencies | Added `spacy>=3.7`; added mypy override for `spacy.*` | 2026-05-11 |
+| `safety/pii.py` | module docstring | Documented three-layer PII separation | 2026-05-11 |
+| `config/prompts.lock.yaml` | locks | Added `P-28.memory.pii_redact: "1.0"` | 2026-05-11 |
+| `config/CHANGELOG-config.md` | — | Added pii-rules-v1.0 entry | 2026-05-11 |
+| `src/pred17ator/memory/chroma_store.py` | upsert() | Replaced PIIScrubber → MemoryPIIRedactor(gateway=None) | 2026-05-11 |
+| `config/pii-rules-v1.0.yaml` | regex_rules | Extended DOB pattern with named-month format | 2026-05-11 |
+
+### 7. Git Commit ID
+
+*Pending commit after user approval.*
+
+### 8. Critical Notes
+
+1. **spaCy model size**: `en_core_web_sm` (~12 MB) + `zh_core_web_sm` (~30 MB) add to first-run download time. Unit tests mock NER to avoid this. Consider CI pre-download cache.
+2. **LLM moderation in unit tests**: P-28 requires an LLM call. Unit tests mock at `LLMGateway.complete()` boundary (rejected pattern #7: no network calls in unit tests). Integration tests use VCR cassettes or canned responses per Doc #9.
+3. **Backup encryption deferred**: `backup.py` creates unencrypted tar.gz files. `age` encryption is a shell-level concern handled by the wrapper scripts in Doc #11 §10.2. The Python library provides the primitives.
+4. **ChromaStore integration**: `chroma_store.py` uses `MemoryPIIRedactor(gateway=None)` from `memory/pii.py` (storage-level regex + NER redaction). The `observability/redaction.py` PIIScrubber remains for trace-level Langfuse export.
+5. **P-28 vs P-31 drift**: Doc #12 §13.2 was corrected to reference P-28 (P-31 does not exist in Doc #8).
+6. **Phase scope**: P-29 (`style_keyword_extract`) is Phase 2 per Doc #8 §26. TASK-012 does NOT implement P-29. Only P-28 is in scope.
+7. **Refactoring for file size**: Original `pii.py` was 552 lines (over 500-line hard threshold). Extracted `pii_rules.py` (248 lines) with TOKEN_* constants, regex patterns, NER mappings, and YAML config loader. `pii.py` reduced to 324 lines.
+8. **Model routing**: LLM moderation pass resolves model ID dynamically from prompt metadata (`fallback_chain[0]`), not hardcoded. Falls back to `"x-ai/grok-4"` if prompt loading fails.
+9. **structlog adoption**: All logging in `pii.py` and `backup.py` uses `structlog` with keyword-argument style per CLAUDE.md conventions.
+10. **ChromaStore integration**: `chroma_store.py` now uses `MemoryPIIRedactor(gateway=None)` instead of `PIIScrubber`. Storage-level redaction uses regex + NER only (no LLM moderation).
+11. **DOB regex coverage**: Extended to include named-month format (e.g. "January 15, 1990") per corpus edge cases. Recall now passes >= 0.95 threshold.
+12. **Production config tests**: `TestProductionConfig` class verifies the actual `config/pii-rules-v1.0.yaml` loads through the production code path.

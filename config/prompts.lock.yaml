@@ -6,3 +6,4 @@ locks:
   P-05.topic.select: "1.0"
   P-09.writer.draft_medium: "1.0"
   P-30.guardrails.injection_check: "1.0"
+  P-28.memory.pii_redact: "1.0"

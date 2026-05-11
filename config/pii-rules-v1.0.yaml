@@ -1,0 +1,71 @@
+# PII rule definitions — externalized patterns and tokens.
+# References: Doc #12 ss13.1, TASK-012
+# CHANGELOG: v1.0 — 2026-05-11 — Initial rule pack
+
+version: "1.0"
+
+redaction_tokens:
+  email: "[REDACTED:EMAIL]"
+  phone: "[REDACTED:PHONE]"
+  name: "[REDACTED:NAME]"
+  address: "[REDACTED:ADDR]"
+  ip: "[REDACTED:IP]"
+  credit_card: "[REDACTED:CC]"
+  government_id: "[REDACTED:ID]"
+  date_of_birth: "[REDACTED:DOB]"
+  api_key: "[REDACTED:API_KEY]"
+
+regex_rules:
+  - id: email
+    pattern: "[\\w.+-]+@[\\w-]+\\.[\\w.-]+"
+    token: email
+    post_check: null
+
+  - id: phone
+    pattern: "\\+?\\d{1,3}[-.\\s][\\d\\-.\\s]{6,18}\\d"
+    token: phone
+    post_check: null
+
+  - id: api_key
+    pattern: "(?:sk-[a-zA-Z0-9_-]{6,}|key-[a-zA-Z0-9_-]{6,}|api-key-[a-zA-Z0-9_-]{4,})"
+    token: api_key
+    post_check: null
+
+  - id: credit_card
+    pattern: "\\b(\\d[\\d\\s-]{11,17}\\d)\\b"
+    token: credit_card
+    post_check: luhn
+
+  - id: government_id
+    pattern: "\\b\\d{3}-\\d{2}-\\d{4}\\b|\\b[1-9]\\d{5}(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])\\d{3}[\\dXx]\\b|\\b[A-Z]{1,2}\\d{6,9}\\b|\\b\\d{2}-\\d{7}\\b"
+    token: government_id
+    post_check: null
+
+  - id: date_of_birth
+    pattern: "\\b(?:DOB|Date of Birth|Born on|Birthday)[:\\s]*(\\d{4}[-/]\\d{2}[-/]\\d{2})|\\b(?:DOB|Date of Birth|Born on|Birthday)[:\\s]*(?:January|February|March|April|May|June|July|August|September|October|November|December)\\s+\\d{1,2},?\\s+\\d{4}\\b|\\b(\\d{1,2}/\\d{1,2}/\\d{4})\\b"  # yamllint disable-line rule:line-length
+    token: date_of_birth
+    post_check: null
+
+  - id: ipv4
+    pattern: "(?<!\\d)(?:\\d{1,3}\\.){3}\\d{1,3}(?!\\d)"
+    token: ip
+    post_check: null
+
+  - id: mac
+    pattern: "[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}"
+    token: ip
+    post_check: null
+
+  - id: ipv6
+    pattern: "(?:(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,7}:|(?:[0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|::(?:[0-9a-fA-F]{1,4}:){0,5}[0-9a-fA-F]{1,4}|::)"
+    token: ip
+    post_check: null
+
+ner_entity_map:
+  PERSON: name
+  GPE: address
+  LOC: address
+
+ner_models:
+  en: en_core_web_sm
+  zh: zh_core_web_sm

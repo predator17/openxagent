@@ -8,6 +8,11 @@ References:
     - ADR-0003 (Chroma as MVP)
 """
 
+from pred17ator.memory.backup import (
+    create_snapshot,
+    export_json,
+    restore_snapshot,
+)
 from pred17ator.memory.chroma_store import (
     COLLECTION_PREFIX,
     CURRENT_SCHEMA_VERSION,
@@ -20,6 +25,24 @@ from pred17ator.memory.chunking import (
     DEFAULT_CHUNK_OVERLAP,
     DEFAULT_CHUNK_SIZE,
     chunk_text,
+)
+from pred17ator.memory.pii import (
+    TOKEN_ADDR,
+    TOKEN_CC,
+    TOKEN_DOB,
+    TOKEN_EMAIL,
+    TOKEN_ID,
+    TOKEN_IP,
+    TOKEN_NAME,
+    TOKEN_PHONE,
+    AuditEntry,
+    AuditLog,
+    LLMModerationPass,
+    MemoryPIIRedactor,
+    NERPass,
+    RedactionPass,
+    RedactionResult,
+    RegexPass,
 )
 from pred17ator.memory.retention import (
     DEFAULT_RETENTION_DAYS,
@@ -36,10 +59,29 @@ __all__ = [
     "DEFAULT_RETENTION_DAYS",
     "EMBEDDING_DIMENSION",
     "PROTECTED_FIELDS",
+    "TOKEN_ADDR",
+    "TOKEN_CC",
+    "TOKEN_DOB",
+    "TOKEN_EMAIL",
+    "TOKEN_ID",
+    "TOKEN_IP",
+    "TOKEN_NAME",
+    "TOKEN_PHONE",
+    "AuditEntry",
+    "AuditLog",
     "ChromaStore",
+    "LLMModerationPass",
+    "MemoryPIIRedactor",
     "MemoryStore",
+    "NERPass",
+    "RedactionPass",
+    "RedactionResult",
+    "RegexPass",
     "archive_expired_documents",
     "chunk_text",
+    "create_snapshot",
     "default_embedding_fn",
+    "export_json",
+    "restore_snapshot",
     "should_archive",
 ]

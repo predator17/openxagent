@@ -581,7 +581,7 @@ class SafetyOutput(BaseModel):
 #### 13.2 Redaction pipeline (write-time, BR-12)
 1. Local regex pass — fast, deterministic.
 2. spaCy NER pass — locale-specific (`en_core_web_sm`, `zh_core_web_sm`).
-3. Grok-4 moderation prompt — final pass on residual ambiguities (`P-31` redact_residual).
+3. LLM moderation prompt — final pass on residual ambiguities (`P-28` pii_redact, Doc #8 §13.12).
 4. Output is **token-by-token replaced**; original text overwritten with redacted form before any persistence.
 5. Redaction event audit-logged: `{ts, field, count_per_type}` (counts only — never raw values).
 

@@ -262,6 +262,7 @@ flowchart TD
 **Validation Steps:** `pytest tests/unit/observability/ -q`; manual smoke against a local Langfuse instance.
 **Risks / Notes:** Redaction must be applied **before** Langfuse SDK enqueue, not after.
 
+**Task ID:** TASK-011
 **Status:** Done
 **Title:** Memory layer — Chroma backend, chunking, schema versioning
 **Description:** **TDD.** Implement `memory/` per PRD §Memory Layer: Chroma local store with `sentence-transformers/all-MiniLM-L6-v2` (384-dim) embeddings, `RecursiveCharacterTextSplitter` (max 512 tokens/chunk), versioned collection names `pred17ator_v{N}`, automated migration on startup, and the schema fields `draft_text`, `visual_references`, `performance_metrics`, `user_feedback_history`, `style_keywords`.
@@ -277,6 +278,7 @@ flowchart TD
 
 **Task ID:** TASK-012
 **Title:** PII redactor + memory backup/restore
+**Status:** Done
 **Description:** **TDD.** Implement `memory/pii.py` (regex + LLM-moderation prompt P-28 from Doc #8) that redacts before storage, plus `memory/backup.py` (daily tar.gz snapshot, weekly JSON export, one-command restore per PRD §Memory Layer).
 **Source Documents:** PRD §Memory Layer, §Security; Doc #11 §10 (Backup Strategy), §11 (Restore & DR), §20 (Memory Layer Operations); Doc #8 P-28, P-29; BR-06, BR-20.
 **Acceptance Criteria:**
