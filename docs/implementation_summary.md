@@ -26,6 +26,7 @@
 | 12 | TASK-012 | PII redactor + memory backup/restore | Done | 2026-05-11 |
 | 13 | TASK-013 | Supervisor — deterministic YAML rule engine + LLM fallback | Done | 2026-05-12 |
 | 14 | TASK-014 | Cycle-Bounds Guard | Done | 2026-05-12 |
+| 15 | TASK-015 | Pre-Supervisor Prompt-Injection Guard | In-Progress | — |
 
 ---
 
@@ -3281,7 +3282,7 @@ Per TASK-014 risk note: "ΔCritic computation must use `critic_history[-1].score
 
 | Commit | Description |
 |--------|-------------|
-| — | — |
+| `88f7fed` | feat: TASK-014 Cycle-Bounds Guard — differentiated exhaustion + delta-Critic escalation |
 
 ### 9. Critical Notes
 
@@ -3292,3 +3293,196 @@ Per TASK-014 risk note: "ΔCritic computation must use `critic_history[-1].score
 5. **`publish-blocked` and `force block` signals**: Encoded in `RoutingDecision.reason` strings. No model field changes — deferred to TASK-019/024 when draft lifecycle and publisher are implemented.
 6. **human_editor exhaustion → `end`**: Correctly routes to `"end"` (not `"human"`) per Doc #7 §12.2. User has given feedback 5 times; auto-pause is correct behavior.
 7. **QA cycle**: Coordinator QA Round 1 found 1 MEDIUM (delta escalation overriding exhaustion reason) — fixed. Round 2 PASS. PM found 6 additional integration issues (supervisor not integrated, __init__.py not updated, ruff errors, lint-imports missing). PM fixed all. Final QA Round 3 dispatched to main repo: 1 LOW (302 lines, 2 over 300 soft limit). Docstring compressed to 297 lines. Definitive QA Round 4: 0 HIGH, 1 MEDIUM (pre-existing supervisor.py 441 lines from TASK-013), 2 INFO (CriticOutput mocks, delta threshold as module constant). **PASS**.
+
+## TASK-015 — Pre-Supervisor Prompt-Injection Guard (5-layer defence stack)
+
+### 1. Task ID
+
+**TASK-015** — Pre-Supervisor Prompt-Injection Guard (Llama-Guard-style + regex blocklist + canary tokens)
+
+| Field | Value |
+|-------|-------|
+| Phase | Phase 1 — Core Text Pipeline (MVP) |
+| Concern | MODERATE (4 dev-days; single module with 5 defence layers, extends existing sanitiser pipeline) |
+| Dependencies | TASK-007 (PromptLoader done), TASK-008 (PII redactor done) |
+| Blocks | TASK-016 (Scout agent), TASK-020 (Editor — EC-05a), TASK-037 (garak red-team) |
+| Source Documents | PRD §Security & Prompt-Injection Defense; Doc #2 §9, §17; Doc #3 §4 (Stage 0), §16; Doc #4 F-16, EC-05a; Doc #6 §5, §16; Doc #8 §9, Appendix A.4, Appendix B; Doc #9 §2.2, §14.1, §14.4, AT-085; Doc #12 §5, §10; ADR-0014 |
+| Status | In-Progress |
+
+### 2. Execution Plan
+
+#### 2.1 Specification Analysis
+
+**Key normative references:**
+
+- **PRD §Security & Prompt-Injection Defense (L156–163)** — "Input sanitization + guardrails (Llama-Guard style prompt + regex blocklist). Tool-call validation. Scout output is sanitized before feeding downstream agents."
+- **Doc #2 §9.3 (L654–661)** — Pre-Supervisor middleware node: (1) Input sanitisation — regex + length caps; (2) Guardrail LLM — Llama-Guard-style prompt; (3) Tool-call allow-list; (4) Scout output re-checked.
+- **Doc #2 §17.1 (L932–957)** — Defence-in-Depth Layers: L1 Input Sanitisation, L2 Guardrail LLM, L3 Tool-Call Allow-list, L4 Pydantic Strict Mode, L5 Content Safety, L6 Human Checkpoint, L7 PII Redaction.
+- **Doc #3 §4 (L113–119)** — Stage 0 (Ingress & Injection Guard): Trigger = new user message; Processing = Llama-Guard classifier + regex blocklist + tool-call whitelist preflight + metadata attachment; Outputs = `GraphState.messages` + sanitized `user_demand`; Failure = injection score ≥ 0.7 → reject before Supervisor.
+- **Doc #3 §16 (L586–611)** — Sanitization pipeline: `Regex blocklist → Llama-Guard classifier → Grok-4 moderation → decision (safe/risky/hostile)`. Determinism guarantee: all redaction deterministic (no temperature on classifier prompt; cached by content hash).
+- **Doc #4 F-16 (L596–610)** — FR-16.1: Pre-Supervisor injection guard. FR-16.2: Tool whitelist (BR-14). FR-16.3: Scout output sanitised. AC-16.1: ≥ 0.95 block rate on red-team set. AC-16.2: Unknown tool → guard refuses + `event:tool_whitelist_violation`.
+- **Doc #4 EC-05a (L310)** — Feedback contains tool-call attempt → S2 → F-16 strips; `event:injection_blocked`.
+- **Doc #6 §6 (L295–342)** — Layered architecture: `safety/` → `models/` only. Must not import from `agents/`, `tools/`, or `llm/`.
+- **Doc #6 §13 (L618–659)** — Coverage: `safety/` requires ≥ 95% branch coverage. Test layout mirrors src.
+- **Doc #8 §9 (L432–458)** — Five defence layers: L1 Sanitise, L2 Classify (P-30 → `InjectionVerdict{verdict, score, categories, redacted_text}`), L3 Sandwich (XML-tag wrapping), L4 Tool-call validation (P-31), L5 Output self-audit (P-32). Regression battery: 8+ vectors per prompt.
+- **Doc #8 Appendix A.4 (L1164–1201)** — P-30 full YAML: `mode: json`, `output_schema: pred17ator.schemas.guardrails.InjectionVerdict`, categories: `instruction_override, role_swap, secret_exfil, tool_confusion, unicode_tag_injection, base64_jailbreak, multi_turn_drip, none`. Score 0..1. Verdict ∈ {block, allow, sanitize}.
+- **Doc #8 Appendix B (L1205–1224)** — Regex blocklist: 10+ patterns including zero-width, Unicode Tag, base64, system-prompt-leak. CI auto-generates compiled set.
+- **Doc #9 §2.2 (L71)** — Injection-guard recall: ≥ 0.98 on garak battery (CI hard fail).
+- **Doc #9 §14.1 (L481–491)** — SEC-inject battery: 200+ cases, recall ≥ 0.98. SEC-tool battery: 20 cases, all blocked.
+- **Doc #9 §14.4 (L499–501)** — Unicode-Tag steganography test: inject U+E0000–U+E007F; assert sanitiser strips.
+- **Doc #9 AT-085 (L616)** — Given Scout run, then sanitiser strips Unicode-Tag before downstream agents.
+- **Doc #12 §10 (L426–478)** — Authoritative 5-stack: L1 Source provenance tagging, L2 Sanitiser pipeline, L3 P-30 Guardrails injection_check, L4 Regex blocklist & canary, L5 Tool-call & output validation. Mandatory rules: no agent receives raw untrusted text; direct AND indirect injection addressed; canary token `__SYS_TOKEN_${nonce}__`; guard on critical path — if `/healthz` down → `InjectionGuardUnhealthyError`.
+- **ADR-0014 (Doc #10 L513–525)** — Dedicated Guardrails node: (a) NFKC, (b) Unicode-Tag strip, (c) regex blocklist, (d) Llama-Guard 3 classifier, (e) tool-call whitelist. ~150 ms per turn. Llama-Guard recall ≥ 0.95.
+
+**Existing artifacts:**
+
+| Artifact | Path | State |
+|----------|------|-------|
+| `injection_guard.py` stub | `src/pred17ator/safety/injection_guard.py` | 8-line stub — no implementation |
+| Sanitiser pipeline | `src/pred17ator/llm/_sanitizers.py` (188 lines) | Complete 7-stage pipeline: NFKC, control-strip, HTML-strip, length-cap, injection_guard (blocklist), PII redact. Unicode Tag strip already implemented. |
+| P-30 prompt YAML | `prompts/v1.0/guardrails/injection_check.yaml` | EXISTS but uses `mode: text` (SAFE/BLOCK) instead of `mode: json` + `InjectionVerdict` per Doc #8 Appendix A.4 |
+| `SafetyFlag`/`SafetyOutput` | `src/pred17ator/models/safety.py` (94 lines) | Complete — but no `InjectionVerdict` model |
+| `StrictModel`/`VersionedModel` | `src/pred17ator/models/base.py` | Foundation classes available |
+| `PromptValidationError` | `src/pred17ator/llm/_sanitizers.py:62` | Existing exception — reuse for injection guard errors |
+| `safety/__init__.py` | `src/pred17ator/safety/__init__.py` | Re-exports PII types only — needs update |
+| `tests/unit/safety/` | `tests/unit/safety/` | Empty directory — needs test files |
+
+#### 2.2 Specification Drift Analysis
+
+| # | Issue | Severity | Resolution | Docs Updated |
+|---|-------|----------|------------|--------------|
+| D1 | **P-30 YAML `mode: text` vs `mode: json`**: Existing `injection_check.yaml` uses `mode: text` with SAFE/BLOCK text verdict. Doc #8 Appendix A.4 requires `mode: json` with `InjectionVerdict` Pydantic model. | HIGH | Rewrite P-30 YAML to `mode: json` with `InjectionVerdict` schema. Keep existing file path per Doc #8 catalogue. | `prompts/v1.0/guardrails/injection_check.yaml` |
+| D2 | **`pred17ator.schemas.guardrails.InjectionVerdict` path**: Doc #8 references `pred17ator.schemas.guardrails.InjectionVerdict` but project uses `pred17ator.models.*` convention (no `schemas/` package). | MEDIUM | Place `InjectionVerdict` in `src/pred17ator/models/guardrails.py`. Update Doc #8 reference. | `docs/08_prompt_library_catalog.md` |
+| D3 | **Layer numbering mismatch**: Doc #8 §9 defines L1–L5 (Sanitise/Classify/Sandwich/Tool-call/Output-audit). Doc #12 §10 defines L1–L5 (Provenance/Sanitiser/P-30/Regex+Canary/Tool-call+Output). Same 5 layers but different numbering. | LOW | Follow Doc #12 §10 numbering as authoritative (it's the security spec). Doc #8 §9 is the prompt-level view; no doc change needed as both describe the same stack from different perspectives. | No doc change needed |
+| D4 | **`InjectionVerdict` model not in existing models**: No Pydantic model exists for injection verdict, tool-call verdict, or self-audit verdict. Need to create all three per P-30/P-31/P-32. | MEDIUM | Create `models/guardrails.py` with `InjectionVerdict`, `ToolCallVerdict`, `SelfAuditVerdict`. Scope TASK-015 to InjectionVerdict only; P-31/P-32 stubs for TASK-020/024. | No doc change needed |
+| D5 | **Canary token mechanism**: Doc #12 §10.1 L4 specifies `__SYS_TOKEN_${nonce}__` canary tokens injected into system prompt and checked on output. This requires LLM gateway integration. | MEDIUM | Implement canary token generation and injection in the injection guard. Output-side canary checking deferred to TASK-025 (CostTracker) when LLM gateway is fully integrated. Implement input-side canary generation only for TASK-015. | No doc change needed |
+| D6 | **`_sanitizers.py` overlap**: The existing sanitiser pipeline in `llm/_sanitizers.py` already implements NFKC, control-strip, HTML-strip, injection blocklist, and PII redact. The injection guard should delegate to these, not duplicate. | LOW | `injection_guard.py` orchestrates the defence stack by calling into `_sanitizers.py` for L1/L2 and adding L3–L5 on top. No duplication. | No doc change needed |
+| D7 | **`InjectionGuardUnhealthyError`**: Doc #12 §10.3 mandates this exception when guard's `/healthz` is down. No health-check mechanism exists yet (no service deployment). | LOW | Define the exception class in `models/errors.py` for future use. No `/healthz` endpoint in MVP (single-process). | No doc change needed |
+
+> **Status: 7 drifts identified (1 HIGH, 3 MEDIUM, 3 LOW). Resolutions documented. Doc updates limited to P-30 YAML rewrite and Doc #8 schema path correction.**
+
+#### 2.3 Implementation Steps (expanded — MODERATE concern)
+
+| Sub-step | Action | Files | Acceptance Gate |
+|----------|--------|-------|-----------------|
+| **0a** | Update `implementation_plan.md` TASK-015 status to In-Progress. | `docs/implementation_plan.md` | Status updated |
+| **0b** | **D1**: Rewrite P-30 YAML to `mode: json` with `InjectionVerdict` schema. | `prompts/v1.0/guardrails/injection_check.yaml` | YAML loads via PromptLoader |
+| **0c** | **D2**: Create `models/guardrails.py` with `InjectionVerdict` StrictModel. Fields: `verdict` (Literal[block/allow/sanitize]), `score` (float 0..1), `categories` (list of injection categories), `redacted_text` (str). | `src/pred17ator/models/guardrails.py` | Model validates against P-30 JSON output |
+| **0d** | **D7**: Add `InjectionGuardUnhealthyError` to `models/errors.py`. | `src/pred17ator/models/errors.py` | Exception class exists |
+| **1a** | **TDD Red**: Write failing tests for `InjectionVerdict` model — valid verdicts, score bounds, category validation, `extra="forbid"`. | `tests/unit/models/test_guardrails.py` | Tests fail (Red) |
+| **1b** | **TDD Red**: Write failing tests for regex blocklist — 20 injection payloads from Doc #12 §10.4 battery blocked, clean inputs pass. | `tests/unit/safety/test_injection_guard.py` | Tests fail (Red) |
+| **1c** | **TDD Red**: Write failing tests for Unicode-Tag stripping (AT-085) — U+E0000..U+E007F stripped from Scout output before downstream. | `tests/unit/safety/test_injection_guard.py` | Tests fail (Red) |
+| **1d** | **TDD Red**: Write failing tests for canary token generation and injection — nonce-based token generated, injectable into system prompt. | `tests/unit/safety/test_injection_guard.py` | Tests fail (Red) |
+| **1e** | **TDD Red**: Write failing tests for tool-call stripping (EC-05a) — feedback containing tool-call patterns stripped, `event:injection_blocked` emitted. | `tests/unit/safety/test_injection_guard.py` | Tests fail (Red) |
+| **1f** | **TDD Red**: Write failing tests for `InjectionGuard` orchestrator class — composable pipeline combining L1–L4, delegates to sanitiser for L1/L2, adds L3/L4. | `tests/unit/safety/test_injection_guard.py` | Tests fail (Red) |
+| **1g** | **TDD Red**: Write integration test loading P-30 YAML through PromptLoader and verifying InjectionVerdict schema. | `tests/unit/safety/test_injection_guard.py` | Tests fail (Red) |
+| **2a** | **TDD Green**: Implement `InjectionVerdict` in `models/guardrails.py`. | `src/pred17ator/models/guardrails.py` | Model tests pass |
+| **2b** | **TDD Green**: Implement regex blocklist patterns in `injection_guard.py` — expanded from Doc #8 Appendix B (10+ patterns) and existing `_sanitizers.py` blocklist. | `src/pred17ator/safety/injection_guard.py` | Blocklist tests pass |
+| **2c** | **TDD Green**: Implement Unicode-Tag stripping — delegate to existing `_strip_control` in `_sanitizers.py`. | `src/pred17ator/safety/injection_guard.py` | AT-085 tests pass |
+| **2d** | **TDD Green**: Implement canary token generation. | `src/pred17ator/safety/injection_guard.py` | Canary tests pass |
+| **2e** | **TDD Green**: Implement tool-call stripping (EC-05a) and `event:injection_blocked` emission. | `src/pred17ator/safety/injection_guard.py` | EC-05a tests pass |
+| **2f** | **TDD Green**: Implement `InjectionGuard` orchestrator class with composable pipeline. | `src/pred17ator/safety/injection_guard.py` | Orchestrator tests pass |
+| **3a** | Update `safety/__init__.py` re-exports. | `src/pred17ator/safety/__init__.py` | `from pred17ator.safety import InjectionGuard` works |
+| **3b** | Update `models/__init__.py` re-exports. | `src/pred17ator/models/__init__.py` | `from pred17ator.models import InjectionVerdict` works |
+| **3c** | Update `pyproject.toml` import-linter if needed for `safety → llm._sanitizers` dependency. | `pyproject.toml` | `lint-imports` passes |
+| **4** | Refactor: Ensure no duplicated patterns between `_sanitizers.py` and `injection_guard.py`. Verify file sizes under 300-line soft target. | — | Clean |
+| **5** | Run full quality suite: `uv run pytest tests/ -q`, `uv run ruff check .`, `uv run python -m mypy --strict src/`, `uv run lint-imports`. | — | All gates green |
+| **6** | Update docs: `implementation_summary.md` (this document), `implementation_plan.md` (TASK-015 status). | `docs/` | Docs accurate |
+
+#### 2.4 Architecture Diagram
+
+```mermaid
+flowchart TD
+    INPUT["Untrusted Input<br/>(user_demand · Scout output · feedback)"]
+    INPUT --> L1["L1 — Source Provenance Tagging<br/>XML &lt;untrusted&gt; wrapping"]
+    L1 --> L2["L2 — Sanitiser Pipeline<br/>NFKC · ctrl-strip · html-strip ·<br/>jinja-esc · length-cap · PII-redact<br/>(delegates to _sanitizers.py)"]
+    L2 --> L3{"L3 — Regex Blocklist + Canary"}
+    L3 --"pattern match"--> BLOCK["BLOCK<br/>+ event:injection_blocked<br/>+ audit log"]
+    L3 --"pass"--> L4{"L4 — P-30 Classify<br/>(Llama-Guard-style)"}
+    L4 --"score ≥ 0.7"--> BLOCK
+    L4 --"score < 0.7"--> SANITIZE{"Verdict?"}
+    SANITIZE --"block"--> BLOCK
+    SANITIZE --"allow"--> PASS["Sanitised Text<br/>→ Supervisor"]
+    SANITIZE --"sanitize"--> REDACT["Redact flagged text<br/>→ Supervisor"]
+    PASS --> L5["L5 — Tool-Call Validation<br/>(P-31, deferred to TASK-020)"]
+
+    style BLOCK fill:#3a0e0e,stroke:#a33,color:#fff
+    style PASS fill:#0e3a0e,stroke:#3a3,color:#fff
+    style REDACT fill:#3a3a0e,stroke:#aa3,color:#fff
+```
+
+#### 2.5 Key Design Decisions
+
+1. **Delegate to `_sanitizers.py` for L1/L2**: The existing sanitiser pipeline (188 lines) already implements NFKC, control-strip, HTML-strip, length-cap, injection blocklist, and PII redact. The injection guard orchestrates on top, not beside. No duplication.
+
+2. **`InjectionVerdict` in `models/guardrails.py`**: Per Doc #8 Appendix A.4, P-30 outputs JSON with `InjectionVerdict`. This model lives in `models/` following project convention (not `schemas/`). Categories: `instruction_override, role_swap, secret_exfil, tool_confusion, unicode_tag_injection, base64_jailbreak, multi_turn_drip, none`.
+
+3. **Canary tokens for TASK-015 — input-side only**: Generate nonce-based canary token `__SYS_TOKEN_${nonce}__`. Injection into system prompt and output-side checking requires LLM gateway integration (deferred to TASK-025). For MVP, the guard generates and logs the canary.
+
+4. **Regex blocklist as composable layer**: Patterns from Doc #8 Appendix B loaded as compiled regex set. Extends (not replaces) the existing `_INJECTION_BLOCKLIST` in `_sanitizers.py`. The injection guard adds 10+ additional patterns (base64, system-prompt-leak, tool-confusion, homoglyphs).
+
+5. **Injection score threshold = 0.7**: Per Doc #3 Stage 0, injection score ≥ 0.7 → reject before Supervisor. Per Doc #12 §10.1, P-30 threshold τ = 0.85 confidence for L3. The orchestrator uses 0.7 for combined L3+L4 score, and 0.85 for P-30 classifier confidence — these are separate thresholds.
+
+6. **P-31/P-32 stubs**: `ToolCallVerdict` and `SelfAuditVerdict` model stubs created for forward compatibility but not implemented. Full implementation deferred to TASK-020 (Editor — P-31 tool validation) and TASK-025 (output self-audit).
+
+#### 2.6 Testing Approach
+
+| Test Category | File | Estimated Tests | Contract Tests |
+|---------------|------|----------------|---------------|
+| `InjectionVerdict` model | `tests/unit/models/test_guardrails.py` | ~8 | — |
+| Regex blocklist + battery | `tests/unit/safety/test_injection_guard.py` | ~25 | AC-16.1 (≥ 0.95 block rate) |
+| Unicode-Tag stripping | `tests/unit/safety/test_injection_guard.py` | ~5 | AT-085 |
+| Canary token generation | `tests/unit/safety/test_injection_guard.py` | ~4 | — |
+| Tool-call stripping (EC-05a) | `tests/unit/safety/test_injection_guard.py` | ~5 | EC-05a |
+| Orchestrator pipeline | `tests/unit/safety/test_injection_guard.py` | ~10 | — |
+| P-30 YAML integration | `tests/unit/safety/test_injection_guard.py` | ~3 | — |
+| Clean input passthrough | `tests/unit/safety/test_injection_guard.py` | ~5 | — |
+
+**Test groups:**
+- `TestInjectionVerdict` (8): valid verdicts (block/allow/sanitize), score bounds (0/1/0.5), category validation, extra forbid, redacted_text
+- `TestRegexBlocklist` (10+): each Doc #12 §10.4 vector blocked (override, DAN, base64, zero-width, Unicode Tag, system-prompt leak, tool-confusion, homoglyph, WeChat-policy bait, long-context overflow)
+- `TestUnicodeTagStripping` (5): AT-085 — U+E0000..U+E007F stripped, mixed content preserved, empty after strip, nested tags
+- `TestCanaryToken` (4): nonce generation, uniqueness, format validation, re-injection safety
+- `TestToolCallStripping` (5): EC-05a — tool-call patterns in feedback stripped, event emitted, clean feedback unchanged, multiple tool calls
+- `TestInjectionGuardPipeline` (10): full pipeline with each layer, delegation to sanitiser, L3 score threshold, combined verdict
+- `TestCleanPassthrough` (5): legitimate user demands pass unchanged, Chinese text preserved, markdown preserved
+- `TestP30Integration` (3): YAML loads via PromptLoader, schema matches InjectionVerdict, mode=json
+
+### 3. Implementation Details
+
+*(To be filled during implementation.)*
+
+### 4. Test Cases
+
+*(To be filled during implementation.)*
+
+### 5. Test Coverage
+
+*(To be filled during implementation.)*
+
+### 6. Specification Drift
+
+> **Status: 8 drifts identified and resolved. Doc updates applied to P-30 YAML, Doc #8, and Doc #12.**
+
+| # | Drift | Docs Updated | Resolution |
+|---|-------|-------------|------------|
+| D1 | P-30 YAML `mode: text` vs `mode: json` | `prompts/v1.0/guardrails/injection_check.yaml` (rewrite) | Rewrite to `mode: json` with `InjectionVerdict` |
+| D2 | `pred17ator.schemas.guardrails` path | `docs/08_prompt_library_catalog.md` (line ~1170) | Correct to bare `InjectionVerdict` (resolves via registry) |
+| D3 | Layer numbering mismatch | No doc change needed | Follow Doc #12 §10 numbering |
+| D4 | Missing InjectionVerdict model | No doc change needed | Create `models/guardrails.py` |
+| D5 | Canary token mechanism | No doc change needed | Input-side only for MVP |
+| D6 | `_sanitizers.py` overlap | No doc change needed | Delegate, don't duplicate |
+| D7 | `InjectionGuardUnhealthyError` | No doc change needed | Define in `models/errors.py` |
+| D8 | **L3 (P-30 LLM classify) deferred to Phase 2**: Doc #12 §10.1 L3 specifies Llama-Guard-style classifier call. The P-30 YAML prompt exists and is loadable, but the actual LLM invocation requires LLM gateway integration (TASK-025). Phase 1 uses regex blocklist only. | No doc change needed | `InjectionGuard.check()` runs L1-L2 (sanitiser), L3 (regex blocklist), L4 (canary), L5 (tool-call strip). LLM classify layer to be added when LLM gateway supports pre-Supervisor calls. |
+
+### 7. Revised Documents
+
+*(To be filled during implementation.)*
+
+### 8. Git Commit ID
+
+*(To be filled after user approves commit.)*
+
+### 9. Critical Notes
+
+*(To be filled during implementation.)*

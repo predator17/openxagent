@@ -38,6 +38,7 @@ def _build_registry() -> dict[str, type[StrictModel]]:
     """
     if _REGISTRY:
         return _REGISTRY
+    from pred17ator.models.guardrails import InjectionVerdict
     from pred17ator.models.routing import RoutingDecision
     from pred17ator.models.scout import ScoutOutput, TopicProposal
     from pred17ator.models.writer import WriterOutput
@@ -48,6 +49,7 @@ def _build_registry() -> dict[str, type[StrictModel]]:
             "P-03.supervisor.route": RoutingDecision,
             "P-05.topic.select": TopicProposal,
             "P-09.writer.draft_medium": WriterOutput,
+            "P-30.guardrails.injection_check": InjectionVerdict,
         }
     )
     return _REGISTRY

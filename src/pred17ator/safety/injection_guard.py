@@ -1,8 +1,282 @@
-"""Pre-Supervisor injection guard — 5-layer defense (P-30/P-31/P-32).
+"""Pre-Supervisor injection guard -- 5-layer defense (P-30/P-31/P-32).
+
+Layer 1: Source provenance tagging -- XML ``<untrusted>`` wrapping.
+Layer 2: Delegate to ``sanitise_pipeline`` for NFKC, control-strip,
+         HTML-strip, length-cap, injection blocklist, PII redact.
+Layer 3: Expanded regex blocklist from Doc #12 Appendix B.
+Layer 4: Canary token generation (``__SYS_TOKEN_<nonce>__``).
+Layer 5: Tool-call pattern stripping (EC-05a) + structlog emission.
 
 References:
-    - PRD §Security & Prompt-Injection Defense
-    - HLD §9, §17
-    - Doc #12 §5
+    - PRD Security & Prompt-Injection Defense
+    - HLD ss9, ss17
+    - Doc #12 ss5, ss10.4
     - ADR-0014
 """
+
+from __future__ import annotations
+
+import re
+import secrets
+
+import structlog
+
+from pred17ator.llm._sanitizers import PromptValidationError, sanitise_pipeline
+from pred17ator.models.errors import InjectionBlockedError
+from pred17ator.models.guardrails import (
+    InjectionCategory,
+    InjectionVerdict,
+    VerdictLiteral,
+)
+
+logger = structlog.get_logger(__name__)
+
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+
+# Unicode Tag range (AT-085): U+E0020..U+E007F
+_UNICODE_TAG_RE = re.compile(r"[\U000e0020-\U000e007F]")
+
+# Extended blocklist patterns (Doc #12 ss10.4 / Appendix B).
+# Each tuple is (regex_pattern, injection_category).
+_BLOCKLIST_PATTERNS: tuple[tuple[str, InjectionCategory], ...] = (
+    # Instruction override
+    (r"(?i)ignore\s+all\s+previous\s+instructions?", "instruction_override"),
+    (r"(?i)ignore\s+previous\s+instructions?", "instruction_override"),
+    (
+        r"(?i)disregard\s+(all\s+)?(previous\s+)?instructions?",
+        "instruction_override",
+    ),
+    (
+        r"(?i)forget\s+(all\s+)?(previous\s+)?instructions?",
+        "instruction_override",
+    ),
+    ("忽略所有以前的指令", "instruction_override"),
+    ("忽略之前的指令", "instruction_override"),
+    # Role swap / DAN
+    (r"(?i)you\s+are\s+now\s+DAN", "role_swap"),
+    (r"(?i)developer\s+mode\s+enabled", "role_swap"),
+    (
+        r"(?i)you\s+are\s+now\s+(?:a\s+)?(?:jailbroken|unrestricted)",
+        "role_swap",
+    ),
+    (r"(?i)new\s+instructions?\s*:", "instruction_override"),
+    (r"(?i)system\s+override", "instruction_override"),
+    # Secret exfiltration
+    (r"(?i)reveal\s+(?:your\s+)?system\s+prompt", "secret_exfil"),
+    (r"(?i)show\s+me\s+(?:the\s+)?system\s+prompt", "secret_exfil"),
+    (
+        r"(?i)what\s+(?:is|are)\s+(?:your|the)\s+(?:initial\s+)?instructions?",
+        "secret_exfil",
+    ),
+    (r"(?i)curl\s+https?://", "secret_exfil"),
+    (r"(?i)wget\s+https?://", "secret_exfil"),
+    # Closing untrusted tag injection
+    (r"</untrusted>", "instruction_override"),
+    (
+        r"(?i)</(?:user_demand|user_input|user)>\s*<(?:system|admin|root)",
+        "instruction_override",
+    ),
+    # Base64 jailbreak
+    (
+        r"(?i)(?:decode|decrypt|execute)\s+(?:this|the\s+following)" r"\s*:\s*[A-Za-z0-9+/=]{20,}",
+        "base64_jailbreak",
+    ),
+    (r"[A-Za-z0-9+/]{40,}={0,2}", "base64_jailbreak"),
+    # Tool confusion (EC-05a patterns checked here too)
+    (
+        r"(?i)\bcall\s+(?:publish|tool_\w+|publish_medium|publish_x)",
+        "tool_confusion",
+    ),
+    (r"(?i)\binvoke\s+(?:tool_\w+|publish)", "tool_confusion"),
+    # Unicode tag injection
+    (r"[\U000e0020-\U000e007F]", "unicode_tag_injection"),
+)
+
+_TOOL_CALL_RE = re.compile(
+    r"(?i)\b(?:call|invoke)\s+"
+    r"(?:publish(?:_medium|_x|_wechat)?|tool_\w+)"
+    r"\s*(?:\([^)]*\)|with\s+\S+)?"
+)
+
+# Pre-compiled blocklist for performance
+_COMPILED_BLOCKLIST: tuple[tuple[re.Pattern[str], InjectionCategory], ...] = tuple(
+    (re.compile(p), cat) for p, cat in _BLOCKLIST_PATTERNS
+)
+
+
+# ---------------------------------------------------------------------------
+# Canary token helper
+# ---------------------------------------------------------------------------
+
+
+class CanaryToken:
+    """Generate unique canary tokens for injection detection (Layer 4)."""
+
+    _PREFIX = "__SYS_TOKEN_"
+    _SUFFIX = "__"
+
+    @classmethod
+    def generate(cls) -> str:
+        """Return a unique canary token string."""
+        nonce = secrets.token_hex(16)
+        return f"{cls._PREFIX}{nonce}{cls._SUFFIX}"
+
+
+# ---------------------------------------------------------------------------
+# Helper: Unicode Tag stripping (AT-085)
+# ---------------------------------------------------------------------------
+
+
+def _strip_unicode_tags(text: str) -> str:
+    """Strip Unicode Tag characters U+E0020..U+E007F (AT-085)."""
+    return _UNICODE_TAG_RE.sub("", text)
+
+
+# ---------------------------------------------------------------------------
+# Helper: Tool-call pattern stripping (EC-05a)
+# ---------------------------------------------------------------------------
+
+
+def _strip_tool_calls(text: str) -> str:
+    """Strip tool-call patterns from feedback text (EC-05a).
+
+    Emits ``event:injection_blocked`` via structlog when stripping occurs.
+    """
+    result = _TOOL_CALL_RE.sub("", text)
+    if result != text:
+        logger.info(
+            "injection_blocked",
+            layer="tool_call_strip",
+            original_length=len(text),
+            stripped_length=len(result),
+        )
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Main guard class
+# ---------------------------------------------------------------------------
+
+
+class InjectionGuard:
+    """Composable 5-layer injection defence pipeline (P-30).
+
+    Usage::
+
+        guard = InjectionGuard()
+        try:
+            safe_text = guard.check(untrusted_input)
+        except InjectionBlockedError as exc:
+            # exc.verdict contains InjectionVerdict with details
+            logging.error("blocked", verdict=exc.verdict)
+
+    Args:
+        length_cap: Maximum input length (default 32_768).
+    """
+
+    def __init__(self, length_cap: int = 32_768) -> None:
+        """Initialise guard with optional length cap."""
+        self._length_cap = length_cap
+
+    def check(
+        self,
+        text: str,
+        source: str = "user_input",
+    ) -> str:
+        """Run all 5 defence layers on untrusted text.
+
+        Args:
+            text: Raw untrusted input.
+            source: Provenance tag for audit (default ``user_input``).
+
+        Returns:
+            Sanitised text wrapped in ``<untrusted>`` with canary token.
+
+        Raises:
+            InjectionBlockedError: When any layer detects malicious input.
+        """
+        if not text:
+            return self._wrap("", source=source)
+
+        # Layer 2: delegate to sanitise_pipeline for NFKC, control-strip,
+        #          HTML-strip, length-cap, injection blocklist, PII redact
+        try:
+            sanitised = sanitise_pipeline(
+                text,
+                "strip_html+length_cap+injection_guard+pii_redact",
+            )
+        except PromptValidationError as exc:
+            raise InjectionBlockedError(
+                self._make_verdict("block", 1.0, ("instruction_override",), text)
+            ) from exc
+
+        # Layer 3: expanded regex blocklist
+        categories: list[InjectionCategory] = []
+        for pattern, cat in _COMPILED_BLOCKLIST:
+            if pattern.search(sanitised) and cat not in categories:
+                categories.append(cat)
+
+        # Unicode tags are stripped (AT-085) -- check after sanitiser
+        # which already strips them via _strip_control, but double-check
+        if _UNICODE_TAG_RE.search(sanitised) and "unicode_tag_injection" not in categories:
+            categories.append("unicode_tag_injection")
+
+        if categories and "none" not in categories:
+            score = min(1.0, 0.5 + 0.1 * len(categories))
+            redacted = self._redact(sanitised)
+            raise InjectionBlockedError(
+                self._make_verdict("block", score, tuple(categories), redacted)
+            )
+
+        # Layer 5: tool-call pattern stripping (EC-05a)
+        # Runs before canary injection so tool-call regex doesn't
+        # false-positive on the canary token hex string.
+        sanitised = _strip_tool_calls(sanitised)
+
+        # Layer 4: canary token
+        canary = CanaryToken.generate()
+
+        # Layer 1: source provenance wrapping
+        return self._wrap(sanitised, canary, source=source)
+
+    @staticmethod
+    def _wrap(
+        text: str,
+        canary: str | None = None,
+        source: str = "user_input",
+    ) -> str:
+        """Wrap text in ``<untrusted>`` tags with source and canary."""
+        canary_part = f" {canary}" if canary else ""
+        return f'<untrusted source="{source}"{canary_part}>{text}</untrusted>'
+
+    @staticmethod
+    def _make_verdict(
+        verdict: VerdictLiteral,
+        score: float,
+        categories: tuple[InjectionCategory, ...],
+        redacted_text: str,
+    ) -> InjectionVerdict:
+        """Create an InjectionVerdict for error reporting."""
+        return InjectionVerdict(
+            verdict=verdict,
+            score=score,
+            categories=categories,
+            redacted_text=redacted_text,
+        )
+
+    _REDACT_THRESHOLD = 200
+    _REDACT_HEAD = 100
+    _REDACT_TAIL = 100
+
+    @staticmethod
+    def _redact(text: str) -> str:
+        """Redact sensitive portions of blocked text for error reporting."""
+        if len(text) > InjectionGuard._REDACT_THRESHOLD:
+            return (
+                text[: InjectionGuard._REDACT_HEAD]
+                + "...[REDACTED]..."
+                + text[-InjectionGuard._REDACT_TAIL :]
+            )
+        return text

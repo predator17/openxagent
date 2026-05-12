@@ -6,7 +6,7 @@ type: feedback
 
 For every new task the user requests, follow this exact workflow without deviation:
 
-1. **Research & plan**: Read all relevant docs, analyze codebase, identify drifts. Document everything in `implementation_summary.md` (§1–§2 minimum). Ask user to review.
+1. **Research & plan**: Read ALL relevant docs thoroughly — specifically Doc #2 (HLD), Doc #3 (Data Pipeline/Flow), Doc #4 (Feature Specs), Doc #6 (Coding Standards), Doc #7 (Contracts), Doc #9 (Testing), Doc #12 (Security), PRD, ADRs, implementation_plan.md. Also analyze codebase, identify drifts. Document everything in `implementation_summary.md` (§1–§2 minimum). Ask user to review.
 2. **User approves plan**: Immediately resolve all specification drifts per the resolutions documented in the plan. Update CLAUDE.md, Doc #2–#13, implementation_plan.md as needed. Do NOT proceed to implementation until drifts are resolved.
 3. **Dispatch team**: Only after drift resolution, orchestrate Coordinator → Engineer → QA workflow.
 4. **Multi-round review**: Conduct at least 2 review rounds (PM pre-QA checklist + QA formal review). Do not ask user for sign-off until all team members (PM, Engineer, QA) are satisfied.

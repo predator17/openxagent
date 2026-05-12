@@ -350,7 +350,7 @@ class TestYamlLoading:
         pf = loader.load("P-30.guardrails.injection_check")
         assert pf.id == "P-30.guardrails.injection_check"
         assert pf.agent == "guardrails"
-        assert pf.mode == "text"
+        assert pf.mode == "json"
 
     def test_load_nonexistent_raises(self, loader: PromptLoader) -> None:
         """Loading a non-existent prompt raises PromptValidationError."""
@@ -779,13 +779,14 @@ class TestOutputModelRegistry:
         assert result.bound_model is not None
         assert result.bound_model.__name__ == "WriterOutput"
 
-    def test_p30_text_mode_no_binding(self, loader: PromptLoader) -> None:
-        """P-30 (mode: text) has no bound model."""
+    def test_p30_json_mode_has_binding(self, loader: PromptLoader) -> None:
+        """P-30 (mode: json) binds InjectionVerdict model."""
         result = loader.render(
             "P-30.guardrails.injection_check",
-            user_input="Hello world",
+            untrusted_text="Hello world",
         )
-        assert result.bound_model is None
+        assert result.bound_model is not None
+        assert result.bound_model.__name__ == "InjectionVerdict"
 
     def test_invalid_output_schema_raises(self, tmp_loader: PromptLoader) -> None:
         """PromptFile with invalid output_schema for json mode raises error."""
@@ -1178,7 +1179,7 @@ class TestAllowedToolsEnforcement:
         result = loader.render(
             "P-30.guardrails.injection_check",
             tools=["any_tool"],
-            user_input="test",
+            untrusted_text="test",
         )
         assert isinstance(result, RenderedPrompt)
 

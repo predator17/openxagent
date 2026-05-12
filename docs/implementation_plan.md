@@ -331,6 +331,7 @@ flowchart TD
 **Estimated Effort:** Medium — 4 dev-days
 **Validation Steps:** `pytest tests/security/test_injection_guard.py -q`; replay garak corpus.
 **Risks / Notes:** Guard must run **before** any Supervisor LLM call (HLD §9).
+**Status:** In-Progress
 
 **Task ID:** TASK-016
 **Title:** Trend & Mood Scout agent

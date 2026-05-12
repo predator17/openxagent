@@ -6,11 +6,15 @@ References:
 
 from __future__ import annotations
 
-from typing import Any
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
 
 from pydantic import Field
 
 from pred17ator.models.base import Severity, StrictModel, UTCDatetime
+
+if TYPE_CHECKING:
+    from pred17ator.models.guardrails import InjectionVerdict
 
 
 class ErrorEnvelope(StrictModel):
@@ -115,3 +119,30 @@ class HumanGateBypassError(ContractViolation):
 
 class CheckpointReplayError(Pred17atorError):
     """Replay of a human-checkpoint decision failed."""
+
+
+class InjectionBlockedError(SafetyBlockError):
+    """Prompt-injection guard blocked the input (Doc #12 ss5).
+
+    Carries both an ErrorEnvelope and the InjectionVerdict that
+    triggered the block, accessible via the ``verdict`` attribute.
+    """
+
+    def __init__(
+        self,
+        verdict: InjectionVerdict,
+    ) -> None:
+        """Initialise with an InjectionVerdict; builds ErrorEnvelope."""
+        envelope = ErrorEnvelope(
+            code="safety.prompt_injection",
+            message=f"Injection blocked: {verdict.verdict}",
+            severity="high",
+            retryable=False,
+            occurred_at=datetime.now(UTC),
+        )
+        super().__init__(envelope)
+        self.verdict = verdict
+
+
+class InjectionGuardUnhealthyError(Pred17atorError):
+    """Injection guard failed its health check — circuit-breaker open."""

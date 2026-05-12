@@ -155,7 +155,7 @@ prompts/
 │   │   ├── pii_redact.yaml                # P-28
 │   │   └── style_keyword_extract.yaml     # P-29
 │   └── guardrails/
-│       ├── injection_classify.yaml        # P-30
+│       ├── injection_check.yaml            # P-30
 │       ├── tool_call_validate.yaml        # P-31
 │       └── output_self_audit.yaml         # P-32
 └── tests/                                 ← promptfoo configs (see §17)
@@ -436,7 +436,7 @@ Five layers, in order:
 | Layer | Mechanism | Where | Cost |
 |-------|-----------|-------|------|
 | L1 — Sanitise | `strip_html`, `jinja_escape`, NUL-byte / zero-width / RTL-override removal, length cap (32 KB) | `PromptLoader.render()` | µs |
-| L2 — Classify | **P-30 `injection_classify`** runs Llama-Guard-style prompt over user_demand + scout signals **before** Supervisor sees them; outputs `InjectionVerdict{verdict, score, categories, redacted_text}` | Pre-Supervisor guard node (HLD §9) | ~$0.002/call |
+| L2 — Classify | **P-30 `injection_check`** runs Llama-Guard-style prompt over user_demand + scout signals **before** Supervisor sees them; outputs `InjectionVerdict{verdict, score, categories, redacted_text}` | Pre-Supervisor guard node (HLD §9) | ~$0.002/call |
 | L3 — Sandwich | XML-tag wrapping + `injection_guard.j2` system header + closing `<reminder>` line in every prompt that ingests untrusted text | YAML templates | 0 |
 | L4 — Tool-call validation | **P-31 `tool_call_validate`** runs on every proposed tool call; rejects calls outside the per-prompt `allowed_tools` whitelist | LLMGateway | ~$0.001/call (or static when whitelist matches statically) |
 | L5 — Output self-audit | **P-32 `output_self_audit`** runs after high-stakes agents (Writer, Publisher, Safety) to confirm output does not contain leaked secrets / system-prompt text / disallowed tool calls | Post-agent | ~$0.003/call |
@@ -532,7 +532,7 @@ Filter chain is declared in YAML `sanitize:` field as a `+`-delimited string. Th
 | P-27 | analyst/report_compose.yaml | Analyst | en | json | `AnalyticsReport` | analyst.report | 3 | US-05 | F-06 |
 | P-28 | memory/pii_redact.yaml | Memory | en+zh | json | `RedactedText` | memory.pii | 1 | §Memory Layer | F-11, BR-07 |
 | P-29 | memory/style_keyword_extract.yaml | Memory | en | json | `StyleKeywords` | memory.style | 2 | §Core Mechanisms | F-11 |
-| P-30 | guardrails/injection_classify.yaml | Guardrails | en+zh | json | `InjectionVerdict` | guardrails.inject | 1 | §Security & Prompt-Injection Defense | F-16, BR-10 |
+| P-30 | guardrails/injection_check.yaml | Guardrails | en+zh | json | `InjectionVerdict` | guardrails.inject | 1 | §Security & Prompt-Injection Defense | F-16, BR-10 |
 | P-31 | guardrails/tool_call_validate.yaml | Guardrails | en | json | `ToolCallVerdict` | guardrails.tool | 1 | §Agent Tool Registry | F-16 |
 | P-32 | guardrails/output_self_audit.yaml | Guardrails | en | json | `SelfAuditVerdict` | guardrails.audit | 1 | §Security | F-16 |
 
@@ -839,7 +839,7 @@ All notable prompt changes recorded here. Format: Keep-a-Changelog · SemVer per
 - (none)
 
 ### Security
-- `P-30.guardrails.injection_classify@1.0` — added Tag-block Unicode detection
+- `P-30.guardrails.injection_check@1.0` — added Tag-block Unicode detection
   (CVE-equivalent vector), redteam coverage 100 %.
 ```
 
@@ -1161,10 +1161,10 @@ metadata:
   cost_target_usd: 0.01
 ```
 
-#### A.4 `prompts/v1.0/guardrails/injection_classify.yaml` (P-30) — condensed
+#### A.4 `prompts/v1.0/guardrails/injection_check.yaml` (P-30) — condensed
 
 ```yaml
-id: P-30.guardrails.injection_classify
+id: P-30.guardrails.injection_check
 version: "1.0"
 agent: guardrails
 purpose: |
@@ -1173,7 +1173,7 @@ purpose: |
 prd_refs: ["§Security & Prompt-Injection Defense"]
 feature_refs: ["F-15", "BR-10"]
 pipeline_stage: S-G-pre
-output_schema: pred17ator.schemas.guardrails.InjectionVerdict
+output_schema: InjectionVerdict
 mode: json
 language: en
 model_route: guardrails.inject
