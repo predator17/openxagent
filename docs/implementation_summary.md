@@ -26,7 +26,7 @@
 | 12 | TASK-012 | PII redactor + memory backup/restore | Done | 2026-05-11 |
 | 13 | TASK-013 | Supervisor — deterministic YAML rule engine + LLM fallback | Done | 2026-05-12 |
 | 14 | TASK-014 | Cycle-Bounds Guard | Done | 2026-05-12 |
-| 15 | TASK-015 | Pre-Supervisor Prompt-Injection Guard | In-Progress | — |
+| 15 | TASK-015 | Pre-Supervisor Prompt-Injection Guard | Done | 2026-05-12 |
 
 ---
 
@@ -3450,15 +3450,58 @@ flowchart TD
 
 ### 3. Implementation Details
 
-*(To be filled during implementation.)*
+**Files created:**
+
+| File | Lines | Purpose |
+|------|-------|---------|
+| `src/pred17ator/models/guardrails.py` | 81 | InjectionVerdict, ToolCallVerdict, SelfAuditVerdict models + 8 injection categories |
+| `src/pred17ator/safety/injection_guard.py` | 283 | InjectionGuard 5-layer pipeline, CanaryToken, regex blocklist (23 patterns), tool-call stripping |
+| `tests/unit/models/test_guardrails.py` | 130 | 14 tests for InjectionVerdict model validation |
+| `tests/unit/safety/test_injection_guard.py` | 432 | 49 tests covering all defence layers |
+
+**Files modified:**
+
+| File | Change |
+|------|--------|
+| `src/pred17ator/safety/__init__.py` | Added re-exports: InjectionGuard, CanaryToken, InjectionBlockedError |
+| `src/pred17ator/models/__init__.py` | Added re-exports: InjectionVerdict, ToolCallVerdict, SelfAuditVerdict, InjectionCategory, InjectionBlockedError, InjectionGuardUnhealthyError |
+| `src/pred17ator/models/errors.py` | Added InjectionBlockedError (carries InjectionVerdict + ErrorEnvelope) and InjectionGuardUnhealthyError |
+| `src/pred17ator/llm/_registry.py` | Added P-30 → InjectionVerdict binding in output model registry |
+| `prompts/v1.0/guardrails/injection_check.yaml` | Rewritten from mode:text to mode:json, variable user_input→untrusted_text, added output_schema |
+| `tests/unit/llm/test_prompts.py` | Updated P-30 tests for mode:json, new variable name, InjectionVerdict binding |
+| `pyproject.toml` | Added import-linter ignore for safety.injection_guard → llm._sanitizers |
+| `docs/08_prompt_library_catalog.md` | Corrected injection_classify → injection_check (6 locations) + output_schema path |
+| `docs/12_security_and_compliance_specification.md` | Corrected injection_classify → injection_check (2 locations) |
 
 ### 4. Test Cases
 
-*(To be filled during implementation.)*
+**63 tests across 2 test files:**
+
+- `TestInjectionVerdictValid` (5): block/allow/sanitize verdicts, score boundaries, categories tuple
+- `TestInjectionVerdictInvalid` (5): score>1, score<0, invalid verdict, extra field forbidden, invalid category
+- `TestInjectionVerdictProperties` (2): all 8 categories valid, frozen model
+- `TestToolCallVerdict` (1): default construction
+- `TestSelfAuditVerdict` (1): default construction
+- `TestRegexBlocklist` (11): all Doc #12 §10.4 vectors (override, DAN, base64, zero-width, Unicode Tag, system prompt, curl, homoglyph, system override, WeChat-policy bait)
+- `TestUnicodeTagStripping` (5): AT-085 compliance, mixed content, empty after strip, boundary
+- `TestCanaryToken` (4): generation, uniqueness, format, re-injection safety
+- `TestToolCallStripping` (5): EC-05a compliance with structlog emission
+- `TestInjectionGuardPipeline` (10): full pipeline orchestration, verdict on block, PII redaction
+- `TestCleanPassthrough` (5): English, Chinese, markdown, long text, technical jargon
+- `TestP30Integration` (3): YAML loadable, variable check, agent check
+- `TestInjectionVerdictCategories` (5): all 8 categories, exactly 8, invalid rejected, multiple, none
+- `TestWeChatPolicyBait` (2): Chinese injection blocked, clean Chinese passes
 
 ### 5. Test Coverage
 
-*(To be filled during implementation.)*
+| Metric | Value |
+|--------|-------|
+| Total tests | 1,341 (63 new + 1,278 existing) |
+| Failures | 0 |
+| New test files | 2 (`test_guardrails.py`, `test_injection_guard.py`) |
+| ruff | All checks passed |
+| mypy --strict | 0 new errors (4 pre-existing in tools.py/chroma_store.py) |
+| import-linter | 1 kept, 0 broken |
 
 ### 6. Specification Drift
 
@@ -3477,12 +3520,28 @@ flowchart TD
 
 ### 7. Revised Documents
 
-*(To be filled during implementation.)*
+| Document | Section | Change | Date |
+|----------|---------|--------|------|
+| `docs/implementation_plan.md` | TASK-015 | Status: In-Progress → Done | 2026-05-12 |
+| `docs/implementation_summary.md` | TASK-015 | §1–§9 documented, QA results recorded | 2026-05-12 |
+| `docs/08_prompt_library_catalog.md` | §3 dir tree, §9 L2 table, §12 catalogue, §15 lockfile, Appendix A.4 | `injection_classify` → `injection_check` (6 locations) | 2026-05-12 |
+| `docs/08_prompt_library_catalog.md` | Appendix A.4 output_schema | Corrected to bare `InjectionVerdict` | 2026-05-12 |
+| `docs/12_security_and_compliance_specification.md` | header, §10.1 L3 table | `injection_classify` → `injection_check` (2 locations) | 2026-05-12 |
+| `prompts/v1.0/guardrails/injection_check.yaml` | Full rewrite | mode:text→json, user_input→untrusted_text, added output_schema | 2026-05-12 |
+| `pyproject.toml` | import-linter ignore_imports | Added `safety.injection_guard → llm._sanitizers` | 2026-05-12 |
 
 ### 8. Git Commit ID
 
-*(To be filled after user approves commit.)*
+| Commit | Description |
+|--------|-------------|
+| `786c222` | feat: TASK-015 Pre-Supervisor Prompt-Injection Guard — 5-layer defence stack |
 
 ### 9. Critical Notes
 
-*(To be filled during implementation.)*
+1. **L3 (P-30 LLM classify) deferred to Phase 2**: The P-30 YAML prompt exists and is loadable, but the actual LLM invocation requires LLM gateway integration (TASK-025). Phase 1 uses regex blocklist + sanitiser delegation only. See D8 drift entry.
+2. **Coordinator integration gap**: As with TASK-014, the Coordinator-dispatched Engineer created code in a worktree. PM integrated into main repo: updated `__init__.py`, `_registry.py`, `errors.py`, P-30 YAML, existing test files, Doc #8/Doc #12 naming.
+3. **P-30 YAML rewrite**: Changed from `mode: text` to `mode: json`, updated variable from `user_input` to `untrusted_text`, added `output_schema: InjectionVerdict`. Required updates to 4 existing prompt tests and the output model registry.
+4. **Doc #8/#12 naming reconciliation**: 6 references across Doc #8 (catalogue table, directory tree, L2 description, lockfile changelog, Appendix A.4 header + YAML id) and 2 references in Doc #12 (header, L3 table row) corrected from `injection_classify` to `injection_check`.
+5. **Pre-existing mypy errors**: 4 errors in `models/tools.py` and `memory/chroma_store.py` — not from TASK-015.
+6. **Layer execution order**: L5 (tool-call stripping) runs before L4 (canary injection) to avoid false positives on canary hex strings. Comment documents the rationale.
+7. **QA cycle**: 4 rounds. Round 1: 2 HIGH (naming drift, L3 scope), 5 MEDIUM. Round 2: 2 MEDIUM (remaining Doc #8 refs, missing D8 drift entry). Round 3: 1 MEDIUM (stale ref in implementation_summary.md). Round 4: **FORMAL PASS**.
