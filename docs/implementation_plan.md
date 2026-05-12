@@ -294,6 +294,7 @@ flowchart TD
 
 **Task ID:** TASK-013
 **Title:** Supervisor — deterministic YAML rule engine + LLM fallback
+**Status:** Done (2026-05-12)
 **Description:** **TDD.** Implement `agents/supervisor.py`: a deterministic rule engine that consumes `GraphState` and emits `RoutingDecision` from `config/routing-v1.0.yaml`; the LLM fallback path (P-04) is invoked only when rules return `ambiguous`. The Supervisor is the **sole writer** of `routing_decision` and `iteration_count` (BR-02). Decision latency must be ≤ 200 ms p95 on the rule path (PRD §NFRs; HLD §3 NFR table).
 **Source Documents:** PRD §Supervisor Design; HLD §7; Doc #3 §6; Doc #8 P-03/P-04; ADR-0002; F-12; BR-01, BR-02.
 **Acceptance Criteria:**

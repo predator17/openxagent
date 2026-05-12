@@ -24,7 +24,7 @@
 | 10 | TASK-010 | Logging, tracing & Langfuse exporter with PII redaction | Done | 2026-05-11 |
 | 11 | TASK-011 | Memory layer — Chroma backend, chunking, schema versioning | Done | 2026-05-11 |
 | 12 | TASK-012 | PII redactor + memory backup/restore | Done | 2026-05-11 |
-| 13 | TASK-013 | Supervisor — deterministic YAML rule engine + LLM fallback | In-Progress | — |
+| 13 | TASK-013 | Supervisor — deterministic YAML rule engine + LLM fallback | Done | 2026-05-12 |
 
 ---
 
@@ -3070,7 +3070,10 @@ The on-disk `routing-v1.0.yaml` uses Python-expression strings like `"has_draft 
 
 ### 8. Git Commit ID
 
-_To be filled after commit._
+| Commit | Description |
+|--------|-------------|
+| `8a55e5a` | feat: TASK-013 Supervisor — deterministic YAML rule engine + LLM fallback |
+| `fd813a2` | fix: TASK-013 QA Round 1 fixes + Round 2 PASS |
 
 ### 9. Critical Notes
 
