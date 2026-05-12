@@ -24,6 +24,7 @@
 | 10 | TASK-010 | Logging, tracing & Langfuse exporter with PII redaction | Done | 2026-05-11 |
 | 11 | TASK-011 | Memory layer — Chroma backend, chunking, schema versioning | Done | 2026-05-11 |
 | 12 | TASK-012 | PII redactor + memory backup/restore | Done | 2026-05-11 |
+| 13 | TASK-013 | Supervisor — deterministic YAML rule engine + LLM fallback | In-Progress | — |
 
 ---
 
@@ -2856,3 +2857,227 @@ f71bc1d
 13. **`memory/__init__.py` gained `TOKEN_API_KEY` re-export**: Added during review to expose the API key redaction token constant as part of the public API.
 14. **Post-implementation review extractions**: (a) `_llm_moderation.py` (103 lines) extracted from `pii.py` — contains the LLM moderation pass logic. (b) `_embedding.py` (50 lines) extracted from `chroma_store.py` — contains the embedding function. (c) `_semver.py` (167 lines) extracted from `config/loader.py` — contains semver resolution and CHANGELOG validation. (d) `llm/gateway.py` lost `validate_structured_output` (moved to `_gateway_types.py`) and `import json`; docstrings compacted to reduce from 305 to 260 lines. (e) `memory/chroma_store.py` switched from `logging` to `structlog`.
 15. **`pyproject.toml` changes during review**: Added PLC0415/PLW0108 test ignores, yaml mypy override, import-linter updates, and dependency-groups dev expanded.
+
+---
+
+## TASK-013 — Supervisor: deterministic YAML rule engine + LLM fallback
+
+### 1. Task ID
+
+**TASK-013** — Supervisor: deterministic YAML rule engine + LLM fallback
+
+| Field | Value |
+|-------|-------|
+| Phase | Phase 1 — Core Text Pipeline (MVP) |
+| Concern | HIGH (5–7 dev-days; multi-module, core routing engine) |
+| Dependencies | TASK-004 (Done), TASK-005 (Done), TASK-006 (Done), TASK-008 (Done) |
+| Blocks | TASK-014, TASK-016, TASK-027 (and entire Phase 1 integration) |
+| Source Documents | PRD §Supervisor Design; HLD §7 (Supervisor Design & Cycle Bounds); Doc #3 §4.1; Doc #7 §12; Doc #8 P-03/P-04; ADR-0002; ADR-0007; ADR-0010 |
+| Status | In-Progress |
+
+### 2. Execution Plan
+
+#### 2.1 Specification Analysis
+
+**Key normative references:**
+
+- **HLD §7.1** — Deterministic router: YAML rule engine reads `GraphState` + memory inputs (style guide, past performance, user feedback). Only ambiguous interrupts fall through to LLM fallback (Claude Opus).
+- **HLD §7.2** — Cycle bounds: editor_critic ≤ 3, researcher ≤ 2, human_editor ≤ 5, safety ≤ 2. Counters incremented *after* node returns, *only* by Supervisor.
+- **HLD §7.3** — Supervisor decision algorithm pseudocode: `bump_counters → rule_engine.evaluate → llm_fallback (if ambiguous) → enforce_cycle_bounds → enforce_cost_cap → persist`.
+- **HLD §5.2** — Hub-and-spoke: Supervisor is sole router; all nodes return state deltas through it.
+- **PRD NFRs** — Supervisor decision latency ≤ 200 ms p95 (deterministic rule path).
+- **BR-02** — Single-writer invariant: only Supervisor mutates `routing_decision` and `iteration_count`.
+- **ADR-0002** — Chose YAML rule engine + LLM fallback over pure LLM or hard-coded if/elif.
+- **ADR-0007** — Cycle bounds 3/2/5/2 with single-writer `iteration_count`.
+- **ADR-0010** — Claude Opus as default for high-stakes Supervisor LLM fallback.
+- **Doc #7 §12** — RoutingDecision model with 12-value NextNode literal, re_invoke whitelist, cost cap validator.
+- **Doc #8 §13.2** — P-03 (deterministic route decide) and P-04 (ambiguity fallback LLM). P-04 uses `supervisor_fallback` model route with temperature 0.2.
+
+**Existing artifacts:**
+
+| Artifact | Path | State |
+|----------|------|-------|
+| `routing-v1.0.yaml` | `config/routing-v1.0.yaml` | 10 rules (9 conditional + 1 default). Uses boolean state flags and integer counters. |
+| `RoutingDecision` | `src/pred17ator/models/routing.py` (70 lines) | Complete — NextNode Literal, re_invoke whitelist, cost cap validator. |
+| `GraphState` | `src/pred17ator/graph/state.py` (159 lines) | Complete — BR-02 enforcement via `merge_state()`, `DEFAULT_ITERATION_COUNT`, protected fields. |
+| `LLMGateway` | `src/pred17ator/llm/gateway.py` (260 lines) | Complete — LiteLLM completion, fallback chain, structured-output validation. |
+| `PromptLoader` | `src/pred17ator/llm/prompts.py` | Complete — YAML+Jinja2, 7-stage sanitization. |
+| `supervisor/route.yaml` | `prompts/v1.0/supervisor/route.yaml` | Exists — P-04 LLM fallback prompt (3 variables: current_node, iteration_count, last_output_summary). |
+| `supervisor.py` stub | `src/pred17ator/agents/supervisor.py` (12 lines) | Docstring only. |
+| `agents/base.py` | `src/pred17ator/agents/base.py` (7 lines) | Docstring only — needs `BaseAgent` ABC or protocol. |
+
+#### 2.2 Specification Drift Analysis
+
+| # | Issue | Severity | Resolution |
+|---|-------|----------|------------|
+| D1 | **routing-v1.0.yaml condition syntax mismatch**: The YAML uses Python-expression-like strings (`"has_draft == false and research_complete == true"`) but the HLD §7.1 grammar uses a structured DSL (`when: { last_node: critic, critic.score: { lt: 88 } }`). The actual YAML is simpler (flat booleans + comparison operators). **Decision**: Implement the condition evaluator for the *actual* YAML syntax (Python `eval` on a restricted namespace with extracted state variables). | MEDIUM | Evaluate both syntaxes; implement for the actual on-disk YAML. Add DSL extractor if HLD grammar needed later. |
+| D2 | **P-03 vs P-04 prompt file naming**: Doc #8 references separate `route_decide.yaml` (P-03) and `ambiguity_fallback.yaml` (P-04) files. On disk, only `route.yaml` exists with id `P-03.supervisor.route`. The on-disk file describes itself as the LLM fallback (P-04 semantics) but has P-03 id. | MEDIUM | Use the on-disk file as P-04 (LLM fallback). P-03 is not a prompt — it is the deterministic rule engine itself (no LLM call). Document drift in implementation plan. |
+| D3 | **HLD §7.1 memory inputs**: The Supervisor reads "style guide, past performance metrics, user feedback history" as memory inputs. These are not yet in `routing-v1.0.yaml` conditions. Phase 1 routing rules use only `GraphState` booleans/counters. | LOW | Implement memory-input integration as a future enhancement (Phase 2/3). Current rules are self-contained against `GraphState`. |
+| D4 | **Cycle exhaustion routing not in routing-v1.0.yaml**: AT-094 requires `iteration_count["editor_critic"] == 3 → next_node="human"`, but no YAML rule expresses cycle exhaustion. This must be handled in the Supervisor's `enforce_cycle_bounds()` logic (HLD §7.3 step 4). | MEDIUM | Implement cycle-bound enforcement in Python, not in YAML rules. The YAML handles the happy-path routing; the Python layer enforces exhaustion overrides. |
+| D5 | **Cost-cap enforcement**: HLD §7.3 step 5 says Supervisor checks live cost and pre-empts to `human` at hard cap. `RoutingDecision` already has cost validators. | LOW | Implement as part of the Supervisor's decision pipeline. Route to `human` with auto-pause when cost_so_far_usd ≥ cost_cap_usd. |
+
+> **Drift status:** 5 items identified. D1–D5 are implementation clarifications, not blocking spec changes. No documentation updates needed before implementation.
+
+#### 2.3 Implementation Steps (expanded — HIGH concern)
+
+| Sub-step | Action | Files | Acceptance Gate |
+|----------|--------|-------|-----------------|
+| **0a** | Read all existing dependencies (GraphState, RoutingDecision, LLMGateway, PromptLoader, routing YAML) and verify no breaking changes since Phase 0. | — | All existing tests pass: `uv run pytest tests/unit/ -q` |
+| **0b** | Define the Supervisor module architecture: `agents/supervisor.py` (main entry), `agents/_rule_engine.py` (YAML condition evaluator). Cycle bounds logic stays within `supervisor.py` for basic counter bumping + AT-094; full `CycleBudget` dataclass deferred to TASK-014. | `src/pred17ator/agents/` | Module docstrings + import structure defined |
+| **1a** | **TDD Red**: Write failing tests for `_RuleEngine` class — YAML loading, condition evaluation, priority ordering, default fallback, no-match → ambiguous. | `tests/unit/agents/test_rule_engine.py` | All tests fail (Red) |
+| **1b** | **TDD Green**: Implement `_RuleEngine` — load `routing-v1.0.yaml`, evaluate conditions against state dict, return highest-priority match or `None` (ambiguous). | `src/pred17ator/agents/_rule_engine.py` | All rule engine tests pass |
+| **2a** | **TDD Red**: Write failing tests for `Supervisor` main class — (a) parametrised test per YAML rule branch, (b) ambiguity triggers P-04 LLM call, (c) 12 NextNode literal validation, (d) re_invoke whitelist, (e) iteration_count mutation only via `Supervisor.update_iteration()`, (f) cycle-exhaustion AT-094 (editor_critic == 3 → human), (g) cost-cap pre-emption to human, (h) rule_id populated on rule match, (i) fallback_to_llm=True on LLM path, (j) counter bumping for last_node. | `tests/unit/agents/test_supervisor.py` | All tests fail (Red) |
+| **2b** | **TDD Green**: Implement `Supervisor` class — `__call__(state: GraphState) -> dict` following HLD §7.3 algorithm: bump_counters → rule_engine.evaluate → llm_fallback (if ambiguous) → basic cycle-limit check → cost_cap check → return RoutingDecision + iteration_count. | `src/pred17ator/agents/supervisor.py` | All Supervisor tests pass |
+| **3a** | **TDD Red**: Write failing latency benchmark test — p95 < 200 ms over 1,000 calls on deterministic rule path. | `tests/unit/agents/test_supervisor_benchmark.py` | Benchmark test fails |
+| **3b** | **TDD Green**: Optimize rule evaluation if needed (pre-compile conditions, cache parsed rules). | `src/pred17ator/agents/_rule_engine.py` | Benchmark passes: p95 < 200 ms |
+| **4a** | Wire `agents/__init__.py` with proper `__all__` re-exports for `Supervisor` and public helper classes. | `src/pred17ator/agents/__init__.py` | `from pred17ator.agents import Supervisor` works |
+| **4b** | Update `agents/base.py` with `BaseAgent` protocol (if needed by other agents in future). | `src/pred17ator/agents/base.py` | Module docstring + minimal protocol |
+| **5a** | Run full quality suite: `uv run pytest tests/ -q`, `uv run ruff check .`, `uv run python -m mypy --strict src/`, `uv run lint-imports`. | — | All gates green |
+| **5b** | Verify all acceptance criteria from implementation_plan.md. | — | All 7 AC items satisfied |
+| **6** | Update docs: implementation_plan.md (TASK-013 status), this document, any drifted specs. | `docs/` | Docs accurate |
+
+#### 2.4 Architecture Diagram
+
+```mermaid
+flowchart TD
+    GS[GraphState] --> SUP[Supervisor.__call__]
+    SUP --> BUMP[1. bump_counters — increment based on last_node]
+    BUMP --> RE[2. _RuleEngine.evaluate — match YAML rules against state]
+    RE -- "rule matched" --> CL[3. basic cycle-limit check]
+    RE -- "ambiguous (None)" --> LLM[2b. LLM fallback via PromptLoader + LLMGateway]
+    LLM --> VALID["Validate RoutingDecision via Pydantic schema"]
+    VALID -- "ok" --> CL
+    VALID -- "fail / out-of-range next_node" --> HUMAN["route=human auto-pause"]
+    CL -- "within limits" --> COST[4. enforce_cost_cap]
+    CL -- "exhausted (AT-094)" --> ESC["override next_node=human"]
+    ESC --> COST
+    COST -- "under cap" --> OUT["emit RoutingDecision + iteration_count"]
+    COST -- "at/over cap" --> COST_ESC["override next_node=human auto-pause"]
+    COST_ESC --> OUT
+```
+
+**Scope boundary:** TASK-013 implements basic cycle-limit checking (counter bumping + AT-094 exhaustion override). Full parametrized `CycleBudget` with ΔCritic, publish-blocked, and safety forced-block is TASK-014.
+
+#### 2.5 Rule Engine Condition Evaluation Strategy
+
+The on-disk `routing-v1.0.yaml` uses Python-expression strings like `"has_draft == false and research_complete == true"`. The `_RuleEngine` will:
+
+1. **Extract state variables**: Build a flat dict from `GraphState` with computed booleans (`has_draft`, `research_complete`, `safety_approved`, `safety_checked`, `human_approved`, `published`, `topic_selected`, `trends_scanned`) and numeric values (`editor_iterations`, `editor_critic_limit`, `critic_score`, `critic_spearman_min`).
+2. **Compile conditions**: Use `compile()` + `eval()` with a **restricted namespace** containing only the extracted state variables (no builtins, no imports — defense against injection since YAML is git-tracked and reviewed, but belt-and-suspenders).
+3. **Priority ordering**: Rules are sorted by `priority` descending; first match wins.
+4. **Default node**: If no rule matches, return `None` (ambiguous) → triggers LLM fallback.
+
+#### 2.6 Testing Approach
+
+| Test Category | File | Tests | Contract Tests |
+|---------------|------|-------|---------------|
+| Rule engine | `tests/unit/agents/test_rule_engine.py` | ~15 | Parametrised per YAML rule branch; production config load |
+| Supervisor integration | `tests/unit/agents/test_supervisor.py` | ~25 | CT-routing-001 (12 literals), CT-routing-002 (re_invoke whitelist), AT-094 cycle-exhaustion |
+| Latency benchmark | `tests/unit/agents/test_supervisor_benchmark.py` | ~3 | p95 < 200 ms |
+
+### 3. Implementation Details
+
+**Files created:**
+
+| File | Lines | Purpose |
+|------|-------|---------|
+| `src/pred17ator/agents/_rule_engine.py` | 183 | YAML rule loader with pre-compiled conditions and restricted namespace eval |
+| `src/pred17ator/agents/_llm_fallback.py` | 115 | P-04 LLM fallback prompt rendering (extracted for file size) |
+| `tests/unit/agents/__init__.py` | 1 | Package init |
+| `tests/unit/agents/test_rule_engine.py` | 466 | Rule engine tests |
+| `tests/unit/agents/test_supervisor.py` | 613 | Supervisor integration tests |
+| `tests/unit/agents/test_supervisor_benchmark.py` | 154 | Latency benchmark tests |
+
+**Files modified:**
+
+| File | Change |
+|------|--------|
+| `src/pred17ator/agents/supervisor.py` | 12→467 lines — full Supervisor class implementing HLD §7.3 |
+| `src/pred17ator/agents/__init__.py` | Added `__all__ = ["Supervisor"]` |
+| `pyproject.toml` | Added import-linter ignore_imports for agents→graph/llm; PLC0415 per-file-ignores for supervisor.py and _llm_fallback.py |
+
+**Architecture:**
+
+- `_RuleEngine`: Loads `config/routing-v1.0.yaml`, compiles condition strings via `compile()`, evaluates via `eval()` on a restricted namespace (no builtins, no imports). Returns highest-priority `RuleMatch` or `None` (ambiguous).
+- `Supervisor`: Follows HLD §7.3 pipeline: `bump_counters → rule_engine.evaluate → llm_fallback → enforce_cycle_bounds → enforce_cost_cap → enforce_iteration_limit`. Sole writer of `routing_decision` and `iteration_count` (BR-02).
+- `_llm_fallback.py`: Renders P-04 prompt via `PromptLoader` from `prompts/v1.0/supervisor/route.yaml`. Falls back to inline prompt when loader unavailable. Uses `anthropic/claude-opus-4-7` per ADR-0010.
+
+**Key design decisions:**
+
+- Condition evaluation uses `compile()`+`eval()` with `_RESTRICTED_GLOBALS = {"__builtins__": {}}` — YAML is git-tracked and reviewed, but defense-in-depth applied.
+- Cycle limits (3/2/5/2 per ADR-0007) enforced in Python, not YAML rules. Basic AT-094 (editor_critic≥3→human) implemented; full CycleBudget dataclass deferred to TASK-014.
+- `critic_quality_min` configurable via constructor (default 88 per PRD quality targets). NOT hardcoded.
+- LLM model `anthropic/claude-opus-4-7` per ADR-0010 (class attribute `_LLM_FALLBACK_MODEL`). Temperature 0.1 matching on-disk `route.yaml`.
+- Cost accumulation is a TODO for TASK-025 integration point.
+- `published` flag is a TODO for TASK-024 (Publisher) integration.
+
+### 4. Test Cases
+
+**50 tests across 3 files:**
+
+`test_rule_engine.py` (22 tests):
+- `TestRuleEngineLoading` (5): production config load, default node, priority ordering, missing YAML, empty YAML
+- `TestRuleEngineEvaluation` (12): 10 parametrised rule branches (P1–P10), priority 9 beats 8, rule_id, ambiguous returns None
+- `TestRuleEngineSecurity` (2): no builtins access, no `open()` access
+- `TestRuleEngineMatch` (1): RuleMatch fields
+- `TestPreCompilation` (1): conditions pre-compiled
+
+`test_supervisor.py` (25 tests):
+- `TestSupervisorBasic` (5): initial state routing, writer after research, reason, iteration_count, rule_id
+- `TestNextNodeLiterals` (3): scout state, all deterministic routes, LLM fallback — all 12 NextNode values
+- `TestReInvokeWhitelist` (1): no re_invoke by default
+- `TestIterationCountMutation` (5): default count, editor/critic/researcher bump, no bump on first call
+- `TestCycleExhaustion` (2): AT-094 editor_critic==3→human, below limit normal
+- `TestCostCap` (2): at cap→human, under cap normal
+- `TestLLMFallback` (4): ambiguous triggers LLM, deterministic no LLM, no gateway default, invalid node→human
+- `TestMaxIterations` (3): initial, decrements, at zero→human
+
+`test_supervisor_benchmark.py` (3 tests):
+- p95 < 200ms over 1,000 calls
+- Rule engine evaluate latency
+- Consistent routing over 1,000 calls
+
+### 5. Test Coverage
+
+| Metric | Value |
+|--------|-------|
+| Total tests | 1,209 (50 new + 1,159 existing) |
+| Failures | 0 |
+| New test files | 3 |
+| ruff | All checks passed |
+| mypy --strict | 0 errors |
+| lint-imports | 1 kept, 0 broken |
+
+### 6. Specification Drift
+
+> **Status:** 5 drifts identified (D1–D5). All are implementation clarifications — no documentation changes required.
+
+| # | Drift | Docs Updated | Resolution |
+|---|-------|-------------|------------|
+| D1 | YAML condition syntax: flat expressions vs HLD structured DSL | — | Implement for on-disk YAML; DSL extractor deferred |
+| D2 | P-03/P-04 prompt file: on-disk `route.yaml` conflates both | — | Use as P-04 (LLM fallback); P-03 = deterministic rule engine (no prompt) |
+| D3 | Memory inputs not in routing-v1.0.yaml | — | Phase 2/3 enhancement |
+| D4 | Cycle exhaustion not in YAML rules | — | Python `enforce_cycle_bounds()` layer |
+| D5 | Cost-cap enforcement in Supervisor | — | Python layer, route to human on cap breach |
+
+### 7. Revised Documents
+
+| Document | Section | Change | Date |
+|----------|---------|--------|------|
+| `docs/implementation_plan.md` | Header | Status: Phase-0-complete → Phase-1-in-progress | 2026-05-12 |
+| `pyproject.toml` | import-linter ignore_imports | Added 5 entries for agents→graph/llm cross-layer imports | 2026-05-12 |
+| `pyproject.toml` | per-file-ignores | Added PLC0415 for supervisor.py, _llm_fallback.py; ANN401 for _llm_fallback.py | 2026-05-12 |
+
+### 8. Git Commit ID
+
+_To be filled after commit._
+
+### 9. Critical Notes
+
+1. **File size**: supervisor.py at 467 lines (under 500 hard limit, over 300 soft target). Extracted `_llm_fallback.py` (115 lines) to keep under 500. Further extraction would fragment the HLD §7.3 algorithm flow.
+2. **Cost accumulation non-functional**: `_cost_so_far_usd` initialized to 0.0 and never updated. Integration with TASK-025 (Cost Tracker) is required for functional cost-cap enforcement. Currently only the data model (`RoutingDecision.cost_so_far_usd`) is wired; the accumulation logic is deferred.
+3. **`published` flag hardcoded False**: No `published` field in `GraphState` yet. Rule P4 (`published==true→analyst`) is dead code until TASK-024 (Publisher) adds the field. TODO marker added.
+4. **Ambiguity gate**: HLD §7.3 specifies `last_user_message_is_ambiguous(state)` check before LLM fallback. Current implementation falls back to LLM on any rule non-match. This is acceptable for Phase 1 because all normal states ARE covered by rules — only truly ambiguous states reach the fallback. Full ambiguity detection can be enhanced in a future iteration.
+5. **PromptLoader fallback**: When PromptLoader is unavailable (tests, misconfigured env), `_llm_fallback.py` uses a minimal inline prompt. This is intentional — the inline prompt is a subset of the full P-04 YAML prompt.
+6. **`_llm_fallback.py` cross-layer imports**: Imports `graph.state` (for `DEFAULT_ITERATION_COUNT`, `GraphState`) and `llm._gateway_types`/`llm.prompts`. Both are documented in `pyproject.toml` ignore_imports with architectural justification.
+7. **QA cycle**: QA Round 1 found 3 HIGH + 3 MEDIUM + 3 LOW + 3 INFO issues. All HIGH and MEDIUM issues fixed. LOW/INFO items addressed with comments/TODOs. QA Round 2 pending.

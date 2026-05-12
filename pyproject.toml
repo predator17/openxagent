@@ -105,6 +105,8 @@ ignore = [
 "src/pred17ator/llm/_registry.py" = ["PLC0415"]
 "src/pred17ator/memory/chroma_store.py" = ["PLC0415"]
 "src/pred17ator/memory/pii.py" = ["PLC0415"]
+"src/pred17ator/agents/supervisor.py" = ["PLC0415"]
+"src/pred17ator/agents/_llm_fallback.py" = ["PLC0415", "ANN401"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["pred17ator"]
@@ -196,10 +198,10 @@ ignore_imports = [
   "pred17ator.memory._llm_moderation -> pred17ator.llm._gateway_types",
   # Supervisor consumes GraphState by architectural design (HLD §7 hub-and-spoke router)
   "pred17ator.agents.supervisor -> pred17ator.graph.state",
-  # Supervisor uses LLMGateway for P-04 LLM fallback (Doc #8 §13.2)
-  "pred17ator.agents.supervisor -> pred17ator.llm.gateway",
-  # Supervisor uses PromptLoader to render P-04 prompt (Doc #8 §13.2)
-  "pred17ator.agents.supervisor -> pred17ator.llm.prompts",
+  # Supervisor LLM fallback module uses PromptLoader + LLMRequest for P-04 (Doc #8 §13.2)
+  "pred17ator.agents._llm_fallback -> pred17ator.graph.state",
+  "pred17ator.agents._llm_fallback -> pred17ator.llm._gateway_types",
+  "pred17ator.agents._llm_fallback -> pred17ator.llm.prompts",
 ]
 
 # NOTE: "Agents do not import each other" forbidden contract deferred until

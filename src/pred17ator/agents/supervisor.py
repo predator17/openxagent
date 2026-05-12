@@ -33,7 +33,6 @@ if TYPE_CHECKING:
         RuleMatch,
         _RuleEngine,
     )
-    from pred17ator.llm._gateway_types import LLMRequest
 
 logger = structlog.get_logger(__name__)
 
@@ -88,7 +87,13 @@ class Supervisor:
             ambiguous states route to default_node.
         default_max_iterations: Starting max_iterations_remaining.
         cost_cap_usd: Hard budget ceiling per campaign.
+        critic_quality_min: Critic quality score threshold (0-100).
+            Defaults to 88 per PRD quality targets.
+        llm_fallback_model: Model ID for LLM fallback.  Defaults to
+            ``anthropic/claude-opus-4-7`` per ADR-0010.
     """
+
+    _LLM_FALLBACK_MODEL = "anthropic/claude-opus-4-7"
 
     def __init__(
         self,
@@ -96,6 +101,8 @@ class Supervisor:
         gateway: Any | None = None,  # noqa: ANN401
         default_max_iterations: int = 50,
         cost_cap_usd: float = 20.0,
+        critic_quality_min: int = 88,
+        llm_fallback_model: str = _LLM_FALLBACK_MODEL,
     ) -> None:
         """Initialize Supervisor with rule engine and optional gateway."""
         self._rule_engine = rule_engine
@@ -103,6 +110,9 @@ class Supervisor:
         self._default_max_iterations = default_max_iterations
         self._cost_cap_usd = cost_cap_usd
         self._cost_so_far_usd: float = 0.0
+        # TODO(TASK-025): integrate with CostTracker for real accumulation
+        self._critic_quality_min = critic_quality_min
+        self._llm_fallback_model = llm_fallback_model
 
     def __call__(self, state: GraphState) -> dict[str, Any]:
         """Execute the Supervisor decision algorithm.
@@ -213,6 +223,7 @@ class Supervisor:
                 )
                 == "approve"
             ),
+            # No draft => no content to safety-check; skip safety gate
             "safety_checked": (
                 state.get("safety_report") is not None or state.get("current_draft") is None
             ),
@@ -225,7 +236,8 @@ class Supervisor:
                     False,
                 )
             ),
-            "published": False,  # MVP: not tracked in GraphState
+            # TODO(TASK-024): derive from PublishReceipt when Publisher lands
+            "published": False,
             "topic_selected": (state.get("topic_proposal") is not None),
             "trends_scanned": (
                 state.get("messages") is not None and len(state.get("messages", [])) > 0
@@ -237,7 +249,7 @@ class Supervisor:
                 if critic_history and hasattr(critic_history[-1], "score")
                 else 0
             ),
-            "critic_spearman_min": 88,
+            "critic_spearman_min": self._critic_quality_min,
         }
 
     # ------------------------------------------------------------------
@@ -298,8 +310,10 @@ class Supervisor:
             )
 
         try:
+            from pred17ator.agents._llm_fallback import build_llm_request
+
             resp = self._gateway.complete(
-                self._build_llm_request(state),
+                build_llm_request(state, self._llm_fallback_model),
             )
             content = resp.content
             parsed = json.loads(content) if isinstance(content, str) else content
@@ -328,46 +342,6 @@ class Supervisor:
             fallback_to_llm=True,
             cost_so_far_usd=self._cost_so_far_usd,
             cost_cap_usd=self._cost_cap_usd,
-        )
-
-    def _build_llm_request(self, state: GraphState) -> LLMRequest:
-        """Build an LLMRequest for the fallback call."""
-        from pred17ator.llm._gateway_types import LLMRequest  # noqa: PLC0415
-
-        prev_rd = state.get("routing_decision")
-        current_node = prev_rd.next_node if prev_rd else "start"
-        ic = state.get(
-            "iteration_count",
-            dict(DEFAULT_ITERATION_COUNT),
-        )
-
-        return LLMRequest(
-            messages=[
-                {
-                    "role": "system",
-                    "content": (
-                        "You are the Supervisor agent. "
-                        "Determine the next routing "
-                        "decision. Return JSON with "
-                        "next_node, reason, "
-                        "max_iterations_remaining."
-                    ),
-                },
-                {
-                    "role": "user",
-                    "content": json.dumps(
-                        {
-                            "current_node": current_node,
-                            "iteration_count": ic,
-                            "has_draft": (state.get("current_draft") is not None),
-                            "research_complete": (state.get("research_brief") is not None),
-                        }
-                    ),
-                },
-            ],
-            model_id="x-ai/grok-4",
-            temperature=0.1,
-            max_tokens=512,
         )
 
     # ------------------------------------------------------------------
