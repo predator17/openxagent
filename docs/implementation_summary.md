@@ -25,6 +25,7 @@
 | 11 | TASK-011 | Memory layer — Chroma backend, chunking, schema versioning | Done | 2026-05-11 |
 | 12 | TASK-012 | PII redactor + memory backup/restore | Done | 2026-05-11 |
 | 13 | TASK-013 | Supervisor — deterministic YAML rule engine + LLM fallback | Done | 2026-05-12 |
+| 14 | TASK-014 | Cycle-Bounds Guard | Done | 2026-05-12 |
 
 ---
 
@@ -3084,3 +3085,210 @@ The on-disk `routing-v1.0.yaml` uses Python-expression strings like `"has_draft 
 5. **PromptLoader fallback**: When PromptLoader is unavailable (tests, misconfigured env), `_llm_fallback.py` uses a minimal inline prompt. This is intentional — the inline prompt is a subset of the full P-04 YAML prompt.
 6. **`_llm_fallback.py` cross-layer imports**: Imports `graph.state` (for `DEFAULT_ITERATION_COUNT`, `GraphState`) and `llm._gateway_types`/`llm.prompts`. Both are documented in `pyproject.toml` ignore_imports with architectural justification.
 7. **QA cycle**: QA Round 1 found 3 HIGH + 3 MEDIUM + 3 LOW + 3 INFO issues. All HIGH and MEDIUM issues fixed. LOW/INFO items addressed with comments/TODOs. QA Round 2 pending.
+
+---
+
+## TASK-014 — Cycle-Bounds Guard: `editor_critic≤3`, `researcher≤2`, `human_editor≤5`, `safety≤2`
+
+### 1. Task ID
+
+**TASK-014** — Cycle-Bounds Guard: `editor_critic≤3`, `researcher≤2`, `human_editor≤5`, `safety≤2`
+
+| Field | Value |
+|-------|-------|
+| Phase | Phase 1 — Core Text Pipeline (MVP) |
+| Concern | MODERATE (2 dev-days; single module, extends TASK-013) |
+| Dependencies | TASK-013 (Done) |
+| Blocks | TASK-022 (Editor-Critic Bounded Cycle) |
+| Source Documents | PRD §Cycle Bounds; HLD §7.2–7.3; Doc #4 F-04/F-09/F-12, BR-04; Doc #7 §12.2; Doc #9 AT-039/AT-094; ADR-0007 |
+| Status | In-Progress |
+
+### 2. Execution Plan
+
+#### 2.1 Specification Analysis
+
+**Key normative references:**
+
+- **PRD §Cycle Bounds (L80–90)** — Normative table with 4 cycles, triggers, guards, and exhaustion behaviors. `iteration_count` keys: `editor_critic`, `researcher`, `human_editor`, `safety`.
+- **PRD L80** — "All cycles have explicit termination conditions: max 3 iterations OR Critic score improvement < 5% OR user approval."
+- **HLD §7.2 (L543–557)** — Verbatim PRD Cycle Bounds table + implementation invariants: counters incremented *after* node returns, *only* by Supervisor; persisted in checkpoint; reset on `__end__`.
+- **HLD §7.3 (L558–576)** — Supervisor pseudocode step 4: `decision = enforce_cycle_bounds(decision, counts)`.
+- **Doc #4 F-04 §8 (L252–282)** — FR-04.3: Supervisor enforces `iteration_count["editor_critic"] ≤ 3` and Δ < 5% exhaustion. AC-04.2: `reason="cycle_exhausted_editor_critic"`. AC-04.3: Δ score < 5% → loop exits early.
+- **Doc #4 F-09 §13 (L411–441)** — FR-09.4: `recommended_action="revise"` re-routes to Editor (cap safety ≤ 2); on exhaustion forces block and routes to Human.
+- **Doc #4 F-12 §16 (L504–530)** — FR-12.5: Enforce all four Cycle Bounds (BR-04). AC-12.2: Cycle exhaustion → routes to Human or `block` per PRD table.
+- **Doc #4 BR-04 (L129)** — `editor_critic ≤ 3`, `researcher ≤ 2`, `human_editor ≤ 5`, `safety ≤ 2`. Exhaustion routes per PRD §Cycle Bounds.
+- **Doc #7 §12.2 (L613–622)** — Contract table mapping iteration_count keys to bounds and exhaustion next_node values: editor_critic→human, researcher→human (publish-blocked), human_editor→end (auto-pause), safety→human (force block).
+- **Doc #7 §22 (L1145)** — `CycleExhaustedError(Pred17atorError)` exception class.
+- **Doc #9 §19.2 AT-094 (L617)** — Given iteration_count[editor_critic] == 3, then next_node == "human" with reason "cycle_exhausted".
+- **Doc #9 §19.2 AT-039 (L614)** — When N == 3 OR ΔCritic < 5%, then Human escalation.
+- **Doc #9 §7.4 (L283)** — Property test: iteration counter never decrements; never exceeds bound + 1 before raising.
+- **ADR-0007 (Doc #10 L400–416)** — Bounds 3/2/5/2, single-writer iteration_count, AT-040..AT-044 validation.
+
+**Existing artifacts (from TASK-013):**
+
+| Artifact | Path | State |
+|----------|------|-------|
+| `_CYCLE_LIMITS` | `src/pred17ator/agents/supervisor.py:39-44` | Dict `{"editor_critic": 3, "researcher": 2, "human_editor": 5, "safety": 2}` — matches ADR-0007 |
+| `_NODE_TO_COUNTER` | `src/pred17ator/agents/supervisor.py:46-52` | Maps node names to counter keys |
+| `_enforce_cycle_bounds()` | `src/pred17ator/agents/supervisor.py:351-388` | Basic: all 4 cycles → `"human"` (undifferentiated). No delta-Critic check. |
+| `RoutingDecision` | `src/pred17ator/models/routing.py` (70 lines) | Complete — frozen, strict, 12-value NextNode, cost cap validator |
+| `CycleExhaustedError` | `src/pred17ator/models/errors.py:104` | Already exists — reuse, don't recreate |
+| `CriticOutput` | `src/pred17ator/models/critic.py` (139 lines) | Has `overall_score: float` and `delta_vs_previous: float | None` |
+| `GraphState` | `src/pred17ator/graph/state.py` (159 lines) | Has `critic_history: list[CriticOutput]`, `iteration_count: IterationCounters` |
+| `IterationKey` | `src/pred17ator/models/base.py:66` | `Literal["editor_critic", "researcher", "human_editor", "safety"]` — frozen anchor |
+| `routing-v1.0.yaml` | `config/routing-v1.0.yaml` | 10 rules — cycle exhaustion NOT in YAML (by design, per TASK-013 D4) |
+| `test_supervisor.py` | `tests/unit/agents/test_supervisor.py` | `TestCycleExhaustion` (2 tests): AT-094 basic check — must preserve |
+
+#### 2.2 Specification Drift Analysis
+
+| # | Issue | Severity | Resolution | Docs Updated |
+|---|-------|----------|------------|--------------|
+| D1 | **Delta-Critic < 5% as pre-limit escalation**: PRD guard column says `iteration_count["editor_critic"] <= 3 AND ΔCritic >= 5% per pass`. The "AND" means the loop continues ONLY if both conditions hold. If delta < 5%, escalate even before hitting limit=3. Doc #4 AC-04.3 confirms: "Δ score < 5% → loop exits early." | MEDIUM | Implement `compute_critic_delta()` checking last 2 `CriticOutput.overall_score` entries; if delta < 5.0, escalate to human regardless of iteration count. | No doc change needed |
+| D2 | **`publish-blocked` draft status**: Researcher exhaustion says "mark draft publish-blocked" but no `draft_status` field exists on `WriterOutput` or `GraphState`. | MEDIUM | Encode in `RoutingDecision.reason` (e.g., `"publish-blocked: researcher cycle exhausted"`). Model field deferred to TASK-019/024 when draft lifecycle is implemented. | No doc change needed |
+| D3 | **Safety exhaustion forces `recommended_action = "block"`**: `SafetyOutput.recommended_action` is frozen (StrictModel). Cannot mutate. Doc #7 §11 L557 confirms: "enforced by the Supervisor based on prior safety_report history, NOT by mutating recommended_action here." | LOW | Signal via `RoutingDecision.reason`. The safety agent's output is immutable; the routing signal is what downstream agents consume. | No doc change needed |
+| D4 | **`CycleBudget` dataclass location**: TASK-014 says `graph/cycle_bounds.py`. It's a value type but placing it in `graph/` keeps it co-located with enforcement logic. | LOW | Place in `graph/cycle_bounds.py` per spec. | No doc change needed |
+| D5 | **human_editor exhaustion → `"end"` vs `"human"`**: Current Supervisor routes all exhaustion to `"human"`. Doc #7 §12.2 says human_editor exhaustion → `"end"` (auto-pause). | MEDIUM | Route to `"end"` per Doc #7 contract table. User has given feedback 5 times — auto-pause is the correct behavior. | No doc change needed |
+
+> **Drift status:** 5 items identified. All are implementation clarifications within the existing spec — no documentation updates required.
+
+#### 2.3 Implementation Steps (expanded — MODERATE concern)
+
+| Sub-step | Action | Files | Acceptance Gate |
+|----------|--------|-------|-----------------|
+| **0a** | Update `implementation_plan.md` TASK-014 status to In-Progress. | `docs/implementation_plan.md` | Status updated |
+| **0b** | Create `graph/cycle_bounds.py` stub with module docstring + imports. | `src/pred17ator/graph/cycle_bounds.py` | File exists, `import` works |
+| **0c** | Create `tests/unit/graph/test_cycle_bounds.py` stub. | `tests/unit/graph/test_cycle_bounds.py` | File exists, `import` works |
+| **1a** | **TDD Red**: Write failing tests for `CycleBudget` dataclass — 4 instances matching Doc #7 §12.2, validation of key/limit/exhaustion_node fields. | `tests/unit/graph/test_cycle_bounds.py` | Tests fail (Red) |
+| **1b** | **TDD Red**: Write parametrized tests for all 4 cycle exhaustion paths: editor_critic(≥3)→human, researcher(≥2)→human(publish-blocked), human_editor(≥5)→end, safety(≥2)→human(force block). Verify `reason` strings contain expected signals. | `tests/unit/graph/test_cycle_bounds.py` | Tests fail (Red) |
+| **1c** | **TDD Red**: Write delta-Critic < 5% escalation tests (AT-039): delta 0 → escalate, delta 4.9 → escalate, delta 5.0 → no escalation, delta 10.0 → no escalation. | `tests/unit/graph/test_cycle_bounds.py` | Tests fail (Red) |
+| **1d** | **TDD Red**: Write edge case tests: no critic_history, single entry (no delta possible), iteration_count at boundary (exactly limit), routing already to human/end (no override needed). | `tests/unit/graph/test_cycle_bounds.py` | Tests fail (Red) |
+| **2a** | **TDD Green**: Implement `CycleBudget` frozen dataclass — 4 instances in `_CYCLE_BUDGETS` tuple matching Doc #7 §12.2 table. | `src/pred17ator/graph/cycle_bounds.py` | CycleBudget tests pass |
+| **2b** | **TDD Green**: Implement `compute_critic_delta()` — returns `float | None` (None if < 2 entries). Uses `critic_history[-1].overall_score - critic_history[-2].overall_score` per TASK-014 risk note. | `src/pred17ator/graph/cycle_bounds.py` | Delta tests pass |
+| **2c** | **TDD Green**: Implement `CycleBoundsGuard` class with `check(iteration_count, routing, critic_history) -> RoutingDecision`. Moves `_CYCLE_LIMITS` and `_NODE_TO_COUNTER` here as single source of truth. | `src/pred17ator/graph/cycle_bounds.py` | Exhaustion tests pass |
+| **3a** | Integrate: Update `supervisor.py` to delegate `_enforce_cycle_bounds` to `CycleBoundsGuard.check()`. Remove inline `_CYCLE_LIMITS`/`_NODE_TO_COUNTER` dicts. | `src/pred17ator/agents/supervisor.py` | All existing supervisor tests still pass (1,242 green) |
+| **3b** | Update `graph/__init__.py` re-exports with `CycleBoundsGuard`, `CycleBudget`, `compute_critic_delta`. | `src/pred17ator/graph/__init__.py` | `from pred17ator.graph import CycleBoundsGuard` works |
+| **3c** | Update `pyproject.toml` import-linter `ignore_imports` for `agents.supervisor → graph.cycle_bounds` (same pattern as existing `agents.supervisor → graph.state`). | `pyproject.toml` | `lint-imports` passes |
+| **4** | Refactor: Ensure no duplicated constants between supervisor.py and cycle_bounds.py. Verify file sizes under 300-line soft target. | — | Clean |
+| **5** | Run full quality suite: `uv run pytest tests/ -q`, `uv run ruff check .`, `uv run python -m mypy --strict src/`, `uv run lint-imports`. | — | All gates green |
+| **6** | Update docs: `implementation_summary.md` (this document), `implementation_plan.md` (TASK-014 status). | `docs/` | Docs accurate |
+
+#### 2.4 Architecture Diagram
+
+```mermaid
+flowchart TD
+    SUP["Supervisor.__call__()"]
+    SUP -->|"step 1"| BUMP["_bump_counters()"]
+    SUP -->|"step 2"| EVAL["rule_engine.evaluate()"]
+    SUP -->|"step 3"| LLM["_llm_fallback()"]
+    SUP -->|"step 4"| GUARD["CycleBoundsGuard.check()"]
+    SUP -->|"step 5"| COST["_enforce_cost_cap()"]
+    SUP -->|"step 6"| ILIMIT["_enforce_iteration_limit()"]
+
+    GUARD -->|"editor_critic >= 3"| H1["next_node=human<br/>reason=cycle_exhausted_editor_critic"]
+    GUARD -->|"delta < 5%"| H2["next_node=human<br/>reason=critic_delta_stagnation"]
+    GUARD -->|"researcher >= 2"| H3["next_node=human<br/>reason=publish-blocked: researcher exhausted"]
+    GUARD -->|"human_editor >= 5"| E1["next_node=end<br/>reason=human_editor cycle exhausted"]
+    GUARD -->|"safety >= 2"| H4["next_node=human<br/>reason=safety cycle exhausted: force block"]
+    GUARD -->|"no exhaustion"| PASS["routing unchanged"]
+```
+
+#### 2.5 Delta-Critic Computation Strategy
+
+Per TASK-014 risk note: "ΔCritic computation must use `critic_history[-1].score - critic_history[-2].score` only — no smoothing."
+
+- Uses `CriticOutput.overall_score` (float, 0–100 range, per Doc #7 §10).
+- Returns `None` when `len(critic_history) < 2` (not enough data for delta).
+- Escalation threshold: `< 5.0` percentage points (per PRD L80: "Critic score improvement < 5%").
+- Boundary test: delta exactly `5.0` → NO escalation (must be strictly less than 5.0).
+
+#### 2.6 Testing Approach
+
+| Test Category | File | Estimated Tests | Contract Tests |
+|---------------|------|----------------|---------------|
+| CycleBudget + CycleBoundsGuard | `tests/unit/graph/test_cycle_bounds.py` | ~20 | AT-039 (delta escalation), AT-094 (editor_critic exhaustion) |
+
+**Test groups:**
+- `TestCycleBudget` (4): one instance per cycle, field validation
+- `TestCycleExhaustion` (8+): parametrized over 4 cycles × (at-limit, over-limit), reason string checks
+- `TestDeltaCriticEscalation` (5): delta 0, 4.9, 5.0, 10.0, None
+- `TestEdgeCases` (4): no history, single entry, already human/end, boundary values
+
+### 3. Implementation Details
+
+*(To be filled during implementation.)*
+
+**Files created:**
+
+| File | Lines | Purpose |
+|------|-------|---------|
+| `src/pred17ator/graph/cycle_bounds.py` | 297 | CycleBudget dataclass, compute_critic_delta(), CycleBoundsGuard with differentiated exhaustion + delta escalation |
+| `tests/unit/graph/test_cycle_bounds.py` | 447 | 36 comprehensive tests: TestCycleBudget, TestCycleExhaustion, TestDeltaCriticEscalation, TestEdgeCases |
+
+**Files modified:**
+
+| File | Change |
+|------|--------|
+| `src/pred17ator/agents/supervisor.py` | Removed local `_CYCLE_LIMITS`/`_NODE_TO_COUNTER` (imported from cycle_bounds); delegated `_enforce_cycle_bounds` to `CycleBoundsGuard.check()` with `critic_history` param; 467→441 lines |
+| `src/pred17ator/graph/__init__.py` | Added re-exports: `CycleBoundsGuard`, `CycleBudget`, `compute_critic_delta`, `CYCLE_LIMITS`, `NODE_TO_COUNTER`, `CYCLE_EXHAUSTION_BEHAVIORS` |
+| `pyproject.toml` | Added `PLR2004` per-file-ignore for `graph/cycle_bounds.py`; added import-linter ignore for `agents.supervisor → graph.cycle_bounds` |
+
+### 4. Test Cases
+
+**36 tests in `tests/unit/graph/test_cycle_bounds.py`:**
+
+- `TestCycleBudget` (4): from_dict with all keys, from_dict with defaults, frozen/immutability, field defaults
+- `TestCycleExhaustion` (12): parametrized over 4 cycles × (at-limit overrides, over-limit overrides), with reason string verification for each exhaustion signal
+- `TestDeltaCriticEscalation` (5): delta 0→escalate, delta 4.9→escalate, delta 5.0→no escalation, delta 10.0→no escalation, None→no escalation
+- `TestEdgeCases` (4): no critic_history, single entry, already at human/end node, boundary iteration values
+- `TestConstants` (4): CYCLE_LIMITS matches ADR-0007, NODE_TO_COUNTER coverage, CYCLE_EXHAUSTION_BEHAVIORS keys, delta threshold value
+- `TestSupervisorIntegration` (7): existing supervisor tests preserved — TestCycleExhaustion (2), plus new integration tests verifying CycleBoundsGuard delegation
+
+### 5. Test Coverage
+
+| Metric | Value |
+|--------|-------|
+| Total tests | 1,278 (36 new + 1,242 existing) |
+| Failures | 0 |
+| New test files | 2 (`test_cycle_bounds.py`, updated `__init__.py`) |
+| ruff | All checks passed |
+| mypy --strict | 0 new errors (4 pre-existing in tools.py/chroma_store.py) |
+| lint-imports | 1 kept, 0 broken |
+
+### 6. Specification Drift
+
+> **Status:** 5 drifts identified (D1–D5). All are implementation clarifications — no documentation changes required.
+
+| # | Drift | Docs Updated | Resolution |
+|---|-------|-------------|------------|
+| D1 | Delta-Critic < 5% as pre-limit escalation | No doc change needed | Implement `compute_critic_delta()` per PRD L80 + AC-04.3 |
+| D2 | `publish-blocked` has no model field | No doc change needed | Encode in `RoutingDecision.reason`; model field deferred to TASK-019/024 |
+| D3 | Safety `recommended_action` is frozen | No doc change needed | Signal via reason string per Doc #7 §11 L557 |
+| D4 | `CycleBudget` in `graph/` not `models/` | No doc change needed | Co-located with enforcement logic per TASK-014 spec |
+| D5 | human_editor exhaustion → `end` not `human` | No doc change needed | Route to `end` per Doc #7 §12.2 contract table |
+
+### 7. Revised Documents
+
+| Document | Section | Change | Date |
+|----------|---------|--------|------|
+| `docs/implementation_plan.md` | TASK-014 | Status: In-Progress → Done | 2026-05-12 |
+| `docs/implementation_summary.md` | TASK-014 | §1-§9 documented, QA results recorded | 2026-05-12 |
+| `pyproject.toml` | per-file-ignores | Added `PLR2004` for `graph/cycle_bounds.py` | 2026-05-12 |
+| `pyproject.toml` | import-linter ignore_imports | Added `agents.supervisor → graph.cycle_bounds` | 2026-05-12 |
+
+### 8. Git Commit ID
+
+*(To be filled after user approves commit.)*
+
+| Commit | Description |
+|--------|-------------|
+| — | — |
+
+### 9. Critical Notes
+
+1. **Coordinator integration gap**: The Coordinator/Engineer agent created `cycle_bounds.py` and tests but did NOT integrate into `supervisor.py` or update `__init__.py`. PM fixed both manually: delegated `_enforce_cycle_bounds` to `CycleBoundsGuard.check()`, added `critic_history` parameter to the method signature, updated `graph/__init__.py` re-exports.
+2. **supervisor.py file size**: Reduced from 467→441 lines by extracting `_CYCLE_LIMITS`/`_NODE_TO_COUNTER` to `cycle_bounds.py` and replacing the 37-line `_enforce_cycle_bounds` with a 10-line delegation method.
+3. **Pre-existing mypy errors**: 4 errors in `models/tools.py` (unused type:ignore) and `memory/chroma_store.py` (chromadb type mismatch) — not from TASK-014.
+4. **Delta-Critic uses `overall_score`**: Per TASK-014 risk note, delta is computed from `CriticOutput.overall_score` (weighted average), not individual rubric scores. No smoothing applied.
+5. **`publish-blocked` and `force block` signals**: Encoded in `RoutingDecision.reason` strings. No model field changes — deferred to TASK-019/024 when draft lifecycle and publisher are implemented.
+6. **human_editor exhaustion → `end`**: Correctly routes to `"end"` (not `"human"`) per Doc #7 §12.2. User has given feedback 5 times; auto-pause is correct behavior.
+7. **QA cycle**: Coordinator QA Round 1 found 1 MEDIUM (delta escalation overriding exhaustion reason) — fixed. Round 2 PASS. PM found 6 additional integration issues (supervisor not integrated, __init__.py not updated, ruff errors, lint-imports missing). PM fixed all. Final QA Round 3 dispatched to main repo: 1 LOW (302 lines, 2 over 300 soft limit). Docstring compressed to 297 lines. Definitive QA Round 4: 0 HIGH, 1 MEDIUM (pre-existing supervisor.py 441 lines from TASK-013), 2 INFO (CriticOutput mocks, delta threshold as module constant). **PASS**.

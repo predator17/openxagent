@@ -25,31 +25,23 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from pred17ator.graph.cycle_bounds import (
+    CYCLE_LIMITS,
+    NODE_TO_COUNTER,
+    CycleBoundsGuard,
+)
 from pred17ator.graph.state import DEFAULT_ITERATION_COUNT, GraphState
 from pred17ator.models.routing import RoutingDecision
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from pred17ator.agents._rule_engine import (
         RuleMatch,
         _RuleEngine,
     )
 
 logger = structlog.get_logger(__name__)
-
-_CYCLE_LIMITS: dict[str, int] = {
-    "editor_critic": 3,
-    "researcher": 2,
-    "human_editor": 5,
-    "safety": 2,
-}
-
-_NODE_TO_COUNTER: dict[str, str] = {
-    "editor": "editor_critic",
-    "critic": "editor_critic",
-    "researcher": "researcher",
-    "safety": "safety",
-    "human": "human_editor",
-}
 
 _VALID_NEXT_NODES: frozenset[str] = frozenset(
     {
@@ -133,7 +125,8 @@ class Supervisor:
         else:
             routing = self._llm_fallback(state)
 
-        routing = self._enforce_cycle_bounds(routing, iteration_count)
+        critic_history = state.get("critic_history", [])
+        routing = self._enforce_cycle_bounds(routing, iteration_count, critic_history)
         routing = self._enforce_cost_cap(routing)
         routing = self._enforce_iteration_limit(routing)
 
@@ -180,7 +173,7 @@ class Supervisor:
             return ic
 
         last_node = prev_rd.next_node
-        counter_key = _NODE_TO_COUNTER.get(last_node)
+        counter_key = NODE_TO_COUNTER.get(last_node)
         if counter_key is not None and counter_key in ic:
             ic[counter_key] += 1
 
@@ -243,7 +236,7 @@ class Supervisor:
                 state.get("messages") is not None and len(state.get("messages", [])) > 0
             ),
             "editor_iterations": ic.get("editor_critic", 0),
-            "editor_critic_limit": _CYCLE_LIMITS["editor_critic"],
+            "editor_critic_limit": CYCLE_LIMITS["editor_critic"],
             "critic_score": (
                 critic_history[-1].score * 100
                 if critic_history and hasattr(critic_history[-1], "score")
@@ -352,40 +345,23 @@ class Supervisor:
         self,
         routing: RoutingDecision,
         iteration_count: dict[str, int],
+        critic_history: Sequence[Any] | None = None,
     ) -> RoutingDecision:
-        """Override routing when cycle limits are exhausted.
+        """Delegate cycle-bounds enforcement to CycleBoundsGuard.
 
-        AT-094: When iteration_count["editor_critic"] >= 3,
-        override next_node to "human" regardless of rule match.
+        Delegates to :class:`CycleBoundsGuard` which implements
+        differentiated exhaustion per Doc #7 §12.2 and delta-Critic
+        escalation per AT-039.
 
         Args:
             routing: Current RoutingDecision.
             iteration_count: Current iteration counters.
+            critic_history: Chronological CriticOutput list for delta checks.
 
         Returns:
             Possibly overridden RoutingDecision.
         """
-        for key, limit in _CYCLE_LIMITS.items():
-            if iteration_count.get(key, 0) >= limit and routing.next_node not in {"human", "end"}:
-                logger.info(
-                    "cycle_exhausted",
-                    counter=key,
-                    value=iteration_count[key],
-                    limit=limit,
-                )
-                _exhausted_msg = (
-                    f"Cycle exhausted: {key}="
-                    f"{iteration_count[key]} >= {limit}. "
-                    f"Escalating to human. "
-                    f"Original: {routing.reason}"
-                )
-                return routing.model_copy(
-                    update={
-                        "next_node": "human",
-                        "reason": _exhausted_msg,
-                    }
-                )
-        return routing
+        return CycleBoundsGuard.check(routing, iteration_count, critic_history)
 
     # ------------------------------------------------------------------
     # Step 5: Cost cap enforcement

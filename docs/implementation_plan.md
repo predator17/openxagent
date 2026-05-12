@@ -306,7 +306,7 @@ flowchart TD
 **Validation Steps:** `pytest tests/unit/agents/test_supervisor.py -q`; perf benchmark via `pytest-benchmark`.
 **Risks / Notes:** Hub-and-spoke purity (HLD §5.2) — every transition flows through the Supervisor.
 
-**Task ID:** TASK-014
+**Task ID:** TASK-014 · **Status:** Done (2026-05-12)
 **Title:** Cycle-Bounds guard (`editor_critic≤3`, `researcher≤2`, `human_editor≤5`, `safety≤2`)
 **Description:** **TDD.** Implement `graph/cycle_bounds.py` consumed by the Supervisor that enforces PRD §Cycle Bounds and the exhaustion behaviours (escalate to Human, mark `publish-blocked`, force `recommended_action="block"`).
 **Source Documents:** PRD §Cycle Bounds; ADR-0007; F-04, F-09, F-12; BR-04.

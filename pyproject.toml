@@ -107,6 +107,7 @@ ignore = [
 "src/pred17ator/memory/pii.py" = ["PLC0415"]
 "src/pred17ator/agents/supervisor.py" = ["PLC0415"]
 "src/pred17ator/agents/_llm_fallback.py" = ["PLC0415", "ANN401"]
+"src/pred17ator/graph/cycle_bounds.py" = ["PLR2004"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["pred17ator"]
@@ -198,6 +199,8 @@ ignore_imports = [
   "pred17ator.memory._llm_moderation -> pred17ator.llm._gateway_types",
   # Supervisor consumes GraphState by architectural design (HLD §7 hub-and-spoke router)
   "pred17ator.agents.supervisor -> pred17ator.graph.state",
+  # Supervisor delegates cycle-bounds enforcement to graph.cycle_bounds (Doc #7 §12.2)
+  "pred17ator.agents.supervisor -> pred17ator.graph.cycle_bounds",
   # Supervisor LLM fallback module uses PromptLoader + LLMRequest for P-04 (Doc #8 §13.2)
   "pred17ator.agents._llm_fallback -> pred17ator.graph.state",
   "pred17ator.agents._llm_fallback -> pred17ator.llm._gateway_types",
