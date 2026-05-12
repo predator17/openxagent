@@ -9,3 +9,4 @@
 - [Bash auto-execution for PM role](feedback_bash_auto_execution.md) — Execute all Bash commands automatically when acting as PM; only confirm destructive ops like rm -rf.
 - [Task breakdown for moderate/high tasks](feedback_task_breakdown_reminder.md) — Expand Implementation Steps table in implementation_summary.md for moderate/high tasks; no separate document needed. Includes task concern level list.
 - [Drift table format](feedback_drift_table_format.md) — Drift table in implementation_summary.md must have status banner + "Docs Updated" column. Update banner only after actual doc edits.
+- [Task implementation workflows](feedback_task_implementation_workflows.md) — Full 8-step workflow documented in docs/task_implementation_workflows.md. Re-read before every task. Anti-rules are binding.
