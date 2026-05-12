@@ -194,6 +194,12 @@ ignore_imports = [
   "pred17ator.safety.pii -> pred17ator.memory.pii",
   # memory/_llm_moderation.py uses LLMRequest for P-28 moderation (Doc #12 §13.2)
   "pred17ator.memory._llm_moderation -> pred17ator.llm._gateway_types",
+  # Supervisor consumes GraphState by architectural design (HLD §7 hub-and-spoke router)
+  "pred17ator.agents.supervisor -> pred17ator.graph.state",
+  # Supervisor uses LLMGateway for P-04 LLM fallback (Doc #8 §13.2)
+  "pred17ator.agents.supervisor -> pred17ator.llm.gateway",
+  # Supervisor uses PromptLoader to render P-04 prompt (Doc #8 §13.2)
+  "pred17ator.agents.supervisor -> pred17ator.llm.prompts",
 ]
 
 # NOTE: "Agents do not import each other" forbidden contract deferred until
