@@ -35,9 +35,7 @@ from pred17ator.memory.backup import (
 # Helper fixtures
 # ---------------------------------------------------------------------------
 
-SCHEMA_PATH = (
-    Path(__file__).resolve().parents[3] / "schemas" / "memory_export.schema.json"
-)
+SCHEMA_PATH = Path(__file__).resolve().parents[3] / "schemas" / "memory_export.schema.json"
 
 
 def _load_export_schema() -> dict[str, Any]:

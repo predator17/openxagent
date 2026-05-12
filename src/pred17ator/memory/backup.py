@@ -53,9 +53,7 @@ class _BackupStore(Protocol):
 
 _EXPORT_VERSION = 1
 _FEEDBACK_FIELD = "user_feedback_history"
-_SCHEMA_PATH = (
-    Path(__file__).resolve().parents[3] / "schemas" / "memory_export.schema.json"
-)
+_SCHEMA_PATH = Path(__file__).resolve().parents[3] / "schemas" / "memory_export.schema.json"
 
 
 # ---------------------------------------------------------------------------

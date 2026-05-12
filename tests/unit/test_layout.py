@@ -162,7 +162,12 @@ class TestInitPyFiles:
     @pytest.mark.parametrize("package_name", REQUIRED_INIT_PACKAGES)
     def test_package_importable(self, package_name: str) -> None:
         mod = importlib.import_module(package_name)
-        assert mod is not None
+        # Verify the module object has a valid __name__ matching the import.
+        assert hasattr(mod, "__name__")
+        assert mod.__name__ == package_name
+        # Verify __file__ points to a real path (not a namespace package).
+        assert hasattr(mod, "__file__")
+        assert mod.__file__ is not None
 
 
 class TestStubModules:

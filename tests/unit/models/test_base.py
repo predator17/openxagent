@@ -340,6 +340,8 @@ class TestVersionedModel:
     def test_created_at_defaults_to_utc_now(self) -> None:
         wo = _make_writer_output()
         assert wo.created_at.tzinfo is not None
+        assert wo.created_at.utcoffset() is not None
+        assert wo.created_at.utcoffset().total_seconds() == 0  # type: ignore[union-attr]
 
     def test_created_at_naive_rejected(self) -> None:
         with pytest.raises(ValidationError, match="timezone"):
@@ -435,3 +437,5 @@ class TestStrictModelConfig:
         # With validate_default=True the field validator _must_be_utc runs,
         # guaranteeing tzinfo is present even on default-constructed values.
         assert wo.created_at.tzinfo is not None
+        assert wo.created_at.utcoffset() is not None
+        assert wo.created_at.utcoffset().total_seconds() == 0  # type: ignore[union-attr]

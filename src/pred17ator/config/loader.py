@@ -14,15 +14,19 @@ References:
 from __future__ import annotations
 
 from pathlib import Path
-import re
 
 from pydantic import ValidationError
 import yaml
 
+from pred17ator.config._semver import (
+    check_invalid_semver_files,
+    get_changelog_entries,
+    get_config_file_identifiers,
+    resolve_highest_version,
+)
 from pred17ator.config.exceptions import (
     ConfigNotFoundError,
     ConfigValidationError,
-    InvalidSemverError,
 )
 from pred17ator.config.models import (
     AnyConfigModel,
@@ -38,26 +42,6 @@ from pred17ator.config.models import (
 # ---------------------------------------------------------------------------
 
 _CONFIG_DIR: Path = Path(__file__).resolve().parent.parent.parent.parent / "config"
-
-_SEMVER_PATTERN: re.Pattern[str] = re.compile(
-    r"^-v(\d+)\.(\d+)$",
-)
-
-_SEMVER_FILENAME_PATTERN: re.Pattern[str] = re.compile(
-    r"^(.+)-v(\d+)\.(\d+)\.yaml$",
-)
-
-# Pattern to detect files that *look* like versioned configs
-# but have invalid semver (e.g. routing-vX.Y.yaml).
-_INVALID_SEMVER_FILENAME_PATTERN: re.Pattern[str] = re.compile(
-    r"^(.+)-v(.+)\.yaml$",
-)
-
-_INVALID_SEMVER_MSG = (
-    "Invalid semver suffix '{suffix}'. "
-    "Expected format: -v<major>.<minor> (e.g. -v1.0). "
-    "Pre-release tags and build metadata are not supported."
-)
 
 _CONFIG_NOT_FOUND_MSG = "No config file found for '{name}' in {config_dir}"
 
@@ -76,102 +60,6 @@ _YAML_PARSE_ERROR_MSG = "Failed to parse YAML in {path}: {exc}"
 _YAML_NOT_MAPPING_MSG = "{path} is not a YAML mapping (got {type_name})."
 
 _VALIDATION_FAILED_MSG = "Validation failed for config '{name}': {exc}"
-
-
-# ---------------------------------------------------------------------------
-# Semver helpers
-# ---------------------------------------------------------------------------
-
-
-def _parse_semver_suffix(suffix: str) -> tuple[int, int]:
-    """Parse ``-v<major>.<minor>`` suffix from a filename stem.
-
-    Args:
-        suffix: The suffix portion (e.g. ``-v1.0``).
-
-    Returns:
-        Tuple of ``(major, minor)`` as integers.
-
-    Raises:
-        InvalidSemverError: If the suffix does not match
-            ``-v<major>.<minor>``.
-    """
-    match = _SEMVER_PATTERN.match(suffix)
-    if not match:
-        raise InvalidSemverError(
-            _INVALID_SEMVER_MSG.format(suffix=suffix),
-        )
-    return int(match.group(1)), int(match.group(2))
-
-
-def _resolve_highest_version(
-    files: list[Path],
-    name: str,
-) -> Path | None:
-    """Find the highest semver version for *name* among *files*.
-
-    Args:
-        files: All YAML files in the config directory.
-        name: Config domain name (e.g. ``"routing"``).
-
-    Returns:
-        Path to the file with the highest semver, or ``None``.
-    """
-    candidates: list[tuple[int, int, Path]] = []
-    for f in files:
-        match = _SEMVER_FILENAME_PATTERN.match(f.name)
-        if match and match.group(1) == name:
-            major = int(match.group(2))
-            minor = int(match.group(3))
-            candidates.append((major, minor, f))
-
-    if not candidates:
-        return None
-
-    # Sort by (major, minor) descending, return highest
-    candidates.sort(key=lambda t: (t[0], t[1]), reverse=True)
-    return candidates[0][2]
-
-
-# ---------------------------------------------------------------------------
-# CHANGELOG validation (BR-19)
-# ---------------------------------------------------------------------------
-
-_CHANGELOG_ENTRY_PATTERN: re.Pattern[str] = re.compile(
-    r"^\s*##\s*\[([^\]]+)\]",
-    re.MULTILINE,
-)
-
-
-def _get_config_file_identifiers(
-    config_dir: Path,
-) -> list[str]:
-    """Extract unique identifiers from all YAML files in config_dir.
-
-    Returns:
-        List of identifiers like ``"routing-v1.0"`` or ``"default"``.
-    """
-    identifiers: list[str] = []
-    for f in sorted(config_dir.glob("*.yaml")):
-        match = _SEMVER_FILENAME_PATTERN.match(f.name)
-        if match:
-            ident = f"{match.group(1)}-v{match.group(2)}.{match.group(3)}"
-            identifiers.append(ident)
-        else:
-            identifiers.append(f.stem)
-    return identifiers
-
-
-def _get_changelog_entries(changelog_path: Path) -> set[str]:
-    """Parse CHANGELOG-config.md for version entry names.
-
-    Returns:
-        Set of entry names found in ``## [name]`` headings.
-    """
-    if not changelog_path.is_file():
-        return set()
-    content = changelog_path.read_text(encoding="utf-8")
-    return set(_CHANGELOG_ENTRY_PATTERN.findall(content))
 
 
 # ---------------------------------------------------------------------------
@@ -235,8 +123,8 @@ class ConfigLoader:
             List of missing entries.  Empty list means valid.
         """
         changelog_path = self._config_dir / "CHANGELOG-config.md"
-        entries = _get_changelog_entries(changelog_path)
-        identifiers = _get_config_file_identifiers(
+        entries = get_changelog_entries(changelog_path)
+        identifiers = get_config_file_identifiers(
             self._config_dir,
         )
         return [i for i in identifiers if i not in entries]
@@ -248,24 +136,14 @@ class ConfigLoader:
         name: str,
         version: str | None,
     ) -> Path:
-        """Resolve the YAML file path for the given name/version.
+        """Resolve YAML path for *name* and optional *version*.
 
-        Resolution algorithm:
-            1. If *version* given, look for
-               ``<name>-v<version>.yaml``.
-            2. If no version, scan for ``<name>-v*.yaml``, pick
-               highest.
-            3. Fall back to ``<name>.yaml`` (non-versioned).
-            4. Raise ``ConfigNotFoundError`` if nothing matches.
-
-        Raises:
-            InvalidSemverError: If a versioned-looking filename
-                has an invalid semver component.
+        Algorithm: exact version -> highest semver -> plain fallback.
         """
         yaml_files = list(self._config_dir.glob("*.yaml"))
 
         # Validate no versioned-looking filenames have invalid semver
-        self._check_invalid_semver_files(yaml_files, name)
+        check_invalid_semver_files(yaml_files, name)
 
         if version is not None:
             target = self._config_dir / f"{name}-v{version}.yaml"
@@ -284,7 +162,7 @@ class ConfigLoader:
             )
 
         # No version specified -- try highest semver first
-        highest = _resolve_highest_version(yaml_files, name)
+        highest = resolve_highest_version(yaml_files, name)
         if highest is not None:
             return highest
 
@@ -299,29 +177,6 @@ class ConfigLoader:
                 config_dir=self._config_dir,
             ),
         )
-
-    @staticmethod
-    def _check_invalid_semver_files(
-        files: list[Path],
-        name: str,
-    ) -> None:
-        """Scan for versioned-looking filenames with invalid semver.
-
-        Args:
-            files: All YAML files in the config directory.
-            name: Config domain name to filter by.
-
-        Raises:
-            InvalidSemverError: If any file has invalid semver.
-        """
-        for f in files:
-            invalid_match = _INVALID_SEMVER_FILENAME_PATTERN.match(
-                f.name,
-            )
-            if invalid_match and invalid_match.group(1) == name:
-                suffix = f"-v{invalid_match.group(2)}"
-                # Will raise InvalidSemverError if not valid
-                _parse_semver_suffix(suffix)
 
     def _load_yaml(self, path: Path) -> dict[str, object]:
         """Load and parse a YAML file.

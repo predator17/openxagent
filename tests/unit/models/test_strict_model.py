@@ -152,6 +152,7 @@ class TestVersionedModel:
         v = V()
         assert v.created_at.tzinfo is not None
         assert v.created_at.utcoffset() is not None
+        assert v.created_at.utcoffset().total_seconds() == 0  # type: ignore[union-attr]
 
     def test_created_at_rejects_naive_datetime(self) -> None:
         class V(VersionedModel):

@@ -1,7 +1,8 @@
 """LLM Gateway request/response models (Doc #7 section 20).
 
 Typed envelopes for LLM calls with strict validation, cost tracking,
-and fallback-chain metadata.
+and fallback-chain metadata.  Also provides the structured-output
+validation helper extracted from the gateway.
 
 References:
     - Doc #7 section 20
@@ -10,11 +11,14 @@ References:
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+import json
 from typing import Any, Literal
 
 from pydantic import Field
 
 from pred17ator.models.base import CostBreakdown, ModelId, StrictModel
+from pred17ator.models.errors import ErrorEnvelope, LLMError
 
 
 class LLMRequest(StrictModel):
@@ -85,3 +89,53 @@ def map_finish_reason(
 ) -> Literal["stop", "length", "tool_calls", "content_filter", "error"]:
     """Map a LiteLLM finish-reason string to our literal enum."""
     return _FINISH_REASON_MAP.get(raw.lower(), "error")  # type: ignore[return-value]
+
+
+# ---------------------------------------------------------------------------
+# Structured-output validation
+# ---------------------------------------------------------------------------
+
+
+def validate_structured_output(
+    content: str,
+    schema: type[StrictModel],
+) -> dict[str, Any]:
+    """Validate parsed JSON against a Pydantic model.
+
+    Args:
+        content: Raw JSON string from LLM response.
+        schema: Pydantic StrictModel class for validation.
+
+    Returns:
+        Validated model as a dict.
+
+    Raises:
+        LLMError: On JSON parse or schema validation failure.
+    """
+    try:
+        parsed = json.loads(content)
+    except json.JSONDecodeError as exc:
+        raise LLMError(
+            ErrorEnvelope(
+                code="llm.validation_failed",
+                message=f"Invalid JSON in structured output: {exc}",
+                severity="high",
+                retryable=True,
+                occurred_at=datetime.now(UTC),
+            )
+        ) from exc
+
+    try:
+        instance = schema.model_validate(parsed)
+    except Exception as exc:
+        raise LLMError(
+            ErrorEnvelope(
+                code="llm.validation_failed",
+                message=f"Schema validation failed: {exc}",
+                severity="high",
+                retryable=True,
+                occurred_at=datetime.now(UTC),
+            )
+        ) from exc
+
+    return instance.model_dump()

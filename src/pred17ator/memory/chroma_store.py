@@ -13,11 +13,18 @@ References:
 
 from __future__ import annotations
 
-import logging
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import chromadb
+import structlog
 
+from pred17ator.memory._embedding import (
+    COLLECTION_PREFIX,
+    CURRENT_SCHEMA_VERSION,
+    EMBEDDING_DIMENSION,
+    METADATA_VERSION_KEY,
+    default_embedding_fn,
+)
 from pred17ator.memory.pii import MemoryPIIRedactor
 from pred17ator.models.memory import MEMORY_FIELDS
 from pred17ator.models.tools import (
@@ -29,46 +36,17 @@ from pred17ator.models.tools import (
 if TYPE_CHECKING:
     from chromadb.api.models.Collection import Collection
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger()
 
-# ---------------------------------------------------------------------------
-# Constants — PRD §Memory Layer, HLD §8.1
-# ---------------------------------------------------------------------------
-
-COLLECTION_PREFIX: str = "pred17ator"
-"""Prefix for Chroma collection names (ADR-0003)."""
-
-CURRENT_SCHEMA_VERSION: int = 1
-"""Current schema version for versioned collection names."""
-
-EMBEDDING_DIMENSION: int = 384
-"""Embedding dimension for all-MiniLM-L6-v2 (PRD §Memory Layer)."""
-
-_METADATA_VERSION_KEY: str = "schema_version"
-
-
-# ---------------------------------------------------------------------------
-# Default embedding function using sentence-transformers
-# ---------------------------------------------------------------------------
-
-
-def default_embedding_fn(texts: list[str]) -> list[list[float]]:
-    """Embed *texts* using sentence-transformers all-MiniLM-L6-v2.
-
-    Returns a list of 384-dim float vectors, one per input text.
-    Loads the model lazily on first call (approx 90 MB).
-
-    Args:
-        texts: List of strings to embed.
-
-    Returns:
-        List of 384-dim embedding vectors.
-    """
-    from sentence_transformers import SentenceTransformer
-
-    model = SentenceTransformer("all-MiniLM-L6-v2")
-    return model.encode(texts).tolist()  # type: ignore[no-any-return]
-
+# Re-export constants for backward compatibility with __init__.py.
+__all__ = [
+    "COLLECTION_PREFIX",
+    "CURRENT_SCHEMA_VERSION",
+    "EMBEDDING_DIMENSION",
+    "ChromaStore",
+    "MemoryStore",
+    "default_embedding_fn",
+]
 
 # ---------------------------------------------------------------------------
 # PII redactor singleton for pre-storage redaction (Doc #12 ss13.2)
@@ -278,7 +256,7 @@ class ChromaStore:
             ids=[content_id],
             documents=[text],
             embeddings=[embedding],
-            metadatas=[{"field": field, _METADATA_VERSION_KEY: self._version}],
+            metadatas=[{"field": field, METADATA_VERSION_KEY: self._version}],
         )
 
     def _query_collection(self, query: MemoryQueryInput) -> MemoryQueryOutput:

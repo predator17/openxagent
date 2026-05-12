@@ -1047,6 +1047,8 @@ class TestEdgeCases:
             query_keywords="test",
         )
         assert result.rendered_at.tzinfo is not None
+        assert result.rendered_at.utcoffset() is not None
+        assert result.rendered_at.utcoffset().total_seconds() == 0  # type: ignore[union-attr]
 
     def test_rendered_messages_count_matches_prompt(
         self,

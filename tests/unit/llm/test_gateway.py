@@ -1122,14 +1122,16 @@ class TestGatewayInit:
     """Tests for LLMGateway initialization."""
 
     def test_init_with_config(self, config_loader: ConfigLoader) -> None:
-        """Should initialize with a ConfigLoader."""
+        """Should initialize with a ConfigLoader and expose it."""
         gw = LLMGateway(config=config_loader)
-        assert gw is not None
+        assert gw._config is config_loader
+        assert isinstance(gw._fallback_chain, FallbackChain)
 
     def test_init_without_config(self) -> None:
         """Should initialize with default config when none provided."""
         gw = LLMGateway(config=None)
-        assert gw is not None
+        assert isinstance(gw._config, ConfigLoader)
+        assert gw._config._config_dir.name == "config"
 
 
 # ===========================================================================

@@ -28,6 +28,7 @@ from pred17ator.memory.chunking import (
 )
 from pred17ator.memory.pii import (
     TOKEN_ADDR,
+    TOKEN_API_KEY,
     TOKEN_CC,
     TOKEN_DOB,
     TOKEN_EMAIL,
@@ -60,6 +61,7 @@ __all__ = [
     "EMBEDDING_DIMENSION",
     "PROTECTED_FIELDS",
     "TOKEN_ADDR",
+    "TOKEN_API_KEY",
     "TOKEN_CC",
     "TOKEN_DOB",
     "TOKEN_EMAIL",

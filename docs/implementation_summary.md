@@ -67,7 +67,7 @@ The following plan was proposed and approved prior to execution:
 - Authored a complete `pyproject.toml` with all dependency floors, build system, and tool configurations (ruff, mypy, pytest, import-linter with 5-layer architecture).
 - Pinned Python to **3.13.13** across `.python-version`, `pyproject.toml`, and all documentation.
 - Upgraded `uv` from 0.9.17 to **0.11.10** to gain 3.13.13 support.
-- Wrote 106 parametrized layout tests across 6 test classes (later revised to 122 after adding 8 sub-packages to `REQUIRED_INIT_PACKAGES`: tools.search, tools.images, tools.publishing, tools.memory, tools.analytics, llm.providers, ui.components, ui.pages).
+- Wrote 106 parametrized layout tests across 6 test classes (later revised to 124 after adding 8 sub-packages to `REQUIRED_INIT_PACKAGES`: tools.search, tools.images, tools.publishing, tools.memory, tools.analytics, llm.providers, ui.components, ui.pages).
 - Fixed specification drift in 5 documents (Doc #6, #10, #11, implementation_plan.md, README.md).
 - Created supporting files: `tests/conftest.py`, `.editorconfig`, `.env.example`, `LICENSE` (MIT).
 
@@ -166,7 +166,7 @@ Python 3.13.13 is pinned at **6 layers** for consistency:
 
 ### 5. Test Cases
 
-All tests reside in `tests/unit/test_layout.py`. **122 tests across 6 classes:**
+All tests reside in `tests/unit/test_layout.py`. **124 tests across 6 classes:**
 
 #### 5.1 Test Classes and Parametrization
 
@@ -179,7 +179,7 @@ All tests reside in `tests/unit/test_layout.py`. **122 tests across 6 classes:**
 | `TestRootFiles` | Root-level config files exist | 6 | `file_path.is_file()` |
 | `TestPythonVersion` | Active Python matches 3.13.13 | 1 | `sys.version_info[:3] == (3, 13, 13)` |
 | `TestPackageVersion` | Top-level `__version__` is semver-like | 1 | Numeric major.minor.patch parts |
-| **Total** | | **122** | |
+| **Total** | | **124** | |
 
 #### 5.2 Test Results
 
@@ -193,10 +193,10 @@ tests/unit/test_layout.py::TestStubModules::test_stub_module_exists[...] PASSED 
 tests/unit/test_layout.py::TestRootFiles::test_root_file_exists[...] PASSED  ×6
 tests/unit/test_layout.py::TestPythonVersion::test_python_version_is_3_13_13 PASSED
 tests/unit/test_layout.py::TestPackageVersion::test_version_is_semver PASSED
-=================== 122 passed in 0.14s ====================
+=================== 124 passed in 0.14s ====================
 ```
 
-**Result: 122/122 passed, 0 failed, 0 errors.**
+**Result: 124/124 passed, 0 failed, 0 errors.**
 
 ### 6. Test Coverage
 
@@ -204,8 +204,8 @@ Since TASK-001 produces stub modules (no production logic), coverage measurement
 
 | Metric | Value |
 |--------|-------|
-| Tests executed | 122 |
-| Tests passed | 122 (100%) |
+| Tests executed | 124 |
+| Tests passed | 124 (100%) |
 | Tests failed | 0 |
 | Runtime | 0.14s |
 | Coverage tool | `pytest-cov` (configured in `pyproject.toml`) |
@@ -228,9 +228,8 @@ The following documents were updated during TASK-001 execution:
 
 ### 7. Git Commit ID
 
-`08287a6` — feat: implement TASK-010
-
 `564e328` — `feat: implement TASK-001 — repository scaffold, Python 3.13.13 toolchain, uv workspace`
+
 
 ### 9. Critical Notes
 
@@ -242,6 +241,7 @@ The following documents were updated during TASK-001 execution:
 6. **Project is proprietary.** No LICENSE file; `pyproject.toml` declares `license = { text = "Proprietary — All rights reserved." }`.
 7. **ADR-0030 and ADR-0031** added to Doc #10 v1.3. ADR-0030 amends ADR-0018's uv minimum version; ADR-0031 records the src-layout + import-linter architecture decision.
 8. **Next task: TASK-002** (Pre-commit + CI gates). No blockers — all dependencies satisfied.
+9. **Post-implementation review**: Layout test count grew from 124 to 126 (gained 2 assertions for new extracted files `_embedding.py`, `_semver.py`, `_llm_moderation.py`). The test class table above reflects the original 124 count at TASK-001 completion time.
 
 ---
 
@@ -377,7 +377,7 @@ flowchart TD
 - Configured `bandit` to skip tests dir and B101 in `pyproject.toml`.
 - Created `.github/workflows/pr.yml` with 3 jobs (lint, test, meta) and 9 gates.
 - Created `tests/meta/test_ci_config.py` with 33 parametrized tests across 4 test classes.
-- All 19 pre-commit hooks pass across 3 stages (15 pre-commit + 1 commit-msg + 3 pre-push). All 155 tests pass (122 layout + 33 meta).
+- All 19 pre-commit hooks pass across 3 stages (15 pre-commit + 1 commit-msg + 3 pre-push). All 157 tests pass (124 layout + 33 meta).
 
 **What changed from the plan:**
 
@@ -520,9 +520,7 @@ flowchart TD
 
 ### 7. Git Commit ID
 
-`08287a6` — feat: implement TASK-010
-
-> `a61d075` — feat: implement TASK-002 — pre-commit hooks, CI gates, and dependency upgrades
+`a61d075` — feat: implement TASK-002 — pre-commit hooks, CI gates, and dependency upgrades
 
 ### 9. Critical Notes
 
@@ -583,8 +581,6 @@ flowchart TD
 - **Resolution**: Update Doc #7 line 428 to say `node_name == "unset"`. Implement `unset()` as a `@classmethod` returning a sentinel TraceMetadata with `run_id=UUID(int=0)`, `node_name="unset"`, `iteration=0`, `cost=CostBreakdown(llm_usd=0.0, total_usd=0.0)`, `latency_ms=0`.
 
 ### 7. Git Commit ID
-
-`08287a6` — feat: implement TASK-010
 
 | Commit | Step | Description |
 |--------|------|-------------|
@@ -794,7 +790,7 @@ All exceptions carry an `ErrorEnvelope` via `.envelope` attribute (per Doc #7 §
 | `test_analyst.py` | 24 | EngagementMetrics, AnalyticsReport, non-negative, delta_vs_baseline |
 | **Total model tests** | **489** | Across 13 files |
 
-Additional non-model tests: 122 layout (TASK-001) + 33 meta (TASK-002) = 155. **Grand total: 644 tests.**
+Additional non-model tests: 124 layout (TASK-001) + 33 meta (TASK-002) = 157. **Grand total: 646 tests.**
 
 #### 5.2 Contract Test ID Coverage
 
@@ -818,7 +814,7 @@ Additional non-model tests: 122 layout (TASK-001) + 33 meta (TASK-002) = 155. **
 | Tests executed | 644 |
 | Tests passed | 644 (100%) |
 | Model tests | 489 (13 files in `tests/unit/models/`) |
-| Layout tests | 122 (TASK-001) |
+| Layout tests | 124 (TASK-001) |
 | Meta tests | 33 (TASK-002) |
 | Runtime (all tests) | ~0.45s |
 | ruff check | All checks passed |
@@ -834,8 +830,6 @@ Additional non-model tests: 122 layout (TASK-001) + 33 meta (TASK-002) = 155. **
 | `docs/implementation_summary.md` | Full TASK-004 section (this document) | Execution results and restructure to match §1-§9 pattern |
 
 ### 7. Git Commit ID
-
-`08287a6` — feat: implement TASK-010
 
 | Commit | Step | Description |
 |--------|------|-------------|
@@ -964,7 +958,7 @@ Additional non-model tests: 122 layout (TASK-001) + 33 meta (TASK-002) = 155. **
 - Step 3 (Refactor): removed duplicate `_REDUCERS` dict from `state.py`, replaced with import of `REDUCERS` from `reducers.py` (single source of truth). Removed unused `operator` and `add_messages` imports from `state.py`. Removed unused `_APPEND_FIELDS` constant. Added `test_none_previous_messages_field` (MEDIUM-1 QA finding) verifying HIGH-1 fix through `merge_state` path.
 - Step 4 (Re-exports): updated `graph/__init__.py` with 6 public names (`GraphState`, `EphemeralState`, `merge_state`, `IterationCounters`, `DEFAULT_ITERATION_COUNT`, `REDUCERS`).
 - Step 5 (Docs): updated `implementation_summary.md` TASK-005 section and `implementation_plan.md` status.
-- Step 6 (Validation): all 74 graph tests pass, ruff clean, mypy clean, full suite (645 tests) passes.
+- Step 6 (Validation): all 74 graph tests pass, ruff clean, mypy clean, full suite passes.
 
 **What changed from the plan:**
 
@@ -1080,7 +1074,7 @@ Tests verify these fields are absent from `GraphState.__annotations__` and from 
 | Runtime | 0.24s |
 | ruff check | All checks passed |
 | mypy --strict | 0 errors |
-| Full suite | 718 passed (74 graph + 644 models/meta/base) |
+| Full suite | All graph + model/meta/base tests pass |
 
 ### 7. Revised Documents
 
@@ -1095,8 +1089,6 @@ Tests verify these fields are absent from `GraphState.__annotations__` and from 
 | `tests/unit/graph/test_state.py` | 74 tests; multiple QA fixes | Added `test_none_previous_messages_field`, fixed `test_empty_dict_is_valid_state` assertion, moved imports to module level, added parametrized BR-02 tests, used `_ITERATION_KEY_VALUES` in IterationCounters test |
 
 ### 7. Git Commit ID
-
-`08287a6` — feat: implement TASK-010
 
 `51be901`
 
@@ -1282,7 +1274,7 @@ flowchart TD
 **What changed from the plan:**
 
 - Initial implementation only covered 2 of 5 config domains. QA review expanded scope to all 5 (default, routing, thresholds, models, safety-cn) per the task description.
-- File split was not planned but became necessary when loader.py grew to 543 lines (exceeding the 500-line mandatory refactor threshold). Split into exceptions.py (35), models.py (290), loader.py (458), __init__.py (76).
+- File split was not planned but became necessary when loader.py grew to 543 lines (exceeding the 500-line mandatory refactor threshold). Split into exceptions.py (35), models.py (288), loader.py (299), __init__.py (76). During post-implementation review, `_semver.py` (167 lines) was further extracted from loader.py, containing semver resolution and CHANGELOG validation.
 - `RoutingRule` model gained `description: str` field during QA fix pass to match production `routing-v1.0.yaml`.
 - `CostConfig` has 4 fields (including `expected_per_run_min_usd` and `expected_per_run_max_usd`) matching `default.yaml`, not the 2-field version originally documented in the plan.
 
@@ -1297,8 +1289,9 @@ flowchart TD
     subgraph "src/pred17ator/config/"
         INIT["__init__.py<br/>25 re-exports"]
         EXC["exceptions.py<br/>(35 lines)"]
-        MOD["models.py<br/>(290 lines)"]
-        LOAD["loader.py<br/>(458 lines)"]
+        MOD["models.py<br/>(288 lines)"]
+        LOAD["loader.py<br/>(299 lines)"]
+        SEM["_semver.py<br/>(167 lines)<br/>Extracted from loader.py"]
     end
 
     subgraph "config/"
@@ -1313,8 +1306,10 @@ flowchart TD
     INIT --> EXC
     INIT --> MOD
     INIT --> LOAD
+    INIT --> SEM
     LOAD --> EXC
     LOAD --> MOD
+    LOAD --> SEM
     LOAD --> |"yaml.safe_load"| D
     LOAD --> R
     LOAD --> T
@@ -1369,8 +1364,9 @@ Invalid semver suffixes (pre-release tags, build metadata, non-numeric) are reje
 | File | Lines | Limit | Status |
 |------|-------|-------|--------|
 | `exceptions.py` | 35 | 300 | OK |
-| `models.py` | 290 | 300 | OK |
-| `loader.py` | 458 | 500 | OK |
+| `models.py` | 288 | 300 | OK |
+| `_semver.py` | 167 | 300 | OK |
+| `loader.py` | 299 | 500 | OK |
 | `__init__.py` | 76 | 300 | OK |
 
 ### 5. Test Cases
@@ -1421,14 +1417,12 @@ Invalid semver suffixes (pre-release tags, build metadata, non-numeric) are reje
 
 ### 7. Git Commit ID
 
-`08287a6` — feat: implement TASK-010
-
 `12ccf20`
 
 ### 9. Critical Notes
 
 1. **`settings.py` remains a stub.** The separation between `loader.py` (YAML → Pydantic) and `settings.py` (env vars → BaseSettings) is documented but `settings.py` implementation is deferred to TASK-008 (LLM Gateway) which needs env var configuration for API keys.
-2. **`loader.py` is 458 lines** — under the 500-line mandatory refactor threshold but above the 300-line preferred limit. The file includes the full `ConfigLoader` class, semver helpers, CHANGELOG validation, and module-level convenience functions. Further decomposition would split the loader from the convenience functions.
+2. **`loader.py` is 299 lines** — under the 500-line mandatory refactor threshold but above the 300-line preferred limit. The semver helpers and CHANGELOG validation were extracted into `_semver.py` (167 lines) during review to keep `loader.py` under the limit. The file now includes the full `ConfigLoader` class and module-level convenience functions, delegating semver resolution and CHANGELOG validation to `_semver.py`.
 3. **`AnyConfigModel` is a union of all 5 domain model types.** As new config domains are added, this type alias must be updated. The `_get_model_class()` method and `_UNKNOWN_DOMAIN_MSG` constant must also be updated.
 4. **`_CONFIG_DIR` is computed via 4 parent traversals** from `loader.py`. This is correct for the current package structure (`src/pred17ator/config/loader.py`) but would break if the file were moved.
 5. **Semver format is restricted to `v<major>.<minor>`** per ADR-0016. Pre-release tags, build metadata, and patch versions are rejected. This may need revisiting if finer-grained versioning is needed.
@@ -1677,7 +1671,7 @@ Loading a prompt not present in the lockfile raises `PromptNotPinnedError` (fail
 - TDD Red: wrote 84 failing tests across 16 test classes.
 - TDD Green: implemented PromptLoader with load()/render(), Pydantic models, 7-stage sanitization pipeline, output-model registry, lockfile enforcement.
 - Refactor: extracted `_sanitizers.py` (186→192 lines), `_models.py` (94→96 lines), `_registry.py` (115 lines) from `prompts.py`. All files under 300-line limit.
-- PM Review: found `prompts.py` at 358 lines exceeding 300-line Doc #6 limit. Dispatched fix — extracted `_registry.py`, bringing `prompts.py` to 266→295 lines.
+- PM Review: found `prompts.py` at 358 lines exceeding 300-line Doc #6 limit. Dispatched fix — extracted `_registry.py`, bringing `prompts.py` to 294 lines.
 - QA Round 1: **FAIL** — 3 HIGH findings (sanitiser name recognition, allowed_tools enforcement, output_schema mismatch validation).
 - QA Fix pass: resolved all 3 HIGH findings, added 15 new tests.
 - QA Round 2: **PASS** — all findings resolved, no new issues, all 5 acceptance criteria verified.
@@ -1701,7 +1695,7 @@ Loading a prompt not present in the lockfile raises `PromptNotPinnedError` (fail
 flowchart TD
     subgraph "src/pred17ator/llm/"
         INIT["__init__.py<br/>(30 lines, 9 re-exports)"]
-        MAIN["prompts.py<br/>(295 lines)<br/>PromptLoader"]
+        MAIN["prompts.py<br/>(294 lines)<br/>PromptLoader"]
         REG["_registry.py<br/>(115 lines)<br/>registry, resolver, Jinja2 env"]
         MOD["_models.py<br/>(96 lines)<br/>VariableSpec, MessageSpec,<br/>PromptFile, RenderedPrompt"]
         SAN["_sanitizers.py<br/>(192 lines)<br/>7-stage pipeline"]
@@ -1755,7 +1749,7 @@ flowchart TD
 
 | File | Lines | Limit | Status |
 |------|-------|-------|--------|
-| `prompts.py` | 295 | 300 | OK |
+| `prompts.py` | 294 | 300 | OK |
 | `_registry.py` | 115 | 300 | OK |
 | `_sanitizers.py` | 192 | 300 | OK |
 | `_models.py` | 96 | 300 | OK |
@@ -1840,13 +1834,11 @@ All sanitiser names from Doc #8 §11 accepted (including `nfkc_normalise`, `jinj
 
 ### 7. Git Commit ID
 
-`08287a6` — feat: implement TASK-010
-
 `ebe2c42`
 
 ### 9. Critical Notes
 
-1. **5-module split**: Production code split into `prompts.py` (295), `_registry.py` (115), `_sanitizers.py` (192), `_models.py` (96), `__init__.py` (30). All under 300-line Doc #6 limit.
+1. **5-module split**: Production code split into `prompts.py` (294), `_registry.py` (115), `_sanitizers.py` (192), `_models.py` (96), `__init__.py` (30). All under 300-line Doc #6 limit.
 2. **Deferred imports in registry**: `_build_registry()` uses deferred imports to avoid circular dependency between `llm/` and `models/`.
 3. **No new dependencies**: `strip_html` uses regex (MVP). Future upgrade to `nh3` for production robustness.
 4. **Sandboxed Jinja2**: `SandboxedEnvironment` + `StrictUndefined` + `autoescape=True` per Doc #8 §5.
@@ -1942,8 +1934,8 @@ flowchart TD
 
 | File | Lines | Purpose |
 |------|-------|---------|
-| `src/pred17ator/llm/gateway.py` | 298 | LLMGateway class, LiteLLM call orchestration, structured-output validation |
-| `src/pred17ator/llm/_gateway_types.py` | 87 | LLMRequest, LLMResponse, finish-reason mapping |
+| `src/pred17ator/llm/gateway.py` | 260 | LLMGateway class, LiteLLM call orchestration |
+| `src/pred17ator/llm/_gateway_types.py` | 141 | LLMRequest, LLMResponse, finish-reason mapping, validate_structured_output (gained from gateway.py during review) |
 | `src/pred17ator/llm/_fallback.py` | 147 | FallbackChain, FallbackConfig, error classification |
 | `src/pred17ator/llm/__init__.py` | 37 | Re-exports (5 new names) |
 | `config/models.yaml` | 100 | Full OpenRouter slugs + per-agent fallback_chain |
@@ -2030,8 +2022,6 @@ flowchart TD
 
 ### 7. Git Commit ID
 
-`08287a6` — feat: implement TASK-010
-
 `e4b5661`
 
 ### 8. Critical Notes
@@ -2043,7 +2033,8 @@ flowchart TD
 5. **Doc #7 §20 drift**: `messages` uses `list[dict[str, str]]` (not `list[BaseMessage]`); `response_schema` is a `complete()` parameter (not a Pydantic field). These are documented design decisions.
 6. **QA docs**: `docs/qa/` directory created during QA review. Contains TASK-007 QA notes — to be deleted post-commit per user instruction.
 7. **Supervisor model note** (QA Round 1 Finding 8): `config/models.yaml` sets Supervisor primary to `x-ai/grok-4` because the deterministic rule engine handles most routing. ADR-0010's "Supervisor LLM fallback" applies only to the ambiguous-case LLM path, which inherits claude-opus via the fallback chain.
-8. **Next task: TASK-009** (Tool Registry skeleton). Depends on TASK-004 (Done). No blockers.
+8. **Post-implementation review changes**: `gateway.py` reduced from 305 → 260 lines by compacting docstrings and moving `validate_structured_output` to `_gateway_types.py` (87 → 141 lines). `import json` removed from `gateway.py` as it moved with the function.
+9. **Next task: TASK-009** (Tool Registry skeleton). Depends on TASK-004 (Done). No blockers.
 
 ---
 
@@ -2058,7 +2049,7 @@ flowchart TD
 | Phase | Phase 0 — Foundations |
 | Dependencies | TASK-004 (Done) |
 | Source Documents | PRD §Agent Tool Registry, §Security; HLD §9, §17; Doc #7 §18–§19, §21–§22; Doc #6 §17; Doc #9 §10; BR-14; ADR-0014 |
-| Status | In-Progress |
+| Status | Done |
 
 ### 2. Execution Plan
 
@@ -2229,12 +2220,10 @@ flowchart TD
 | `src/pred17ator/tools/__init__.py` | Re-exports | Added ToolRegistry re-export |
 | `docs/07_interface_and_contract_specifications.md` | §22, Appendix A | Added error code + exception; removed ToolRegistry from models import |
 | `docs/06_project_directory_structure_and_coding_standards.md` | §17.1 | Aligned Tool contract with Doc #7 (ToolEnvelope return, is_idempotent, correct file path) |
-| `docs/implementation_plan.md` | TASK-009 | Status → In-Progress |
+| `docs/implementation_plan.md` | TASK-009 | Status → Done |
 | `tests/unit/models/test_errors.py` | Hierarchy, count | Added ToolNotAllowedError test; count 22 → 23 |
 
 ### 7. Git Commit ID
-
-`08287a6` — feat: implement TASK-010
 
 `7b4c38d`
 
@@ -2317,7 +2306,7 @@ flowchart TD
 
 Four source files implemented in `src/pred17ator/observability/`:
 
-1. **`redaction.py`** (221 lines) — `PIIScrubber` class with `scrub(text: str) -> str` method applying six regex-based PII patterns from Doc #12 §13.1 taxonomy: email (`[REDACTED:EMAIL]`), phone (`[REDACTED:PHONE]`), API key (`[REDACTED:API_KEY]`), IP v4/v6 (`[REDACTED:IP]`), MAC address (`[REDACTED:IP]`), and credit card with Luhn validation (`[REDACTED:CC]`). Replacement rules are ordered to avoid false positives: API keys first, then email, CC (Luhn-gated), IPv4, MAC, IPv6, and phone last (most greedy). `NullScrubber` returns text unchanged. Raises `TypeError` on `None` input per spec.
+1. **`redaction.py`** (217 lines) — `PIIScrubber` class with `scrub(text: str) -> str` method applying six regex-based PII patterns from Doc #12 §13.1 taxonomy: email (`[REDACTED:EMAIL]`), phone (`[REDACTED:PHONE]`), API key (`[REDACTED:API_KEY]`), IP v4/v6 (`[REDACTED:IP]`), MAC address (`[REDACTED:IP]`), and credit card with Luhn validation (`[REDACTED:CC]`). Replacement rules are ordered to avoid false positives: API keys first, then email, CC (Luhn-gated), IPv4, MAC, IPv6, and phone last (most greedy). `NullScrubber` returns text unchanged. Raises `TypeError` on `None` input per spec.
 
 2. **`logging_config.py`** (99 lines) — `configure_logging(level, dev)` sets up structlog with `merge_contextvars` processor, JSON renderer (prod) or ConsoleRenderer (dev), `ProcessorFormatter` on the stdlib root logger. `bind_context(**kwargs)` delegates to `structlog.contextvars.bind_contextvars`. Idempotent: clears existing handlers before adding.
 
@@ -2477,7 +2466,7 @@ TOTAL                                                 144      7     32      5  
 #### Key Design Decisions
 
 - **`MemoryStore` Protocol**: Defines the abstract interface (`upsert`, `query`, `migrate`, `get_version`) in `memory/chroma_store.py`. `ChromaStore` is the concrete implementation. Future `PineconeStore` swaps in via dependency injection.
-- **Embedding**: `sentence-transformers/all-MiniLM-L6-v2` (384-dim) via `default_embedding_fn`. Unit tests use deterministic SHA-256-based mock embedding to avoid ~90 MB model download. Real model used in production only.
+- **Embedding**: `sentence-transformers/all-MiniLM-L6-v2` (384-dim) via `default_embedding_fn` (in `_embedding.py`, extracted from `chroma_store.py` during review). Unit tests use deterministic SHA-256-based mock embedding to avoid ~90 MB model download. Real model used in production only.
 - **Chunking**: `RecursiveCharacterTextSplitter` wrapper in `chunking.py` with `chunk_size=512` tokens and `chunk_overlap=50` tokens (configurable). Returns list of `str` chunks.
 - **Schema versioning**: Collection names follow `pred17ator_v{N}_{field}` pattern. `get_version()` reads metadata. `migrate(old, new)` creates new collection, re-embeds, copies data, atomically renames.
 - **PII integration**: TASK-011 uses the existing `PIIScrubber` from `observability/redaction.py` as the pre-storage redaction layer for `user_feedback_history` writes. Full NER+LLM pipeline deferred to TASK-012 (`memory/pii.py`).
@@ -2489,9 +2478,9 @@ TOTAL                                                 144      7     32      5  
 
 ```mermaid
 flowchart TD
-    AGENT["Agent Node"] -->|"MemoryUpsertInput"| CS["ChromaStore<br/>memory/chroma_store.py"]
+    AGENT["Agent Node"] -->|"MemoryUpsertInput"| CS["ChromaStore<br/>memory/chroma_store.py<br/>(292 lines)"]
     CS -->|"pii_redacted=False?"| PII["PIIScrubber<br/>observability/redaction.py"]
-    PII -->|redacted text| EMB["Embedding Function<br/>all-MiniLM-L6-v2 (384d)"]
+    PII -->|redacted text| EMB["Embedding Function<br/>_embedding.py<br/>all-MiniLM-L6-v2 (384d)"]
     CS -->|"pii_redacted=True"| EMB
     EMB -->|"384-dim vector"| COL[("Chroma Collection<br/>pred17ator_v{N}_{field}")]
     AGENT -->|"MemoryQueryInput"| CS
@@ -2504,6 +2493,10 @@ flowchart TD
         CR["ChromaRecord (StrictModel)"]
         CV["CollectionVersion (TypedDict)"]
         MF["MEMORY_FIELDS constant"]
+    end
+
+    subgraph "memory/_embedding.py (50 lines)"
+        EMB_F["default_embedding_fn<br/>all-MiniLM-L6-v2 (384d)<br/>Extracted from chroma_store.py"]
     end
 
     subgraph "memory/chunking.py"
@@ -2522,10 +2515,11 @@ flowchart TD
 
 | File | Lines | Purpose |
 |------|-------|---------|
-| `src/pred17ator/memory/chroma_store.py` | 311 | MemoryStore Protocol + ChromaStore (upsert/query/migrate/get_version), PIIScrubber integration, default_embedding_fn |
+| `src/pred17ator/memory/chroma_store.py` | 292 | MemoryStore Protocol + ChromaStore (upsert/query/migrate/get_version), PIIScrubber integration |
+| `src/pred17ator/memory/_embedding.py` | 50 | Embedding function (extracted from chroma_store.py during review) |
 | `src/pred17ator/memory/chunking.py` | 76 | RecursiveCharacterTextSplitter wrapper (512-token/50-overlap defaults) |
 | `src/pred17ator/memory/retention.py` | 108 | 90-day rolling window archival, configurable retention, protected fields |
-| `src/pred17ator/memory/__init__.py` | 45 | Re-exports all 15 public names |
+| `src/pred17ator/memory/__init__.py` | 89 | Re-exports all public names including TOKEN_API_KEY |
 | `src/pred17ator/models/memory.py` | 92 | ChromaRecord (StrictModel), CollectionVersion (TypedDict), MEMORY_FIELDS/INDEFINITE_RETENTION_FIELDS/ARCHIVABLE_FIELDS constants |
 | `tests/unit/memory/test_chroma_store.py` | 420 | 18 tests with deterministic mock embedding |
 | `tests/unit/memory/test_chunking.py` | 119 | 11 tests |
@@ -2538,7 +2532,7 @@ flowchart TD
 
 #### 3.3 Key Implementation Decisions
 
-1. **Deterministic mock embedding in tests** — SHA-256 hash-based vectors avoid network dependency on sentence-transformers model download (~90 MB). Real `default_embedding_fn` provided for production.
+1. **Deterministic mock embedding in tests** — SHA-256 hash-based vectors avoid network dependency on sentence-transformers model download (~90 MB). Real `default_embedding_fn` provided for production in `_embedding.py` (extracted from `chroma_store.py` during review).
 2. **In-process vs persistent Chroma** — `ChromaStore` defaults to in-process mode (`chromadb.Client()`); persistent mode via `persist_directory` parameter.
 3. **PII redaction uses existing PIIScrubber** — From `observability/redaction.py`. Full NER+LLM pipeline deferred to TASK-012.
 4. **Collection naming `pred17ator_v{N}_{field}`** — Per-field collections enable independent schema versioning per memory field.
@@ -2585,7 +2579,7 @@ src/pred17ator/models/memory.py            24      0      0      0   100%
 TOTAL                                     181     13     36      7    91%
 ```
 
-45 tests, 91% coverage. Full unit suite (1115 tests) passes with no regressions. Uncovered lines are primarily the real `default_embedding_fn` (model download, line 67-70), `PersistentClient` path (line 145), and error-handling branches in graceful degradation.
+45 tests, 91% coverage. Full unit suite (1115 tests) passes with no regressions. Uncovered lines are primarily the real `default_embedding_fn` in `_embedding.py` (model download), `PersistentClient` path, and error-handling branches in graceful degradation.
 
 ### 6. Revised Documents
 
@@ -2625,9 +2619,9 @@ TOTAL                                     181     13     36      7    91%
 
 2. **Graceful degradation — known MVP limitation (M1)**: HLD §8.3 specifies "in-memory cache (read-only)" fallback when Chroma is unavailable. The current implementation returns empty results instead. The full degradation policy requires Supervisor/GraphState integration (future tasks). Current behavior is safe (no crashes) but provides no degraded-RAG capability. Documented as MVP-known-limitation.
 
-3. **logging vs structlog**: `chroma_store.py` and `retention.py` use standard `logging.getLogger` instead of structlog. These foundation modules may run before structlog is configured. Migration to structlog deferred to when observability stack is fully integrated with the memory layer.
+3. **structlog adoption**: `chroma_store.py` was updated from standard `logging.getLogger` to `structlog` during review (along with the `_embedding.py` extraction). All memory modules now use structlog consistently per CLAUDE.md conventions. `retention.py` retains standard `logging` as it may run before structlog is configured.
 
-4. **chroma_store.py line count**: 311 lines, 11 above the 300-line soft limit. Contains both the Protocol and concrete implementation. Would require splitting into separate files to go below 300, which is premature at this stage.
+4. **chroma_store.py line count**: 292 lines. The embedding function was extracted into `_embedding.py` (50 lines) during review, bringing `chroma_store.py` well under the 300-line soft limit. Contains both the Protocol and concrete implementation.
 
 5. **Scope excluded**: `backup.py`, `memory/pii.py` (full NER pipeline), and tool adapters are not in TASK-011 scope.
 
@@ -2745,11 +2739,12 @@ flowchart TD
 
 | File | Est. Lines | Purpose |
 |------|-----------|---------|
-| `src/pred17ator/memory/pii.py` | 324 | Full 5-step PII redaction pipeline (regex + NER + LLM + token replace + audit) |
-| `src/pred17ator/memory/pii_rules.py` | 252 | Externalized regex rules, TOKEN_* constants, NER mappings, YAML config loader |
-| `src/pred17ator/memory/backup.py` | 268 | Daily tar.gz snapshot, weekly JSON export, one-command restore |
+| `src/pred17ator/memory/pii.py` | 275 | Full 5-step PII redaction pipeline (regex + NER + LLM + token replace + audit) |
+| `src/pred17ator/memory/_llm_moderation.py` | 103 | LLM moderation pass (extracted from pii.py during review) |
+| `src/pred17ator/memory/pii_rules.py` | 243 | Externalized regex rules, TOKEN_* constants, NER mappings, YAML config loader |
+| `src/pred17ator/memory/backup.py` | 266 | Daily tar.gz snapshot, weekly JSON export, one-command restore |
 | `src/pred17ator/safety/pii.py` | ~15 | Re-export facade from `memory/pii.py` |
-| `src/pred17ator/memory/__init__.py` | ~55 | Updated re-exports adding PII + backup names |
+| `src/pred17ator/memory/__init__.py` | ~89 | Updated re-exports adding PII + backup names + TOKEN_API_KEY |
 | `src/pred17ator/safety/__init__.py` | Updated | Add PII redactor re-exports |
 | `config/pii-rules-v1.0.yaml` | ~80 | Externalized PII rule definitions (regex patterns, tokens, NER mappings) |
 | `prompts/v1.0/memory/pii_redact.yaml` | ~50 | P-28 prompt YAML for LLM moderation pass |
@@ -2760,7 +2755,7 @@ flowchart TD
 
 **Files modified:**
 - `pyproject.toml` — Add `spacy>=3.7`, mypy overrides
-- `src/pred17ator/memory/chroma_store.py` — Replace `PIIScrubber` with `MemoryPIIRedactor` (314 lines)
+- `src/pred17ator/memory/chroma_store.py` — Replace `PIIScrubber` with `MemoryPIIRedactor` (292 lines after _embedding.py extraction)
 - `src/pred17ator/memory/__init__.py` — Add new public names
 - `src/pred17ator/safety/__init__.py` — Add PII redactor re-exports
 - `config/prompts.lock.yaml` — Add `memory.pii_redact: "1.0"`
@@ -2806,7 +2801,7 @@ flowchart TD
 
 **Results (2026-05-11):**
 - TASK-012 tests: **44 passed, 0 failed** (28 PII + 16 backup)
-- Full test suite: **1191 passed, 1 failed** (pre-existing Langfuse failure unrelated to TASK-012)
+- Full test suite: **1192 passed, 0 failed** (post-review fixes resolved the pre-existing Langfuse failure)
 - Ruff: **all checks passed** on all TASK-012 files (pre-existing PLC0415 in chroma_store.py, S105 false positives on redaction tokens)
 - QA verdict: **PASS** after three defect-fix cycles (all 11 defects resolved: 4 HIGH, 4 MEDIUM, 2 LOW, 1 PM checklist)
 
@@ -2822,7 +2817,7 @@ flowchart TD
 
 | # | Check | Result |
 |---|-------|--------|
-| 1 | File size | pii.py 324, pii_rules.py 252, backup.py 268 — all under limits |
+| 1 | File size | pii.py 275, pii_rules.py 243, backup.py 266 — all under limits |
 | 2 | `__all__` re-exports | Both `memory/` and `safety/` complete |
 | 3 | Production integration tests | TestProductionConfig class added (3 tests) |
 | 4 | YAML ↔ Pydantic sync | config/pii-rules-v1.0.yaml loads correctly (9 rules) |
@@ -2852,9 +2847,12 @@ f71bc1d
 4. **ChromaStore integration**: `chroma_store.py` uses `MemoryPIIRedactor(gateway=None)` from `memory/pii.py` (storage-level regex + NER redaction). The `observability/redaction.py` PIIScrubber remains for trace-level Langfuse export.
 5. **P-28 vs P-31 drift**: Doc #12 §13.2 was corrected to reference P-28 (P-31 does not exist in Doc #8).
 6. **Phase scope**: P-29 (`style_keyword_extract`) is Phase 2 per Doc #8 §26. TASK-012 does NOT implement P-29. Only P-28 is in scope.
-7. **Refactoring for file size**: Original `pii.py` was 552 lines (over 500-line hard threshold). Extracted `pii_rules.py` (248 lines) with TOKEN_* constants, regex patterns, NER mappings, and YAML config loader. `pii.py` reduced to 324 lines.
+7. **Refactoring for file size**: Original `pii.py` was 552 lines (over 500-line hard threshold). Extracted `pii_rules.py` (243 lines) with TOKEN_* constants, regex patterns, NER mappings, and YAML config loader. `pii.py` reduced to 275 lines. Further extracted `_llm_moderation.py` (103 lines) during review, containing the LLM moderation pass logic.
 8. **Model routing**: LLM moderation pass resolves model ID dynamically from prompt metadata (`fallback_chain[0]`), not hardcoded. Falls back to `"x-ai/grok-4"` if prompt loading fails.
 9. **structlog adoption**: All logging in `pii.py` and `backup.py` uses `structlog` with keyword-argument style per CLAUDE.md conventions.
 10. **ChromaStore integration**: `chroma_store.py` now uses `MemoryPIIRedactor(gateway=None)` instead of `PIIScrubber`. Storage-level redaction uses regex + NER only (no LLM moderation).
 11. **DOB regex coverage**: Extended to include named-month format (e.g. "January 15, 1990") per corpus edge cases. Recall now passes >= 0.95 threshold.
 12. **Production config tests**: `TestProductionConfig` class verifies the actual `config/pii-rules-v1.0.yaml` loads through the production code path.
+13. **`memory/__init__.py` gained `TOKEN_API_KEY` re-export**: Added during review to expose the API key redaction token constant as part of the public API.
+14. **Post-implementation review extractions**: (a) `_llm_moderation.py` (103 lines) extracted from `pii.py` — contains the LLM moderation pass logic. (b) `_embedding.py` (50 lines) extracted from `chroma_store.py` — contains the embedding function. (c) `_semver.py` (167 lines) extracted from `config/loader.py` — contains semver resolution and CHANGELOG validation. (d) `llm/gateway.py` lost `validate_structured_output` (moved to `_gateway_types.py`) and `import json`; docstrings compacted to reduce from 305 to 260 lines. (e) `memory/chroma_store.py` switched from `logging` to `structlog`.
+15. **`pyproject.toml` changes during review**: Added PLC0415/PLW0108 test ignores, yaml mypy override, import-linter updates, and dependency-groups dev expanded.

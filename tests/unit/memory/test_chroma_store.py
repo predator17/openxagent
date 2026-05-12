@@ -395,8 +395,11 @@ class TestGracefulDegradation:
             payload={"text": "Should not crash."},
             pii_redacted=True,
         )
-        # Should not raise — graceful degradation
+        # Should not raise — graceful degradation.
+        # Verify store version is unchanged (no partial state mutation).
+        version_before = store.get_version()
         store.upsert(upsert)
+        assert store.get_version() == version_before
 
 
 class TestEmptyCollectionQuery:

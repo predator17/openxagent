@@ -220,6 +220,9 @@ class TestPublishRequest:
             idempotency_key="key-1",
         )
         assert pr.visuals is not None
+        assert pr.visuals.assets[0].uri == "https://cdn.example.com/img.png"
+        assert pr.visuals.assets[0].kind == "image"
+        assert pr.visuals.avg_clip_similarity == 0.92
 
     def test_platform_invalid_rejected(self) -> None:
         with pytest.raises(ValidationError, match="literal"):

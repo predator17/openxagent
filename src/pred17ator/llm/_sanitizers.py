@@ -30,8 +30,7 @@ _UNICODE_TAG_HI = 0xE007F
 #   Isolate controls: U+2066..U+2069
 #   Unicode tags: U+E0020..U+E007F
 _CONTROL_CHAR_RE = re.compile(
-    r"[\x00-\x1F\x7F-\x9F\u200b-\u200f\u202a-\u202e\u2066-\u2069"
-    r"\U000e0020-\U000e007F]"
+    r"[\x00-\x1F\x7F-\x9F\u200b-\u200f\u202a-\u202e\u2066-\u2069" r"\U000e0020-\U000e007F]"
 )
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")

@@ -219,9 +219,11 @@ class TestCostTags:
             "agent": "writer",
             "campaign_id": "c-1",
         }
-        assert "thread_id" in tags
-        assert "agent" in tags
-        assert "campaign_id" in tags
+        # Verify validate_cost_tags accepts it (round-trips values).
+        result = validate_cost_tags(tags)  # type: ignore[arg-type]
+        assert result["thread_id"] == "t-1"
+        assert result["agent"] == "writer"
+        assert result["campaign_id"] == "c-1"
 
 
 class TestValidateCostTags:
@@ -268,11 +270,17 @@ class TestNullExporter:
 
     def test_flush_is_noop(self) -> None:
         exporter = NullExporter()
-        exporter.flush()  # should not raise
+        # NullExporter has no _client attribute — flush must not raise.
+        assert not hasattr(exporter, "_client")
+        exporter.flush()
+        # Verify still no _client after flush (no side effects).
+        assert not hasattr(exporter, "_client")
 
     def test_shutdown_is_noop(self) -> None:
         exporter = NullExporter()
-        exporter.shutdown()  # should not raise
+        assert not hasattr(exporter, "_client")
+        exporter.shutdown()
+        assert not hasattr(exporter, "_client")
 
     def test_trace_method_is_noop(self) -> None:
         """trace() context manager yields None."""
@@ -290,12 +298,20 @@ class TestLangfuseExporter:
     """LangfuseExporter wraps langfuse SDK with PII scrubbing."""
 
     def test_flush_callable(self) -> None:
+        """flush() completes without error and preserves internal state."""
         exporter = LangfuseExporter()
-        exporter.flush()  # should not raise
+        scrubber_before = exporter._scrubber
+        exporter.flush()
+        # Verify flush did not replace or corrupt the scrubber.
+        assert exporter._scrubber is scrubber_before
 
     def test_shutdown_callable(self) -> None:
+        """shutdown() completes without error and preserves internal state."""
         exporter = LangfuseExporter()
-        exporter.shutdown()  # should not raise
+        sampler_before = exporter._sampler
+        exporter.shutdown()
+        # Verify shutdown did not replace or corrupt the sampler.
+        assert exporter._sampler is sampler_before
 
     def test_pii_scrubber_integrated(self) -> None:
         """Verify that PIIScrubber is wired into the exporter."""
@@ -368,6 +384,10 @@ class TestLangfuseExporter:
         instead of exporting un-redacted data.
         """
         exporter = LangfuseExporter()
+        # Ensure _client is non-None so code reaches the scrubber.
+        # (Without Langfuse configured, _client is None and trace
+        # exits early before calling the scrubber.)
+        exporter._client = object()  # sentinel to bypass None check
         # Monkey-patch scrubber to raise on scrub
         original_scrub = exporter._scrubber.scrub
         call_count = 0

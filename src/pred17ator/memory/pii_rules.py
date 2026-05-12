@@ -148,9 +148,7 @@ def _load_rules_from_config() -> list[tuple[re.Pattern[str], str, Any]]:
 _FALLBACK_PATTERNS: list[tuple[re.Pattern[str], str, Any]] = [
     (
         re.compile(
-            r"(?:sk-[a-zA-Z0-9_-]{6,}"
-            r"|key-[a-zA-Z0-9_-]{6,}"
-            r"|api-key-[a-zA-Z0-9_-]{4,})"
+            r"(?:sk-[a-zA-Z0-9_-]{6,}" r"|key-[a-zA-Z0-9_-]{6,}" r"|api-key-[a-zA-Z0-9_-]{4,})"
         ),
         TOKEN_API_KEY,
         None,

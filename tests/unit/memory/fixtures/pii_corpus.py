@@ -256,9 +256,7 @@ PII_CORPUS: list[dict[str, Any]] = [
         "label": "id+dob+cc",
     },
     {
-        "text": (
-            "Contact: bob@corp.net, +44 20 7946 0958, 192.168.0.1, SSN 987-65-4321."
-        ),
+        "text": ("Contact: bob@corp.net, +44 20 7946 0958, 192.168.0.1, SSN 987-65-4321."),
         "expected_tokens": {
             TOKEN_EMAIL,
             TOKEN_PHONE,

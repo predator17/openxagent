@@ -478,9 +478,7 @@ class TestPrecisionOnCorpus:
             true_pos += tp
             false_pos += fp
 
-        precision = (
-            true_pos / (true_pos + false_pos) if (true_pos + false_pos) > 0 else 1.0
-        )
+        precision = true_pos / (true_pos + false_pos) if (true_pos + false_pos) > 0 else 1.0
         assert precision >= 0.95, f"Precision {precision:.3f} < 0.95 on corpus"
 
     def test_recall_on_corpus(
@@ -522,9 +520,7 @@ class TestPrecisionOnCorpus:
             true_pos += tp
             false_neg += fn
 
-        recall = (
-            true_pos / (true_pos + false_neg) if (true_pos + false_neg) > 0 else 1.0
-        )
+        recall = true_pos / (true_pos + false_neg) if (true_pos + false_neg) > 0 else 1.0
         assert recall >= 0.95, f"Recall {recall:.3f} < 0.95 on corpus"
 
 
@@ -687,9 +683,7 @@ class TestProductionConfig:
         for pattern, token, post_check in rules:
             assert hasattr(pattern, "sub"), "Rule pattern must be compiled"
             assert isinstance(token, str), "Rule token must be a string"
-            assert token.startswith(
-                "[REDACTED:"
-            ), f"Token '{token}' does not match expected format"
+            assert token.startswith("[REDACTED:"), f"Token '{token}' does not match expected format"
             if post_check is not None:
                 assert callable(post_check), "post_check must be callable or None"
 

@@ -1,22 +1,17 @@
 """LLM Gateway — OpenRouter primary + LiteLLM fallback chain.
 
-Provides the single entry point for all LLM calls in pred17ator.
-Uses LiteLLM for provider-agnostic completion with OpenRouter slugs,
-cost tracking, and structured-output validation.
+Single entry point for all LLM calls. Uses LiteLLM for
+provider-agnostic completion with OpenRouter slugs, cost tracking,
+and structured-output validation. Delegates fallback traversal
+to :class:`FallbackChain` (ADR-0009).
 
-Delegates fallback traversal to :class:`FallbackChain` (ADR-0009).
-
-References:
-    - PRD Tech Stack, HLD section 10
-    - ADR-0009 (fallback chain order frozen)
-    - ADR-0010 (high-stakes model preference)
-    - Doc #7 section 20, Doc #9 section 6
+References: PRD Tech Stack, HLD §10, ADR-0009, ADR-0010,
+Doc #7 §20, Doc #9 §6.
 """
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
-import json
 from pathlib import Path
 from typing import Any, cast
 
@@ -33,6 +28,7 @@ from pred17ator.llm._gateway_types import (
     LLMRequest,
     LLMResponse,
     map_finish_reason,
+    validate_structured_output,
 )
 from pred17ator.models.base import CostBreakdown, ModelId, StrictModel
 from pred17ator.models.errors import ErrorEnvelope, LLMError
@@ -46,12 +42,11 @@ _CONFIG_DIR_HINT = "config"
 class LLMGateway:
     """Single entry point for all LLM completions.
 
-    Manages model routing, fallback chain traversal (via FallbackChain),
-    structured-output validation, and cost tracking via LiteLLM.
+    Manages model routing, fallback chain traversal, structured-output
+    validation, and cost tracking via LiteLLM.
 
     Args:
-        config: ConfigLoader.  When ``None``, a default loader is created
-            pointing at the project ``config/`` directory.
+        config: ConfigLoader or None (creates default pointing at ``config/``).
     """
 
     def __init__(self, config: ConfigLoader | None = None) -> None:
@@ -207,46 +202,6 @@ class LLMGateway:
         cost_usd = litellm.completion_cost(response)
         return response, cost_usd
 
-    # -- Structured output validation ----------------------------------------
-
-    @staticmethod
-    def _validate_structured_output(
-        content: str,
-        schema: type[StrictModel],
-    ) -> dict[str, Any]:
-        """Validate parsed JSON against a Pydantic model.
-
-        Raises:
-            LLMError: On JSON parse or schema validation failure.
-        """
-        try:
-            parsed = json.loads(content)
-        except json.JSONDecodeError as exc:
-            raise LLMError(
-                ErrorEnvelope(
-                    code="llm.validation_failed",
-                    message=f"Invalid JSON in structured output: {exc}",
-                    severity="high",
-                    retryable=True,
-                    occurred_at=datetime.now(UTC),
-                )
-            ) from exc
-
-        try:
-            instance = schema.model_validate(parsed)
-        except Exception as exc:
-            raise LLMError(
-                ErrorEnvelope(
-                    code="llm.validation_failed",
-                    message=f"Schema validation failed: {exc}",
-                    severity="high",
-                    retryable=True,
-                    occurred_at=datetime.now(UTC),
-                )
-            ) from exc
-
-        return instance.model_dump()
-
     # -- Private helpers -----------------------------------------------------
 
     def _get_models_config(self) -> ModelsConfig:
@@ -282,7 +237,7 @@ class LLMGateway:
         finish_reason = map_finish_reason(finish_reason_raw)
 
         if response_schema is not None:
-            validated = self._validate_structured_output(
+            validated = validate_structured_output(
                 raw_content,
                 response_schema,
             )

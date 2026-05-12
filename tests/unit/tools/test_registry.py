@@ -105,10 +105,13 @@ class TestRegistryRegister:
     """ToolRegistry.register() tests."""
 
     def test_register_single_tool(self) -> None:
+        """Registering a tool makes it resolvable by name."""
         registry = ToolRegistry()
         tool = DummyTool()
         registry.register(tool)
-        # Should not raise
+        resolved = registry.resolve("test.dummy")
+        assert resolved is tool
+        assert resolved.name == "test.dummy"
 
     def test_register_duplicate_name_raises(self) -> None:
         """Re-registering same name must raise (acceptance criterion d)."""

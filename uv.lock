@@ -2991,7 +2991,25 @@ publish = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "bandit" },
+    { name = "black" },
+    { name = "commitizen" },
+    { name = "detect-secrets" },
+    { name = "freezegun" },
+    { name = "hypothesis" },
+    { name = "import-linter" },
+    { name = "mypy" },
+    { name = "pip-audit" },
+    { name = "pre-commit" },
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+    { name = "pytest-benchmark" },
+    { name = "pytest-cov" },
+    { name = "pytest-xdist" },
     { name = "ruff" },
+    { name = "syrupy" },
+    { name = "types-pyyaml" },
+    { name = "yamllint" },
 ]
 
 [package.metadata]
@@ -3048,7 +3066,27 @@ requires-dist = [
 provides-extras = ["dev", "eval", "obs", "publish", "docs"]
 
 [package.metadata.requires-dev]
-dev = [{ name = "ruff", specifier = ">=0.15.12" }]
+dev = [
+    { name = "bandit", specifier = ">=1.8" },
+    { name = "black", specifier = ">=25.1" },
+    { name = "commitizen", specifier = ">=3.29" },
+    { name = "detect-secrets", specifier = ">=1.5" },
+    { name = "freezegun", specifier = ">=1.5" },
+    { name = "hypothesis", specifier = ">=6.115" },
+    { name = "import-linter", specifier = ">=2.0" },
+    { name = "mypy", specifier = ">=1.13" },
+    { name = "pip-audit", specifier = ">=2.7" },
+    { name = "pre-commit", specifier = ">=4.0" },
+    { name = "pytest", specifier = ">=8.3" },
+    { name = "pytest-asyncio", specifier = ">=0.24" },
+    { name = "pytest-benchmark", specifier = ">=4.0" },
+    { name = "pytest-cov", specifier = ">=5.0" },
+    { name = "pytest-xdist", specifier = ">=3.6" },
+    { name = "ruff", specifier = ">=0.7" },
+    { name = "syrupy", specifier = ">=4.7" },
+    { name = "types-pyyaml", specifier = ">=6.0" },
+    { name = "yamllint", specifier = ">=1.35" },
+]
 
 [[package]]
 name = "preshed"
