@@ -70,6 +70,10 @@ class XSearchTool:
             transport=httpx.AsyncHTTPTransport(proxy=None),
         )
 
+    async def aclose(self) -> None:
+        """Close the underlying httpx client."""
+        await self._client.aclose()
+
     def _build_headers(self) -> dict[str, str]:
         """Build HTTP headers for X API requests."""
         headers: dict[str, str] = {

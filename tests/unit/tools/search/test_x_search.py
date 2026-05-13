@@ -35,6 +35,23 @@ from pred17ator.models.tools import (
 from pred17ator.tools.search.x_search import XSearchTool
 
 # ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def xsearch_tool() -> Any:
+    """Provide an XSearchTool with proper cleanup after each test."""
+    tool = XSearchTool()
+    yield tool
+    # Close the httpx AsyncClient to prevent ResourceWarning.
+    # No event loop is running at fixture teardown.
+    import asyncio
+
+    asyncio.run(tool.aclose())
+
+
+# ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
@@ -100,10 +117,9 @@ def _make_input(**overrides: Any) -> XSearchInput:
 class TestXSearchToolProtocol:
     """Verify XSearchTool implements the Tool protocol correctly."""
 
-    def test_is_tool_instance(self) -> None:
+    def test_is_tool_instance(self, xsearch_tool: XSearchTool) -> None:
         """XSearchTool must satisfy the Tool protocol."""
-        tool = XSearchTool()
-        assert isinstance(tool, Tool)
+        assert isinstance(xsearch_tool, Tool)
 
     def test_class_attributes(self) -> None:
         """Verify name, version, input_model, output_model."""
@@ -168,20 +184,20 @@ class TestXSearchToolSuccess:
     @pytest.mark.asyncio
     async def test_successful_call_returns_ok_envelope(
         self,
+        xsearch_tool: XSearchTool,
     ) -> None:
         """Successful call produces ToolEnvelope with ok=True."""
-        tool = XSearchTool()
         inp = _make_input()
         key = make_idempotency_key("t1", "x_search", 0)
 
         mock_resp = _make_mock_response()
 
         with patch.object(
-            tool,
+            xsearch_tool,
             "_client",
         ) as mock_client:
             mock_client.get = AsyncMock(return_value=mock_resp)
-            envelope = await tool(inp, idempotency_key=key)
+            envelope = await xsearch_tool(inp, idempotency_key=key)
 
         assert envelope.ok is True
         assert envelope.error is None
@@ -190,38 +206,40 @@ class TestXSearchToolSuccess:
     @pytest.mark.asyncio
     async def test_envelope_carries_idempotency_key(
         self,
+        xsearch_tool: XSearchTool,
     ) -> None:
         """The returned envelope preserves the idempotency_key."""
-        tool = XSearchTool()
         inp = _make_input()
         key = make_idempotency_key("t1", "x_search", 0)
 
         mock_resp = _make_mock_response()
 
         with patch.object(
-            tool,
+            xsearch_tool,
             "_client",
         ) as mock_client:
             mock_client.get = AsyncMock(return_value=mock_resp)
-            envelope = await tool(inp, idempotency_key=key)
+            envelope = await xsearch_tool(inp, idempotency_key=key)
 
         assert envelope.idempotency_key == key
 
     @pytest.mark.asyncio
-    async def test_successful_output_has_hits(self) -> None:
+    async def test_successful_output_has_hits(
+        self,
+        xsearch_tool: XSearchTool,
+    ) -> None:
         """Output contains parsed XSearchHit objects."""
-        tool = XSearchTool()
         inp = _make_input()
         key = make_idempotency_key("t1", "x_search", 0)
 
         mock_resp = _make_mock_response()
 
         with patch.object(
-            tool,
+            xsearch_tool,
             "_client",
         ) as mock_client:
             mock_client.get = AsyncMock(return_value=mock_resp)
-            envelope = await tool(inp, idempotency_key=key)
+            envelope = await xsearch_tool(inp, idempotency_key=key)
 
         assert envelope.ok
         assert envelope.value is not None
@@ -232,20 +250,20 @@ class TestXSearchToolSuccess:
     @pytest.mark.asyncio
     async def test_envelope_has_cost_and_latency(
         self,
+        xsearch_tool: XSearchTool,
     ) -> None:
         """Envelope must have a valid CostBreakdown and latency_ms."""
-        tool = XSearchTool()
         inp = _make_input()
         key = make_idempotency_key("t1", "x_search", 0)
 
         mock_resp = _make_mock_response()
 
         with patch.object(
-            tool,
+            xsearch_tool,
             "_client",
         ) as mock_client:
             mock_client.get = AsyncMock(return_value=mock_resp)
-            envelope = await tool(inp, idempotency_key=key)
+            envelope = await xsearch_tool(inp, idempotency_key=key)
 
         assert envelope.latency_ms >= 0
         assert isinstance(envelope.cost, CostBreakdown)
@@ -254,20 +272,20 @@ class TestXSearchToolSuccess:
     @pytest.mark.asyncio
     async def test_envelope_tool_name_and_version(
         self,
+        xsearch_tool: XSearchTool,
     ) -> None:
         """Envelope carries the tool name and version."""
-        tool = XSearchTool()
         inp = _make_input()
         key = make_idempotency_key("t1", "x_search", 0)
 
         mock_resp = _make_mock_response()
 
         with patch.object(
-            tool,
+            xsearch_tool,
             "_client",
         ) as mock_client:
             mock_client.get = AsyncMock(return_value=mock_resp)
-            envelope = await tool(inp, idempotency_key=key)
+            envelope = await xsearch_tool(inp, idempotency_key=key)
 
         assert envelope.tool_name == "x.search"
         assert envelope.tool_version == "1.0"
@@ -284,20 +302,20 @@ class TestXSearchToolErrors:
     @pytest.mark.asyncio
     async def test_http_error_returns_error_envelope(
         self,
+        xsearch_tool: XSearchTool,
     ) -> None:
         """HTTP 429/500 returns ToolEnvelope with ok=False, error set."""
-        tool = XSearchTool()
         inp = _make_input()
         key = make_idempotency_key("t1", "x_search", 0)
 
         mock_resp = _make_mock_response(status_code=429)
 
         with patch.object(
-            tool,
+            xsearch_tool,
             "_client",
         ) as mock_client:
             mock_client.get = AsyncMock(return_value=mock_resp)
-            envelope = await tool(inp, idempotency_key=key)
+            envelope = await xsearch_tool(inp, idempotency_key=key)
 
         assert envelope.ok is False
         assert envelope.error is not None
@@ -307,20 +325,20 @@ class TestXSearchToolErrors:
     @pytest.mark.asyncio
     async def test_network_error_returns_error_envelope(
         self,
+        xsearch_tool: XSearchTool,
     ) -> None:
         """Connection error returns ToolEnvelope with ok=False."""
-        tool = XSearchTool()
         inp = _make_input()
         key = make_idempotency_key("t1", "x_search", 0)
 
         with patch.object(
-            tool,
+            xsearch_tool,
             "_client",
         ) as mock_client:
             mock_client.get = AsyncMock(
                 side_effect=httpx.ConnectError("Connection refused"),
             )
-            envelope = await tool(inp, idempotency_key=key)
+            envelope = await xsearch_tool(inp, idempotency_key=key)
 
         assert envelope.ok is False
         assert envelope.error is not None
@@ -328,9 +346,9 @@ class TestXSearchToolErrors:
     @pytest.mark.asyncio
     async def test_invalid_json_returns_error_envelope(
         self,
+        xsearch_tool: XSearchTool,
     ) -> None:
         """Malformed API response returns error envelope."""
-        tool = XSearchTool()
         inp = _make_input()
         key = make_idempotency_key("t1", "x_search", 0)
 
@@ -340,11 +358,11 @@ class TestXSearchToolErrors:
         mock_resp.json.side_effect = ValueError("Invalid JSON")
 
         with patch.object(
-            tool,
+            xsearch_tool,
             "_client",
         ) as mock_client:
             mock_client.get = AsyncMock(return_value=mock_resp)
-            envelope = await tool(inp, idempotency_key=key)
+            envelope = await xsearch_tool(inp, idempotency_key=key)
 
         assert envelope.ok is False
         assert envelope.error is not None
@@ -352,20 +370,20 @@ class TestXSearchToolErrors:
     @pytest.mark.asyncio
     async def test_error_envelope_is_not_retryable_on_4xx(
         self,
+        xsearch_tool: XSearchTool,
     ) -> None:
         """Client errors (4xx) are marked as non-retryable."""
-        tool = XSearchTool()
         inp = _make_input()
         key = make_idempotency_key("t1", "x_search", 0)
 
         mock_resp = _make_mock_response(status_code=400)
 
         with patch.object(
-            tool,
+            xsearch_tool,
             "_client",
         ) as mock_client:
             mock_client.get = AsyncMock(return_value=mock_resp)
-            envelope = await tool(inp, idempotency_key=key)
+            envelope = await xsearch_tool(inp, idempotency_key=key)
 
         assert envelope.ok is False
         assert envelope.error is not None
@@ -374,20 +392,20 @@ class TestXSearchToolErrors:
     @pytest.mark.asyncio
     async def test_error_envelope_is_retryable_on_5xx(
         self,
+        xsearch_tool: XSearchTool,
     ) -> None:
         """Server errors (5xx) are marked as retryable."""
-        tool = XSearchTool()
         inp = _make_input()
         key = make_idempotency_key("t1", "x_search", 0)
 
         mock_resp = _make_mock_response(status_code=500)
 
         with patch.object(
-            tool,
+            xsearch_tool,
             "_client",
         ) as mock_client:
             mock_client.get = AsyncMock(return_value=mock_resp)
-            envelope = await tool(inp, idempotency_key=key)
+            envelope = await xsearch_tool(inp, idempotency_key=key)
 
         assert envelope.ok is False
         assert envelope.error is not None

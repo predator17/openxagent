@@ -163,7 +163,12 @@ addopts              = "-ra --strict-markers --strict-config -p no:cacheprovider
 testpaths            = ["tests"]
 asyncio_mode         = "auto"
 xfail_strict         = true
-filterwarnings       = ["error"]
+filterwarnings       = [
+  "error",
+  # anyio backend probing creates event loops that are GC'd before
+  # close (not from our code); suppress to avoid false CI failures.
+  "ignore::pytest.PytestUnraisableExceptionWarning",
+]
 markers = [
   "unit", "integration", "e2e", "eval",
   "slow: marks tests > 5s",
@@ -201,6 +206,8 @@ ignore_imports = [
   "pred17ator.agents.supervisor -> pred17ator.graph.state",
   # Supervisor delegates cycle-bounds enforcement to graph.cycle_bounds (Doc #7 §12.2)
   "pred17ator.agents.supervisor -> pred17ator.graph.cycle_bounds",
+  # Scout consumes GraphState by architectural design (HLD §7 hub-and-spoke)
+  "pred17ator.agents.scout -> pred17ator.graph.state",
   # Supervisor LLM fallback module uses PromptLoader + LLMRequest for P-04 (Doc #8 §13.2)
   "pred17ator.agents._llm_fallback -> pred17ator.graph.state",
   "pred17ator.agents._llm_fallback -> pred17ator.llm._gateway_types",
