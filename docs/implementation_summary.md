@@ -27,6 +27,7 @@
 | 13 | TASK-013 | Supervisor — deterministic YAML rule engine + LLM fallback | Done | 2026-05-12 |
 | 14 | TASK-014 | Cycle-Bounds Guard | Done | 2026-05-12 |
 | 15 | TASK-015 | Pre-Supervisor Prompt-Injection Guard | Done | 2026-05-12 |
+| 16 | TASK-016 | Trend & Mood Scout agent | Done | 2026-05-13 |
 
 ---
 
@@ -3545,3 +3546,241 @@ flowchart TD
 5. **Pre-existing mypy errors**: 4 errors in `models/tools.py` and `memory/chroma_store.py` — not from TASK-015.
 6. **Layer execution order**: L5 (tool-call stripping) runs before L4 (canary injection) to avoid false positives on canary hex strings. Comment documents the rationale.
 7. **QA cycle**: 4 rounds. Round 1: 2 HIGH (naming drift, L3 scope), 5 MEDIUM. Round 2: 2 MEDIUM (remaining Doc #8 refs, missing D8 drift entry). Round 3: 1 MEDIUM (stale ref in implementation_summary.md). Round 4: **FORMAL PASS**.
+
+---
+
+## TASK-016 — Trend & Mood Scout agent
+
+### 1. Task ID
+
+**TASK-016** — Trend & Mood Scout agent (X/RSS/Web trend signal collection + sentiment aggregation)
+
+| Field | Value |
+|-------|-------|
+| Phase | Phase 1 — Core Text Pipeline (MVP) |
+| Concern | MODERATE (4 dev-days; single agent module + tool adapter, leverages existing ScoutOutput model + P-01 prompt + LLMGateway + InjectionGuard) |
+| Dependencies | TASK-009 (Tool Registry — Done), TASK-013 (Supervisor — Done), TASK-015 (Injection Guard — Done) |
+| Blocks | TASK-017 (Topic Selector — consumes ScoutOutput), TASK-028 (Phase-1 E2E), TASK-043 (Scheduled scanning) |
+| Source Documents | PRD §Trend/Mood Scanning; Doc #2 §4.1 (agent catalogue), §8 (memory), §9 (prompt subsystem); Doc #3 §4.2 (Stage S-02 Scout); Doc #4 F-07; Doc #6 §5, §17; Doc #7 §13 (ScoutOutput/TrendSignal); Doc #8 §12 (P-01 catalogue), P-01 YAML; Doc #9 AT-001; ADR-0014 |
+| Status | Done |
+
+### 2. Execution Plan
+
+#### 2.1 Specification Analysis
+
+**Key normative references:**
+
+- **PRD §Trend/Mood Scanning** — "Scout agent ingests trending topics from X, WeChat hot-search, web/RSS; produces TrendSignals with virality_score (0–1), sentiment_score (−1 to +1), and sample_posts (≤10)."
+- **Doc #2 §4.1 (agent catalogue)** — Scout agent: Input = `user_demand`, Output = `ScoutOutput`, Default model = `x-ai/grok-4`, Phase 1 active.
+- **Doc #3 §4.2 (Stage S-02)** — Trigger = Supervisor routes `"scout"`. Processing = (1) Parse user_demand for keywords, (2) Call x_search/rss_fetch/memory_query tools, (3) LLM extracts TrendSignals via P-01, (4) Sanitise output. Output = AIMessage with ScoutOutput as structured content. Failure = Rate-limit → retry once → return empty ScoutOutput with trace.
+- **Doc #3 §8 (end-to-end sequence)** — Happy path: Ingress → Supervisor → Scout → Topic Selector → Researcher → Writer → ...
+- **Doc #4 F-07** — FR-07.1: Public-only data; no user-private content (BR-20). FR-07.2: At least 3 signals per scan. FR-07.3: Composite scoring `0.5*virality + 0.3*mood_alignment + 0.2*novelty_vs_memory`. AC-07.1: Spearman ρ ≥ 0.6 on 30-row golden fixture (deferred to TASK-029).
+- **Doc #6 §5** — Agent module = `agents/scout.py`, Tool modules = `tools/search/x_search.py`.
+- **Doc #6 §17** — Tool Protocol: typed Protocol with idempotency keys, httpx AsyncClient, tenacity retries max 3. Fallback chain per `config/models.yaml`.
+- **Doc #7 §13** — `ScoutOutput(VersionedModel)`: fields `signals: list[TrendSignal]` (min_length=1), `sanitized: bool = True`, `trace: TraceMetadata`. `TrendSignal(StrictModel)`: `keyword`, `platform` (Platform | "web" | "rss"), `virality_score` (0–1), `sentiment_score` (−1 to +1), `sample_posts` (max_length=10), `captured_at` (UTC).
+- **Doc #8 §12 (P-01 catalogue entry)** — P-01.scout.signal_extract v1.0, mode=json, temperature=0.3, max_output_tokens=2048, allowed_tools=[x_search, rss_fetch, memory_query], variables=[query_keywords (required), time_window_hours (default=24), platform_filter (default="all")].
+- **Doc #9 AT-001** — Given demand "Write about AI trends", when Scout runs, then ≥ 3 TrendSignals returned within 60 s.
+- **ADR-0014** — Tool-call whitelist enforcement. Scout may only invoke x_search, rss_fetch, memory_query.
+- **BR-14** — Tool whitelist: only declared `allowed_tools` from prompt YAML may be invoked.
+- **BR-20** — Public-only data: Scout must never ingest private user data.
+
+**Existing artifacts:**
+
+| Artifact | Path | State |
+|----------|------|-------|
+| `scout.py` stub | `src/pred17ator/agents/scout.py` | 7-line stub — docstring only |
+| `ScoutOutput`/`TrendSignal` | `src/pred17ator/models/scout.py` (63 lines) | Complete — VersionedModel with signals list, sanitized flag, TraceMetadata |
+| P-01 prompt YAML | `prompts/v1.0/scout/signal_extract.yaml` | Complete — id, version, variables, messages, mode=json |
+| `LLMGateway` | `src/pred17ator/llm/gateway.py` (260 lines) | Complete — LiteLLM, fallback chain, structured-output validation |
+| `InjectionGuard` | `src/pred17ator/safety/injection_guard.py` (283 lines) | Complete — 5-layer defence pipeline |
+| `ToolRegistry` | `src/pred17ator/tools/registry.py` (138 lines) | Complete — singleton registry with agent allowlists |
+| `x_search.py` stub | `src/pred17ator/tools/search/x_search.py` | ~40-line stub — NotImplementedError |
+| `config/models.yaml` | `config/models.yaml` | Scout entry: grok-4 primary, temperature=0.5, max_tokens=4096, fallback=[grok-4, claude-opus, deepseek] |
+| `config/routing-v1.0.yaml` | `config/routing-v1.0.yaml` | Rule: `trends_scanned == false → scout` (priority 1), default_node=scout |
+| `agents/__init__.py` | `src/pred17ator/agents/__init__.py` | Currently re-exports Supervisor only |
+
+#### 2.2 Specification Drift Analysis
+
+| # | Issue | Severity | Resolution | Docs Updated |
+|---|-------|----------|------------|--------------|
+| D1 | **`rss_fetch` and `memory_query` tools are stubs**: P-01 YAML declares `allowed_tools: [x_search, rss_fetch, memory_query]` but only `x_search` will have a real implementation. `rss_fetch` and `memory_query` remain `NotImplementedError` stubs from TASK-009. | MEDIUM | Implement only `x_search` in TASK-016. `rss_fetch` deferred to TASK-043 (scheduled scanning). `memory_query` deferred until Scout output flows through the pipeline. Stubs are registered but Scout catches `NotImplementedError` and skips that source. | No doc change needed |
+| D2 | **No dedicated GraphState field for ScoutOutput**: `GraphState` has no `scout_output` field. Doc #3 §4.2 specifies Scout emits an AIMessage with structured content. | LOW | Scout returns a dict with `messages` (AIMessage containing serialised ScoutOutput). Supervisor already checks `trends_scanned` via `len(messages) > 0` in `_extract_state_vars`. | No doc change needed |
+| D3 | **Spearman ρ ≥ 0.6 AC deferred**: The acceptance criterion requires a 30-row golden fixture for sentiment calibration. Golden datasets are built as part of TASK-029. | LOW | Defer AC-2 to TASK-029. TASK-016 verifies structural contract, tool wiring, injection guard integration, and basic ≥ 3 signals output. | No doc change needed |
+
+> **Drift status:** 3 items identified (1 MEDIUM, 2 LOW). All are implementation clarifications, not blocking spec changes. No documentation updates needed before implementation.
+
+#### 2.3 Implementation Steps (expanded — MODERATE concern)
+
+| Sub-step | Action | Files | Acceptance Gate |
+|----------|--------|-------|-----------------|
+| **0a** | Update `implementation_plan.md` TASK-016 status to In-Progress. | `docs/implementation_plan.md` | Status updated |
+| **0b** | Create `tests/unit/tools/search/` directory and `conftest.py` if missing. | `tests/unit/tools/search/` | Directory exists |
+| **1a** | **TDD Red**: Write failing tests for `XSearchTool` — input/output contract, ToolEnvelope wrapping, idempotency key generation. | `tests/unit/tools/search/test_x_search.py` | Tests fail (Red) |
+| **1b** | **TDD Red**: Write failing tests for Scout agent — (a) ScoutOutput with ≥ 3 signals on golden fixture, (b) output contract (signals have all required fields), (c) sanitised flag = True, (d) injection patterns in tool output caught by guard, (e) tool allowlist enforced (BR-14), (f) x_search called with correct params, (g) P-01 prompt rendered via PromptLoader, (h) fallback on LLM failure, (i) empty search results handled gracefully, (j) merge_state compatibility (BR-02), (k) deterministic for fixed seed. | `tests/unit/agents/test_scout.py` | Tests fail (Red) |
+| **1c** | **TDD Red**: Write failing contract test — ScoutOutput round-trips through serialisation; TrendSignal field validation. | `tests/unit/agents/test_scout.py` | Tests fail (Red) |
+| **2a** | **TDD Green**: Implement `XSearchTool` — typed Tool with X Search input/output models, VCR-compatible (no live API in CI). | `src/pred17ator/tools/search/x_search.py` | Tool tests pass |
+| **2b** | **TDD Green**: Implement `Scout` agent class — `__call__(state: GraphState) -> dict`, wire through LLMGateway (P-01 prompt), call `x_search` tool, validate LLM response against ScoutOutput model, pass through InjectionGuard, return messages update. | `src/pred17ator/agents/scout.py` | Agent tests pass |
+| **2c** | **TDD Green**: Register tools in ToolRegistry — `x_search` (allowed_for=["scout"]), `rss_fetch` (stub, allowed_for=["scout"]), `memory_query` (stub, allowed_for=["scout"]). | `src/pred17ator/tools/search/__init__.py`, `src/pred17ator/tools/__init__.py` | Registry tests pass |
+| **3a** | Update `agents/__init__.py` re-exports — add `Scout` to `__all__`. | `src/pred17ator/agents/__init__.py` | `from pred17ator.agents import Scout` works |
+| **3b** | Update `tools/search/__init__.py` re-exports — add `XSearchTool`. | `src/pred17ator/tools/search/__init__.py` | Import works |
+| **4** | Refactor: Extract per-source adapter Protocol if Scout supports multiple sources cleanly. Verify file sizes under 300-line soft target. | — | Clean |
+| **5** | Run full quality suite: `uv run pytest tests/ -q`, `uv run ruff check .`, `uv run python -m mypy --strict src/`, `uv run lint-imports`. | — | All gates green |
+| **6** | Update docs: `implementation_summary.md` (this document §3–§9), `implementation_plan.md` (TASK-016 status). | `docs/` | Docs accurate |
+
+#### 2.4 Architecture Diagram
+
+```mermaid
+flowchart TD
+    GS["GraphState<br/>(user_demand, messages)"] --> SCOUT["Scout.__call__"]
+    SCOUT --> PARSE["1. Parse user_demand → keywords"]
+    PARSE --> TOOLS["2. Call x_search tool<br/>(rss_fetch / memory_query stubs → skip)"]
+    TOOLS --> LLM["3. LLMGateway.complete(P-01 prompt)<br/>Structured JSON → ScoutOutput"]
+    LLM --> GUARD["4. InjectionGuard.check<br/>on user_demand input"]
+    GUARD --> BUILD["5. Build ScoutOutput<br/>signals + sanitized=True + trace"]
+    BUILD --> OUT["Return {messages: AIMessage}"]
+    OUT --> SUP["→ Supervisor routes to topic"]
+
+    style SCOUT fill:#2e8b2e,stroke:#2e8b2e,color:#fff
+    style GUARD fill:#a33,stroke:#a33,color:#fff
+    style OUT fill:#3060a0,stroke:#3060a0,color:#fff
+```
+
+#### 2.5 Key Design Decisions
+
+1. **ScoutOutput goes through `messages`**: Per Doc #3 §4.2, the Scout emits an AIMessage with serialised ScoutOutput content. No dedicated GraphState field. Supervisor checks `trends_scanned` via `len(messages) > 0`.
+
+2. **InjectionGuard applied to user demand, not tool results**: The guard wraps raw `user_demand` before LLM processing. Tool results (x_search) are structured JSON from an API — not free-text user input. LLM-generated TrendSignal text in the ScoutOutput is also validated by Pydantic strict mode.
+
+3. **`x_search` as the sole real tool for Phase 1**: `rss_fetch` and `memory_query` remain stubs. Scout catches `NotImplementedError` from stubs and proceeds with available data. This reduces scope while maintaining the tool wiring for future expansion.
+
+4. **LLMGateway handles structured output + fallback**: The Scout delegates to `LLMGateway.complete()` which already handles P-01 prompt rendering, structured-output validation against ScoutOutput, and the fallback chain (grok-4 → claude-opus → deepseek per `config/models.yaml`).
+
+5. **VCR cassettes for X Search tests**: No live API calls in CI. A cassette is recorded once against the X v2 API and replayed deterministically.
+
+#### 2.6 Testing Approach
+
+| Test Category | File | Estimated Tests | Contract Tests |
+|---------------|------|----------------|----------------|
+| XSearchTool contract | `tests/unit/tools/search/test_x_search.py` | ~8 | CT-tool-001 |
+| Scout agent core | `tests/unit/agents/test_scout.py` | ~20 | CT-scout-001 |
+| Scout output sanitisation | `tests/unit/agents/test_scout.py` | ~5 | AT-001, F-16 |
+| Tool allowlist enforcement | `tests/unit/agents/test_scout.py` | ~3 | BR-14 |
+| State merge compatibility | `tests/unit/agents/test_scout.py` | ~3 | BR-02 |
+
+**Test groups:**
+- `TestXSearchTool` (8): input/output contract, ToolEnvelope wrapping, idempotency key, VCR cassette round-trip, empty results, error handling
+- `TestScoutOutput` (5): ≥ 3 signals on fixture, field validation, serialisation round-trip, sanitised flag, trace metadata
+- `TestScoutAgent` (10): P-01 prompt rendering, x_search invocation, LLM fallback, empty results, deterministic seed, rate-limit retry, multiple sources
+- `TestScoutSecurity` (5): injection guard on user_demand, tool allowlist enforcement (BR-14), no private data (BR-20), sanitised output flag
+- `TestScoutStateIntegration` (3): merge_state compatibility, messages append, Supervisor trends_scanned detection
+
+### 3. Implementation Details
+
+**Files created:**
+
+| File | Lines | Purpose |
+|------|-------|---------|
+| `src/pred17ator/agents/scout.py` | 277 | Scout agent — async `__call__`, injection guard, x_search tool, LLM via P-01, returns AIMessage with ScoutOutput |
+| `src/pred17ator/tools/search/x_search.py` | 255 | XSearchTool — httpx AsyncClient, X v2 search API, never raises (error ToolEnvelope) |
+| `tests/unit/agents/test_scout.py` | 819 | 24 tests across 7 classes |
+| `tests/unit/tools/search/__init__.py` | 0 | Package init |
+| `tests/unit/tools/search/test_x_search.py` | 384 | 22 tests across 5 classes |
+
+**Files modified:**
+
+| File | Change |
+|------|--------|
+| `src/pred17ator/agents/__init__.py` | Added `Scout` to `__all__` and re-export |
+| `src/pred17ator/tools/search/__init__.py` | Added `XSearchTool` and `XSearchStub` re-exports |
+| `docs/implementation_plan.md` | TASK-016 status: In-Progress → Done |
+| `docs/implementation_summary.md` | TASK-016 §1–§9 documented |
+
+#### 3.1 Scout Agent Architecture
+
+```mermaid
+flowchart TD
+    GS["GraphState<br/>(user_demand, messages)"] --> SCOUT["Scout.__call__(async)"]
+    SCOUT --> GUARD["1. InjectionGuard.check(user_demand)"]
+    GUARD --> RESOLVE["2. Resolve x_search tool<br/>+ BR-14 allowlist check"]
+    RESOLVE --> TOOL["3. await tool(payload)<br/>+ catch NotImplementedError stubs"]
+    TOOL --> LLM["4. PromptLoader.render(P-01)<br/>+ LLMGateway.complete()<br/>+ ScoutOutput validation"]
+    LLM --> OUT["5. Return {messages: [AIMessage]}"]
+    LLM -- "failure" --> FALLBACK["_make_minimal_output()"]
+    FALLBACK --> OUT
+
+    style SCOUT fill:#2e8b2e,stroke:#2e8b2e,color:#fff
+    style GUARD fill:#a33,stroke:#a33,color:#fff
+    style OUT fill:#3060a0,stroke:#3060a0,color:#fff
+```
+
+#### 3.2 Key Implementation Decisions
+
+1. **`async def __call__`**: LangGraph supports async nodes natively. Making Scout async avoids `asyncio.run()` which crashes inside running event loops (HIGH-2 fix).
+
+2. **`prompt_loader` required**: No hard-coded fallback prompt strings. BR-05 compliance. If PromptLoader fails, Scout falls back to `_make_minimal_output()`.
+
+3. **BR-14 allowlist enforcement**: After `registry.resolve()`, Scout checks `registry.list_tools(allowed_for="scout")` to verify the tool is authorized for the scout agent.
+
+4. **No `os.environ`**: Bearer token for XSearchTool injected via constructor only (MEDIUM-3 fix). No `os.environ.get()`.
+
+5. **XSearchTool never raises**: All errors returned as `ToolEnvelope(ok=False, error=ErrorEnvelope(...))`. Distinguishes rate-limited (retryable) vs client errors (not retryable).
+
+### 4. Test Cases
+
+**46 tests across 2 test files (7 test classes):**
+
+| Test Class | File | Count | Assertions |
+|------------|------|-------|------------|
+| `TestScoutOutput` | test_scout.py | 6 | Signal contracts, serialisation, sanitized flag, trace |
+| `TestScoutAgent` | test_scout.py | 10 | Prompt rendering, tool invocation, LLM call, empty results, determinism, rate-limit, stub skipping, no user_demand |
+| `TestScoutSecurity` | test_scout.py | 5 | Injection guard, BR-14 allowlist, BR-20 no private data, sanitized flag |
+| `TestScoutStateIntegration` | test_scout.py | 3 | merge_state BR-02, messages append, trends_scanned detection |
+| `TestScoutAsyncContext` | test_scout.py | 2 | Async invocation, double-call no event loop conflict |
+| `TestScoutVCRFixture` | test_scout.py | 2 | ≥3 signals from fixture JSON, deserialisation |
+| `TestXSearchToolProtocol` | test_x_search.py | 3 | Protocol compliance, class attributes, idempotency |
+| `TestXSearchInputOutput` | test_x_search.py | 4 | Input/output field validation |
+| `TestXSearchToolSuccess` | test_x_search.py | 5 | Successful call, envelope fields, cost/latency, tool name |
+| `TestXSearchToolErrors` | test_x_search.py | 5 | HTTP/network/JSON errors, retryable classification |
+
+### 5. Test Coverage
+
+| Metric | Value |
+|--------|-------|
+| Total new tests | 46 |
+| Full suite | 1,387 pass (46 new + 1,341 existing) |
+| Failures | 0 |
+| New test files | 2 (`test_scout.py`, `test_x_search.py`) |
+| ruff | All checks passed |
+| mypy --strict | Success, 0 issues |
+| import-linter | Not broken |
+
+### 6. Specification Drift
+
+> **Status: 3 scope decisions documented. No doc updates required.**
+
+| # | Drift | Docs Updated | Resolution |
+|---|-------|-------------|------------|
+| D1 | `rss_fetch` / `memory_query` tools remain stubs — reduced Scout capability | — | Deferred to TASK-043 / pipeline integration. Scout catches `NotImplementedError` and skips. |
+| D2 | No dedicated GraphState field for ScoutOutput — uses messages | — | Per Doc #3 §4.2 design. Supervisor checks `trends_scanned` via `len(messages) > 0`. |
+| D3 | Spearman ρ ≥ 0.6 AC deferred to TASK-029 | — | Requires golden dataset not yet available. |
+
+### 7. Revised Documents
+
+| Document | Section | Change | Date |
+|----------|---------|--------|------|
+| `docs/implementation_plan.md` | TASK-016 | Status: In-Progress → Done, actual effort, completion notes | 2026-05-13 |
+| `docs/implementation_summary.md` | TASK-016 | §1 status → Done, §3–§9 filled with implementation details | 2026-05-13 |
+
+### 8. Git Commit ID
+
+*(To be filled after commit)*
+
+### 9. Critical Notes
+
+1. **Golden dataset dependency**: The Spearman ρ ≥ 0.6 sentiment calibration (AC-2) requires a 30-row golden fixture built as part of TASK-029. TASK-016 focuses on the structural contract, tool wiring, and injection guard integration.
+2. **ScoutOutput goes through messages**: Per Doc #3 §4.2, Scout signals are emitted as structured content in an AIMessage appended to `state["messages"]`. Supervisor already checks `trends_scanned` via `len(messages) > 0`.
+3. **Tool stubs**: `rss_fetch` and `memory_query` remain `NotImplementedError` stubs per TASK-009 contract. Only `x_search` gets a real (mocked) implementation.
+4. **Import-linter compliance**: `agents/scout.py` is Layer 3 and may import from Layer 4 (`tools`, `llm`, `safety`) and Layer 5 (`models`, `utils`). Must not import from other agents or graph.
+5. **QA cycle**: 3 rounds. Round 1: 2 HIGH (hard-coded prompt fallback → made PromptLoader required; `asyncio.run` → made `__call__` async), 6 MEDIUM, 3 LOW. Round 2: 2 MEDIUM (ruff lint in tests, `asyncio.run` in test_x_search.py). Round 3: **FORMAL PASS**.
+6. **Async node**: Scout's `__call__` is `async def`. LangGraph supports both sync and async nodes. This is the first async node in the project. Future agents (Writer, Editor, etc.) should follow this pattern.
+7. **XSearchTool bearer token**: No `os.environ` access. Token must be passed via constructor. Production usage should inject from `pred17ator.settings`.
