@@ -210,7 +210,7 @@ class TestTopicProposalContract:
     def test_frozen_extra_fields_forbidden(self) -> None:
         """StrictModel forbids extra fields (Doc #7 ss3)."""
         with pytest.raises(ValidationError):
-            _proposal(unknown_field="x")  # type: ignore[call-arg]
+            _proposal(unknown_field="x")
 
 
 # ---------------------------------------------------------------------------

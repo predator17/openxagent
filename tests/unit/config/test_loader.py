@@ -131,7 +131,8 @@ def routing_v2_yaml(config_dir: Path) -> Path:
 @pytest.fixture()
 def changelog_file(config_dir: Path) -> Path:
     """Write a minimal CHANGELOG-config.md to the temp config directory."""
-    content = textwrap.dedent("""\
+    content = textwrap.dedent(
+        """\
         # Changelog
 
         ## [routing-v1.0] - 2026-01-01
@@ -143,7 +144,8 @@ def changelog_file(config_dir: Path) -> Path:
 
         ### Added
         - Initial default config.
-    """)
+    """
+    )
     p = config_dir / "CHANGELOG-config.md"
     p.write_text(content, encoding="utf-8")
     return p
