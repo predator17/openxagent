@@ -41,14 +41,13 @@ from pred17ator.tools.search.x_search import XSearchTool
 
 @pytest.fixture()
 def xsearch_tool() -> Any:
-    """Provide an XSearchTool with proper cleanup after each test."""
-    tool = XSearchTool()
+    """Provide an XSearchTool with a mock client (no real sockets)."""
+    tool = XSearchTool.__new__(XSearchTool)
+    tool._base_url = "https://api.x.com/2"
+    tool._timeout_s = 30.0
+    tool._bearer_token = ""
+    tool._client = MagicMock()
     yield tool
-    # Close the httpx AsyncClient to prevent ResourceWarning.
-    # No event loop is running at fixture teardown.
-    import asyncio
-
-    asyncio.run(tool.aclose())
 
 
 # ---------------------------------------------------------------------------

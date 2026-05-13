@@ -159,14 +159,16 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 minversion           = "8.0"
-addopts              = "-ra --strict-markers --strict-config -p no:cacheprovider"
+addopts              = "-ra --strict-markers --strict-config -p no:cacheprovider -p no:anyio"
 testpaths            = ["tests"]
 asyncio_mode         = "auto"
 xfail_strict         = true
 filterwarnings       = [
   "error",
-  # anyio backend probing creates event loops that are GC'd before
-  # close (not from our code); suppress to avoid false CI failures.
+  # anyio backend probing + pytest-asyncio event loop cleanup leave
+  # unclosed sockets/loops that GC at session end.  The `-p no:anyio`
+  # flag in addopts removes most of these; this filter catches any
+  # remaining from pytest-asyncio's own loop management.
   "ignore::pytest.PytestUnraisableExceptionWarning",
 ]
 markers = [
