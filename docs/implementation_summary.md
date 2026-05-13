@@ -3856,8 +3856,8 @@ flowchart TD
 
 #### 2.3 Implementation Steps (expanded — SMALL concern)
 
-| Sub-step | Action | Files | Acceptance Gate |
-|----------|--------|-------|-----------------|
+| Sub-step | Action | Files | Acceptance Gate | Status |
+|----------|--------|-------|-----------------|--------|
 | **0a** | Update `implementation_plan.md` TASK-017 status to In-Progress. | `docs/implementation_plan.md` | Status updated | ✅ Done |
 | **1a** | **TDD Red**: Write failing tests for Topic Selector — (a) 3 proposals returned on golden fixture, (b) each proposal has ≥ 1 citation (BR-17), (c) virality ∈ [0,1], mood ∈ [-1,1], engagement ≥ 0, (d) deterministic ranking for fixed seed, (e) top-ranked proposal written to `topic_proposal`, (f) 3 alternatives in `AIMessage.additional_kwargs["alternatives"]`, (g) empty signals → error escalation, (h) `sanitized=False` rejection, (i) BR-02: never writes protected fields, (j) trace metadata with `node_name="topic_selector"`. | `tests/unit/agents/test_topic_selector.py` | Tests fail (Red) | ✅ Done |
 | **1b** | **TDD Red**: Write failing contract test — TopicProposal frozen-anchor validation, serialisation round-trip. | `tests/unit/agents/test_topic_selector.py` | Tests fail (Red) | ✅ Done |
@@ -3998,7 +3998,7 @@ flowchart TD
 
 | Commit | Message | Date |
 |--------|---------|------|
-| TBD | `feat: TASK-017 Topic Selector agent — config-driven ranking + 25 tests` | 2026-05-13 |
+| `77c3fe6` | `feat: TASK-017 Topic Selector agent — config-driven ranking + 25 tests` | 2026-05-13 |
 
 ### 9. Critical Notes
 
