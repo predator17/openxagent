@@ -39,6 +39,7 @@ from pred17ator.config.models import (
     SafetyCnSentimentConfig,
     SafetyThresholdsConfig,
     ThresholdsConfig,
+    TopicSelectorThresholdsConfig,
     VisualThresholdsConfig,
     WriterThresholdsConfig,
 )
@@ -68,6 +69,7 @@ __all__ = [
     "SafetyCnSentimentConfig",
     "SafetyThresholdsConfig",
     "ThresholdsConfig",
+    "TopicSelectorThresholdsConfig",
     "VisualThresholdsConfig",
     "WriterThresholdsConfig",
     # Convenience functions

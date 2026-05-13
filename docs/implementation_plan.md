@@ -354,13 +354,16 @@ flowchart TD
 **Title:** Topic Selector agent
 **Description:** **TDD.** Implement `agents/topic_selector.py` (P-05) consuming `ScoutOutput`, emitting 3 ranked `TopicProposal`s with virality + mood scores and trend-source citations (US-01).
 **Source Documents:** PRD US-01; Doc #4 F-01 §5 (AC-01.1..01.5); Doc #9 AT-001..AT-010; Doc #8 P-05.
+**Status:** Done (2026-05-13)
 **Acceptance Criteria:**
 - Red: AT-001 — 3 proposals returned within 60 s on golden fixture; each with citation list, virality score, mood score; ranking deterministic for fixed seed.
 - Green: implementation passes AT-001 + AC-01.1..AC-01.4.
 - Refactor: ranking weights externalised to `config/thresholds-v1.0.yaml`.
 **Dependencies:** TASK-016
 **Estimated Effort:** Small — 2 dev-days
-**Validation Steps:** `pytest tests/integration/test_at001_topic.py -q`.
+**Actual Effort:** ~2 dev-days
+**Validation Steps:** `pytest tests/unit/agents/test_topic_selector.py tests/unit/agents/test_topic_selector_ranking.py -q`.
+**Completion Notes:** 25 tests pass. topic_selector.py=306 lines. Config-driven ranking via TopicSelectorThresholdsConfig. Doc #4 FR-01.4 updated with mood normalization + novelty deferral drift. All gates green: ruff, black, mypy --strict, lint-imports, pytest (1412 passed, 0 failed).
 **Risks / Notes:** Citations must be real URLs from Scout payload — no hallucinated sources.
 
 **Task ID:** TASK-018

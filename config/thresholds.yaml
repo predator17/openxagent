@@ -29,3 +29,11 @@ writer:
   max_repetition_ratio: 0.15   # Maximum text repetition ratio
   min_word_count: 300          # Minimum article word count
   max_word_count: 5000         # Maximum article word count
+
+# Topic Selector ranking weights (Doc #4 FR-01.4; PRD US-01)
+topic_selector:
+  weight_virality: 0.5           # Doc #4 FR-01.4 — virality component
+  weight_mood_alignment: 0.3     # Doc #4 FR-01.4 — mood alignment component
+  weight_novelty: 0.2            # Doc #4 FR-01.4 — novelty component (Chroma pending)
+  default_novelty: 0.5           # Neutral until memory_query wired
+  num_proposals: 3               # US-01 default

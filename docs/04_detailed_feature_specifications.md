@@ -157,7 +157,11 @@ The user issues a natural-language demand (e.g., *"next topic on AI agents for W
 - FR-01.1 Accept free-text demand from chat or scheduled trigger.
 - FR-01.2 Sanitise input through prompt-injection guard (F-16) before reaching Supervisor.
 - FR-01.3 Trend & Mood Scout queries the four sources in PRD §Trend/Mood Scanning (X v2 API, WeChat hot-search, Web/News, Sentiment) with the configured frequency.
-- FR-01.4 Topic Selector ranks candidates by composite score = `0.5·virality + 0.3·mood_alignment + 0.2·novelty_vs_memory`.
+- FR-01.4 Topic Selector ranks candidates by composite score = `w_v·virality + w_m·mood_norm + w_n·novelty_vs_memory` (weights default: 0.5, 0.3, 0.2; configurable via `config/thresholds.yaml`).
+  **Implementation notes (2026-05-13, TASK-017):**
+  - `mood_norm` = `(mood_alignment + 1) / 2`, normalising the `TopicProposal.mood_alignment` field from [-1,1] to [0,1] before weighting. This prevents the mood term from being negative when `mood_alignment < 0`, which would make the weighted sum asymmetric. Ranking order is preserved (monotonic transform).
+  - `novelty_vs_memory` defaults to 0.5 (neutral) until Chroma cosine-similarity integration (deferred to TASK-043 per EC-01d).
+  - Original reference formula: `0.5·virality + 0.3·mood_alignment + 0.2·novelty_vs_memory`.
 - FR-01.5 Output exactly 3 proposals (configurable, default 3) with citations and engagement proxy.
 - FR-01.6 Persist `topic_proposal` into `GraphState`.
 

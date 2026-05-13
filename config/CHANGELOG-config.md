@@ -8,6 +8,15 @@ entry here and a semver-bumped filename (for versioned configs).
 
 ---
 
+## [thresholds] - 2026-05-13
+
+### Added
+- `thresholds.yaml` — Topic Selector ranking weights section
+  (`weight_virality`, `weight_mood_alignment`, `weight_novelty`,
+  `default_novelty`, `num_proposals`). Source: Doc #4 FR-01.4, TASK-017.
+
+---
+
 ## [default] - 2026-05-09
 
 ### Added

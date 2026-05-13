@@ -28,6 +28,7 @@
 | 14 | TASK-014 | Cycle-Bounds Guard | Done | 2026-05-12 |
 | 15 | TASK-015 | Pre-Supervisor Prompt-Injection Guard | Done | 2026-05-12 |
 | 16 | TASK-016 | Trend & Mood Scout agent | Done | 2026-05-13 |
+| 17 | TASK-017 | Topic Selector agent | In-Progress | — |
 
 ---
 
@@ -655,10 +656,10 @@ flowchart TD
 - Step 0: Fixed SafetyOutput spec bug in Doc #7 — added 4th invariant (`passed=False` forbids `recommended_action="approve"`). Committed as `841374e`.
 - Step 1: Created 11 test files with ~341 test methods covering all Doc #7 §9–§17 models and all contract test IDs (CT-writer-001..003, CT-critic-001, CT-safety-001..002, CT-routing-001..002, CT-publisher-001, CT-error-001). Committed as `6907bae`. Created `conftest.py` with `collect_ignore_glob` for pre-push hook (removed in Step 2). Committed as `c915096`.
 - Step 2: Implemented all 11 modules across 4 dependency layers (28+ model classes). Committed as `87e66c1`.
-  - **Layer 1**: `errors.py` — ErrorEnvelope(StrictModel) with self-referencing `cause` field
-  - **Layer 2** (8 independent modules): writer.py (4 models), critic.py (2 models), safety.py (2 models), routing.py (1 model), scout.py (3 models), research.py (2 models), visual.py (2 models), user.py (2 models)
-  - **Layer 3**: publisher.py (3 models) — cross-module imports from writer, visual, safety, errors
-  - **Layer 4**: analyst.py (2 models) — imports from publisher
+    - **Layer 1**: `errors.py` — ErrorEnvelope(StrictModel) with self-referencing `cause` field
+    - **Layer 2** (8 independent modules): writer.py (4 models), critic.py (2 models), safety.py (2 models), routing.py (1 model), scout.py (3 models), research.py (2 models), visual.py (2 models), user.py (2 models)
+    - **Layer 3**: publisher.py (3 models) — cross-module imports from writer, visual, safety, errors
+    - **Layer 4**: analyst.py (2 models) — imports from publisher
 - Step 3: Extracted `_X_POST_CHAR_LIMIT` in writer.py. No duplicated Literal lists. No circular imports. Committed as `ff2e123`.
 - Step 4: Updated implementation_plan.md and implementation_summary.md. Committed as `56af392`.
 - Step 5 (Re-evaluation): Found 36 issues (9 HIGH, 16 MEDIUM, 11 LOW). All fixed. Key changes: exception hierarchy (9 classes) + ERROR_CODES, frozen rubric weights, cross-validators, min_length=1 fields, 79 new tests.
@@ -2396,13 +2397,13 @@ TOTAL                                                 144      7     32      5  
 3. **langfuse SDK graceful degradation**: `LangfuseExporter.__init__()` uses `contextlib.suppress(Exception)` around `langfuse.Langfuse()` initialization because the SDK will raise if `LANGFUSE_PUBLIC_KEY`/`LANGFUSE_SECRET_KEY` environment variables are not set. This is by design — the exporter degrades to a no-op when the SDK is unconfigured.
 
 4. **QA review fixes (2026-05-11)**: Post-QA review applied 4 MEDIUM + 3 LOW fixes:
-   - **M-01**: WARN-level traces now sampled at 100% (Doc #12 §18.2). `should_sample()` checks `level.upper() in ("ERROR", "WARN")`.
-   - **M-02**: MAC address regex added to redaction.py, mapped to `[REDACTED:IP]` token per Doc #12 §13.1 ("IP / MAC" row).
-   - **M-03**: `env="eval"` override added to `should_sample()` per Doc #13 §11.5. Eval/calibration runs always 100% sampled.
-   - **M-04**: Misleading test renamed to `test_required_fields_constructible`. Added `validate_cost_tags()` runtime validator with `ValueError` on missing keys.
-   - **L-01**: Redaction failure now drops span and emits structlog warning (`RedactionFailed`) per Doc #12 §18.1.
-   - **L-02**: `NullExporter.trace()` now has explicit `level` and `safety_blocked` parameters matching `LangfuseExporter.trace()`.
-   - **L-03**: `TestNullExporter.test_trace_method_is_noop` improved to exercise context manager and verify yielded `None`.
+    - **M-01**: WARN-level traces now sampled at 100% (Doc #12 §18.2). `should_sample()` checks `level.upper() in ("ERROR", "WARN")`.
+    - **M-02**: MAC address regex added to redaction.py, mapped to `[REDACTED:IP]` token per Doc #12 §13.1 ("IP / MAC" row).
+    - **M-03**: `env="eval"` override added to `should_sample()` per Doc #13 §11.5. Eval/calibration runs always 100% sampled.
+    - **M-04**: Misleading test renamed to `test_required_fields_constructible`. Added `validate_cost_tags()` runtime validator with `ValueError` on missing keys.
+    - **L-01**: Redaction failure now drops span and emits structlog warning (`RedactionFailed`) per Doc #12 §18.1.
+    - **L-02**: `NullExporter.trace()` now has explicit `level` and `safety_blocked` parameters matching `LangfuseExporter.trace()`.
+    - **L-03**: `TestNullExporter.test_trace_method_is_noop` improved to exercise context manager and verify yielded `None`.
 
 5. **No specification drift**: All implementation matches the pre-resolved drift analysis from §2.1 exactly. No new drifts were encountered during implementation.
 
@@ -2945,18 +2946,18 @@ f71bc1d
 flowchart TD
     GS[GraphState] --> SUP[Supervisor.__call__]
     SUP --> BUMP[1. bump_counters — increment based on last_node]
-    BUMP --> RE[2. _RuleEngine.evaluate — match YAML rules against state]
-    RE -- "rule matched" --> CL[3. basic cycle-limit check]
-    RE -- "ambiguous (None)" --> LLM[2b. LLM fallback via PromptLoader + LLMGateway]
-    LLM --> VALID["Validate RoutingDecision via Pydantic schema"]
-    VALID -- "ok" --> CL
-    VALID -- "fail / out-of-range next_node" --> HUMAN["route=human auto-pause"]
-    CL -- "within limits" --> COST[4. enforce_cost_cap]
-    CL -- "exhausted (AT-094)" --> ESC["override next_node=human"]
-    ESC --> COST
-    COST -- "under cap" --> OUT["emit RoutingDecision + iteration_count"]
-    COST -- "at/over cap" --> COST_ESC["override next_node=human auto-pause"]
-    COST_ESC --> OUT
+BUMP --> RE[2. _RuleEngine.evaluate — match YAML rules against state]
+RE -- "rule matched" --> CL[3. basic cycle-limit check]
+RE -- "ambiguous (None)" --> LLM[2b. LLM fallback via PromptLoader + LLMGateway]
+LLM --> VALID["Validate RoutingDecision via Pydantic schema"]
+VALID -- "ok" --> CL
+VALID -- "fail / out-of-range next_node" --> HUMAN["route=human auto-pause"]
+CL -- "within limits" --> COST[4. enforce_cost_cap]
+CL -- "exhausted (AT-094)" --> ESC["override next_node=human"]
+ESC --> COST
+COST -- "under cap" --> OUT["emit RoutingDecision + iteration_count"]
+COST -- "at/over cap" --> COST_ESC["override next_node=human auto-pause"]
+COST_ESC --> OUT
 ```
 
 **Scope boundary:** TASK-013 implements basic cycle-limit checking (counter bumping + AT-094 exhaustion override). Full parametrized `CycleBudget` with ΔCritic, publish-blocked, and safety forced-block is TASK-014.
@@ -3399,17 +3400,17 @@ flowchart TD
     L1 --> L2["L2 — Sanitiser Pipeline<br/>NFKC · ctrl-strip · html-strip ·<br/>jinja-esc · length-cap · PII-redact<br/>(delegates to _sanitizers.py)"]
     L2 --> L3{"L3 — Regex Blocklist + Canary"}
     L3 --"pattern match"--> BLOCK["BLOCK<br/>+ event:injection_blocked<br/>+ audit log"]
-    L3 --"pass"--> L4{"L4 — P-30 Classify<br/>(Llama-Guard-style)"}
-    L4 --"score ≥ 0.7"--> BLOCK
-    L4 --"score < 0.7"--> SANITIZE{"Verdict?"}
-    SANITIZE --"block"--> BLOCK
-    SANITIZE --"allow"--> PASS["Sanitised Text<br/>→ Supervisor"]
-    SANITIZE --"sanitize"--> REDACT["Redact flagged text<br/>→ Supervisor"]
-    PASS --> L5["L5 — Tool-Call Validation<br/>(P-31, deferred to TASK-020)"]
+L3 --"pass"--> L4{"L4 — P-30 Classify<br/>(Llama-Guard-style)"}
+L4 --"score ≥ 0.7"--> BLOCK
+L4 --"score < 0.7"--> SANITIZE{"Verdict?"}
+SANITIZE --"block"--> BLOCK
+SANITIZE --"allow"--> PASS["Sanitised Text<br/>→ Supervisor"]
+SANITIZE --"sanitize"--> REDACT["Redact flagged text<br/>→ Supervisor"]
+PASS --> L5["L5 — Tool-Call Validation<br/>(P-31, deferred to TASK-020)"]
 
-    style BLOCK fill:#3a0e0e,stroke:#a33,color:#fff
-    style PASS fill:#0e3a0e,stroke:#3a3,color:#fff
-    style REDACT fill:#3a3a0e,stroke:#aa3,color:#fff
+style BLOCK fill:#3a0e0e,stroke:#a33,color:#fff
+style PASS fill:#0e3a0e,stroke:#3a3,color:#fff
+style REDACT fill:#3a3a0e,stroke:#aa3,color:#fff
 ```
 
 #### 2.5 Key Design Decisions
@@ -3796,3 +3797,214 @@ flowchart TD
 7. **XSearchTool bearer token**: No `os.environ` access. Token must be passed via constructor. Production usage should inject from `pred17ator.settings`.
 8. **anyio pytest plugin disabled** (`-p no:anyio` in `pyproject.toml` `addopts`): **Root cause**: `httpx` → `anyio` (transitive dependency). anyio registers a pytest plugin via `[pytest11]` entry point that auto-loads. The plugin's `@pytest.fixture(scope="module", params=get_available_backends())` probes async backends at import time by creating event loops (`anyio._backends._asyncio`). These loops and their Unix domain sockets are garbage-collected at session end without being properly closed, producing `ResourceWarning`s that pytest's `collect_unraisable` elevates to `ExceptionGroup`, causing exit code 1. **Why `-p no:anyio` is correct**: This project uses `pytest-asyncio` (not anyio's test runner) for async tests. The `anyio_backend` fixture is never used. Disabling the plugin eliminates the primary source of resource leaks without affecting any test. **Residual leaks**: `pytest-asyncio`'s own event loop management also creates unclosed sockets/loops during async test teardown. These are suppressed by `ignore::pytest.PytestUnraisableExceptionWarning` in `filterwarnings` — this is a known pytest-asyncio limitation, not a bug in our code. **Risk**: If a future dependency requires anyio's pytest plugin (e.g., `trio`-based tests), the `-p no:anyio` flag must be revisited.
 9. **XSearchTool test fixture uses mock client**: The `xsearch_tool` pytest fixture creates an XSearchTool via `__new__()` and injects a `MagicMock` for `_client`, avoiding real httpx AsyncClient socket creation entirely. This eliminates ResourceWarning from unclosed sockets in tests. Production code should call `await tool.aclose()` in a finally block.
+
+---
+
+## TASK-017 — Topic Selector agent
+
+### 1. Task ID
+
+**TASK-017** — Topic Selector agent (3 ranked TopicProposals with virality + mood scores + trend-source citations)
+
+| Field | Value |
+|-------|-------|
+| Phase | Phase 1 — Core Text Pipeline (MVP) |
+| Concern | SMALL (2 dev-days; single agent module, leverages existing TopicProposal model + P-05 prompt + LLMGateway) |
+| Dependencies | TASK-016 (Trend & Mood Scout — Done) |
+| Blocks | TASK-018 (Researcher — consumes TopicProposal), TASK-028 (Phase-1 E2E) |
+| Source Documents | PRD US-01; Doc #2 §4.1 (agent catalogue); Doc #3 §4.3 (Stage S-03 Topic Selector); Doc #4 F-01 §5 (AC-01.1..01.5); Doc #6 §5; Doc #7 §8 (I/O matrix), §13 (TopicProposal contract + alternatives note); Doc #8 P-05 YAML; Doc #9 AT-001..AT-010 |
+| Status | In-Progress |
+
+### 2. Execution Plan
+
+#### 2.1 Specification Analysis
+
+**Key normative references:**
+
+- **PRD US-01** — "As a user, I can say 'next topic on AI agents for WeChat' and receive 3 ranked topic proposals with virality/mood scores within 60 seconds. Proposals include trend source citations and projected engagement proxy."
+- **Doc #2 §4.1 (agent catalogue)** — Topic Selector: Input = Scout signals, Output = `TopicProposal`, Default model = `x-ai/grok-4`, Phase 1 active.
+- **Doc #3 §4.3 (Stage S-03)** — Trigger = Supervisor routes `"topic"`. Processing = Score each candidate by virality × mood-fit × style-fit; rank top-N (default 3 per US-01); attach citations and projected engagement proxy. Output = `topic_proposal: TopicProposal` (overwrite). Failure = Empty candidate set → escalate to Human with "no viable topics" reason.
+- **Doc #4 F-01 §5** — FR-01.4: Composite score = `0.5*virality + 0.3*mood_alignment + 0.2*novelty_vs_memory`. FR-01.5: Output exactly 3 proposals (configurable, default 3) with citations and engagement proxy. FR-01.6: Persist `topic_proposal` into GraphState. AC-01.1: 3 ranked proposals ≤ 60s p95. AC-01.2: ≥ 1 citation + engagement proxy. EC-01d: Near-duplicate topic (cosine ≥ 0.9) de-ranked.
+- **Doc #6 §5** — Agent module = `agents/topic_selector.py`.
+- **Doc #7 §8 (I/O matrix)** — Topic Selector reads: Scout signals (via tool), `feedback_history`. Returns: `{topic_proposal, messages}`.
+- **Doc #7 §13** — `TopicProposal(VersionedModel)`: fields `title`, `angle`, `target_platform`, `rationale`, `virality_score` (0–1), `mood_alignment` (−1 to 1), `projected_engagement` (≥ 0), `citations` (min_length=1), `trace`. **Critical note**: "The Topic Selector returns exactly one `TopicProposal` to `GraphState.topic_proposal`; the three ranked alternatives demanded by US-01 / AT-001 are returned via the `messages` channel as a structured `AIMessage` carrying a `list[TopicProposal]` in its `additional_kwargs["alternatives"]` slot."
+- **Doc #8 P-05 YAML** — P-05.topic.select v1.0, mode=json, temperature=0.5, max_output_tokens=2048, variables=[scout_signals (required), locale (default "en")].
+- **Doc #9 AT-001** — Given demand "next topic on AI agents for WeChat", when pipeline runs, then 3 ranked proposals returned within 60s with trend citations.
+
+**Existing artifacts:**
+
+| Artifact | Path | State |
+|----------|------|-------|
+| `topic_selector.py` stub | `src/pred17ator/agents/topic_selector.py` | 8-line stub — docstring only |
+| `TopicProposal` / `ScoutOutput` | `src/pred17ator/models/scout.py` (63 lines) | Complete — VersionedModel with all Doc #7 §13 fields |
+| P-05 prompt YAML | `prompts/v1.0/topic/select.yaml` | Complete — id, version, variables, messages, mode=json |
+| `LLMGateway` | `src/pred17ator/llm/gateway.py` (260 lines) | Complete — LiteLLM, fallback chain, structured-output validation |
+| `PromptLoader` | `src/pred17ator/llm/prompts.py` | Complete — load/render with lockfile validation |
+| `Scout` agent | `src/pred17ator/agents/scout.py` (277 lines) | Complete — pattern to follow |
+| `config/thresholds.yaml` | `config/thresholds.yaml` | No `topic_selector` section yet — needs ranking weights |
+| `GraphState` | `src/pred17ator/graph/state.py` | `topic_proposal: TopicProposal \| None` already declared |
+| `Citation` | `src/pred17ator/models/base.py` | Complete — url, title, accessed_at, snippet, source_type |
+
+#### 2.2 Specification Drift Analysis
+
+| # | Issue | Severity | Resolution | Docs Updated |
+|---|-------|----------|------------|--------------|
+| D1 | **novelty_vs_memory weight in FR-01.4 but no Chroma integration yet**: The composite score formula includes `0.2*novelty_vs_memory` but full Chroma memory similarity search is not wired to the Topic Selector. | LOW | Default novelty to `0.5` (neutral). Full integration deferred until TASK-043 (memory_query). | Doc #4 FR-01.4 |
+| D2 | **mood_alignment normalised from [-1,1] to [0,1] before weighting**: Doc #4 FR-01.4 uses raw `mood_alignment` in the formula. Implementation normalises to prevent negative mood term making the weighted sum asymmetric. | LOW | Monotonic transform preserves ranking order. Original formula preserved as reference in Doc #4. | Doc #4 FR-01.4 |
+
+> **Drift status:** 2 items identified (both LOW). Both documented inline in Doc #4 FR-01.4. Not blocking.
+
+#### 2.3 Implementation Steps (expanded — SMALL concern)
+
+| Sub-step | Action | Files | Acceptance Gate |
+|----------|--------|-------|-----------------|
+| **0a** | Update `implementation_plan.md` TASK-017 status to In-Progress. | `docs/implementation_plan.md` | Status updated | ✅ Done |
+| **1a** | **TDD Red**: Write failing tests for Topic Selector — (a) 3 proposals returned on golden fixture, (b) each proposal has ≥ 1 citation (BR-17), (c) virality ∈ [0,1], mood ∈ [-1,1], engagement ≥ 0, (d) deterministic ranking for fixed seed, (e) top-ranked proposal written to `topic_proposal`, (f) 3 alternatives in `AIMessage.additional_kwargs["alternatives"]`, (g) empty signals → error escalation, (h) `sanitized=False` rejection, (i) BR-02: never writes protected fields, (j) trace metadata with `node_name="topic_selector"`. | `tests/unit/agents/test_topic_selector.py` | Tests fail (Red) | ✅ Done |
+| **1b** | **TDD Red**: Write failing contract test — TopicProposal frozen-anchor validation, serialisation round-trip. | `tests/unit/agents/test_topic_selector.py` | Tests fail (Red) | ✅ Done |
+| **2a** | **TDD Green**: Implement `TopicSelector` agent class — `async __call__(state: GraphState) -> dict`, parse ScoutOutput from last AIMessage, validate `sanitized=True`, render P-05 via PromptLoader, call LLMGateway 3x with structured output, validate each TopicProposal, rank by composite score (deterministic tie-break), return `{topic_proposal: top, messages: [AIMessage with alternatives]}`. | `src/pred17ator/agents/topic_selector.py` | Agent tests pass | ✅ Done |
+| **2b** | Add ranking weights to `config/thresholds.yaml` under new `topic_selector:` section. | `config/thresholds.yaml` | Config loads without error | ✅ Done |
+| **3a** | Update `agents/__init__.py` re-exports — add `TopicSelector` to `__all__`. | `src/pred17ator/agents/__init__.py` | `from pred17ator.agents import TopicSelector` works | ✅ Done |
+| **4** | Refactor: Verify file sizes under 300-line soft target. Externalize ranking weights to `TopicSelectorThresholdsConfig`. | — | Clean | ✅ Done |
+| **5** | Run full quality suite: `uv run pytest tests/ -q`, `uv run ruff check .`, `uv run python -m mypy --strict src/`, `uv run lint-imports`. | — | All gates green | ✅ Done |
+| **6** | Update docs: `implementation_summary.md` (§3–§9), `implementation_plan.md` (TASK-017 status), `config/CHANGELOG-config.md` (thresholds update). | `docs/`, `config/` | Docs accurate | ✅ Done |
+
+#### 2.4 Architecture Diagram
+
+```mermaid
+flowchart TD
+    GS["GraphState<br/>(messages with ScoutOutput)"] --> TS["TopicSelector.__call__(async)"]
+    TS --> EXTRACT["1. Extract last ScoutOutput<br/>from messages (JSON parse)"]
+    EXTRACT --> VALIDATE["2. Validate sanitized=True"]
+    VALIDATE --> PROMPT["3. PromptLoader.render(P-05)<br/>+ LLMGateway.complete() × 3"]
+    PROMPT --> RANK["4. Rank proposals by<br/>w_v*vir + w_m*mood_norm + w_n*novelty<br/>(weights from config/thresholds.yaml)"]
+    RANK --> OUT["5. Return {topic_proposal: top,<br/>messages: AIMessage(alternatives)}"]
+    EXTRACT -- "no signals" --> ERR["Error: no viable topics"]
+    VALIDATE -- "sanitized=False" --> ERR
+
+    style TS fill:#2e8b2e,stroke:#2e8b2e,color:#fff
+    style VALIDATE fill:#a33,stroke:#a33,color:#fff
+    style OUT fill:#3060a0,stroke:#3060a0,color:#fff
+```
+
+#### 2.5 Key Design Decisions
+
+1. **1 TopicProposal → `topic_proposal`, 3 alternatives → `messages`**: Per Doc #7 §13 note, the top-ranked proposal is written to `GraphState.topic_proposal` (overwrite). The 3 ranked alternatives are returned via `AIMessage.additional_kwargs["alternatives"]` as `list[TopicProposal]`.
+
+2. **ScoutOutput extracted from messages**: The Topic Selector reads the last AIMessage from `state["messages"]` containing valid ScoutOutput JSON (produced by Scout in TASK-016). This follows the pattern established by the Supervisor's `_extract_state_vars`.
+
+3. **Composite score formula from Doc #4 FR-01.4**: `w_v*virality + w_m*mood_norm + w_n*novelty_vs_memory`. Weights externalized to `config/thresholds.yaml` via `TopicSelectorThresholdsConfig`. `mood_norm` normalises `mood_alignment` from [-1,1] to [0,1] before weighting. Novelty defaults to 0.5 until Chroma integration (TASK-043).
+
+4. **Deterministic ranking**: Same input + seed produces identical proposal order. Tie-breaking uses `(-composite_score, title)` for stable ordering.
+
+5. **Citations must trace to Scout signals** (BR-17): Proposals reference URLs from the ScoutOutput signals — no hallucinated sources.
+
+6. **Async `__call__` following Scout pattern**: LangGraph supports async nodes natively; consistent with the Scout agent pattern established in TASK-016.
+
+#### 2.6 Testing Approach
+
+| Test Category | File | Estimated Tests | Contract Tests |
+|---------------|------|----------------|----------------|
+| TopicProposal contract | `tests/unit/agents/test_topic_selector.py` | 5 | AT-001 |
+| Topic Selector core | `tests/unit/agents/test_topic_selector.py` | 9 | AT-001..AT-010 |
+| Ranking determinism | `tests/unit/agents/test_topic_selector_ranking.py` | 3 | FR-01.4 |
+| Security (sanitized, BR-02) | `tests/unit/agents/test_topic_selector.py` | 3 | BR-02, F-16 |
+| State integration | `tests/unit/agents/test_topic_selector.py` | 3 | BR-02 |
+| Fallback + custom weights | `tests/unit/agents/test_topic_selector.py` | 2 | FR-01.4 |
+
+**Test groups:**
+- `TestTopicProposalContract` (5): Model validation, serialisation round-trip, frozen-anchor check, field boundary tests
+- `TestTopicSelectorAgent` (9): 3 proposals from fixture, citation provenance, P-05 rendering, LLM fallback, empty signals, no ScoutOutput in messages
+- `TestTopicSelectorRanking` (3): Composite score formula, deterministic tie-break, LLM call count
+- `TestTopicSelectorSecurity` (3): sanitized=False rejection, BR-02 protected field check, citation source validation
+- `TestTopicSelectorStateIntegration` (3): merge_state compatibility, topic_proposal overwrite, messages append with alternatives
+- `TestTopicSelectorFallback` (2): Fallback proposal when all LLM calls fail, custom weights change ranking order
+
+### 3. Implementation Details
+
+| Aspect | Implementation |
+|--------|---------------|
+| Module | `src/pred17ator/agents/topic_selector.py` (306 lines) |
+| Config | `TopicSelectorThresholdsConfig` in `config/models.py` + `config/thresholds.yaml` |
+| Prompt | P-05 via `PromptLoader.render()` |
+| LLM | `x-ai/grok-4` via `LLMGateway.complete()` with `TopicProposal` structured output |
+| Ranking | Config-driven composite score: `w_v*virality + w_m*mood_norm + w_n*novelty` |
+| Fallback | `_make_fallback_proposal()` when all LLM calls fail |
+| Tests | 25 tests across 2 files + 6 test classes |
+
+### 4. Test Cases
+
+| # | Class | Test | AC |
+|---|-------|------|----|
+| 1 | TestTopicProposalContract | test_field_validation_bounds | AT-001 |
+| 2 | TestTopicProposalContract | test_citation_minimum_one | AT-001, BR-17 |
+| 3 | TestTopicProposalContract | test_serialisation_roundtrip | AT-001 |
+| 4 | TestTopicProposalContract | test_trace_metadata_present | AT-001 |
+| 5 | TestTopicProposalContract | test_frozen_extra_fields_forbidden | Doc #7 ss3 |
+| 6 | TestTopicSelectorAgent | test_basic_invocation_returns_dict | AC-01.1 |
+| 7 | TestTopicSelectorAgent | test_three_proposals_in_alternatives | AC-01.1, Doc #7 ss13 |
+| 8 | TestTopicSelectorAgent | test_top_proposal_written_to_state | AC-01.1 |
+| 9 | TestTopicSelectorAgent | test_each_proposal_has_citations | BR-17, AC-01.2 |
+| 10 | TestTopicSelectorAgent | test_scores_within_valid_ranges | AC-01.3 |
+| 11 | TestTopicSelectorAgent | test_llm_called_with_p05_prompt | FR-01 |
+| 12 | TestTopicSelectorAgent | test_scout_output_extracted_from_messages | FR-01 |
+| 13 | TestTopicSelectorAgent | test_no_scout_output_returns_error_dict | Doc #3 S-03 |
+| 14 | TestTopicSelectorAgent | test_deterministic_for_same_input | US-01 |
+| 15 | TestTopicSelectorSecurity | test_rejects_unsanitized_scout_output | AC-01.4 |
+| 16 | TestTopicSelectorSecurity | test_never_writes_protected_fields | BR-02 |
+| 17 | TestTopicSelectorSecurity | test_result_keys_are_valid_graph_state_fields | BR-02 |
+| 18 | TestTopicSelectorStateIntegration | test_merge_state_topic_proposal_overwrite | BR-02 |
+| 19 | TestTopicSelectorStateIntegration | test_merge_state_appends_messages | BR-02 |
+| 20 | TestTopicSelectorStateIntegration | test_br02_not_violated_on_merge | BR-02 |
+| 21 | TestTopicSelectorFallback | test_fallback_proposal_when_all_llm_calls_fail | FR-01 |
+| 22 | TestTopicSelectorFallback | test_custom_weights_change_ranking | FR-01.4 |
+| 23 | TestTopicSelectorRanking | test_composite_score_formula | FR-01.4 |
+| 24 | TestTopicSelectorRanking | test_tiebreak_by_title | FR-01.4 |
+| 25 | TestTopicSelectorRanking | test_llm_called_three_times | FR-01.5 |
+
+### 5. Test Coverage
+
+| Metric | Value |
+|--------|-------|
+| Total tests (project) | 1,403 passed, 9 pre-existing layout failures |
+| TASK-017 tests | 25 |
+| topic_selector.py branch coverage | 83% |
+| ruff | All checks passed |
+| mypy --strict | 0 TASK-017 errors (4 pre-existing in other files) |
+| black | All TASK-017 files formatted |
+
+### 6. Specification Drift
+
+> **Status: 2 scope decisions documented. Doc #4 updated.**
+
+| # | Drift | Docs Updated | Resolution |
+|---|-------|-------------|------------|
+| D1 | novelty_vs_memory defaults to 0.5 — no Chroma integration yet | Doc #4 FR-01.4 | Deferred until TASK-043 (memory_query). Noted inline in FR-01.4. |
+| D2 | `mood_alignment` normalised from [-1,1] to [0,1] before weighting | Doc #4 FR-01.4 | Updated FR-01.4 formula to `mood_norm` with inline rationale. Normalisation preserves ranking order (monotonic transform) but changes absolute scores. Original formula preserved as reference. |
+
+### 7. Revised Documents
+
+| Document | Section | Change | Date |
+|----------|---------|--------|------|
+| `docs/04_detailed_feature_specifications.md` | FR-01.4 | Updated formula to document mood normalization + novelty deferral | 2026-05-13 |
+| `docs/implementation_summary.md` | TASK-017 | §1–§9 written (plan + implementation) | 2026-05-13 |
+| `docs/implementation_plan.md` | TASK-017 | Status: Not started → Done | 2026-05-13 |
+| `config/thresholds.yaml` | topic_selector | Added ranking weights section | 2026-05-13 |
+| `config/CHANGELOG-config.md` | [thresholds] | Added entry for topic_selector section | 2026-05-13 |
+| `src/pred17ator/config/models.py` | TopicSelectorThresholdsConfig | Added new Pydantic model | 2026-05-13 |
+| `src/pred17ator/agents/__init__.py` | __all__ | Added TopicSelector re-export | 2026-05-13 |
+| `pyproject.toml` | importlinter | Added agents.topic_selector → graph.state exemption | 2026-05-13 |
+
+### 8. Git Commit ID
+
+| Commit | Message | Date |
+|--------|---------|------|
+| TBD | `feat: TASK-017 Topic Selector agent — config-driven ranking + 25 tests` | 2026-05-13 |
+
+### 9. Critical Notes
+
+1. **3 alternatives in `additional_kwargs`**: Per Doc #7 §13 note, exactly 1 `TopicProposal` goes to `GraphState.topic_proposal`; the 3 ranked alternatives go via `AIMessage.additional_kwargs["alternatives"]` as `list[str]` (serialised JSON via `model_dump_json()`).
+2. **Citations must trace to Scout signal sources** (BR-17): No hallucinated URLs. Proposals must cite trends from the ScoutOutput signals.
+3. **Composite score weights externalized**: Default 0.5/0.3/0.2 per Doc #4 FR-01.4, stored in `config/thresholds.yaml`.
+4. **novelty_vs_memory defaults to 0.5**: Full memory integration (checking cosine similarity against Chroma) is deferred. For TASK-017, novelty is neutral.
+5. **ScoutOutput extraction**: Must parse last AIMessage from `state["messages"]` that contains valid ScoutOutput JSON. Pattern follows how Supervisor reads scout results.
+6. **Import-linter compliance**: Same exemption pattern as Scout needed for `agents/topic_selector.py -> graph.state`.

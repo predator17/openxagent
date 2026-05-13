@@ -174,6 +174,21 @@ class WriterThresholdsConfig(StrictModel):
     max_word_count: int
 
 
+class TopicSelectorThresholdsConfig(StrictModel):
+    """Topic Selector ranking weights.
+
+    References:
+        - Doc #4 FR-01.4
+        - PRD US-01
+    """
+
+    weight_virality: float
+    weight_mood_alignment: float
+    weight_novelty: float
+    default_novelty: float
+    num_proposals: int
+
+
 class FullThresholdsConfig(StrictModel):
     """Quality thresholds for all evaluation stages.
 
@@ -188,6 +203,7 @@ class FullThresholdsConfig(StrictModel):
     critic: CriticThresholdsConfig
     safety: SafetyThresholdsConfig
     writer: WriterThresholdsConfig
+    topic_selector: TopicSelectorThresholdsConfig
 
 
 # ---------------------------------------------------------------------------
