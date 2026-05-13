@@ -3783,6 +3783,7 @@ flowchart TD
 |--------|---------|------|
 | `894d6ae` | `feat: TASK-016 Trend & Mood Scout agent — async node + XSearchTool` | 2026-05-13 |
 | `b936a56` | `fix: TASK-016 pre-commit hook fixes — import-linter exemption + ResourceWarning` | 2026-05-13 |
+| `b2e07df` | `fix: resolve anyio ResourceWarning root cause + update TASK-016 summary` | 2026-05-13 |
 
 ### 9. Critical Notes
 
