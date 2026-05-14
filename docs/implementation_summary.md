@@ -30,6 +30,7 @@
 | 16 | TASK-016 | Trend & Mood Scout agent | Done | 2026-05-13 |
 | 17 | TASK-017 | Topic Selector agent | Done | 2026-05-13 |
 | 17.5 | TASK-017.5 | Async LLMGateway + models.yaml config wiring | Done | 2026-05-14 |
+| 17.8 | TASK-017.8 | Post-TASK-017.5 cross-task audit fixes | Not started | — |
 
 ---
 
@@ -4317,3 +4318,292 @@ Each agent's `__init__` now accepts an optional `models_config: ModelsConfig | N
 8. **EphemeralState.in_flight_futures**: Doc #7 §5.2 defines `in_flight_futures: MutableMapping[str, Future[Any]]` for tracking in-flight async operations. The async gateway may interact with this pattern for concurrent LLM calls during Visual Artist parallel image generation (Phase 2). This is out of scope for TASK-017.5 but the async migration enables it.
 9. **Doc #6 ASYNC ruff rule**: Doc #6 §7.2 enables the `ASYNC` ruff rule ("no blocking calls in async fns"). The current sync `gateway.complete()` calls from within async `__call__` methods should be flagged by this rule. The migration resolves this linting issue as a side effect.
 10. **Cross-document audit summary**: The TASK-017.5 review audited PRD, Doc #2–#4, Doc #6–#9, Doc #11–#13, ADR-0009, source code (6 files), and config files. 16 issues identified: 3 CRITICAL (fixed pre-implementation), 4 HIGH, 5 MEDIUM, 4 LOW. Full findings documented in §2.2–§2.3 and §6.
+11. **Doc #8 §15 rewrite (D5-ext, TASK-017.8)**: A post-commit cross-task audit revealed that Doc #8 §15's prompt-centric routing table was substantially stale — 5+ model mismatches with models.yaml and 3 references to non-existent `x-ai/grok-4-mini`. The table was rewritten to the actual agent-centric models.yaml structure in TASK-017.8. Prompt-level routing overrides (Doc #8 §4/§15 `model_route` per prompt YAML) remain deferred (D5). This confirms the TASK-017.5 D5 drift entry.
+
+---
+
+## TASK-017.8 — Post-TASK-017.5 cross-task audit fixes
+
+### 1. Task ID
+
+**TASK-017.8** — Post-TASK-017.5 cross-task audit: documentation drift, config alignment, and test coverage
+
+| Field | Value |
+|-------|-------|
+| Phase | Phase 1 — Core Text Pipeline (MVP) |
+| Concern | LOW (config/doc/test fixes; no architectural changes) |
+| Dependencies | TASK-017.5 (Done) |
+| Blocks | TASK-018 (recommended before starting Researcher to avoid stale config) |
+| Source Documents | Doc #8 §15 (model routing table); Doc #10 ADR-0009; Doc #12 §10/§13; config/models.yaml; prompts/v1.0/ |
+| Parent Task | TASK-017.5 (follow-up audit) |
+| Status | Not started |
+
+### 2. Execution Plan
+
+#### 2.1 Background
+
+After TASK-017.5 was committed (`9419529`), a comprehensive cross-task audit evaluated ALL completed tasks (TASK-001 through TASK-017.5) for impact from the async LLMGateway migration and models.yaml config wiring. Six subagents examined every source file, test file, config file, and documentation file in the repository.
+
+**Audit scope:** TASK-001 through TASK-017.5 (17 completed tasks). Files audited: 80+ across `src/`, `tests/`, `config/`, `docs/`, `prompts/`.
+
+**Result:** 10 tasks had zero impact (TASK-001–005, TASK-009–011, TASK-014–015). 5 tasks had issues requiring fixes (TASK-006, TASK-008, TASK-012, TASK-013, TASK-017). Total issues found: 15 (3 HIGH, 4 MEDIUM, 5 LOW, 3 INFO).
+
+#### 2.2 Specification Analysis
+
+**Tasks with zero impact (no changes needed):**
+
+| Task | Reason |
+|------|--------|
+| TASK-001 (Scaffold) | `pyproject.toml` has `asyncio_mode = "auto"`, litellm dep correct |
+| TASK-002 (Pre-commit/CI) | ASYNC ruff rule active, CI commands async-neutral |
+| TASK-003 (Pydantic base) | CostBreakdown, TraceMetadata — pure data, async-agnostic |
+| TASK-004 (Domain models) | All Pydantic contracts — no gateway coupling |
+| TASK-005 (GraphState) | TypedDict + reducers — synchronous by design |
+| TASK-009 (Tool Registry) | Sync registry, async tool stubs — correct pattern |
+| TASK-010 (Logging/Langfuse) | Zero gateway/model coupling |
+| TASK-011 (Chroma Memory) | `gateway=None` intentional, sync methods, no conflict |
+| TASK-014 (Cycle Bounds) | Purely sync stateless, no async/LLM coupling |
+| TASK-015 (Injection Guard) | Purely regex-based, no gateway calls |
+
+**Issues found (grouped by severity):**
+
+| # | Severity | Source Task | File(s) | Issue |
+|---|----------|-------------|---------|-------|
+| F1 | HIGH | Doc #12 | `docs/12_security_and_compliance_specification.md:224` | References non-existent `model_routing.yaml`; should be `models.yaml` |
+| F2 | HIGH | Doc #12 | `docs/12_security_and_compliance_specification.md:681` | Same as F1 |
+| F3 | HIGH | Doc #10 | `docs/10_architecture_decision_records.md:457` | Same as F1 |
+| F4 | HIGH | TASK-012 | `tests/unit/memory/test_pii.py` | PII async context skip behavior has zero test coverage |
+| F5 | MEDIUM | TASK-013 | `src/pred17ator/agents/_llm_fallback.py:55-56` | `temperature=0.1, max_tokens=512` vs models.yaml supervisor `temperature=0.0, max_tokens=2048` |
+| F6 | MEDIUM | TASK-016 | `src/pred17ator/agents/scout.py:49-54` | `_DEFAULT_AGENT_CONFIG` has `temperature=0.3, max_tokens=2048` vs models.yaml `0.5, max_tokens=4096` |
+| F7 | MEDIUM | TASK-012 | `src/pred17ator/memory/_llm_moderation.py:89-90` | Hardcoded `temperature=0.0, max_tokens=800` with no config lookup |
+| F8 | MEDIUM | Doc #8 | `docs/08_prompt_library_catalog.md:686-688` | 3 guardrails entries specify `x-ai/grok-4-mini` (not in any config or source code) |
+| F9 | MEDIUM | Doc #8 | `docs/08_prompt_library_catalog.md:667-690` | §15 prompt-centric routing table substantially stale vs models.yaml |
+| F10 | LOW | TASK-012 | `prompts/v1.0/memory/pii_redact.yaml:25` | Fallback chain `["anthropic/claude-sonnet-4-6"]` — model not in models.yaml |
+| F11 | LOW | TASK-006 | `config/default.yaml:37-41` | Shorthand slugs (`grok-4`) vs full provider-prefixed slugs in models.yaml (not consumed at runtime) |
+| F12 | LOW | TASK-013 | `supervisor.py:88` + `_llm_fallback.py:27` | `_LLM_FALLBACK_MODEL` duplicated across 2 files (DRY violation) |
+| F13 | LOW | TASK-017 | `tests/unit/agents/test_topic_selector.py:138,501,523,533` | Mock `model_used="x-ai/grok-4"` when actual default is `deepseek/deepseek-chat` |
+| F14 | LOW | TASK-017 | `tests/unit/agents/test_topic_selector_ranking.py:97` | Same stale mock as F13 |
+| F15 | INFO | TASK-013 | `supervisor.py:273` | Supervisor `models_config` wiring — TODO(TASK-025), not addressed here |
+
+#### 2.3 Specification Drift Analysis
+
+| # | Drift | Severity | Resolution | Docs Updated |
+|---|-------|----------|------------|--------------|
+| C1-ext | `model_routing.yaml` referenced in Doc #10, Doc #12 (C1 fix only covered Doc #8) | HIGH | Fix all 3 remaining references | `docs/10_architecture_decision_records.md`, `docs/12_security_and_compliance_specification.md` |
+| D5-ext | Doc #8 §15 prompt-centric routing table stale for 5+ agents | MEDIUM | Rewrite §15 to match agent-centric models.yaml; add note about D5 deferral | `docs/08_prompt_library_catalog.md` |
+| D7 | No `memory_pii` entry in models.yaml — LLM moderation model hardcoded | MEDIUM | Add `memory_pii` agent entry; wire `_llm_moderation.py` | `config/models.yaml`, `src/pred17ator/memory/_llm_moderation.py` |
+| D8 | Scout `_DEFAULT_AGENT_CONFIG` diverges from models.yaml | LOW | Align hardcoded fallback with models.yaml values | `src/pred17ator/agents/scout.py` |
+| D9 | Supervisor LLM fallback `temperature`/`max_tokens` diverge from models.yaml | LOW | Align hardcoded values with models.yaml | `src/pred17ator/agents/_llm_fallback.py` |
+
+> **Drift status:** 5 items. C1-ext is an extension of TASK-017.5 C1 (file naming fix was incomplete — only covered Doc #8, missed Doc #10 and Doc #12). D5-ext extends TASK-017.5 D5 (prompt-centric routing table needs rewrite). D7–D9 are new findings from the cross-task audit.
+
+#### 2.4 Implementation Steps
+
+**Phase 1: Documentation fixes (F1, F2, F3, F8, F9)**
+
+| Sub-step | Action | Files | Acceptance Gate |
+|----------|--------|-------|-----------------|
+| 1a | Fix `model_routing.yaml` → `models.yaml` in Doc #12 §10 and §13 | `docs/12_security_and_compliance_specification.md` | 2 references corrected |
+| 1b | Fix `config/model_routing.yaml` → `config/models.yaml` in ADR-0009 | `docs/10_architecture_decision_records.md` | 1 reference corrected |
+| 1c | Rewrite Doc #8 §15 routing table to match agent-centric models.yaml structure; remove `grok-4-mini` references; add note that prompt-centric routing is deferred (D5) | `docs/08_prompt_library_catalog.md` | Table matches models.yaml; no stale model IDs |
+
+**Phase 2: Config value alignment (F5, F6, D8, D9)**
+
+| Sub-step | Action | Files | Acceptance Gate |
+|----------|--------|-------|-----------------|
+| 2a | Update Scout `_DEFAULT_AGENT_CONFIG`: temperature → 0.5, max_tokens → 4096 | `src/pred17ator/agents/scout.py` | Default matches models.yaml |
+| 2b | Update Scout prompt metadata: temperature → 0.5, max_output_tokens → 4096 | `prompts/v1.0/scout/signal_extract.yaml` | Prompt metadata matches models.yaml |
+| 2c | Update Supervisor LLM fallback: temperature → 0.0, max_tokens → 2048 | `src/pred17ator/agents/_llm_fallback.py` | Values match models.yaml supervisor entry |
+| 2d | Remove `_LLM_FALLBACK_MODEL` duplication — extract to shared constant or import from one location | `src/pred17ator/agents/supervisor.py`, `src/pred17ator/agents/_llm_fallback.py` | DRY; single source of truth |
+
+**Phase 3: Memory/LLM moderation config wiring (F7, F10, D7)**
+
+| Sub-step | Action | Files | Acceptance Gate |
+|----------|--------|-------|-----------------|
+| 3a | Add `memory_pii` agent entry to `config/models.yaml`: model=`x-ai/grok-4.3`, temperature=0.0, max_tokens=800 | `config/models.yaml` | Entry present |
+| 3b | Wire `_llm_moderation.py` to accept `models_config: ModelsConfig \| None` and read from `ModelsConfig.agents["memory_pii"]`; update hardcoded fallback to `x-ai/grok-4.3` | `src/pred17ator/memory/_llm_moderation.py` | Reads from config when available |
+| 3c | Update PII redact prompt fallback chain to `["x-ai/grok-4.3"]` | `prompts/v1.0/memory/pii_redact.yaml` | Model slug matches models.yaml |
+| 3d | Update CHANGELOG-config.md | `config/CHANGELOG-config.md` | Entry dated 2026-05-14 |
+
+**Phase 4: Test fixes and coverage (F4, F13, F14)**
+
+| Sub-step | Action | Files | Acceptance Gate |
+|----------|--------|-------|-----------------|
+| 4a | Add 2–3 tests for `MemoryPIIRedactor.redact()` async context skip behavior: (a) sync context invokes LLM moderation, (b) async context skips with warning log, (c) `gateway=None` returns regex+NER without async bridge | `tests/unit/memory/test_pii.py` | All 3 tests pass |
+| 4b | Update stale mock `model_used="x-ai/grok-4"` → `"deepseek/deepseek-chat"` in topic_selector tests | `tests/unit/agents/test_topic_selector.py` | Mock values match actual default |
+| 4c | Update stale mock in ranking tests | `tests/unit/agents/test_topic_selector_ranking.py` | Same |
+
+**Phase 5: Documentation updates (implementation_summary, implementation_plan)**
+
+| Sub-step | Action | Files | Acceptance Gate |
+|----------|--------|-------|-----------------|
+| 5a | Add critical note to TASK-017.5 §9 about Doc #8 §15 rewrite and D5 deferral | `docs/implementation_summary.md` | Note #11 added |
+| 5b | Add TASK-017.8 entry to implementation_plan.md | `docs/implementation_plan.md` | Entry present with status |
+| 5c | Fill TASK-017.8 §8 Git Commit ID after commit | `docs/implementation_summary.md` | Commit hash recorded |
+
+**Phase 6: Quality gates + commit**
+
+| Sub-step | Action | Files | Acceptance Gate |
+|----------|--------|-------|-----------------|
+| 6a | Run full test suite: `uv run pytest tests/ -q` | — | All tests pass |
+| 6b | Run linters: `uv run ruff check .`, `uv run mypy --strict src/` | — | Zero errors |
+| 6c | Commit and push | — | Pre-commit hooks pass |
+
+#### 2.5 Architecture Diagram
+
+Not applicable — no architectural changes. This task fixes config values, documentation text, and adds tests.
+
+#### 2.6 Key Design Decisions
+
+1. **Update hardcoded defaults to match models.yaml (D8, D9):** When `ModelsConfig` is not injected (tests, standalone usage), the `_DEFAULT_AGENT_CONFIG` fallback values should match the canonical `models.yaml` to avoid behavioral differences between configured and unconfigured paths. User approved (C1=A, C2=A).
+
+2. **Add `memory_pii` agent to models.yaml (D7):** LLM moderation is the only component without a models.yaml entry. Adding `memory_pii` with model `x-ai/grok-4.3` (confirmed OpenRouter slug) provides a single source of truth for the moderation model. User approved (C3=A). `x-ai/grok-4.3` is a reasoning model from xAI, available on OpenRouter, suited for classification tasks like PII detection.
+
+3. **Rewrite Doc #8 §15 to agent-centric structure (D5-ext):** The prompt-centric routing table was never implemented. Rewriting to match the actual agent-centric models.yaml structure eliminates the 5+ model mismatches. A note will document that prompt-level overrides (D5) are deferred. User approved (C4=A).
+
+4. **PII prompt fallback chain updated to `x-ai/grok-4.3` (F10):** The prompt file references `anthropic/claude-sonnet-4-6` which doesn't exist in models.yaml. Updated to `x-ai/grok-4.3` to match the new `memory_pii` config entry. User approved (C5=A).
+
+5. **DRY fix for `_LLM_FALLBACK_MODEL`:** The constant is duplicated in `supervisor.py` and `_llm_fallback.py`. Extract to one location to prevent silent divergence.
+
+6. **No changes to `config/default.yaml` shorthand slugs (F11):** The `llm_fallback_chain` field in `default.yaml` uses shorthand slugs (`grok-4`, `claude-opus`) that differ from models.yaml full slugs. This field is not consumed at runtime (gateway reads from models.yaml). Fixing it would require updating `DefaultConfig` Pydantic model and all tests that assert shorthand values. The risk/reward is unfavorable — deferred.
+
+#### 2.7 Testing Approach
+
+| Test Category | File | New Tests | Purpose |
+|---------------|------|-----------|---------|
+| PII async bridge | `tests/unit/memory/test_pii.py` | 2–3 | Cover async context skip behavior (F4) |
+| Config alignment regression | Existing suite | 0 (verify existing pass) | Ensure Scout/Supervisor config changes don't break tests |
+
+Total estimated new tests: 2–3. All existing tests must continue to pass.
+
+#### 2.8 Risks and Mitigations
+
+| Risk | Severity | Mitigation |
+|------|----------|------------|
+| Scout config change (temperature 0.3→0.5, max_tokens 2048→4096) affects test mock expectations | LOW | Scout config wiring tests already verify models.yaml values (0.5/4096); non-config tests use `_DEFAULT_AGENT_CONFIG` which will now match |
+| `_llm_fallback.py` temperature change (0.1→0.0) changes Supervisor LLM fallback behavior | LOW | Temperature 0.0 is more deterministic, which is appropriate for Supervisor routing decisions. Config already specifies 0.0 |
+| `_llm_moderation.py` wiring adds `models_config` parameter — callers must be updated | LOW | Only 2 callers exist: `MemoryPIIRedactor.__init__` and tests. Both will be updated |
+| `x-ai/grok-4.3` model not yet purchased on OpenRouter | MEDIUM | Config entry documents intent; runtime will fail with clear OpenRouter error until API key is provisioned. This is acceptable — same pattern as other model entries |
+
+### 3. Implementation Details
+
+**Phase 1 — Documentation fixes (5 files):**
+
+| File | Change |
+|------|--------|
+| `docs/12_security_and_compliance_specification.md` | Lines 224, 681: `model_routing.yaml` → `models.yaml` |
+| `docs/10_architecture_decision_records.md` | Line 457: `config/model_routing.yaml` → `config/models.yaml` |
+| `docs/08_prompt_library_catalog.md` | Lines 667–690: Rewrite §15 routing table to agent-centric structure matching models.yaml; remove `grok-4-mini` (lines 686–688); add note about D5 deferral |
+
+**Phase 2 — Config value alignment (3 files):**
+
+| File | Change |
+|------|--------|
+| `src/pred17ator/agents/scout.py` | Lines 49–54: `_DEFAULT_AGENT_CONFIG` temperature → 0.5, max_tokens → 4096 |
+| `prompts/v1.0/scout/signal_extract.yaml` | Lines 23–24: temperature → 0.5, max_output_tokens → 4096 |
+| `src/pred17ator/agents/_llm_fallback.py` | Lines 27, 55–56: Remove duplicated `_LLM_FALLBACK_MODEL`; temperature → 0.0, max_tokens → 2048 |
+
+**Phase 3 — Memory/LLM moderation wiring (4 files):**
+
+| File | Change |
+|------|--------|
+| `config/models.yaml` | Add `memory_pii` agent: model=`x-ai/grok-4.3`, temperature=0.0, max_tokens=800, timeout=30 |
+| `src/pred17ator/memory/_llm_moderation.py` | Add `models_config` parameter; read from `ModelsConfig.agents["memory_pii"]`; update fallback model to `x-ai/grok-4.3` |
+| `prompts/v1.0/memory/pii_redact.yaml` | Line 25: fallback_chain → `["x-ai/grok-4.3"]` |
+| `config/CHANGELOG-config.md` | Add entry for memory_pii agent + model changes |
+
+**Phase 4 — Test fixes and coverage (3 files):**
+
+| File | Change |
+|------|--------|
+| `tests/unit/memory/test_pii.py` | Add `TestAsyncContextSkip` class with 2–3 tests |
+| `tests/unit/agents/test_topic_selector.py` | Lines 138, 501, 523, 533: mock `model_used` → `"deepseek/deepseek-chat"` |
+| `tests/unit/agents/test_topic_selector_ranking.py` | Line 97: mock `model_used` → `"deepseek/deepseek-chat"` |
+
+**Phase 5 — Documentation updates (2 files):**
+
+| File | Change |
+|------|--------|
+| `docs/implementation_summary.md` | TASK-017.5 §9 note #11: Doc #8 §15 rewritten to agent-centric; TASK-017.8 §8 commit ID |
+| `docs/implementation_plan.md` | Add TASK-017.8 entry |
+
+### 4. Test Cases
+
+**New tests in `tests/unit/memory/test_pii.py`:**
+
+| Test | Purpose |
+|------|---------|
+| `test_sync_context_invokes_llm_moderation` | Verify `MemoryPIIRedactor.redact()` calls `LLMModerationPass.redact()` via `asyncio.run()` when called from sync context (no running loop) |
+| `test_async_context_skips_llm_moderation` | Verify `MemoryPIIRedactor.redact()` skips LLM moderation and logs `"llm_moderation_skipped_in_async_context"` when called from within an async event loop |
+| `test_no_gateway_returns_regex_ner_only` | Verify `MemoryPIIRedactor(gateway=None).redact()` returns regex+NER result without attempting the async bridge |
+
+**Updated test mocks (no new tests, value changes only):**
+
+| File | Tests affected | Change |
+|------|----------------|--------|
+| `test_topic_selector.py` | 4 mock instances | `model_used` → `"deepseek/deepseek-chat"` |
+| `test_topic_selector_ranking.py` | 1 mock instance | `model_used` → `"deepseek/deepseek-chat"` |
+
+### 5. Test Coverage
+
+- Expected: ~1428 tests (1425 existing + 3 new)
+- All gates: `uv run ruff check .`, `uv run mypy --strict src/`, `uv run pytest -q`
+
+### 6. Specification Drift
+
+> **Status: 5 drift items (C1-ext, D5-ext, D7, D8, D9) — all to be resolved in this task.**
+
+| # | Drift | Resolution | Docs Updated |
+|---|-------|------------|--------------|
+| C1-ext | `model_routing.yaml` referenced in Doc #10, Doc #12 | Fix to `models.yaml` | `docs/10_architecture_decision_records.md`, `docs/12_security_and_compliance_specification.md` |
+| D5-ext | Doc #8 §15 prompt-centric routing table stale for 5+ agents | Rewrite to agent-centric; add D5 deferral note | `docs/08_prompt_library_catalog.md` |
+| D7 | No `memory_pii` entry in models.yaml | Add entry; wire `_llm_moderation.py` | `config/models.yaml`, `src/pred17ator/memory/_llm_moderation.py` |
+| D8 | Scout `_DEFAULT_AGENT_CONFIG` diverges from models.yaml | Align values | `src/pred17ator/agents/scout.py` |
+| D9 | Supervisor LLM fallback values diverge from models.yaml | Align values | `src/pred17ator/agents/_llm_fallback.py` |
+
+**Deferred (not addressed):**
+
+| # | Drift | Reason |
+|---|-------|--------|
+| F15 | Supervisor `models_config` wiring | TODO(TASK-025) — full factory injection |
+| F11 | `config/default.yaml` shorthand slugs | Not consumed at runtime; fix would cascade through `DefaultConfig` model and tests |
+| D4 | `LLMProvider` Protocol not implemented | Placeholder; separate task |
+| D6 | Supervisor config wiring deferred | TODO(TASK-025) |
+
+### 7. Revised Documents
+
+| Document | Section | Change | Date |
+|----------|---------|--------|------|
+| `docs/12_security_and_compliance_specification.md` | §10, §13 | Fix `model_routing.yaml` → `models.yaml` (2 locations) | 2026-05-14 |
+| `docs/10_architecture_decision_records.md` | ADR-0009 | Fix `config/model_routing.yaml` → `config/models.yaml` | 2026-05-14 |
+| `docs/08_prompt_library_catalog.md` | §15 | Rewrite routing table to agent-centric; remove `grok-4-mini`; add D5 note | 2026-05-14 |
+| `docs/implementation_summary.md` | TASK-017.5 §9, TASK-017.8 | Add critical note #11; add full TASK-017.8 section | 2026-05-14 |
+| `docs/implementation_plan.md` | TASK-017.8 | Add entry | 2026-05-14 |
+| `config/models.yaml` | memory_pii | Add agent entry with `x-ai/grok-4.3` | 2026-05-14 |
+| `config/CHANGELOG-config.md` | — | Add memory_pii + config alignment entries | 2026-05-14 |
+| `prompts/v1.0/memory/pii_redact.yaml` | fallback_chain | Update to `["x-ai/grok-4.3"]` | 2026-05-14 |
+| `prompts/v1.0/scout/signal_extract.yaml` | temperature, max_output_tokens | Update to 0.5, 4096 | 2026-05-14 |
+
+### 8. Git Commit ID
+
+| Commit | Message | Date |
+|--------|---------|------|
+| TBD | TBD | TBD |
+
+### 9. Critical Notes
+
+1. **Cross-task audit depth:** 6 subagents audited 80+ files across TASK-001 through TASK-017.5. 10 tasks had zero impact; 5 tasks had issues. Full findings documented in §2.2.
+
+2. **OpenRouter model slug `x-ai/grok-4.3`:** Confirmed via OpenRouter API documentation (https://openrouter.ai/x-ai/grok-4.3). Grok 4.3 is a reasoning model from xAI, launched May 1, 2026, available on OpenRouter. Used for `memory_pii` agent (LLM moderation). User confirmed intent to purchase and use via OpenRouter.
+
+3. **C1 scope extension:** TASK-017.5 C1 fix corrected `model_routing.yaml` → `models.yaml` in Doc #8 only. The cross-task audit found 3 additional references in Doc #10 (ADR-0009) and Doc #12 (security spec). These are fixed in this task.
+
+4. **D5 extension (Doc #8 §15 rewrite):** The prompt-centric routing table in Doc #8 §15 specifies per-prompt model routes that were never implemented. The table has 5+ model mismatches with models.yaml. Rewritten to agent-centric structure matching models.yaml. Prompt-level overrides remain deferred (D5).
+
+5. **`_DEFAULT_AGENT_CONFIG` alignment principle:** Hardcoded fallback values should match `models.yaml` to ensure behavioral parity between configured and unconfigured paths. This prevents subtle bugs where test behavior differs from production.
+
+6. **`memory_pii` agent naming:** The agent key in models.yaml is `memory_pii` (not `memory` or `llm_moderation`) to match the Doc #8 §15 convention of `memory.pii` and to clearly distinguish it from potential future memory-related agents.
+
+7. **`config/default.yaml` shorthand slugs deferred (F11):** The `llm_fallback_chain` field uses shorthand slugs (`grok-4`, `claude-opus`) that differ from models.yaml full slugs. This field is not consumed at runtime. Fixing it would cascade through `DefaultConfig` model and 10+ tests. Risk/reward unfavorable — deferred.
+
+8. **No architectural changes:** All fixes are config values, documentation text, test mocks, and test additions. No new modules, no signature changes to public APIs, no behavioral changes to the async gateway.

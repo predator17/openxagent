@@ -386,6 +386,24 @@ flowchart TD
 **Risks / Notes:** Supervisor `__call__` changes from sync to async — LangGraph supports both but callers must be verified. Pre-implementation fixes C1–C3 must complete before async migration begins.
 **Completion Notes:** 1425 tests pass (1414 existing + 11 new). Gateway migrated to `litellm.acompletion`. FallbackChain.execute() made async. Scout and TopicSelector `_call_llm` made async with ModelsConfig wiring via `models_config` parameter. Supervisor `__call__` and `_llm_fallback` made async. `_DEFAULT_MODEL` constant removed from topic_selector.py. LLMModerationPass.redact() made async; MemoryPIIRedactor.redact() bridges via asyncio.run(). All gates green: ruff, mypy --strict, pytest.
 
+**Task ID:** TASK-017.8
+**Title:** Post-TASK-017.5 cross-task audit fixes
+**Description:** Fix documentation drift (model_routing.yaml references in Doc #10, Doc #12), align hardcoded config values with models.yaml (Scout, Supervisor LLM fallback, LLM moderation), add memory_pii agent to models.yaml with x-ai/grok-4.3, rewrite Doc #8 §15 to agent-centric structure, add PII async context skip tests, fix stale test mocks.
+**Source Documents:** Doc #8 §15; Doc #10 ADR-0009; Doc #12 §10/§13; config/models.yaml; prompts/v1.0/
+**Acceptance Criteria:**
+- All 3 stale `model_routing.yaml` references corrected to `models.yaml`
+- Scout `_DEFAULT_AGENT_CONFIG` matches models.yaml (temperature=0.5, max_tokens=4096)
+- Supervisor LLM fallback matches models.yaml (temperature=0.0, max_tokens=2048)
+- `memory_pii` agent entry added to models.yaml with model `x-ai/grok-4.3`
+- `_llm_moderation.py` reads from ModelsConfig when available
+- Doc #8 §15 rewritten to agent-centric structure
+- PII async context skip tests pass (2-3 new tests)
+- All 1425+ tests pass, ruff/mypy clean
+**Dependencies:** TASK-017.5
+**Estimated Effort:** Small — 0.5–1 dev-day
+**Validation Steps:** `uv run pytest tests/ -q`, `uv run ruff check .`, `uv run mypy --strict src/`
+**Risks / Notes:** No architectural changes. All fixes are config values, doc text, and tests. `x-ai/grok-4.3` confirmed on OpenRouter.
+
 **Task ID:** TASK-018
 **Title:** Researcher agent + RAG over Memory
 **Description:** **TDD.** Implement `agents/researcher.py` (P-06, P-07) producing `ResearchBrief` with 100 %-cited claims; supports re-invocation up to 2× for fact fixes (BR-04). Pulls from Chroma memory + web search tool.
