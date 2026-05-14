@@ -4303,7 +4303,7 @@ Each agent's `__init__` now accepts an optional `models_config: ModelsConfig | N
 
 | Commit | Message | Date |
 |--------|---------|------|
-| TBD | TBD | TBD |
+| 9419529 | feat: TASK-017.5 async LLMGateway + models.yaml config wiring | 2026-05-14 |
 
 ### 9. Critical Notes
 
