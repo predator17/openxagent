@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 from langchain_core.messages import AIMessage
 import pytest
@@ -84,12 +84,12 @@ def _proposal(**kw: Any) -> TopicProposal:
 
 def _mock_gateway(
     proposals: list[TopicProposal] | None = None,
-) -> MagicMock:
+) -> AsyncMock:
     if proposals is None:
         proposals = [
             _proposal(title=f"Topic {i + 1}", virality_score=0.9 - i * 0.2) for i in range(3)
         ]
-    gw = MagicMock()
+    gw = AsyncMock()
     gw.complete.side_effect = [
         MagicMock(
             content=p.model_dump_json(),

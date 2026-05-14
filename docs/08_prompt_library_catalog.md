@@ -667,7 +667,7 @@ Mapping is defined in `config/models.yaml` (PRD §Core Mechanisms — Model Rout
 ```yaml
 # config/models.yaml (excerpt)
 routes:
-  scout.signal:        { primary: "x-ai/grok-4",                temperature: 0.4 }
+  scout.signal:        { primary: "x-ai/grok-4",                temperature: 0.5 }
   scout.mood:          { primary: "deepseek/deepseek-chat",     temperature: 0.3 }
   supervisor.route:    { primary: "anthropic/claude-opus-4-7",  temperature: 0.0 }
   supervisor.fallback: { primary: "anthropic/claude-opus-4-7",  temperature: 0.2 }

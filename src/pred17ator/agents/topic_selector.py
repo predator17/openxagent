@@ -22,7 +22,11 @@ from uuid import UUID, uuid4
 from langchain_core.messages import AIMessage
 import structlog
 
-from pred17ator.config.models import TopicSelectorThresholdsConfig
+from pred17ator.config.models import (
+    ModelRoutingEntry,
+    ModelsConfig,
+    TopicSelectorThresholdsConfig,
+)
 from pred17ator.llm._gateway_types import LLMRequest
 from pred17ator.models.base import Citation, CostBreakdown, TraceMetadata
 from pred17ator.models.scout import ScoutOutput, TopicProposal
@@ -35,9 +39,9 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 _PROMPT_ID = "P-05.topic.select"
-_DEFAULT_MODEL = "deepseek/deepseek-chat"
 
-# Defaults used when no config is provided (matches config/thresholds.yaml).
+# Defaults used when no config is provided (matches
+# config/thresholds.yaml).
 _DEFAULT_THRESHOLDS = TopicSelectorThresholdsConfig(
     weight_virality=0.5,
     weight_mood_alignment=0.3,
@@ -45,14 +49,21 @@ _DEFAULT_THRESHOLDS = TopicSelectorThresholdsConfig(
     default_novelty=0.5,
     num_proposals=3,
 )
-# TODO(TASK-043): Wire memory_query tool for novelty_vs_memory scoring.
-# Currently defaults to 0.5 (neutral). Full integration requires Chroma
-# cosine similarity check against recent topics (Doc #4 FR-01.4, EC-01d).
+# TODO(TASK-043): Wire memory_query tool for novelty scoring.
+# Currently defaults to 0.5 (neutral). Full integration requires
+# Chroma cosine similarity check against recent topics
+# (Doc #4 FR-01.4, EC-01d).
 # TODO(TASK-043): Read feedback_history from GraphState for proposal
-# ranking — Doc #7 ss8 lists it as a Topic Selector input.
-# TODO(async-gateway): Make _call_llm async when LLMGateway.complete()
-# becomes async. Currently sync call blocks the event loop (same as Scout).
+# ranking -- Doc #7 ss8 lists it as a Topic Selector input.
 _ZERO_COST = CostBreakdown(llm_usd=0.0, total_usd=0.0)
+
+# Default config used when no ModelsConfig is provided.
+_DEFAULT_AGENT_CONFIG = ModelRoutingEntry(
+    model="deepseek/deepseek-chat",
+    temperature=0.5,
+    max_tokens=2048,
+    timeout_seconds=30,
+)
 
 
 class TopicSelector:
@@ -63,6 +74,7 @@ class TopicSelector:
         prompt_loader: PromptLoader for P-05 prompt.
         thresholds: Ranking weights from config/thresholds.yaml.
             Defaults to _DEFAULT_THRESHOLDS if not provided.
+        models_config: Optional ModelsConfig for per-agent routing.
     """
 
     def __init__(
@@ -70,17 +82,31 @@ class TopicSelector:
         gateway: LLMGateway,
         prompt_loader: PromptLoader,
         thresholds: TopicSelectorThresholdsConfig | None = None,
+        models_config: ModelsConfig | None = None,
     ) -> None:
-        """Initialise TopicSelector with gateway, prompt loader, and config."""
+        """Initialise TopicSelector with gateway, prompt, and config."""
         self._gateway = gateway
         self._prompt_loader = prompt_loader
         self._thresholds = thresholds or _DEFAULT_THRESHOLDS
+        self._agent_config = self._resolve_agent_config(
+            models_config,
+        )
+
+    @staticmethod
+    def _resolve_agent_config(
+        models_config: ModelsConfig | None,
+    ) -> ModelRoutingEntry:
+        """Resolve model config from ModelsConfig or use defaults."""
+        if models_config is not None and "topic_selector" in models_config.agents:
+            return models_config.agents["topic_selector"]
+        return _DEFAULT_AGENT_CONFIG
 
     async def __call__(self, state: GraphState) -> dict[str, Any]:
         """Execute the Topic Selector pipeline.
 
-        Returns dict with ``topic_proposal`` (top-ranked) and ``messages``
-        (AIMessage containing all 3 alternatives in additional_kwargs).
+        Returns dict with ``topic_proposal`` (top-ranked) and
+        ``messages`` (AIMessage containing all 3 alternatives in
+        additional_kwargs).
         """
         run_uuid = uuid4()
 
@@ -93,7 +119,10 @@ class TopicSelector:
             logger.warning("topic_selector_unsanitized_input")
             return self._error_result(run_uuid)
 
-        proposals = self._generate_proposals(scout_output, run_uuid)
+        proposals = await self._generate_proposals(
+            scout_output,
+            run_uuid,
+        )
         if not proposals:
             logger.warning("topic_selector_no_proposals")
             return self._error_result(run_uuid)
@@ -144,7 +173,7 @@ class TopicSelector:
     # Step 2: Generate 3 proposals via LLM
     # ------------------------------------------------------------------
 
-    def _generate_proposals(
+    async def _generate_proposals(
         self,
         scout_output: ScoutOutput,
         run_uuid: UUID,
@@ -158,18 +187,26 @@ class TopicSelector:
             iteration_msg = {
                 "role": "user",
                 "content": (
-                    f"Generate proposal {i + 1} of {num_proposals}."
+                    f"Generate proposal {i + 1} of "
+                    f"{num_proposals}."
                     f" {'Explore a different angle.' if i > 0 else ''}"
                 ),
             }
             messages = [*base_messages, iteration_msg]
-            proposal = self._call_llm(messages, run_uuid, i)
+            proposal = await self._call_llm(
+                messages,
+                run_uuid,
+                i,
+            )
             if proposal is not None:
                 proposals.append(proposal)
 
         if not proposals:
             proposals.append(
-                self._make_fallback_proposal(scout_output, run_uuid),
+                self._make_fallback_proposal(
+                    scout_output,
+                    run_uuid,
+                ),
             )
 
         return proposals
@@ -192,42 +229,38 @@ class TopicSelector:
             raise
         return [{"role": m.role, "content": m.content} for m in rendered.messages]
 
-    def _call_llm(
+    async def _call_llm(
         self,
         messages: list[dict[str, str]],
         run_uuid: UUID,
         iteration: int,
     ) -> TopicProposal | None:
         """Call LLMGateway with structured output validation."""
-        # TODO(models-yaml): Read temperature/max_tokens from models.yaml
-        # per-agent config instead of hardcoding. Same issue in Scout.
         try:
             request = LLMRequest(
                 messages=messages,
-                model_id=_DEFAULT_MODEL,
-                temperature=0.5,
-                max_tokens=2048,
+                model_id=self._agent_config.model,
+                temperature=self._agent_config.temperature,
+                max_tokens=self._agent_config.max_tokens,
+                timeout_s=float(self._agent_config.timeout_seconds),
                 tags=["topic_selector", "topic_select"],
                 response_schema_name="TopicProposal",
             )
-            response = self._gateway.complete(
+            response = await self._gateway.complete(
                 request,
                 response_schema=TopicProposal,
             )
             content = response.content
             if isinstance(content, dict):
                 return TopicProposal.model_validate(content)
-            if isinstance(content, str):
-                return TopicProposal.model_validate_json(content)
-            # TODO(async-gateway): Add explicit else branch with
-            # logger.warning for unexpected content types.
+            return TopicProposal.model_validate_json(content)
         except Exception:
             logger.warning(
                 "topic_selector_llm_failure",
                 iteration=iteration,
                 correlation_id=str(run_uuid),
             )
-            return None
+        return None
 
     # ------------------------------------------------------------------
     # Step 3: Rank proposals by composite score
@@ -252,10 +285,11 @@ class TopicSelector:
         formula: w_v*virality + w_m*mood_norm + w_n*novelty
         mood normalised from [-1,1] to [0,1] for scoring.
         novelty defaults to config value until memory_query wired.
-        Weights read from self._thresholds (config/thresholds.yaml).
+        Weights read from self._thresholds
+        (config/thresholds.yaml).
         """
         mood_norm = (proposal.mood_alignment + 1.0) / 2.0
-        # TODO(TASK-043): Replace default_novelty with memory-based score.
+        # TODO(TASK-043): Replace default_novelty with memory score.
         novelty = self._thresholds.default_novelty
         return (
             self._thresholds.weight_virality * proposal.virality_score
@@ -280,20 +314,17 @@ class TopicSelector:
             cost=_ZERO_COST,
             latency_ms=0,
         )
-        # TODO(cleanup): Add guard for empty signals list despite Pydantic min_length=1.
         signal = scout_output.signals[0]
-        # TODO(TASK-043): Use real signal source URL instead of synthetic
-        # search link. BR-17 requires citations trace to real sources.
         citation = Citation(
             url=f"https://x.com/search?q={signal.keyword}",
             title=signal.keyword,
             accessed_at=datetime.now(UTC),
-            snippet=signal.sample_posts[0] if signal.sample_posts else "",
+            snippet=(signal.sample_posts[0] if signal.sample_posts else ""),
             source_type="x",
         )
         return TopicProposal(
             title=f"Trending: {signal.keyword}",
-            angle=f"Explore the trend around {signal.keyword}",
+            angle=(f"Explore the trend around {signal.keyword}"),
             target_platform="medium",
             rationale="Generated from trend signal fallback",
             virality_score=signal.virality_score,
@@ -310,7 +341,10 @@ class TopicSelector:
     @staticmethod
     def _error_result(run_uuid: UUID) -> dict[str, Any]:
         """Return empty result dict on failure (no crash)."""
-        logger.debug("topic_selector_error_result", run_id=str(run_uuid))
+        logger.debug(
+            "topic_selector_error_result",
+            run_id=str(run_uuid),
+        )
         return {
             "topic_proposal": None,
             "messages": [],

@@ -17,8 +17,9 @@ References:
 from __future__ import annotations
 
 from datetime import UTC, datetime
+import inspect
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID
 
 from langchain_core.messages import AIMessage
@@ -26,7 +27,11 @@ from pydantic import ValidationError
 import pytest
 
 from pred17ator.agents.topic_selector import TopicSelector
-from pred17ator.config.models import TopicSelectorThresholdsConfig
+from pred17ator.config.models import (
+    ModelRoutingEntry,
+    ModelsConfig,
+    TopicSelectorThresholdsConfig,
+)
 from pred17ator.graph.state import DEFAULT_ITERATION_COUNT, GraphState, merge_state
 from pred17ator.models.base import Citation, CostBreakdown, TraceMetadata
 from pred17ator.models.scout import ScoutOutput, TopicProposal, TrendSignal
@@ -116,7 +121,7 @@ def _state(**kw: Any) -> GraphState:
 
 def _mock_gateway(
     proposals: list[TopicProposal] | None = None,
-) -> MagicMock:
+) -> AsyncMock:
     """Create a mock LLMGateway returning TopicProposal JSONs."""
     if proposals is None:
         proposals = [
@@ -126,7 +131,7 @@ def _mock_gateway(
             )
             for i in range(3)
         ]
-    gw = MagicMock()
+    gw = AsyncMock()
     gw.complete.side_effect = [
         MagicMock(
             content=p.model_dump_json(),
@@ -455,7 +460,7 @@ class TestTopicSelectorFallback:
     @pytest.mark.asyncio
     async def test_fallback_proposal_when_all_llm_calls_fail(self) -> None:
         """When all LLM calls raise, fallback proposal is generated."""
-        gw = MagicMock()
+        gw = AsyncMock()
         gw.complete.side_effect = RuntimeError("LLM unavailable")
         sel = _selector(gateway=gw)
         result = await sel(_state())
@@ -488,9 +493,9 @@ class TestTopicSelectorFallback:
 
     @pytest.mark.asyncio
     async def test_dict_response_content_parsed_correctly(self) -> None:
-        """LLM returning dict content (structured output) is parsed correctly."""
+        """LLM returning dict content (structured output) parsed correctly."""
         p = _proposal(title="DictProposal", virality_score=0.8)
-        gw = MagicMock()
+        gw = AsyncMock()
         gw.complete.return_value = MagicMock(
             content=p.model_dump(),
             model_used="x-ai/grok-4",
@@ -510,7 +515,7 @@ class TestTopicSelectorFallback:
             _proposal(title="Alpha", virality_score=0.9),
             _proposal(title="Beta", virality_score=0.7),
         ]
-        gw = MagicMock()
+        gw = AsyncMock()
         gw.complete.side_effect = [
             # First call: returns valid proposal
             MagicMock(
@@ -538,3 +543,63 @@ class TestTopicSelectorFallback:
         parsed = [TopicProposal.model_validate_json(j) for j in alts]
         titles = {p.title for p in parsed}
         assert titles == {"Alpha", "Beta"}
+
+
+# ---------------------------------------------------------------------------
+# TestTopicSelectorAsyncConfig — TASK-017.5 async + config wiring
+# ---------------------------------------------------------------------------
+
+
+class TestTopicSelectorAsyncConfig:
+    """Verify async _call_llm and models.yaml config wiring."""
+
+    def test_call_llm_is_awaitable(self) -> None:
+        """_call_llm must be a coroutine function (async def)."""
+        assert inspect.iscoroutinefunction(TopicSelector._call_llm)
+
+    @pytest.mark.asyncio
+    async def test_reads_config_from_models_yaml(self) -> None:
+        """Temperature and model read from ModelsConfig, not hardcoded."""
+        models = ModelsConfig(
+            defaults=ModelRoutingEntry(
+                model="x-ai/grok-4",
+                temperature=0.7,
+                max_tokens=4096,
+                timeout_seconds=120,
+            ),
+            agents={
+                "topic_selector": ModelRoutingEntry(
+                    model="deepseek/deepseek-chat",
+                    temperature=0.5,
+                    max_tokens=2048,
+                    timeout_seconds=30,
+                ),
+            },
+        )
+        gw = AsyncMock()
+        proposal = _proposal(title="ConfigTest", virality_score=0.8)
+        gw.complete.return_value = MagicMock(
+            content=proposal.model_dump_json(),
+            model_used="deepseek/deepseek-chat",
+            cost=CostBreakdown(llm_usd=0.01, total_usd=0.01),
+            finish_reason="stop",
+            fallback_chain_used=[],
+        )
+        sel = TopicSelector(
+            gateway=gw,
+            prompt_loader=_mock_loader(),
+            models_config=models,
+        )
+        await sel(_state())
+        gw.complete.assert_called()
+        req_arg = gw.complete.call_args[0][0]
+        assert req_arg.model_id == "deepseek/deepseek-chat"
+        assert req_arg.temperature == 0.5
+        assert req_arg.max_tokens == 2048
+
+    def test_no_hardcoded_model_constant(self) -> None:
+        """Module should not have _DEFAULT_MODEL after config wiring."""
+        import pred17ator.agents.topic_selector as mod
+
+        msg = "_DEFAULT_MODEL should be removed; use ModelsConfig.agents instead"
+        assert not hasattr(mod, "_DEFAULT_MODEL"), msg

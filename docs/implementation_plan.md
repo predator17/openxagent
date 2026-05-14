@@ -372,7 +372,7 @@ flowchart TD
 
 **Task ID:** TASK-017.5
 **Title:** Async LLMGateway + models.yaml config wiring
-**Status:** In-Progress
+**Status:** Done
 **Description:** **TDD.** Migrate `LLMGateway.complete()` from sync to async (`litellm.acompletion`). Wire per-agent `temperature`, `max_tokens`, `model`, `timeout` from `config/models.yaml` into all agents instead of hardcoding. Update `FallbackChain`, Supervisor, Scout, TopicSelector, and LLMModerationPass to async. Ensures TASK-018+ build on correct async pattern.
 **Source Documents:** Doc #6 §5/§9/§17 R-TOOL-07; Doc #7 §20; Doc #8 §15 (config/models.yaml); PRD Tech Stack (LiteLLM); ADR-0009.
 **Acceptance Criteria:**
@@ -384,6 +384,7 @@ flowchart TD
 **Estimated Effort:** Medium — 2–3 dev-days
 **Validation Steps:** `uv run pytest tests/ -q` (full regression), `uv run ruff check .`, `uv run mypy --strict src/`, `uv run lint-imports`.
 **Risks / Notes:** Supervisor `__call__` changes from sync to async — LangGraph supports both but callers must be verified. Pre-implementation fixes C1–C3 must complete before async migration begins.
+**Completion Notes:** 1425 tests pass (1414 existing + 11 new). Gateway migrated to `litellm.acompletion`. FallbackChain.execute() made async. Scout and TopicSelector `_call_llm` made async with ModelsConfig wiring via `models_config` parameter. Supervisor `__call__` and `_llm_fallback` made async. `_DEFAULT_MODEL` constant removed from topic_selector.py. LLMModerationPass.redact() made async; MemoryPIIRedactor.redact() bridges via asyncio.run(). All gates green: ruff, mypy --strict, pytest.
 
 **Task ID:** TASK-018
 **Title:** Researcher agent + RAG over Memory

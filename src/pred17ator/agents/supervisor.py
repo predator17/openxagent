@@ -106,7 +106,7 @@ class Supervisor:
         self._critic_quality_min = critic_quality_min
         self._llm_fallback_model = llm_fallback_model
 
-    def __call__(self, state: GraphState) -> dict[str, Any]:
+    async def __call__(self, state: GraphState) -> dict[str, Any]:
         """Execute the Supervisor decision algorithm.
 
         Args:
@@ -123,7 +123,7 @@ class Supervisor:
         if match is not None:
             routing = self._build_from_match(match, state)
         else:
-            routing = self._llm_fallback(state)
+            routing = await self._llm_fallback(state)
 
         critic_history = state.get("critic_history", [])
         routing = self._enforce_cycle_bounds(routing, iteration_count, critic_history)
@@ -270,7 +270,9 @@ class Supervisor:
             cost_cap_usd=self._cost_cap_usd,
         )
 
-    def _llm_fallback(
+    # TODO(TASK-025): Wire Supervisor config from
+    # ModelsConfig.agents["supervisor"] per TASK-017.5 AC-b.
+    async def _llm_fallback(
         self,
         state: GraphState,
     ) -> RoutingDecision:
@@ -305,7 +307,7 @@ class Supervisor:
         try:
             from pred17ator.agents._llm_fallback import build_llm_request
 
-            resp = self._gateway.complete(
+            resp = await self._gateway.complete(
                 build_llm_request(state, self._llm_fallback_model),
             )
             content = resp.content

@@ -13,6 +13,8 @@ import time
 from typing import Any
 from unittest.mock import MagicMock
 
+import pytest
+
 from pred17ator.agents._rule_engine import _RuleEngine
 from pred17ator.agents.supervisor import Supervisor
 from pred17ator.graph.state import DEFAULT_ITERATION_COUNT, GraphState
@@ -64,7 +66,8 @@ def _make_state(**overrides: Any) -> GraphState:
 class TestSupervisorBenchmark:
     """Verify Supervisor deterministic routing latency."""
 
-    def test_p95_latency_under_200ms(self) -> None:
+    @pytest.mark.asyncio
+    async def test_p95_latency_under_200ms(self) -> None:
         """p95 routing decision latency < 200ms over 1,000 calls."""
         engine = _RuleEngine(ROUTING_YAML)
         sup = Supervisor(
@@ -83,7 +86,7 @@ class TestSupervisorBenchmark:
 
         for _ in range(num_calls):
             start = time.perf_counter()
-            sup(state)
+            await sup(state)
             elapsed = (time.perf_counter() - start) * 1000
             latencies_ms.append(elapsed)
 
@@ -91,9 +94,8 @@ class TestSupervisorBenchmark:
         p95 = sorted(latencies_ms)[int(0.95 * num_calls)]
         p99 = sorted(latencies_ms)[int(0.99 * num_calls)]
 
-        assert (
-            p95 < 200.0
-        ), f"p95 latency {p95:.2f}ms exceeds 200ms (p50={p50:.2f}ms, p99={p99:.2f}ms)"
+        msg = f"p95 latency {p95:.2f}ms exceeds 200ms (p50={p50:.2f}ms, p99={p99:.2f}ms)"
+        assert p95 < 200.0, msg
 
     def test_rule_engine_evaluate_latency(self) -> None:
         """Rule engine evaluate latency < 1ms per call."""
@@ -121,7 +123,8 @@ class TestSupervisorBenchmark:
 
         assert elapsed_ms < 1.0, f"Avg evaluate latency {elapsed_ms:.4f}ms exceeds 1ms"
 
-    def test_consistent_routing_over_1000_calls(self) -> None:
+    @pytest.mark.asyncio
+    async def test_consistent_routing_over_1000_calls(self) -> None:
         """Same state produces identical routing over 1,000 calls."""
         engine = _RuleEngine(ROUTING_YAML)
         sup = Supervisor(
@@ -137,7 +140,7 @@ class TestSupervisorBenchmark:
 
         results: list[str] = []
         for _ in range(1_000):
-            result = sup(state)
+            result = await sup(state)
             rd = result["routing_decision"]
             results.append(rd.next_node)
 

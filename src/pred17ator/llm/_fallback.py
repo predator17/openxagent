@@ -16,13 +16,13 @@ from __future__ import annotations
 
 from contextlib import suppress
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pred17ator.models.base import ModelId, StrictModel
 from pred17ator.models.errors import ErrorEnvelope, LLMError, RateLimitError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Coroutine
 
 
 class FallbackConfig(StrictModel):
@@ -52,21 +52,22 @@ class FallbackChain:
         """Initialise with optional retry configuration."""
         self._config = config or FallbackConfig()
 
-    def execute(
+    async def execute(
         self,
         chain: list[ModelId],
-        call_fn: Callable[[ModelId], object],
-    ) -> tuple[object, list[ModelId]]:
-        """Walk the fallback chain, calling *call_fn* for each model.
+        call_fn: Callable[[ModelId], Coroutine[Any, Any, Any]],
+    ) -> tuple[Any, list[ModelId]]:
+        """Walk the fallback chain, awaiting *call_fn* for each model.
 
         Args:
             chain: Ordered list of model IDs (primary first).
-            call_fn: Callable that takes a ModelId and returns the LLM
-                result.  Should raise on failure.
+            call_fn: Async callable that takes a ModelId and returns
+                an awaitable yielding the LLM result.  Should raise on
+                failure.
 
         Returns:
-            Tuple of (result, models_tried).  *models_tried* lists every
-            model that was attempted *before* the successful one.
+            Tuple of (result, models_tried).  *models_tried* lists
+            every model that was attempted *before* the successful one.
 
         Raises:
             LLMError: When every model in the chain has been exhausted
@@ -76,7 +77,7 @@ class FallbackChain:
             raise LLMError(
                 ErrorEnvelope(
                     code="llm.fallback_exhausted",
-                    message="Fallback chain is empty — no models available",
+                    message="Fallback chain is empty -- no models available",
                     severity="high",
                     retryable=False,
                     occurred_at=datetime.now(UTC),
@@ -91,7 +92,7 @@ class FallbackChain:
             if attempts >= self._config.max_retries:
                 break
             try:
-                result = call_fn(model_id)
+                result = await call_fn(model_id)
                 return result, list(tried)
             except Exception as exc:
                 last_error = exc
@@ -100,7 +101,7 @@ class FallbackChain:
                 tried.append(model_id)
                 attempts += 1
 
-        # All models exhausted — raise the last error wrapped in LLMError.
+        # All models exhausted -- raise the last error wrapped in LLMError.
         if last_error is not None and isinstance(last_error, LLMError):
             raise last_error
         raise LLMError(

@@ -20,6 +20,7 @@ References:
 from __future__ import annotations
 
 from datetime import UTC, datetime
+import inspect
 import json
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -29,6 +30,7 @@ from pydantic import ValidationError
 import pytest
 
 from pred17ator.agents.scout import Scout
+from pred17ator.config.models import ModelRoutingEntry, ModelsConfig
 from pred17ator.graph.state import DEFAULT_ITERATION_COUNT, GraphState, merge_state
 from pred17ator.models.base import CostBreakdown, TraceMetadata
 from pred17ator.models.errors import (
@@ -100,11 +102,11 @@ def _make_state(**overrides: Any) -> GraphState:
     return state
 
 
-def _make_mock_gateway(scout_output: ScoutOutput | None = None) -> MagicMock:
+def _make_mock_gateway(scout_output: ScoutOutput | None = None) -> AsyncMock:
     """Create a mock LLMGateway that returns ScoutOutput JSON."""
     if scout_output is None:
         scout_output = _make_scout_output()
-    gw = MagicMock()
+    gw = AsyncMock()
     resp = MagicMock()
     resp.content = scout_output.model_dump_json()
     resp.model_used = "x-ai/grok-4"
@@ -814,3 +816,82 @@ class TestScoutVCRFixture:
         assert len(output.signals) == 3
         assert output.signals[0].virality_score == 0.92
         assert output.signals[2].sentiment_score == -0.3
+
+
+# ---------------------------------------------------------------------------
+# TestScoutAsyncConfig — TASK-017.5 async + config wiring
+# ---------------------------------------------------------------------------
+
+
+class TestScoutAsyncConfig:
+    """Verify async _call_llm and models.yaml config wiring."""
+
+    def test_call_llm_is_awaitable(self) -> None:
+        """_call_llm must be a coroutine function (async def)."""
+        assert inspect.iscoroutinefunction(Scout._call_llm)
+
+    @pytest.mark.asyncio
+    async def test_reads_config_from_models_yaml(self) -> None:
+        """Temperature and model read from ModelsConfig, not hardcoded."""
+        models = ModelsConfig(
+            defaults=ModelRoutingEntry(
+                model="x-ai/grok-4",
+                temperature=0.7,
+                max_tokens=4096,
+                timeout_seconds=120,
+            ),
+            agents={
+                "scout": ModelRoutingEntry(
+                    model="x-ai/grok-4",
+                    temperature=0.5,
+                    max_tokens=4096,
+                    timeout_seconds=60,
+                ),
+            },
+        )
+        gw = AsyncMock()
+        scout_output = _make_scout_output()
+        gw.complete.return_value = MagicMock(
+            content=scout_output.model_dump_json(),
+            model_used="x-ai/grok-4",
+            cost=CostBreakdown(llm_usd=0.01, total_usd=0.01),
+            finish_reason="stop",
+            fallback_chain_used=[],
+        )
+        registry, _tool = _make_registry_with_tool()
+        scout = Scout(
+            gateway=gw,
+            injection_guard=InjectionGuard(),
+            tool_registry=registry,
+            prompt_loader=_make_mock_prompt_loader(),
+            models_config=models,
+        )
+        state = _make_state(user_demand="AI trends")
+        envelope = _make_search_envelope()
+        with _patch_xsearch_call(envelope):
+            await scout(state)
+        gw.complete.assert_called_once()
+        req_arg = gw.complete.call_args[0][0]
+        assert req_arg.model_id == "x-ai/grok-4"
+        assert req_arg.temperature == 0.5
+        assert req_arg.max_tokens == 4096
+
+    def test_no_hardcoded_model_id_in_call_llm(self) -> None:
+        """_call_llm should not contain a hardcoded model string."""
+        import ast
+        import inspect as insp
+        import textwrap
+
+        source = textwrap.dedent(insp.getsource(Scout._call_llm))
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(
+                node.value,
+                str,
+            ):
+                val = node.value
+                if "/" in val and not val.startswith(
+                    ("http://", "https://"),
+                ):
+                    msg = f"Hardcoded model ID found: {val!r}. Read from ModelsConfig instead."
+                    raise AssertionError(msg)

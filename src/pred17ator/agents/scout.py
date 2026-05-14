@@ -20,6 +20,7 @@ from uuid import UUID, uuid4
 from langchain_core.messages import AIMessage
 import structlog
 
+from pred17ator.config.models import ModelRoutingEntry, ModelsConfig
 from pred17ator.llm._gateway_types import LLMRequest
 from pred17ator.models.base import CostBreakdown, TraceMetadata
 from pred17ator.models.errors import ToolNotAllowedError
@@ -41,9 +42,16 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 _TOOL_NAME = "x.search"
-_DEFAULT_MODEL = "x-ai/grok-4"
 _PROMPT_ID = "P-01.scout.signal_extract"
 _ZERO_COST = CostBreakdown(llm_usd=0.0, total_usd=0.0)
+
+# Default config used when no ModelsConfig is provided.
+_DEFAULT_AGENT_CONFIG = ModelRoutingEntry(
+    model="x-ai/grok-4",
+    temperature=0.3,
+    max_tokens=2048,
+    timeout_seconds=60,
+)
 
 
 class Scout:
@@ -54,6 +62,7 @@ class Scout:
         injection_guard: Pre-Supervisor injection defence.
         tool_registry: Registry for tool lookup.
         prompt_loader: PromptLoader for P-01 prompt (required).
+        models_config: Optional ModelsConfig for per-agent routing.
     """
 
     def __init__(
@@ -62,12 +71,25 @@ class Scout:
         injection_guard: InjectionGuard,
         tool_registry: ToolRegistry,
         prompt_loader: PromptLoader,
+        models_config: ModelsConfig | None = None,
     ) -> None:
         """Initialise Scout with gateway, guard, registry, and loader."""
         self._gateway = gateway
         self._injection_guard = injection_guard
         self._tool_registry = tool_registry
         self._prompt_loader = prompt_loader
+        self._agent_config = self._resolve_agent_config(
+            models_config,
+        )
+
+    @staticmethod
+    def _resolve_agent_config(
+        models_config: ModelsConfig | None,
+    ) -> ModelRoutingEntry:
+        """Resolve model config from ModelsConfig or use defaults."""
+        if models_config is not None and "scout" in models_config.agents:
+            return models_config.agents["scout"]
+        return _DEFAULT_AGENT_CONFIG
 
     async def __call__(self, state: GraphState) -> dict[str, Any]:
         """Execute the Scout agent pipeline.
@@ -79,7 +101,7 @@ class Scout:
         run_uuid = uuid4()
         safe_demand = self._run_injection_guard(user_demand)
         search_context = await self._call_search_tool(safe_demand)
-        scout_output = self._call_llm(
+        scout_output = await self._call_llm(
             safe_demand,
             search_context,
             run_uuid,
@@ -179,7 +201,7 @@ class Scout:
     # Step 3: LLM call
     # ------------------------------------------------------------------
 
-    def _call_llm(
+    async def _call_llm(
         self,
         safe_demand: str,
         search_context: str,
@@ -193,13 +215,14 @@ class Scout:
         try:
             request = LLMRequest(
                 messages=messages,
-                model_id=_DEFAULT_MODEL,
-                temperature=0.3,
-                max_tokens=2048,
+                model_id=self._agent_config.model,
+                temperature=self._agent_config.temperature,
+                max_tokens=self._agent_config.max_tokens,
+                timeout_s=float(self._agent_config.timeout_seconds),
                 tags=["scout", "signal_extract"],
                 response_schema_name="ScoutOutput",
             )
-            response = self._gateway.complete(
+            response = await self._gateway.complete(
                 request,
                 response_schema=ScoutOutput,
             )
@@ -263,7 +286,7 @@ class Scout:
     ) -> ScoutOutput:
         """Build a minimal ScoutOutput on LLM/tool failure."""
         trace = TraceMetadata(
-            run_id=run_uuid if isinstance(run_uuid, UUID) else uuid4(),
+            run_id=(run_uuid if isinstance(run_uuid, UUID) else uuid4()),
             node_name="scout",
             iteration=0,
             cost=_ZERO_COST,

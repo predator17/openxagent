@@ -21,7 +21,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 import sys
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -224,9 +224,9 @@ class TestLLMModerationPass:
     """Test LLMModerationPass -- mocked at Gateway boundary."""
 
     @pytest.fixture()
-    def mock_gateway(self) -> MagicMock:
+    def mock_gateway(self) -> AsyncMock:
         """Create a mock LLMGateway."""
-        gw = MagicMock()
+        gw = AsyncMock()
         response = MagicMock()
         response.content = (
             '{"text": "Hello [REDACTED:NAME]",'
@@ -254,9 +254,10 @@ class TestLLMModerationPass:
 
         return loader
 
-    def test_correct_prompt_id_used(
+    @pytest.mark.asyncio
+    async def test_correct_prompt_id_used(
         self,
-        mock_gateway: MagicMock,
+        mock_gateway: AsyncMock,
         mock_prompt_loader: MagicMock,
     ) -> None:
         """LLM moderation uses P-28 memory.pii_redact prompt."""
@@ -264,14 +265,15 @@ class TestLLMModerationPass:
             gateway=mock_gateway,
             prompt_loader=mock_prompt_loader,
         )
-        p.redact("Hello John")
+        await p.redact("Hello John")
         mock_prompt_loader.render.assert_called_once()
         call_args = mock_prompt_loader.render.call_args
         assert call_args[0][0] == "P-28.memory.pii_redact"
 
-    def test_structured_output_parsed(
+    @pytest.mark.asyncio
+    async def test_structured_output_parsed(
         self,
-        mock_gateway: MagicMock,
+        mock_gateway: AsyncMock,
         mock_prompt_loader: MagicMock,
     ) -> None:
         """Structured output from LLM is parsed correctly."""
@@ -279,23 +281,23 @@ class TestLLMModerationPass:
             gateway=mock_gateway,
             prompt_loader=mock_prompt_loader,
         )
-        result = p.redact("Hello John")
+        result = await p.redact("Hello John")
         assert TOKEN_NAME in result
 
-    def test_fallback_on_llm_failure(
+    @pytest.mark.asyncio
+    async def test_fallback_on_llm_failure(
         self,
         mock_prompt_loader: MagicMock,
     ) -> None:
         """On LLM failure, returns input text unchanged."""
-        failing_gw = MagicMock()
+        failing_gw = AsyncMock()
         failing_gw.complete.side_effect = RuntimeError("LLM down")
 
         p = LLMModerationPass(
             gateway=failing_gw,
             prompt_loader=mock_prompt_loader,
         )
-        result = p.redact("Hello John")
-        # Should return input text unchanged on failure
+        result = await p.redact("Hello John")
         assert "Hello John" in result
 
 
@@ -701,9 +703,8 @@ class TestProductionConfig:
         }
         found_tokens = {tok for _, tok, _ in rules}
         # All found tokens must be in the expected set
-        assert (
-            found_tokens == expected_tokens
-        ), f"Token mismatch: found {found_tokens}, expected {expected_tokens}"
+        msg = f"Token mismatch: found {found_tokens}, expected {expected_tokens}"
+        assert found_tokens == expected_tokens, msg
 
     def test_no_fallback_triggered(self) -> None:
         """get_rules() loaded from YAML, not fallback patterns.
@@ -719,6 +720,5 @@ class TestProductionConfig:
         dob_pattern = dob_rules[0][0].pattern
         # The YAML DOB regex contains named months;
         # the fallback does NOT (after our DEFECT B fix).
-        assert (
-            "January" in dob_pattern
-        ), "DOB regex lacks named-month pattern — likely loaded from fallback, not YAML"
+        msg = "DOB regex lacks named-month pattern — likely loaded from fallback, not YAML"
+        assert "January" in dob_pattern, msg

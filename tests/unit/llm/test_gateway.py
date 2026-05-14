@@ -31,7 +31,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pydantic
 import pytest
@@ -67,7 +67,7 @@ GLM4: ModelId = "zhipu/glm-4-plus"
 DEEPSEEK: ModelId = "deepseek/deepseek-chat"
 
 # Patch targets for litellm (Doc #9 section 6 -- no live calls)
-_PATCH_COMPLETION = "pred17ator.llm.gateway.litellm.completion"
+_PATCH_ACOMPLETION = "pred17ator.llm.gateway.litellm.acompletion"
 _PATCH_COST = "pred17ator.llm.gateway.litellm.completion_cost"
 
 
@@ -432,22 +432,26 @@ class TestFallbackConfig:
 class TestFallbackChain:
     """Tests for FallbackChain chain traversal logic."""
 
-    def test_single_model_success(self) -> None:
+    @pytest.mark.asyncio
+    async def test_single_model_success(self) -> None:
         """Single model in chain should return on first success."""
         chain = FallbackChain()
-        result, tried = chain.execute(
+        result, tried = await chain.execute(
             chain=[GROK4],
-            call_fn=lambda model: f"ok_{model}",
+            call_fn=AsyncMock(
+                side_effect=lambda model: f"ok_{model}",
+            ),
         )
         assert result == "ok_x-ai/grok-4"
         assert tried == []
 
-    def test_fallback_on_first_failure(self) -> None:
+    @pytest.mark.asyncio
+    async def test_fallback_on_first_failure(self) -> None:
         """Should fall back to second model on first failure."""
         llm_err = _make_llm_error()
         call_count = 0
 
-        def call_fn(model: ModelId) -> str:
+        async def call_fn(model: ModelId) -> str:
             nonlocal call_count
             call_count += 1
             if model == GROK4:
@@ -455,34 +459,36 @@ class TestFallbackChain:
             return f"ok_{model}"
 
         chain = FallbackChain()
-        result, tried = chain.execute(
+        result, tried = await chain.execute(
             chain=[GROK4, CLAUDE_OPUS],
             call_fn=call_fn,
         )
         assert result == f"ok_{CLAUDE_OPUS}"
         assert tried == [GROK4]
 
-    def test_all_models_fail_raises_llm_error(self) -> None:
+    @pytest.mark.asyncio
+    async def test_all_models_fail_raises_llm_error(self) -> None:
         """Should raise LLMError when all models in chain fail."""
         llm_err = _make_llm_error()
 
-        def call_fn(_model: ModelId) -> str:
+        async def call_fn(_model: ModelId) -> str:
             raise llm_err
 
         chain = FallbackChain()
         with pytest.raises(LLMError) as exc_info:
-            chain.execute(
+            await chain.execute(
                 chain=[GROK4, CLAUDE_OPUS, DEEPSEEK],
                 call_fn=call_fn,
             )
         assert exc_info.value.envelope.code == "llm.timeout"
 
-    def test_max_retries_limits_attempts(self) -> None:
+    @pytest.mark.asyncio
+    async def test_max_retries_limits_attempts(self) -> None:
         """Should not exceed max_retries total attempts."""
         llm_err = _make_llm_error()
         attempt_count = 0
 
-        def call_fn(_model: ModelId) -> str:
+        async def call_fn(_model: ModelId) -> str:
             nonlocal attempt_count
             attempt_count += 1
             raise llm_err
@@ -490,17 +496,21 @@ class TestFallbackChain:
         cfg = FallbackConfig(max_retries=2)
         chain = FallbackChain(config=cfg)
         with pytest.raises(LLMError):
-            chain.execute(
+            await chain.execute(
                 chain=[GROK4, CLAUDE_OPUS, DEEPSEEK],
                 call_fn=call_fn,
             )
         assert attempt_count <= 2
 
-    def test_empty_chain_raises(self) -> None:
+    @pytest.mark.asyncio
+    async def test_empty_chain_raises(self) -> None:
         """Empty chain should raise LLMError immediately."""
         chain = FallbackChain()
         with pytest.raises(LLMError) as exc_info:
-            chain.execute(chain=[], call_fn=lambda _m: "ok")
+            await chain.execute(
+                chain=[],
+                call_fn=AsyncMock(return_value="ok"),
+            )
         assert exc_info.value.envelope.code == "llm.fallback_exhausted"
 
     def test_is_retryable_rate_limit(self) -> None:
@@ -520,47 +530,55 @@ class TestFallbackChain:
         chain = FallbackChain()
         assert chain._is_retryable(ValueError("bad")) is False
 
-    def test_returns_tried_models(self) -> None:
+    @pytest.mark.asyncio
+    async def test_returns_tried_models(self) -> None:
         """Should return list of models tried before success."""
         llm_err = _make_llm_error()
 
-        def call_fn(model: ModelId) -> str:
+        async def call_fn(model: ModelId) -> str:
             if model in (GROK4, CLAUDE_OPUS):
                 raise llm_err
             return "ok"
 
         chain = FallbackChain()
-        result, tried = chain.execute(
+        result, tried = await chain.execute(
             chain=[GROK4, CLAUDE_OPUS, DEEPSEEK],
             call_fn=call_fn,
         )
         assert result == "ok"
         assert tried == [GROK4, CLAUDE_OPUS]
 
-    def test_non_retryable_error_propagates_immediately(self) -> None:
-        """Non-retryable error should propagate without trying next model."""
+    @pytest.mark.asyncio
+    async def test_non_retryable_error_propagates_immediately(
+        self,
+    ) -> None:
+        """Non-retryable error should propagate without trying next."""
         chain = FallbackChain()
         err = ValueError("not retryable")
 
-        def call_fn(_model: ModelId) -> str:
+        async def call_fn(_model: ModelId) -> str:
             raise err
 
         with pytest.raises(ValueError):
-            chain.execute(
+            await chain.execute(
                 chain=[GROK4, CLAUDE_OPUS],
                 call_fn=call_fn,
             )
 
-    def test_exhausted_error_has_envelope(self) -> None:
-        """LLMError from exhausted chain must carry an ErrorEnvelope."""
+    @pytest.mark.asyncio
+    async def test_exhausted_error_has_envelope(self) -> None:
+        """LLMError from exhausted chain must carry ErrorEnvelope."""
         llm_err = _make_llm_error()
 
-        def call_fn(_model: ModelId) -> str:
+        async def call_fn(_model: ModelId) -> str:
             raise llm_err
 
         chain = FallbackChain()
         with pytest.raises(LLMError) as exc_info:
-            chain.execute(chain=[GROK4], call_fn=call_fn)
+            await chain.execute(
+                chain=[GROK4],
+                call_fn=call_fn,
+            )
         assert hasattr(exc_info.value, "envelope")
         assert exc_info.value.envelope is not None
 
@@ -574,15 +592,15 @@ class TestLLMGatewayComplete:
     """Tests for LLMGateway.complete main entry point."""
 
     @patch(_PATCH_COST, return_value=0.001)
-    @patch(_PATCH_COMPLETION)
-    def test_primary_model_success(
+    @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
+    async def test_primary_model_success(
         self,
-        mock_completion: MagicMock,
+        mock_acompletion: AsyncMock,
         _mock_cost: MagicMock,
         gateway: LLMGateway,
     ) -> None:
         """Should return successful response from primary model."""
-        mock_completion.return_value = _make_mock_response(
+        mock_acompletion.return_value = _make_mock_response(
             content="Hello!",
             model=GROK4,
         )
@@ -591,7 +609,7 @@ class TestLLMGatewayComplete:
             messages=[{"role": "user", "content": "Hi"}],
             model_id=GROK4,
         )
-        resp = gateway.complete(req)
+        resp = await gateway.complete(req)
 
         assert isinstance(resp, LLMResponse)
         assert resp.content == "Hello!"
@@ -600,15 +618,15 @@ class TestLLMGatewayComplete:
         assert resp.fallback_chain_used == []
 
     @patch(_PATCH_COST, return_value=0.001)
-    @patch(_PATCH_COMPLETION)
-    def test_cost_breakdown_populated(
+    @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
+    async def test_cost_breakdown_populated(
         self,
-        mock_completion: MagicMock,
+        mock_acompletion: AsyncMock,
         _mock_cost: MagicMock,
         gateway: LLMGateway,
     ) -> None:
         """Should populate CostBreakdown from LiteLLM response."""
-        mock_completion.return_value = _make_mock_response(
+        mock_acompletion.return_value = _make_mock_response(
             content="Hi",
             model=GROK4,
         )
@@ -617,22 +635,22 @@ class TestLLMGatewayComplete:
             messages=[{"role": "user", "content": "Hi"}],
             model_id=GROK4,
         )
-        resp = gateway.complete(req)
+        resp = await gateway.complete(req)
 
         assert isinstance(resp.cost, CostBreakdown)
         assert resp.cost.llm_usd == 0.001
         assert resp.cost.model_id == GROK4
 
     @patch(_PATCH_COST, return_value=0.001)
-    @patch(_PATCH_COMPLETION)
-    def test_tags_passed_to_litellm(
+    @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
+    async def test_tags_passed_to_litellm(
         self,
-        mock_completion: MagicMock,
+        mock_acompletion: AsyncMock,
         _mock_cost: MagicMock,
         gateway: LLMGateway,
     ) -> None:
-        """Tags should be forwarded to LiteLLM for cost attribution."""
-        mock_completion.return_value = _make_mock_response(
+        """Tags forwarded to LiteLLM for cost attribution."""
+        mock_acompletion.return_value = _make_mock_response(
             content="Hi",
             model=GROK4,
         )
@@ -642,9 +660,9 @@ class TestLLMGatewayComplete:
             model_id=GROK4,
             tags=["agent:writer", "prompt_id:P-09"],
         )
-        gateway.complete(req)
+        await gateway.complete(req)
 
-        call_kwargs = mock_completion.call_args
+        call_kwargs = mock_acompletion.call_args
         assert "metadata" in call_kwargs.kwargs
         assert call_kwargs.kwargs["metadata"]["tags"] == [
             "agent:writer",
@@ -652,51 +670,54 @@ class TestLLMGatewayComplete:
         ]
 
     @patch(_PATCH_COST, return_value=0.002)
-    @patch(_PATCH_COMPLETION)
-    def test_fallback_on_failure(
+    @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
+    async def test_fallback_on_failure(
         self,
-        mock_completion: MagicMock,
+        mock_acompletion: AsyncMock,
         _mock_cost: MagicMock,
         gateway: LLMGateway,
     ) -> None:
         """Should fall back to next model on primary failure."""
         call_count = 0
 
-        def side_effect(**_kwargs: Any) -> MagicMock:
+        async def side_effect(**_kwargs: Any) -> MagicMock:
             nonlocal call_count
             call_count += 1
             if call_count == 1:
                 raise TimeoutError
-            return _make_mock_response(content="fallback!", model=CLAUDE_OPUS)
+            return _make_mock_response(
+                content="fallback!",
+                model=CLAUDE_OPUS,
+            )
 
-        mock_completion.side_effect = side_effect
+        mock_acompletion.side_effect = side_effect
 
         req = LLMRequest(
             messages=[{"role": "user", "content": "Hi"}],
             model_id=GROK4,
         )
-        resp = gateway.complete(req)
+        resp = await gateway.complete(req)
 
         assert resp.model_used == CLAUDE_OPUS
         assert GROK4 in resp.fallback_chain_used
 
     @patch(_PATCH_COST, return_value=0.001)
-    @patch(_PATCH_COMPLETION)
-    def test_all_models_fail_raises_llm_error(
+    @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
+    async def test_all_models_fail_raises_llm_error(
         self,
-        mock_completion: MagicMock,
+        mock_acompletion: AsyncMock,
         _mock_cost: MagicMock,
         gateway: LLMGateway,
     ) -> None:
         """Should raise LLMError when all models fail."""
-        mock_completion.side_effect = TimeoutError
+        mock_acompletion.side_effect = TimeoutError
 
         req = LLMRequest(
             messages=[{"role": "user", "content": "Hi"}],
             model_id=GROK4,
         )
         with pytest.raises(LLMError) as exc_info:
-            gateway.complete(req)
+            await gateway.complete(req)
         # LLMError must carry an envelope (Finding #3).
         assert exc_info.value.envelope is not None
 
@@ -710,15 +731,15 @@ class TestStructuredOutput:
     """Tests for structured output validation and retry."""
 
     @patch(_PATCH_COST, return_value=0.003)
-    @patch(_PATCH_COMPLETION)
-    def test_structured_output_success(
+    @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
+    async def test_structured_output_success(
         self,
-        mock_completion: MagicMock,
+        mock_acompletion: AsyncMock,
         _mock_cost: MagicMock,
         gateway: LLMGateway,
     ) -> None:
         """Should validate and return structured output."""
-        mock_completion.return_value = _make_mock_response(
+        mock_acompletion.return_value = _make_mock_response(
             content='{"answer": "42", "confidence": 0.95}',
             model=CLAUDE_OPUS,
         )
@@ -728,46 +749,50 @@ class TestStructuredOutput:
             model_id=CLAUDE_OPUS,
             response_schema_name="_DummyOutput",
         )
-        resp = gateway.complete(req, response_schema=_DummyOutput)
+        resp = await gateway.complete(
+            req,
+            response_schema=_DummyOutput,
+        )
 
         assert isinstance(resp.content, dict)
         assert resp.content["answer"] == "42"
         assert resp.content["confidence"] == 0.95
 
     @patch(_PATCH_COST, return_value=0.003)
-    @patch(_PATCH_COMPLETION)
-    def test_structured_output_retries_on_same_model(
+    @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
+    async def test_structured_output_retries_on_same_model(
         self,
-        mock_completion: MagicMock,
+        mock_acompletion: AsyncMock,
         _mock_cost: MagicMock,
         gateway: LLMGateway,
     ) -> None:
-        """Should retry once on the same model before falling back (Doc #7 20.2)."""
+        """Retry once on same model before falling back (Doc #7 20.2)."""
         call_count = 0
 
-        def side_effect(**_kwargs: Any) -> MagicMock:
+        async def side_effect(**_kwargs: Any) -> MagicMock:
             nonlocal call_count
             call_count += 1
             if call_count == 1:
-                # First call returns invalid JSON.
                 return _make_mock_response(
                     content="not json",
                     model=CLAUDE_OPUS,
                 )
-            # Retry on same model succeeds.
             return _make_mock_response(
                 content='{"answer": "retried", "confidence": 0.8}',
                 model=CLAUDE_OPUS,
             )
 
-        mock_completion.side_effect = side_effect
+        mock_acompletion.side_effect = side_effect
 
         req = LLMRequest(
             messages=[{"role": "user", "content": "What?"}],
             model_id=CLAUDE_OPUS,
             response_schema_name="_DummyOutput",
         )
-        resp = gateway.complete(req, response_schema=_DummyOutput)
+        resp = await gateway.complete(
+            req,
+            response_schema=_DummyOutput,
+        )
 
         assert isinstance(resp.content, dict)
         assert resp.content["answer"] == "retried"
@@ -775,55 +800,56 @@ class TestStructuredOutput:
         assert call_count == 2
 
     @patch(_PATCH_COST, return_value=0.003)
-    @patch(_PATCH_COMPLETION)
-    def test_structured_output_fallback_after_same_model_retry(
+    @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
+    async def test_structured_output_fallback_after_retry(
         self,
-        mock_completion: MagicMock,
+        mock_acompletion: AsyncMock,
         _mock_cost: MagicMock,
         gateway: LLMGateway,
     ) -> None:
-        """Should escalate to fallback after same-model retry exhausts."""
+        """Escalate to fallback after same-model retry exhausts."""
         call_count = 0
 
-        def side_effect(**kwargs: Any) -> MagicMock:
+        async def side_effect(**kwargs: Any) -> MagicMock:
             nonlocal call_count
             call_count += 1
             model = kwargs.get("model", "")
             if model == CLAUDE_OPUS:
-                # Always return invalid JSON for claude-opus.
                 return _make_mock_response(
                     content="bad json",
                     model=CLAUDE_OPUS,
                 )
-            # Fallback model returns valid JSON.
             return _make_mock_response(
                 content='{"answer": "fallback", "confidence": 0.7}',
                 model=GROK4,
             )
 
-        mock_completion.side_effect = side_effect
+        mock_acompletion.side_effect = side_effect
 
         req = LLMRequest(
             messages=[{"role": "user", "content": "What?"}],
             model_id=CLAUDE_OPUS,
             response_schema_name="_DummyOutput",
         )
-        resp = gateway.complete(req, response_schema=_DummyOutput)
+        resp = await gateway.complete(
+            req,
+            response_schema=_DummyOutput,
+        )
 
         assert isinstance(resp.content, dict)
         assert resp.content["answer"] == "fallback"
         assert resp.model_used == GROK4
 
     @patch(_PATCH_COST, return_value=0.003)
-    @patch(_PATCH_COMPLETION)
-    def test_structured_output_all_fail(
+    @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
+    async def test_structured_output_all_fail(
         self,
-        mock_completion: MagicMock,
+        mock_acompletion: AsyncMock,
         _mock_cost: MagicMock,
         gateway: LLMGateway,
     ) -> None:
-        """Should raise LLMError when all models fail structured validation."""
-        mock_completion.return_value = _make_mock_response(
+        """Raise LLMError when all models fail structured validation."""
+        mock_acompletion.return_value = _make_mock_response(
             content="not json at all",
             model=GROK4,
         )
@@ -834,21 +860,24 @@ class TestStructuredOutput:
             response_schema_name="_DummyOutput",
         )
         with pytest.raises(LLMError) as exc_info:
-            gateway.complete(req, response_schema=_DummyOutput)
+            await gateway.complete(
+                req,
+                response_schema=_DummyOutput,
+            )
         assert exc_info.value.envelope.code == "llm.validation_failed"
 
     @patch(_PATCH_COST, return_value=0.003)
-    @patch(_PATCH_COMPLETION)
-    def test_structured_output_schema_mismatch_retries(
+    @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
+    async def test_structured_output_schema_mismatch_retries(
         self,
-        mock_completion: MagicMock,
+        mock_acompletion: AsyncMock,
         _mock_cost: MagicMock,
         gateway: LLMGateway,
     ) -> None:
         """Should retry on schema mismatch, then succeed."""
         call_count = 0
 
-        def side_effect(**_kwargs: Any) -> MagicMock:
+        async def side_effect(**_kwargs: Any) -> MagicMock:
             nonlocal call_count
             call_count += 1
             if call_count == 1:
@@ -861,14 +890,17 @@ class TestStructuredOutput:
                 model=CLAUDE_OPUS,
             )
 
-        mock_completion.side_effect = side_effect
+        mock_acompletion.side_effect = side_effect
 
         req = LLMRequest(
             messages=[{"role": "user", "content": "What?"}],
             model_id=CLAUDE_OPUS,
             response_schema_name="_DummyOutput",
         )
-        resp = gateway.complete(req, response_schema=_DummyOutput)
+        resp = await gateway.complete(
+            req,
+            response_schema=_DummyOutput,
+        )
         assert isinstance(resp.content, dict)
         assert resp.content["answer"] == "correct"
         assert call_count == 2
@@ -1022,15 +1054,15 @@ class TestTimeoutHandling:
     """Tests for timeout handling in the gateway."""
 
     @patch(_PATCH_COST, return_value=0.001)
-    @patch(_PATCH_COMPLETION)
-    def test_timeout_passed_to_litellm(
+    @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
+    async def test_timeout_passed_to_litellm(
         self,
-        mock_completion: MagicMock,
+        mock_acompletion: AsyncMock,
         _mock_cost: MagicMock,
         gateway: LLMGateway,
     ) -> None:
-        """Timeout should be passed to litellm.completion."""
-        mock_completion.return_value = _make_mock_response(
+        """Timeout should be passed to litellm.acompletion."""
+        mock_acompletion.return_value = _make_mock_response(
             content="ok",
             model=GROK4,
         )
@@ -1040,21 +1072,21 @@ class TestTimeoutHandling:
             model_id=GROK4,
             timeout_s=120.0,
         )
-        gateway.complete(req)
+        await gateway.complete(req)
 
-        call_kwargs = mock_completion.call_args
+        call_kwargs = mock_acompletion.call_args
         assert call_kwargs.kwargs.get("timeout") == 120
 
     @patch(_PATCH_COST, return_value=0.001)
-    @patch(_PATCH_COMPLETION)
-    def test_timeout_raises_llm_error(
+    @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
+    async def test_timeout_raises_llm_error(
         self,
-        mock_completion: MagicMock,
+        mock_acompletion: AsyncMock,
         _mock_cost: MagicMock,
         gateway: LLMGateway,
     ) -> None:
         """Timeout from LiteLLM should be wrapped in LLMError."""
-        mock_completion.side_effect = TimeoutError
+        mock_acompletion.side_effect = TimeoutError
 
         req = LLMRequest(
             messages=[{"role": "user", "content": "Hi"}],
@@ -1062,7 +1094,7 @@ class TestTimeoutHandling:
             timeout_s=5.0,
         )
         with pytest.raises(LLMError):
-            gateway.complete(req)
+            await gateway.complete(req)
 
 
 # ===========================================================================
@@ -1143,15 +1175,15 @@ class TestGatewayModelSelection:
     """Tests for correct model selection in gateway."""
 
     @patch(_PATCH_COST, return_value=0.001)
-    @patch(_PATCH_COMPLETION)
-    def test_sends_correct_model_to_litellm(
+    @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
+    async def test_sends_correct_model_to_litellm(
         self,
-        mock_completion: MagicMock,
+        mock_acompletion: AsyncMock,
         _mock_cost: MagicMock,
         gateway: LLMGateway,
     ) -> None:
-        """Should send the exact model slug to litellm.completion."""
-        mock_completion.return_value = _make_mock_response(
+        """Should send the exact model slug to litellm.acompletion."""
+        mock_acompletion.return_value = _make_mock_response(
             content="ok",
             model=CLAUDE_OPUS,
         )
@@ -1160,21 +1192,21 @@ class TestGatewayModelSelection:
             messages=[{"role": "user", "content": "Hi"}],
             model_id=CLAUDE_OPUS,
         )
-        gateway.complete(req)
+        await gateway.complete(req)
 
-        call_kwargs = mock_completion.call_args
+        call_kwargs = mock_acompletion.call_args
         assert call_kwargs.kwargs.get("model") == CLAUDE_OPUS
 
     @patch(_PATCH_COST, return_value=0.001)
-    @patch(_PATCH_COMPLETION)
-    def test_sends_correct_temperature(
+    @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
+    async def test_sends_correct_temperature(
         self,
-        mock_completion: MagicMock,
+        mock_acompletion: AsyncMock,
         _mock_cost: MagicMock,
         gateway: LLMGateway,
     ) -> None:
-        """Should send the requested temperature to litellm.completion."""
-        mock_completion.return_value = _make_mock_response(
+        """Should send requested temperature to litellm.acompletion."""
+        mock_acompletion.return_value = _make_mock_response(
             content="ok",
             model=GROK4,
         )
@@ -1184,9 +1216,9 @@ class TestGatewayModelSelection:
             model_id=GROK4,
             temperature=0.5,
         )
-        gateway.complete(req)
+        await gateway.complete(req)
 
-        call_kwargs = mock_completion.call_args
+        call_kwargs = mock_acompletion.call_args
         assert call_kwargs.kwargs.get("temperature") == 0.5
 
 
@@ -1199,15 +1231,15 @@ class TestResponseFormat:
     """Tests for response_format parameter in structured output."""
 
     @patch(_PATCH_COST, return_value=0.001)
-    @patch(_PATCH_COMPLETION)
-    def test_json_object_format_when_schema_provided(
+    @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
+    async def test_json_object_format_when_schema_provided(
         self,
-        mock_completion: MagicMock,
+        mock_acompletion: AsyncMock,
         _mock_cost: MagicMock,
         gateway: LLMGateway,
     ) -> None:
-        """Should set response_format to json_object when schema is provided."""
-        mock_completion.return_value = _make_mock_response(
+        """Set response_format to json_object when schema provided."""
+        mock_acompletion.return_value = _make_mock_response(
             content='{"answer": "test", "confidence": 0.5}',
             model=GROK4,
         )
@@ -1217,21 +1249,23 @@ class TestResponseFormat:
             model_id=GROK4,
             response_schema_name="_DummyOutput",
         )
-        gateway.complete(req, response_schema=_DummyOutput)
+        await gateway.complete(req, response_schema=_DummyOutput)
 
-        call_kwargs = mock_completion.call_args
-        assert call_kwargs.kwargs.get("response_format") == {"type": "json_object"}
+        call_kwargs = mock_acompletion.call_args
+        assert call_kwargs.kwargs.get("response_format") == {
+            "type": "json_object",
+        }
 
     @patch(_PATCH_COST, return_value=0.001)
-    @patch(_PATCH_COMPLETION)
-    def test_no_response_format_without_schema(
+    @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
+    async def test_no_response_format_without_schema(
         self,
-        mock_completion: MagicMock,
+        mock_acompletion: AsyncMock,
         _mock_cost: MagicMock,
         gateway: LLMGateway,
     ) -> None:
-        """Should not set response_format when no schema is provided."""
-        mock_completion.return_value = _make_mock_response(
+        """Should not set response_format when no schema provided."""
+        mock_acompletion.return_value = _make_mock_response(
             content="plain text",
             model=GROK4,
         )
@@ -1240,9 +1274,9 @@ class TestResponseFormat:
             messages=[{"role": "user", "content": "Hi"}],
             model_id=GROK4,
         )
-        gateway.complete(req)
+        await gateway.complete(req)
 
-        call_kwargs = mock_completion.call_args
+        call_kwargs = mock_acompletion.call_args
         assert call_kwargs.kwargs.get("response_format") is None
 
 
@@ -1255,15 +1289,15 @@ class TestSeedField:
     """Tests for seed field in LLMRequest."""
 
     @patch(_PATCH_COST, return_value=0.001)
-    @patch(_PATCH_COMPLETION)
-    def test_seed_forwarded_to_litellm(
+    @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
+    async def test_seed_forwarded_to_litellm(
         self,
-        mock_completion: MagicMock,
+        mock_acompletion: AsyncMock,
         _mock_cost: MagicMock,
         gateway: LLMGateway,
     ) -> None:
-        """Seed should be forwarded to litellm.completion when set."""
-        mock_completion.return_value = _make_mock_response(
+        """Seed forwarded to litellm.acompletion when set."""
+        mock_acompletion.return_value = _make_mock_response(
             content="ok",
             model=GROK4,
         )
@@ -1273,21 +1307,21 @@ class TestSeedField:
             model_id=GROK4,
             seed=42,
         )
-        gateway.complete(req)
+        await gateway.complete(req)
 
-        call_kwargs = mock_completion.call_args
+        call_kwargs = mock_acompletion.call_args
         assert call_kwargs.kwargs.get("seed") == 42
 
     @patch(_PATCH_COST, return_value=0.001)
-    @patch(_PATCH_COMPLETION)
-    def test_no_seed_when_none(
+    @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
+    async def test_no_seed_when_none(
         self,
-        mock_completion: MagicMock,
+        mock_acompletion: AsyncMock,
         _mock_cost: MagicMock,
         gateway: LLMGateway,
     ) -> None:
         """Seed should not be in kwargs when None."""
-        mock_completion.return_value = _make_mock_response(
+        mock_acompletion.return_value = _make_mock_response(
             content="ok",
             model=GROK4,
         )
@@ -1296,9 +1330,9 @@ class TestSeedField:
             messages=[{"role": "user", "content": "Hi"}],
             model_id=GROK4,
         )
-        gateway.complete(req)
+        await gateway.complete(req)
 
-        call_kwargs = mock_completion.call_args
+        call_kwargs = mock_acompletion.call_args
         assert call_kwargs.kwargs.get("seed") is None
 
 

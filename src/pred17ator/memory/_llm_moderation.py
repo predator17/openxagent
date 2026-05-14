@@ -38,7 +38,7 @@ class LLMModerationPass:
         self._gateway = gateway
         self._prompt_loader = prompt_loader
 
-    def redact(
+    async def redact(
         self,
         text: str,
         context: dict[str, Any] | None = None,
@@ -50,7 +50,7 @@ class LLMModerationPass:
         if context and "language" in context:
             language = context["language"]
         try:
-            return self._call_llm(text, language)
+            return await self._call_llm(text, language)
         except Exception:
             logger.warning("LLM moderation pass failed, skipping")
             return text
@@ -64,9 +64,12 @@ class LLMModerationPass:
                     return str(pf.fallback_chain[0])
             except Exception:  # nosec B110
                 logger.debug("Failed to resolve model from prompt metadata")
+        # TODO(TASK-025): Read default model from ModelsConfig.defaults.model
+        # once config wiring is complete. Fallback to x-ai/grok-4 matches
+        # config/models.yaml defaults.
         return "x-ai/grok-4"
 
-    def _call_llm(self, text: str, language: str) -> str:
+    async def _call_llm(self, text: str, language: str) -> str:
         """Execute LLM call for PII moderation."""
         if self._prompt_loader is None:
             return text
@@ -86,7 +89,7 @@ class LLMModerationPass:
             temperature=0.0,
             max_tokens=800,
         )
-        response = self._gateway.complete(request)  # type: ignore[union-attr]
+        response = await self._gateway.complete(request)  # type: ignore[union-attr]
 
         content = response.content
         if isinstance(content, str):

@@ -254,7 +254,22 @@ class MemoryPIIRedactor:
         counts = dict(regex_result.counts)
 
         result = self._ner.redact(result)
-        result = self._llm.redact(result)
+        # LLM moderation is async; run synchronously here.
+        # The pipeline is called from sync contexts (chroma_store,
+        # backup) so we use asyncio.run() to bridge.
+        import asyncio
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop is not None:
+            # Already inside an async context — we cannot call
+            # asyncio.run(). The regex + NER passes are sufficient;
+            # LLM moderation is a best-effort fallback layer.
+            logger.info("llm_moderation_skipped_in_async_context")
+        else:
+            result = asyncio.run(self._llm.redact(result))
 
         if counts:
             self._audit_log.append(

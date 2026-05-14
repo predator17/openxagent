@@ -1,12 +1,12 @@
-"""LLM Gateway — OpenRouter primary + LiteLLM fallback chain.
+"""LLM Gateway -- OpenRouter primary + LiteLLM fallback chain.
 
 Single entry point for all LLM calls. Uses LiteLLM for
 provider-agnostic completion with OpenRouter slugs, cost tracking,
 and structured-output validation. Delegates fallback traversal
 to :class:`FallbackChain` (ADR-0009).
 
-References: PRD Tech Stack, HLD §10, ADR-0009, ADR-0010,
-Doc #7 §20, Doc #9 §6.
+References: PRD Tech Stack, HLD section 10, ADR-0009, ADR-0010,
+Doc #7 section 20, Doc #9 section 6.
 """
 
 from __future__ import annotations
@@ -46,7 +46,8 @@ class LLMGateway:
     validation, and cost tracking via LiteLLM.
 
     Args:
-        config: ConfigLoader or None (creates default pointing at ``config/``).
+        config: ConfigLoader or None (creates default pointing at
+            ``config/``).
     """
 
     def __init__(self, config: ConfigLoader | None = None) -> None:
@@ -55,11 +56,13 @@ class LLMGateway:
             self._config = config
         else:
             repo_root = Path(__file__).resolve().parents[3]
-            self._config = ConfigLoader(config_dir=repo_root / _CONFIG_DIR_HINT)
+            self._config = ConfigLoader(
+                config_dir=repo_root / _CONFIG_DIR_HINT,
+            )
         self._models_cache: ModelsConfig | None = None
         self._fallback_chain = FallbackChain()
 
-    def complete(
+    async def complete(
         self,
         request: LLMRequest,
         response_schema: type[StrictModel] | None = None,
@@ -72,7 +75,8 @@ class LLMGateway:
 
         Args:
             request: Typed request envelope.
-            response_schema: Optional Pydantic model for structured output.
+            response_schema: Optional Pydantic model for structured
+                output.
 
         Returns:
             Typed response envelope with cost and fallback metadata.
@@ -81,7 +85,9 @@ class LLMGateway:
             LLMError: When all models in the chain fail or structured
                 output validation fails after retries.
         """
-        config_chain = self._resolve_fallback_chain(prompt_chain=None)
+        config_chain = self._resolve_fallback_chain(
+            prompt_chain=None,
+        )
         fallback_models = [m for m in config_chain if m != request.model_id]
         chain = [request.model_id, *fallback_models]
 
@@ -89,16 +95,16 @@ class LLMGateway:
             structured_output_retries=(1 if response_schema is not None else 0),
         )
 
-        def call_fn(model_id: ModelId) -> LLMResponse:
-            """Closure: single-model call with structured-output retry."""
-            return self._call_with_structured_retry(
+        async def call_fn(model_id: ModelId) -> LLMResponse:
+            """Closure: single-model call with structured retry."""
+            return await self._call_with_structured_retry(
                 model=model_id,
                 request=request,
                 response_schema=response_schema,
                 max_validation_retries=cfg.structured_output_retries,
             )
 
-        result, tried = self._fallback_chain.execute(
+        result, tried = await self._fallback_chain.execute(
             chain=chain,
             call_fn=call_fn,
         )
@@ -124,7 +130,7 @@ class LLMGateway:
             return list(prompt_chain)
         return list(self._get_models_config().defaults.fallback_chain)
 
-    def _call_with_structured_retry(
+    async def _call_with_structured_retry(
         self,
         model: ModelId,
         request: LLMRequest,
@@ -140,7 +146,7 @@ class LLMGateway:
 
         while attempts <= max_validation_retries:
             try:
-                return self._call_and_build_response(
+                return await self._call_and_build_response(
                     model=model,
                     request=request,
                     response_schema=response_schema,
@@ -158,7 +164,7 @@ class LLMGateway:
 
     # -- LiteLLM call --------------------------------------------------------
 
-    def _call_litellm(
+    async def _call_litellm(
         self,
         model: ModelId,
         messages: list[dict[str, str]],
@@ -169,7 +175,7 @@ class LLMGateway:
         response_schema_name: str | None = None,
         seed: int | None = None,
     ) -> tuple[Any, float]:
-        """Call litellm.completion() and return (response, cost_usd)."""
+        """Call litellm.acompletion() and return (response, cost_usd)."""
         kwargs: dict[str, Any] = {
             "model": model,
             "messages": messages,
@@ -185,7 +191,7 @@ class LLMGateway:
             kwargs["seed"] = seed
 
         try:
-            response = litellm.completion(**kwargs)
+            response = await litellm.acompletion(**kwargs)
         except Exception as exc:
             code = classify_litellm_error(exc)
             retryable = code != "llm.context_too_long"
@@ -214,14 +220,14 @@ class LLMGateway:
             self._models_cache = cfg
         return self._models_cache
 
-    def _call_and_build_response(
+    async def _call_and_build_response(
         self,
         model: ModelId,
         request: LLMRequest,
         response_schema: type[StrictModel] | None,
     ) -> LLMResponse:
         """Execute a single LiteLLM call and build the response."""
-        response, cost_usd = self._call_litellm(
+        response, cost_usd = await self._call_litellm(
             model=model,
             messages=request.messages,
             temperature=request.temperature,
