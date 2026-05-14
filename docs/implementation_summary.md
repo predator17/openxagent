@@ -29,6 +29,7 @@
 | 15 | TASK-015 | Pre-Supervisor Prompt-Injection Guard | Done | 2026-05-12 |
 | 16 | TASK-016 | Trend & Mood Scout agent | Done | 2026-05-13 |
 | 17 | TASK-017 | Topic Selector agent | Done | 2026-05-13 |
+| 17.5 | TASK-017.5 | Async LLMGateway + models.yaml config wiring | Not started | — |
 
 ---
 
@@ -4029,3 +4030,240 @@ The following issues were identified during QA review but deferred out of TASK-0
 | I1 | Info | `temperature=0.5` hardcoded in `_call_llm` — not wired to `models.yaml` per-agent config. Scout has same issue. | New task: wire models.yaml into all agents | `topic_selector.py:199` | `TopicSelectorThresholdsConfig` or `ModelsConfig.agents` should provide temperature. |
 | I3 | Info | `test_topic_selector.py` at ~540 lines exceeds 300-line soft target and 500-line refactor flag. | Next refactor window | `tests/unit/agents/test_topic_selector.py` | Extract `TestTopicSelectorSecurity` and `TestTopicSelectorStateIntegration` into separate files. |
 | I4 | Info | No test validates iteration-specific LLM messages ("Generate proposal 1 of 3", "Explore a different angle"). | Low priority | — | Cosmetic prompt engineering, not logic — assert `gw.complete.call_args_list` message content. |
+
+---
+
+## TASK-017.5 — Async LLMGateway + models.yaml config wiring
+
+### 1. Task ID
+
+**TASK-017.5** — Async LLMGateway migration + models.yaml per-agent config wiring
+
+| Field | Value |
+|-------|-------|
+| Phase | Phase 1 — Core Text Pipeline (MVP) |
+| Concern | MEDIUM (2–3 dev-days; cross-cutting refactor touching gateway, fallback chain, 4 agents, config fixes, and tests) |
+| Dependencies | TASK-008 (LLM Gateway — Done), TASK-016 (Scout — Done), TASK-017 (Topic Selector — Done) |
+| Blocks | TASK-018 (Researcher — should build on async pattern), all subsequent agents |
+| Source Documents | Doc #6 §5/§9/§17 R-TOOL-07 (agent conventions, async naming, LLMProvider Protocol); Doc #7 §20 (LLM Gateway Contract); Doc #8 §15 (per-agent model routing via `config/models.yaml`); PRD Tech Stack (LiteLLM); ADR-0009 (fallback chain) |
+| Pre-Implementation Fixes | C1: Doc #8 §15 file reference correction; C2: `config/models.yaml` supervisor model fix; C3: `config/models.yaml` topic_selector model fix |
+| Status | Not started |
+
+### 2. Execution Plan
+
+#### 2.1 Background
+
+TASK-017 QA review identified two architectural issues shared across all agents:
+
+1. **M1 — Sync gateway blocks async event loop.** `LLMGateway.complete()` is synchronous (`def`, not `async def`), using `litellm.completion` (sync). But `Scout.__call__` and `TopicSelector.__call__` are `async def`, meaning the LLM call blocks the event loop. Every future agent (Researcher, Writer, Editor, etc.) will copy this pattern, compounding the debt.
+
+2. **I1 — Hardcoded temperature/max_tokens not wired to models.yaml.** `config/models.yaml` defines per-agent `temperature`, `max_tokens`, `timeout_seconds`, and `fallback_chain`, but no agent reads from it. Both Scout and TopicSelector hardcode these values in `_call_llm`.
+
+#### 2.2 Specification Analysis
+
+**Key normative references:**
+
+- **Doc #7 §20** — LLM Gateway Contract: `LLMRequest`/`LLMResponse` fields, fallback chain rules (Grok-4 → Claude Opus → Zhipu GLM → MiniMax → DeepSeek), structured-output rules. High-stakes agents MUST use `model_id="anthropic/claude-opus-4-7"` as primary (§20.1).
+- **Doc #6 §5/§9/§17** — Agent module conventions; async naming ("no `_async` suffix"); R-TOOL-07: LLM provider clients in `llm/providers/` share a uniform async interface (`LLMProvider` Protocol) — currently unimplemented (`providers/` is a placeholder).
+- **Doc #8 §15** — Per-agent model routing: model, temperature, max_tokens, timeout_seconds, fallback_chain. Stored in `config/models.yaml` as `ModelsConfig`. **Note:** Doc #8 §15 previously referenced `config/model_routing.yaml` (file does not exist); corrected to `config/models.yaml` to align with HLD §10.2, §18, and the actual file on disk (pre-implementation fix C1).
+- **PRD Tech Stack** — LiteLLM supports both `litellm.completion()` (sync) and `litellm.acompletion()` (async). All model IDs use OpenRouter-compatible format (`provider/model`).
+- **ADR-0009** — Fallback chain order is frozen; async migration must not change chain semantics.
+- **Doc #9 §6.1/§6.4** — Async testing: pytest-asyncio strict mode + deterministic event loop policy; no `time.sleep` in tests.
+- **Doc #7 §18** — Tool protocol defines `async def __call__` for all tools; async gateway aligns with this precedent.
+- **Doc #7 §5.2** — `EphemeralState.in_flight_futures: MutableMapping[str, Future[Any]]` for tracking in-flight async operations.
+
+**Affected call sites (9 call sites across 6 files):**
+
+| File | Line | Caller | Current | Required Change |
+|------|------|--------|---------|-----------------|
+| `llm/gateway.py` | 62 | `LLMGateway.complete()` | `def` | `async def` |
+| `llm/gateway.py` | 127 | `_call_with_structured_retry()` | `def` | `async def` |
+| `llm/gateway.py` | 161 | `_call_litellm()` | `litellm.completion` (line 188) | `litellm.acompletion` |
+| `llm/gateway.py` | 217 | `_call_and_build_response()` | `def` | `async def` |
+| `llm/_fallback.py` | 55 | `FallbackChain.execute()` | `def` + sync `call_fn` | `async def` + async `call_fn` |
+| `agents/scout.py` | 202 | `Scout._call_llm()` | sync `gateway.complete()` | `await gateway.complete()` |
+| `agents/topic_selector.py` | 213 | `TopicSelector._call_llm()` | sync `gateway.complete()` | `await gateway.complete()` |
+| `agents/supervisor.py` | 308 | `Supervisor._llm_fallback()` | sync `gateway.complete()` | `await gateway.complete()` + `Supervisor.__call__` must become `async def` |
+| `memory/_llm_moderation.py` | 89 | `LLMModerationPass._call_llm()` | sync `gateway.complete()` | `await gateway.complete()` + `redact()` must become `async def` |
+
+**Config wiring — models.yaml values (after pre-implementation fixes C2/C3):**
+
+| Agent | Model | Temp | Max Tokens | Timeout | Notes |
+|-------|-------|------|-----------|---------|-------|
+| supervisor | `anthropic/claude-opus-4-7` | 0.0 | 2048 | 30s | C2 fix: was `x-ai/grok-4` 0.3; now aligns with Doc #7 §20.1, HLD §4.1, Doc #8 §15 |
+| scout | `x-ai/grok-4` | 0.5 | 4096 | 60s | Note: Doc #8 §15 lists scout.signal temp 0.4; models.yaml has 0.5 — tracked as M1 |
+| topic_selector | `deepseek/deepseek-chat` | 0.5 | 2048 | 30s | C3 fix: was `x-ai/grok-4` 0.4; now aligns with HLD §4.1 "DeepSeek (cost-tier)" |
+
+Agents must read from `ModelsConfig.agents[agent_name]` instead of hardcoding. All model IDs use OpenRouter-compatible format (`provider/model`); LiteLLM routes to OpenRouter via the configured API key.
+
+#### 2.3 Specification Drift Analysis
+
+**Fixed pre-implementation (C1–C3):**
+
+| # | Issue | Severity | Resolution | Docs Updated |
+|---|-------|----------|------------|--------------|
+| C1 | **Doc #8 §15 file naming error** — references `config/model_routing.yaml` but the actual file is `config/models.yaml` (confirmed by HLD §10.2, §18, Doc #6 §5, and file on disk). | HIGH | Fix Doc #8 §15 to reference `config/models.yaml`. | `docs/08_prompt_library_catalog.md` §15 |
+| C2 | **`config/models.yaml` supervisor model violation** — config sets `x-ai/grok-4` temp 0.3, but Doc #7 §20.1 (MUST), HLD §4.1, Doc #8 §15, and PRD all mandate `anthropic/claude-opus-4-7` temp 0.0 for high-stakes agents. | CRITICAL | Fix `config/models.yaml` supervisor entry to `anthropic/claude-opus-4-7` temp 0.0; reorder fallback chain with Claude Opus primary. | `config/models.yaml`, `config/CHANGELOG-config.md` |
+| C3 | **`config/models.yaml` topic_selector model inconsistency** — config says `x-ai/grok-4` temp 0.4, HLD §4.1 says "DeepSeek (cost-tier)", Doc #8 §15 says `x-ai/grok-4` temp 0.5. Three sources disagree on model and temperature. | CRITICAL | Fix `config/models.yaml` to `deepseek/deepseek-chat` temp 0.5 per HLD §4.1 (cost-tier classification). Update `_DEFAULT_MODEL` in `topic_selector.py`. | `config/models.yaml`, `config/CHANGELOG-config.md` |
+
+**Noted / Deferred to later tasks:**
+
+| # | Issue | Severity | Resolution | Docs Updated |
+|---|-------|----------|------------|--------------|
+| D1 | **Supervisor `__call__` currently sync** — must become `async def` to await the gateway. LangGraph supports both sync and async nodes. | LOW | Verify Supervisor's callers handle the change. | — |
+| D2 | **Scout temperature cross-doc inconsistency** — `config/models.yaml` says 0.5, Doc #8 §15 `scout.signal` says 0.4. | MEDIUM | Resolve during config wiring step; default to models.yaml value unless Doc #8 takes precedence. | TBD |
+| D3 | **minimax model ID mismatch** — `config/models.yaml` fallback chain uses `minimax/maximize`, Doc #8 §15 uses `minimax/abab7-chat`. | LOW | Fix to match OpenRouter's actual model ID. | `config/models.yaml` |
+| D4 | **Doc #6 R-TOOL-07 `LLMProvider` Protocol not implemented** — spec requires uniform async provider interface in `llm/providers/`; directory is a placeholder with empty `__init__.py`. Current gateway calls LiteLLM directly. | HIGH | Defer to separate task. TASK-017.5 migrates to `litellm.acompletion` directly; `LLMProvider` Protocol abstraction can be layered on top later. | — |
+| D5 | **Doc #8 prompt-centric vs agent-centric config architecture** — Doc #8 §4/§15 specify per-prompt `model_route` resolving via config; TASK-017.5 uses per-agent `ModelsConfig.agents` dict. The Doc #8 prompt-centric routing was never implemented (`config/model_routing.yaml` doesn't exist). | HIGH | Acknowledge drift; agent-centric approach matches HLD §10.2 and actual `config/models.yaml`. Prompt-level overrides can be layered on later. | — |
+
+> **Drift status:** 3 items fixed pre-implementation (C1–C3), 5 items noted/deferred (D1–D5). Doc updates required for C1, C2, C3.
+
+#### 2.4 Implementation Steps
+
+| Sub-step | Action | Files | Acceptance Gate |
+|----------|--------|-------|-----------------|
+| **0a** | Update `implementation_plan.md` TASK-017.5 status to In-Progress. | `docs/implementation_plan.md` | Status updated |
+| **0b** | **C1 fix**: Correct Doc #8 §15 file reference from `config/model_routing.yaml` to `config/models.yaml`. | `docs/08_prompt_library_catalog.md` | Doc #8 references correct file |
+| **0c** | **C2 fix**: Fix `config/models.yaml` supervisor entry: model → `anthropic/claude-opus-4-7`, temperature → 0.0, fallback chain reordered with Claude Opus primary. Update `_DEFAULT_MODEL` in `supervisor.py` if needed. | `config/models.yaml`, `config/CHANGELOG-config.md` | Config aligns with Doc #7 §20.1, HLD §4.1, Doc #8 §15 |
+| **0d** | **C3 fix**: Fix `config/models.yaml` topic_selector entry: model → `deepseek/deepseek-chat`, temperature → 0.5. Update `_DEFAULT_MODEL` in `topic_selector.py` from `x-ai/grok-4` to `deepseek/deepseek-chat`. | `config/models.yaml`, `src/pred17ator/agents/topic_selector.py`, `config/CHANGELOG-config.md` | Config aligns with HLD §4.1 "DeepSeek (cost-tier)" |
+| **0e** | Fix `minimax/maximize` → `minimax/abab7-chat` in `config/models.yaml` default fallback chain to match Doc #8 §15. | `config/models.yaml` | Model ID matches OpenRouter |
+| **1a** | **TDD Red**: Write failing tests — (a) `test_async_gateway_complete_is_awaitable`, (b) `test_scout_call_llm_awaitable`, (c) `test_topic_selector_call_llm_awaitable`, (d) `test_models_yaml_temperature_used_not_hardcoded`, (e) `test_fallback_chain_async_compatible`. | `tests/unit/llm/test_gateway_async.py`, `tests/unit/agents/test_scout.py`, `tests/unit/agents/test_topic_selector.py` | Tests fail (Red) |
+| **1b** | **TDD Red**: Write failing test for config wiring — verify agent reads temperature/max_tokens from `ModelsConfig.agents` instead of hardcoded values. Use `AsyncMock` per Doc #9 §6.1 (pytest-asyncio strict mode). | `tests/unit/agents/test_scout.py`, `tests/unit/agents/test_topic_selector.py` | Tests fail (Red) |
+| **2a** | **TDD Green**: Migrate `LLMGateway.complete()` to `async def`. Switch `_call_litellm()` from `litellm.completion` to `litellm.acompletion`. Update `_call_with_structured_retry()`, `_call_and_build_response()` to async. | `src/pred17ator/llm/gateway.py` | Gateway tests pass |
+| **2b** | Migrate `FallbackChain.execute()` to async. Update `call_fn` type to async callable. | `src/pred17ator/llm/_fallback.py` | Fallback chain tests pass |
+| **3a** | Update `Scout._call_llm()` to `async def` with `await self._gateway.complete(...)`. Wire temperature/max_tokens/model from `ModelsConfig`. | `src/pred17ator/agents/scout.py` | Scout tests pass |
+| **3b** | Update `TopicSelector._call_llm()` to `async def` with `await self._gateway.complete(...)`. Wire temperature/max_tokens/model from `ModelsConfig`. Remove `_DEFAULT_MODEL` constant. | `src/pred17ator/agents/topic_selector.py` | Topic Selector tests pass |
+| **3c** | Update `Supervisor._llm_fallback()` to async. Change `Supervisor.__call__` to `async def`. Wire config from `ModelsConfig`. | `src/pred17ator/agents/supervisor.py` | Supervisor tests pass |
+| **3d** | Update `LLMModerationPass._call_llm()` and `redact()` to async. Audit all callers of `redact()` in safety pipeline to add `await`. | `src/pred17ator/memory/_llm_moderation.py` | Moderation tests pass |
+| **4** | Remove hardcoded `temperature`/`max_tokens`/`model_id` from all agent `_call_llm` methods. Remove corresponding TODO markers (async-gateway, models-yaml). | All agent files | No hardcoded values remain |
+| **5** | Run full quality suite: `uv run pytest -q`, `uv run ruff check .` (incl. ASYNC rule — Doc #6 §7.2), `uv run mypy --strict src/`, `uv run lint-imports`. | — | All gates green |
+| **6** | Update docs: `implementation_summary.md` (§3–§9), `implementation_plan.md` (status). Verify Doc #8 §15 C1 fix persisted. | `docs/` | Docs accurate |
+
+#### 2.5 Architecture Diagram
+
+```mermaid
+flowchart TD
+    AGENT["Agent.__call__(async)"] -->|"await"| GATEWAY["LLMGateway.complete()<br/>(async def)"]
+    GATEWAY -->|"await litellm.acompletion"| LITELLM["LiteLLM<br/>(async)"]
+    LITELLM -->|"provider/model ID"| OPENROUTER["OpenRouter API<br/>(unified gateway)"]
+    OPENROUTER --> GROK["x-ai/grok-4"]
+    OPENROUTER --> CLAUDE["anthropic/claude-opus-4-7"]
+    OPENROUTER --> DEEPSEEK["deepseek/deepseek-chat"]
+    OPENROUTER --> OTHER["zhipu, minimax, ..."]
+    GATEWAY -->|"on failure"| FALLBACK["FallbackChain.execute()<br/>(async def)"]
+    FALLBACK -->|"await"| GATEWAY
+
+    CONFIG["ModelsConfig<br/>(config/models.yaml)"] -->|"temperature, max_tokens,<br/>model, timeout"| AGENT
+
+    PROVIDERS["llm/providers/<br/>(LLMProvider Protocol)"] -.-o|"deferred (D4)"| GATEWAY
+
+    style GATEWAY fill:#2e8b2e,stroke:#2e8b2e,color:#fff
+    style CONFIG fill:#3060a0,stroke:#3060a0,color:#fff
+    style PROVIDERS fill:#999,stroke:#999,color:#fff
+    style OPENROUTER fill:#6b3fa0,stroke:#6b3fa0,color:#fff
+```
+
+#### 2.6 Key Design Decisions
+
+1. **`litellm.acompletion` over `run_in_executor`**: Using litellm's native async API is simpler, more efficient, and avoids thread-pool overhead compared to wrapping sync calls in `asyncio.to_thread`. LiteLLM officially supports `acompletion`.
+
+2. **`PromptLoader` stays sync**: `load()` and `render()` are CPU/disk-bound with caching — no async benefit. Only the LLM call itself needs to be async.
+
+3. **Config wiring via `ModelsConfig.agents` dict**: Each agent reads `ModelsConfig.agents[agent_name]` for temperature, max_tokens, model, and timeout. This matches the existing `config/models.yaml` structure and `ModelsConfig` Pydantic model. **Note (D5):** Doc #8 §4/§15 specify a prompt-centric routing pattern (`model_route` per prompt YAML resolving via config) that was never implemented. The agent-centric approach used here aligns with HLD §10.2 and the actual config file; prompt-level overrides can be layered on later without breaking this interface.
+
+4. **Supervisor `__call__` becomes async**: Currently the only sync agent. LangGraph supports both (D1), but consistency across all agents is preferable. All Supervisor callers must be verified.
+
+5. **`FallbackChain` `call_fn` becomes async callable**: The fallback chain must call the gateway async, so its callback type changes from `Callable[[ModelId], object]` to `Callable[[ModelId], Awaitable[object]]`.
+
+6. **OpenRouter as unified API surface**: All model IDs use OpenRouter-compatible format (`provider/model`). LiteLLM routes to OpenRouter via the configured API key. This matches the PRD Tech Stack ("Native ChatOpenRouter, single key, model switching by string") and HLD §10.1. No direct provider API calls.
+
+7. **`LLMProvider` Protocol deferred (D4)**: Doc #6 R-TOOL-07 specifies a uniform async provider interface in `llm/providers/`, but the directory is a placeholder. TASK-017.5 migrates to `litellm.acompletion` directly in `gateway.py`. The `LLMProvider` Protocol abstraction can be layered on top in a future task without changing the agent-facing API.
+
+8. **Async naming convention**: Per Doc #6 §9, async functions use the same name as their sync counterparts — no `_async` suffix. The caller infers `async` from `await`.
+
+#### 2.7 Testing Approach
+
+| Test Category | File | Estimated Tests | Doc #9 Reference |
+|---------------|------|----------------|------------------|
+| Gateway async behaviour | `tests/unit/llm/test_gateway_async.py` | ~5 | §6.1 (pytest-asyncio strict mode + deterministic event loop policy) |
+| Config wiring — Scout | `tests/unit/agents/test_scout.py` | ~3 | §6.4 (no `time.sleep`, use `asyncio.wait_for`) |
+| Config wiring — TopicSelector | `tests/unit/agents/test_topic_selector.py` | ~2 | §6.1 |
+| Supervisor async migration | `tests/unit/agents/test_supervisor.py` | ~2 | §9.3 (IT-supervisor-001..030 mandatory IDs) |
+| Fallback chain async | `tests/unit/llm/test_fallback.py` | ~2 | §6.1 |
+| Pre-implementation config fixes | `tests/unit/config/` | ~3 | Verify supervisor=claude-opus, topic_selector=deepseek |
+| Regression — full suite | — | All existing tests must still pass | `asyncio_mode = auto` (Appendix B) |
+
+#### 2.8 Risks and Mitigations
+
+| Risk | Severity | Mitigation |
+|------|----------|------------|
+| Pre-implementation: C2/C3 config fixes break existing tests that hardcode `x-ai/grok-4` | MEDIUM | Update `_DEFAULT_MODEL` in `topic_selector.py` and `supervisor.py`; fix mock model IDs in tests |
+| Supervisor `__call__` signature change breaks callers | MEDIUM | LangGraph natively supports async nodes; verify graph builder handles the change |
+| `litellm.acompletion` has different error types | LOW | LiteLLM aims for API parity between sync/async; test fallback chain with mocked errors |
+| `LLMModerationPass.redact()` becomes async — upstream callers must await | LOW | Audit all callers of `redact()` (safety pipeline) and add `await` |
+| Test suite has many mocks assuming sync `gateway.complete()` | MEDIUM | Update all mock side_effects to be async-compatible; use `AsyncMock` (Doc #9 §6.1) |
+| Doc #6 ASYNC ruff rule flags current sync calls in async methods | LOW | The migration resolves this; ruff ASYNC rule (Doc #6 §7.2) will pass after migration |
+| Scout temperature discrepancy (models.yaml 0.5 vs Doc #8 §15 0.4) | LOW | Resolve during config wiring; default to models.yaml value, document decision |
+
+### 3. Implementation Details
+
+*(To be filled upon implementation completion)*
+
+### 4. Test Cases
+
+*(To be filled upon implementation completion)*
+
+### 5. Test Coverage
+
+*(To be filled upon implementation completion)*
+
+### 6. Specification Drift
+
+> **Status: 3 items fixed pre-implementation (C1–C3), 5 items noted/deferred (D1–D5).**
+
+**Fixed pre-implementation:**
+
+| # | Drift | Docs Updated | Resolution |
+|---|-------|-------------|------------|
+| C1 | Doc #8 §15 references non-existent `config/model_routing.yaml` | `docs/08_prompt_library_catalog.md` §15 | Corrected to `config/models.yaml` |
+| C2 | `config/models.yaml` supervisor uses `x-ai/grok-4` temp 0.3 (violates Doc #7 §20.1 MUST, HLD §4.1, Doc #8 §15, PRD) | `config/models.yaml`, `config/CHANGELOG-config.md` | Fixed to `anthropic/claude-opus-4-7` temp 0.0 |
+| C3 | `config/models.yaml` topic_selector uses `x-ai/grok-4` temp 0.4 (inconsistent with HLD §4.1 DeepSeek, Doc #8 §15 temp 0.5) | `config/models.yaml`, `config/CHANGELOG-config.md` | Fixed to `deepseek/deepseek-chat` temp 0.5 |
+
+**Noted / Deferred:**
+
+| # | Drift | Docs Updated | Resolution |
+|---|-------|-------------|------------|
+| D1 | Supervisor `__call__` changes from sync to async | — | LangGraph supports both; no spec change needed. |
+| D2 | Scout temperature: models.yaml 0.5 vs Doc #8 §15 0.4 | TBD | Resolve during config wiring |
+| D3 | minimax model ID: models.yaml `minimax/maximize` vs Doc #8 §15 `minimax/abab7-chat` | TBD | Fix during pre-implementation step 0e |
+| D4 | Doc #6 R-TOOL-07 `LLMProvider` Protocol not implemented; `llm/providers/` is placeholder | — | Defer to separate task |
+| D5 | Doc #8 prompt-centric config routing never implemented | — | Acknowledged; agent-centric approach matches HLD |
+
+### 7. Revised Documents
+
+| Document | Section | Change | Date |
+|----------|---------|--------|------|
+| `docs/08_prompt_library_catalog.md` | §15 | C1: Fix file reference from `config/model_routing.yaml` to `config/models.yaml` | 2026-05-14 |
+| `config/models.yaml` | supervisor, topic_selector, defaults | C2: supervisor → `anthropic/claude-opus-4-7` temp 0.0; C3: topic_selector → `deepseek/deepseek-chat` temp 0.5; minimax ID fix | 2026-05-14 |
+| `config/CHANGELOG-config.md` | — | Document C2, C3, minimax config changes | 2026-05-14 |
+| `docs/implementation_summary.md` | TASK-017.5 | §1–§9 written (plan phase); integrated review findings C1–C3, D1–D5, H1–H4, M1–M5 | 2026-05-14 |
+| `docs/implementation_plan.md` | TASK-017.5 | Status: Not started → In-Progress | TBD |
+
+### 8. Git Commit ID
+
+| Commit | Message | Date |
+|--------|---------|------|
+| TBD | TBD | TBD |
+
+### 9. Critical Notes
+
+1. **Timing rationale**: This task should execute **before TASK-018** (Researcher agent). The Researcher will have LLM calls via the gateway, and building it on the async pattern from day one prevents accumulating more sync debt.
+2. **Bundled scope**: M1 (async gateway) and I1 (config wiring) are combined because they both touch the `_call_llm()` method in every agent. Doing them separately means touching the same code twice.
+3. **No new dependencies**: `litellm.acompletion` is already available in the installed `litellm>=1.40` package. No `uv add` required.
+4. **`PromptLoader` stays sync**: File I/O is cached after first load; Jinja2 rendering is CPU-bound. No async benefit.
+5. **OpenRouter model ID format**: All model IDs use OpenRouter-compatible format (`provider/model`). The LiteLLM library routes these to OpenRouter via the configured API key. No direct provider API calls are made. User confirmed OpenRouter will be the unified API surface for all models including Claude Opus 4.7, DeepSeek, and xAI Grok.
+6. **Pre-implementation fixes (C1–C3)**: Three specification drift items were identified during the TASK-017.5 document review and must be fixed before implementation begins. These are config/doc corrections that don't change the implementation approach but ensure the config wiring targets the correct values.
+7. **Async precedent in Tool protocol**: Doc #7 §18 defines all tools as `async def __call__`. The gateway async migration aligns with this existing pattern — the gateway was the only remaining sync component in an otherwise async tool layer.
+8. **EphemeralState.in_flight_futures**: Doc #7 §5.2 defines `in_flight_futures: MutableMapping[str, Future[Any]]` for tracking in-flight async operations. The async gateway may interact with this pattern for concurrent LLM calls during Visual Artist parallel image generation (Phase 2). This is out of scope for TASK-017.5 but the async migration enables it.
+9. **Doc #6 ASYNC ruff rule**: Doc #6 §7.2 enables the `ASYNC` ruff rule ("no blocking calls in async fns"). The current sync `gateway.complete()` calls from within async `__call__` methods should be flagged by this rule. The migration resolves this linting issue as a side effect.
+10. **Cross-document audit summary**: The TASK-017.5 review audited PRD, Doc #2–#4, Doc #6–#9, Doc #11–#13, ADR-0009, source code (6 files), and config files. 16 issues identified: 3 CRITICAL (fixed pre-implementation), 4 HIGH, 5 MEDIUM, 4 LOW. Full findings documented in §2.2–§2.3 and §6.

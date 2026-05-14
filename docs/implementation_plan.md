@@ -370,6 +370,19 @@ flowchart TD
 **Completion Notes:** 27 tests pass. topic_selector.py=306 lines. Config-driven ranking via TopicSelectorThresholdsConfig. Doc #4 FR-01.4 updated with mood normalization + novelty deferral drift. All gates green: ruff, black, mypy --strict, lint-imports, pytest (1412 passed, 0 failed).
 **Risks / Notes:** Citations must be real URLs from Scout payload — no hallucinated sources.
 
+**Task ID:** TASK-017.5
+**Title:** Async LLMGateway + models.yaml config wiring
+**Description:** **TDD.** Migrate `LLMGateway.complete()` from sync to async (`litellm.acompletion`). Wire per-agent `temperature`, `max_tokens`, `model`, `timeout` from `config/models.yaml` into all agents instead of hardcoding. Update `FallbackChain`, Supervisor, Scout, TopicSelector, and LLMModerationPass to async. Ensures TASK-018+ build on correct async pattern.
+**Source Documents:** Doc #8 §15 (models.yaml routing); PRD Tech Stack (LiteLLM async); ADR-0009 (fallback chain).
+**Acceptance Criteria:**
+- Red: tests assert (a) gateway.complete is awaitable, (b) agents read temperature from models.yaml not hardcoded values, (c) fallback chain works with async callables, (d) all existing tests still pass after migration.
+- Green: implementation passes all four.
+- Refactor: remove hardcoded temperature/max_tokens/model_id and TODO markers from all agents.
+**Dependencies:** TASK-008, TASK-016, TASK-017
+**Estimated Effort:** Medium — 2–3 dev-days
+**Validation Steps:** `uv run pytest tests/ -q` (full regression), `uv run ruff check .`, `uv run mypy --strict src/`, `uv run lint-imports`.
+**Risks / Notes:** Supervisor `__call__` changes from sync to async — LangGraph supports both but callers must be verified.
+
 **Task ID:** TASK-018
 **Title:** Researcher agent + RAG over Memory
 **Description:** **TDD.** Implement `agents/researcher.py` (P-06, P-07) producing `ResearchBrief` with 100 %-cited claims; supports re-invocation up to 2× for fact fixes (BR-04). Pulls from Chroma memory + web search tool.
