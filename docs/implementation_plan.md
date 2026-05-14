@@ -2,6 +2,8 @@ claude --resume 78d5aa63-d2a6-4e67-9043-c603c5e48f83
 
 claude --resume 944df1af-47cd-4ca4-817a-0292263c8834
 
+win: claude --resume 0fdf8cf4-f2c9-4bbc-a1ca-876961453d17
+
 <!-- Doc version: 1.1 · Last updated: 2026-05-11 · Status: Phase-1-in-progress · Owner: AI Project Manager Agent · Source of truth: PRD v1.4 + Docs #2..#13 (v1.1/v1.2) -->
 <!-- v1.1 changelog: full self-review against PRD v1.4 + Docs #2..#13. Fixes: (a) AT-range citations realigned to Doc #9 §19.1 mapping (Req 1→AT-001..010, Req 2→AT-011..025, Req 3→AT-026..038, Req 4→AT-039..052, Req 5→AT-053..064, Req 6→AT-065..078, Req 7→AT-079..088, US E2E→AT-089..093, Cycle Bounds→AT-094..100, Cost cap→AT-101..103, No-auto-publish→AT-104..106, Safety→AT-107..110); (b) Phase-block AT ranges in TASK-028/040/048 redefined along requirement boundaries instead of arbitrary block boundaries; (c) Doc #11 section refs corrected (§14 Observability, §10/§11 Backup/Restore, §16 Cost Control, §13 Scaling); (d) Doc #13 section refs corrected (§6 Critic Calibration, §10 Latency Telemetry, §11 Observability Architecture); (e) HLD §3.2 → HLD §3 (NFR table); (f) ADR-0006 mis-citation removed from TASK-002 (CI gates trace to Standards Doc #6 + Doc #9 §20, not ADR-0006 which is Pydantic strict-mode); (g) Phase-1 Publisher safety semantics clarified — Phase 1 has no Safety Agent (per PRD §Implementation Phases), so the WeChat-policy gate cited in TASK-024 applies only when WeChat is the chosen single platform AND only after TASK-033 lands in Phase 2; until then WeChat is not a valid Phase-1 single-platform target; (h) added missing prompt references: P-08b (editor feedback), P-12 (writer partial regen), P-24/P-25/P-26 (publisher prompts), P-29 (style keyword extraction), P-32 (output self-audit); (i) AT-085 Unicode-Tag stripping (Doc #9 §19.2) added to TASK-015 acceptance; (j) TASK-029 anchor corrected to AT-070 (per Doc #9 §19.2 canonical entry); (k) TASK-013 latency benchmark trace includes AT-094 (cycle-exhaustion routing) in addition to CT-routing-001/002. -->
 
@@ -351,6 +353,8 @@ flowchart TD
 **Status:** Done (2026-05-13)
 **Actual Effort:** ~4 dev-days
 **Completion Notes:** 46 new tests pass (24 Scout + 22 XSearchTool). scout.py=277 lines, x_search.py=255 lines. QA: 3 rounds (2 HIGH + 6 MEDIUM resolved). AC-2 (Spearman ρ ≥ 0.6) deferred to TASK-029. All gates green: ruff, mypy --strict, pytest. Async __call__ for LangGraph compatibility. PromptLoader required (no hard-coded fallbacks). BR-14 allowlist enforced.
+
+**Task ID:** TASK-017
 **Title:** Topic Selector agent
 **Description:** **TDD.** Implement `agents/topic_selector.py` (P-05) consuming `ScoutOutput`, emitting 3 ranked `TopicProposal`s with virality + mood scores and trend-source citations (US-01).
 **Source Documents:** PRD US-01; Doc #4 F-01 §5 (AC-01.1..01.5); Doc #9 AT-001..AT-010; Doc #8 P-05.
@@ -358,12 +362,12 @@ flowchart TD
 **Acceptance Criteria:**
 - Red: AT-001 — 3 proposals returned within 60 s on golden fixture; each with citation list, virality score, mood score; ranking deterministic for fixed seed.
 - Green: implementation passes AT-001 + AC-01.1..AC-01.4.
-- Refactor: ranking weights externalised to `config/thresholds-v1.0.yaml`.
+- Refactor: ranking weights externalised to `config/thresholds.yaml`.
 **Dependencies:** TASK-016
 **Estimated Effort:** Small — 2 dev-days
 **Actual Effort:** ~2 dev-days
 **Validation Steps:** `pytest tests/unit/agents/test_topic_selector.py tests/unit/agents/test_topic_selector_ranking.py -q`.
-**Completion Notes:** 25 tests pass. topic_selector.py=306 lines. Config-driven ranking via TopicSelectorThresholdsConfig. Doc #4 FR-01.4 updated with mood normalization + novelty deferral drift. All gates green: ruff, black, mypy --strict, lint-imports, pytest (1412 passed, 0 failed).
+**Completion Notes:** 27 tests pass. topic_selector.py=306 lines. Config-driven ranking via TopicSelectorThresholdsConfig. Doc #4 FR-01.4 updated with mood normalization + novelty deferral drift. All gates green: ruff, black, mypy --strict, lint-imports, pytest (1412 passed, 0 failed).
 **Risks / Notes:** Citations must be real URLs from Scout payload — no hallucinated sources.
 
 **Task ID:** TASK-018

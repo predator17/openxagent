@@ -260,7 +260,7 @@ class TestTopicSelectorAgent:
         result = await sel(_state())
         top = result["topic_proposal"]
         assert isinstance(top, TopicProposal)
-        assert top.virality_score >= mid.virality_score
+        assert top.title == "High"
 
     @pytest.mark.asyncio
     async def test_each_proposal_has_citations(self) -> None:
@@ -485,3 +485,56 @@ class TestTopicSelectorFallback:
         )
         result = await sel(_state())
         assert result["topic_proposal"].title == "HighMood"
+
+    @pytest.mark.asyncio
+    async def test_dict_response_content_parsed_correctly(self) -> None:
+        """LLM returning dict content (structured output) is parsed correctly."""
+        p = _proposal(title="DictProposal", virality_score=0.8)
+        gw = MagicMock()
+        gw.complete.return_value = MagicMock(
+            content=p.model_dump(),
+            model_used="x-ai/grok-4",
+            cost=CostBreakdown(llm_usd=0.01, total_usd=0.01),
+            finish_reason="stop",
+            fallback_chain_used=[],
+        )
+        sel = _selector(gateway=gw)
+        result = await sel(_state())
+        assert result["topic_proposal"] is not None
+        assert result["topic_proposal"].title == "DictProposal"
+
+    @pytest.mark.asyncio
+    async def test_partial_llm_failure_returns_fewer_proposals(self) -> None:
+        """When 1 of 3 LLM calls fails, agent returns 2 valid proposals."""
+        proposals = [
+            _proposal(title="Alpha", virality_score=0.9),
+            _proposal(title="Beta", virality_score=0.7),
+        ]
+        gw = MagicMock()
+        gw.complete.side_effect = [
+            # First call: returns valid proposal
+            MagicMock(
+                content=proposals[0].model_dump_json(),
+                model_used="x-ai/grok-4",
+                cost=CostBreakdown(llm_usd=0.01, total_usd=0.01),
+                finish_reason="stop",
+                fallback_chain_used=[],
+            ),
+            # Second call: fails
+            RuntimeError("timeout"),
+            # Third call: returns valid proposal
+            MagicMock(
+                content=proposals[1].model_dump_json(),
+                model_used="x-ai/grok-4",
+                cost=CostBreakdown(llm_usd=0.01, total_usd=0.01),
+                finish_reason="stop",
+                fallback_chain_used=[],
+            ),
+        ]
+        sel = _selector(gateway=gw)
+        result = await sel(_state())
+        alts = result["messages"][0].additional_kwargs["alternatives"]
+        assert len(alts) == 2
+        parsed = [TopicProposal.model_validate_json(j) for j in alts]
+        titles = {p.title for p in parsed}
+        assert titles == {"Alpha", "Beta"}

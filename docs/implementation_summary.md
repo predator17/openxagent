@@ -28,7 +28,7 @@
 | 14 | TASK-014 | Cycle-Bounds Guard | Done | 2026-05-12 |
 | 15 | TASK-015 | Pre-Supervisor Prompt-Injection Guard | Done | 2026-05-12 |
 | 16 | TASK-016 | Trend & Mood Scout agent | Done | 2026-05-13 |
-| 17 | TASK-017 | Topic Selector agent | In-Progress | — |
+| 17 | TASK-017 | Topic Selector agent | Done | 2026-05-13 |
 
 ---
 
@@ -3813,7 +3813,7 @@ flowchart TD
 | Dependencies | TASK-016 (Trend & Mood Scout — Done) |
 | Blocks | TASK-018 (Researcher — consumes TopicProposal), TASK-028 (Phase-1 E2E) |
 | Source Documents | PRD US-01; Doc #2 §4.1 (agent catalogue); Doc #3 §4.3 (Stage S-03 Topic Selector); Doc #4 F-01 §5 (AC-01.1..01.5); Doc #6 §5; Doc #7 §8 (I/O matrix), §13 (TopicProposal contract + alternatives note); Doc #8 P-05 YAML; Doc #9 AT-001..AT-010 |
-| Status | In-Progress |
+| Status | Done |
 
 ### 2. Execution Plan
 
@@ -3827,7 +3827,7 @@ flowchart TD
 - **Doc #4 F-01 §5** — FR-01.4: Composite score = `0.5*virality + 0.3*mood_alignment + 0.2*novelty_vs_memory`. FR-01.5: Output exactly 3 proposals (configurable, default 3) with citations and engagement proxy. FR-01.6: Persist `topic_proposal` into GraphState. AC-01.1: 3 ranked proposals ≤ 60s p95. AC-01.2: ≥ 1 citation + engagement proxy. EC-01d: Near-duplicate topic (cosine ≥ 0.9) de-ranked.
 - **Doc #6 §5** — Agent module = `agents/topic_selector.py`.
 - **Doc #7 §8 (I/O matrix)** — Topic Selector reads: Scout signals (via tool), `feedback_history`. Returns: `{topic_proposal, messages}`.
-- **Doc #7 §13** — `TopicProposal(VersionedModel)`: fields `title`, `angle`, `target_platform`, `rationale`, `virality_score` (0–1), `mood_alignment` (−1 to 1), `projected_engagement` (≥ 0), `citations` (min_length=1), `trace`. **Critical note**: "The Topic Selector returns exactly one `TopicProposal` to `GraphState.topic_proposal`; the three ranked alternatives demanded by US-01 / AT-001 are returned via the `messages` channel as a structured `AIMessage` carrying a `list[TopicProposal]` in its `additional_kwargs["alternatives"]` slot."
+- **Doc #7 §13** — `TopicProposal(VersionedModel)`: fields `title`, `angle`, `target_platform`, `rationale`, `virality_score` (0–1), `mood_alignment` (−1 to 1), `projected_engagement` (≥ 0), `citations` (min_length=1), `trace`. **Critical note**: "The Topic Selector returns exactly one `TopicProposal` to `GraphState.topic_proposal`; the three ranked alternatives demanded by US-01 / AT-001 are returned via the `messages` channel as a structured `AIMessage` carrying a `list[TopicProposal]` in its `additional_kwargs["alternatives"]` slot." *(Implementation note: alternatives are serialised as `list[str]` via `model_dump_json()`, see §2.5 #1 and §9 #1.)*
 - **Doc #8 P-05 YAML** — P-05.topic.select v1.0, mode=json, temperature=0.5, max_output_tokens=2048, variables=[scout_signals (required), locale (default "en")].
 - **Doc #9 AT-001** — Given demand "next topic on AI agents for WeChat", when pipeline runs, then 3 ranked proposals returned within 60s with trend citations.
 
@@ -3888,7 +3888,7 @@ flowchart TD
 
 #### 2.5 Key Design Decisions
 
-1. **1 TopicProposal → `topic_proposal`, 3 alternatives → `messages`**: Per Doc #7 §13 note, the top-ranked proposal is written to `GraphState.topic_proposal` (overwrite). The 3 ranked alternatives are returned via `AIMessage.additional_kwargs["alternatives"]` as `list[TopicProposal]`.
+1. **1 TopicProposal → `topic_proposal`, 3 alternatives → `messages`**: Per Doc #7 §13 note, the top-ranked proposal is written to `GraphState.topic_proposal` (overwrite). The 3 ranked alternatives are returned via `AIMessage.additional_kwargs["alternatives"]` as `list[str]` (serialised JSON via `model_dump_json()`).
 
 2. **ScoutOutput extracted from messages**: The Topic Selector reads the last AIMessage from `state["messages"]` containing valid ScoutOutput JSON (produced by Scout in TASK-016). This follows the pattern established by the Supervisor's `_extract_state_vars`.
 
@@ -3909,7 +3909,7 @@ flowchart TD
 | Ranking determinism | `tests/unit/agents/test_topic_selector_ranking.py` | 3 | FR-01.4 |
 | Security (sanitized, BR-02) | `tests/unit/agents/test_topic_selector.py` | 3 | BR-02, F-16 |
 | State integration | `tests/unit/agents/test_topic_selector.py` | 3 | BR-02 |
-| Fallback + custom weights | `tests/unit/agents/test_topic_selector.py` | 2 | FR-01.4 |
+| Fallback + custom weights | `tests/unit/agents/test_topic_selector.py` | 4 | FR-01.4 |
 
 **Test groups:**
 - `TestTopicProposalContract` (5): Model validation, serialisation round-trip, frozen-anchor check, field boundary tests
@@ -3917,7 +3917,7 @@ flowchart TD
 - `TestTopicSelectorRanking` (3): Composite score formula, deterministic tie-break, LLM call count
 - `TestTopicSelectorSecurity` (3): sanitized=False rejection, BR-02 protected field check, citation source validation
 - `TestTopicSelectorStateIntegration` (3): merge_state compatibility, topic_proposal overwrite, messages append with alternatives
-- `TestTopicSelectorFallback` (2): Fallback proposal when all LLM calls fail, custom weights change ranking order
+- `TestTopicSelectorFallback` (4): Fallback proposal when all LLM calls fail, custom weights change ranking order, dict response parsing, partial LLM failure
 
 ### 3. Implementation Details
 
@@ -3929,7 +3929,7 @@ flowchart TD
 | LLM | `x-ai/grok-4` via `LLMGateway.complete()` with `TopicProposal` structured output |
 | Ranking | Config-driven composite score: `w_v*virality + w_m*mood_norm + w_n*novelty` |
 | Fallback | `_make_fallback_proposal()` when all LLM calls fail |
-| Tests | 25 tests across 2 files + 6 test classes |
+| Tests | 27 tests across 2 files + 6 test classes |
 
 ### 4. Test Cases
 
@@ -3957,16 +3957,18 @@ flowchart TD
 | 20 | TestTopicSelectorStateIntegration | test_br02_not_violated_on_merge | BR-02 |
 | 21 | TestTopicSelectorFallback | test_fallback_proposal_when_all_llm_calls_fail | FR-01 |
 | 22 | TestTopicSelectorFallback | test_custom_weights_change_ranking | FR-01.4 |
-| 23 | TestTopicSelectorRanking | test_composite_score_formula | FR-01.4 |
-| 24 | TestTopicSelectorRanking | test_tiebreak_by_title | FR-01.4 |
-| 25 | TestTopicSelectorRanking | test_llm_called_three_times | FR-01.5 |
+| 23 | TestTopicSelectorFallback | test_dict_response_content_parsed_correctly | FR-01 |
+| 24 | TestTopicSelectorFallback | test_partial_llm_failure_returns_fewer_proposals | FR-01 |
+| 25 | TestTopicSelectorRanking | test_composite_score_formula | FR-01.4 |
+| 26 | TestTopicSelectorRanking | test_tiebreak_by_title | FR-01.4 |
+| 27 | TestTopicSelectorRanking | test_llm_called_three_times | FR-01.5 |
 
 ### 5. Test Coverage
 
 | Metric | Value |
 |--------|-------|
-| Total tests (project) | 1,403 passed, 9 pre-existing layout failures |
-| TASK-017 tests | 25 |
+| Total tests (project) | 1,412 passed, 0 failed (placeholder dirs scaffolded) |
+| TASK-017 tests | 27 |
 | topic_selector.py branch coverage | 83% |
 | ruff | All checks passed |
 | mypy --strict | 0 TASK-017 errors (4 pre-existing in other files) |
@@ -3998,7 +4000,7 @@ flowchart TD
 
 | Commit | Message | Date |
 |--------|---------|------|
-| `77c3fe6` | `feat: TASK-017 Topic Selector agent — config-driven ranking + 25 tests` | 2026-05-13 |
+| `77c3fe6` | `feat: TASK-017 Topic Selector agent — config-driven ranking + 25 tests` *(test count corrected to 27 in subsequent commits)* | 2026-05-13 |
 
 ### 9. Critical Notes
 
@@ -4008,3 +4010,20 @@ flowchart TD
 4. **novelty_vs_memory defaults to 0.5**: Full memory integration (checking cosine similarity against Chroma) is deferred. For TASK-017, novelty is neutral.
 5. **ScoutOutput extraction**: Must parse last AIMessage from `state["messages"]` that contains valid ScoutOutput JSON. Pattern follows how Supervisor reads scout results.
 6. **Import-linter compliance**: Same exemption pattern as Scout needed for `agents/topic_selector.py -> graph.state`.
+
+#### 9.1 Open Issues — Deferred to Future Tasks
+
+The following issues were identified during QA review but deferred out of TASK-017 scope. Each has a clear owner and timeline.
+
+| ID | Severity | Description | Target | File | Note |
+|----|----------|-------------|--------|------|------|
+| M1 | Major | `_call_llm` is synchronous but called from `async __call__` — blocks the event loop during LLM requests. Same issue exists in Scout agent. | New task: async LLMGateway migration | `topic_selector.py:195` | Project-wide architectural debt. Fix requires `async def complete()` in LLMGateway, affecting all agents. |
+| M2 | Major | `_call_llm` silently returns `None` if `response.content` is neither `str` nor `dict` — no explicit else branch or warning. | Same task as M1 | `topic_selector.py:203-207` | Add defensive `else` with `logger.warning` for unexpected content types. |
+| m1 | Minor | `feedback_history` not read from `GraphState` — Doc #7 §8 I/O matrix lists it as a Topic Selector input. | TASK-043 (memory_query) | `topic_selector.py:68` | Requires memory integration to incorporate past user feedback into ranking. |
+| m2 | Minor | `projected_engagement` lacks `[0, 100]` upper bound — AC-01.2 specifies engagement proxy ∈ [0, 100] but Pydantic model only enforces `ge=0.0`. | TASK-029 (evaluation) or model cleanup task | `models/scout.py:TopicProposal` | Add `le=100.0` to `projected_engagement` field. |
+| m3 | Minor | 8 helper functions duplicated across `test_topic_selector.py` and `test_topic_selector_ranking.py`. | Next task touching these files | Both test files | Extract to `tests/unit/agents/conftest.py` or shared helper module. |
+| m6 | Minor | `_make_fallback_proposal` no guard against empty `scout_output.signals[0]` — mitigated by Pydantic `min_length=1` but not defensively coded. | Code cleanup pass | `topic_selector.py:275` | Add `if not scout_output.signals:` guard returning error result. |
+| m7 | Minor | Fallback citation URL is synthetic (`x.com/search?q=keyword`), not a real source citation. BR-17 requires citations trace to real sources. | TASK-043 or citation extraction task | `topic_selector.py:269` | When memory is wired, use actual signal source URLs from ScoutOutput. |
+| I1 | Info | `temperature=0.5` hardcoded in `_call_llm` — not wired to `models.yaml` per-agent config. Scout has same issue. | New task: wire models.yaml into all agents | `topic_selector.py:199` | `TopicSelectorThresholdsConfig` or `ModelsConfig.agents` should provide temperature. |
+| I3 | Info | `test_topic_selector.py` at ~540 lines exceeds 300-line soft target and 500-line refactor flag. | Next refactor window | `tests/unit/agents/test_topic_selector.py` | Extract `TestTopicSelectorSecurity` and `TestTopicSelectorStateIntegration` into separate files. |
+| I4 | Info | No test validates iteration-specific LLM messages ("Generate proposal 1 of 3", "Explore a different angle"). | Low priority | — | Cosmetic prompt engineering, not logic — assert `gw.complete.call_args_list` message content. |

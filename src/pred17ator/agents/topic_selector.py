@@ -48,6 +48,10 @@ _DEFAULT_THRESHOLDS = TopicSelectorThresholdsConfig(
 # TODO(TASK-043): Wire memory_query tool for novelty_vs_memory scoring.
 # Currently defaults to 0.5 (neutral). Full integration requires Chroma
 # cosine similarity check against recent topics (Doc #4 FR-01.4, EC-01d).
+# TODO(TASK-043): Read feedback_history from GraphState for proposal
+# ranking — Doc #7 ss8 lists it as a Topic Selector input.
+# TODO(async-gateway): Make _call_llm async when LLMGateway.complete()
+# becomes async. Currently sync call blocks the event loop (same as Scout).
 _ZERO_COST = CostBreakdown(llm_usd=0.0, total_usd=0.0)
 
 
@@ -155,7 +159,7 @@ class TopicSelector:
                 "role": "user",
                 "content": (
                     f"Generate proposal {i + 1} of {num_proposals}."
-                    f' {"Explore a different angle." if i > 0 else ""}'
+                    f" {'Explore a different angle.' if i > 0 else ''}"
                 ),
             }
             messages = [*base_messages, iteration_msg]
@@ -195,6 +199,8 @@ class TopicSelector:
         iteration: int,
     ) -> TopicProposal | None:
         """Call LLMGateway with structured output validation."""
+        # TODO(models-yaml): Read temperature/max_tokens from models.yaml
+        # per-agent config instead of hardcoding. Same issue in Scout.
         try:
             request = LLMRequest(
                 messages=messages,
@@ -213,6 +219,8 @@ class TopicSelector:
                 return TopicProposal.model_validate(content)
             if isinstance(content, str):
                 return TopicProposal.model_validate_json(content)
+            # TODO(async-gateway): Add explicit else branch with
+            # logger.warning for unexpected content types.
         except Exception:
             logger.warning(
                 "topic_selector_llm_failure",
@@ -272,7 +280,10 @@ class TopicSelector:
             cost=_ZERO_COST,
             latency_ms=0,
         )
+        # TODO(cleanup): Add guard for empty signals list despite Pydantic min_length=1.
         signal = scout_output.signals[0]
+        # TODO(TASK-043): Use real signal source URL instead of synthetic
+        # search link. BR-17 requires citations trace to real sources.
         citation = Citation(
             url=f"https://x.com/search?q={signal.keyword}",
             title=signal.keyword,
