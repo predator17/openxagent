@@ -8,6 +8,23 @@ entry here and a semver-bumped filename (for versioned configs).
 
 ---
 
+## [models] - 2026-05-14
+
+### Changed
+- `models.yaml` -- supervisor: model changed from `x-ai/grok-4` to
+  `anthropic/claude-opus-4-7`, temperature from 0.3 to 0.0, fallback chain
+  reordered with Claude Opus primary. Aligns with Doc #7 §20.1 (MUST),
+  HLD §4.1, Doc #8 §15, PRD (high-stakes agents). Source: TASK-017.5 C2.
+- `models.yaml` -- topic_selector: model changed from `x-ai/grok-4` to
+  `deepseek/deepseek-chat`, temperature from 0.4 to 0.5, fallback chain
+  reordered with DeepSeek primary. Aligns with HLD §4.1 "DeepSeek
+  (cost-tier)". Source: TASK-017.5 C3.
+- `models.yaml` -- defaults fallback chain: `minimax/maximize` changed to
+  `minimax/abab7-chat` to match Doc #8 §15 and OpenRouter model ID.
+  Source: TASK-017.5 pre-implementation fix.
+
+---
+
 ## [thresholds] - 2026-05-13
 
 ### Added

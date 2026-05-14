@@ -191,7 +191,7 @@ pipeline_stage: S-05-write             # Doc #3 §4
 output_schema: pred17ator.schemas.agents.writer.WriterOutput
 mode: json                             # json | text | tool_call
 language: en
-model_route: writer.medium             # key in config/model_routing.yaml
+model_route: writer.medium             # key in config/models.yaml
 fallback_chain:                        # MUST match Doc #7 §20 fallback order
   - "x-ai/grok-4"
   - "anthropic/claude-opus-4-7"
@@ -251,7 +251,7 @@ metadata:
 | `id`, `version`, `agent`, `purpose`, `messages` | ✅ | Reject load if missing. |
 | `output_schema` | ✅ when `mode = json` | Must resolve to a Pydantic model in `pred17ator.schemas.*`. |
 | `mode` | ✅ | `json` (default for structured agents), `text` (free-form), `tool_call` (forces a tool). |
-| `model_route`, `fallback_chain`, `temperature` | ✅ | Defaults inherited from `config/model_routing.yaml` if omitted but explicit declaration is RECOMMENDED. |
+| `model_route`, `fallback_chain`, `temperature` | ✅ | Defaults inherited from `config/models.yaml` if omitted but explicit declaration is RECOMMENDED. |
 | `variables` | ✅ | Closed-world list; loader rejects unknown keys passed at render time. |
 | `prd_refs`, `feature_refs`, `pipeline_stage` | ✅ | Required for traceability matrix (§26). |
 | `few_shot_examples` | optional | Each item is a path to a `_examples/*.yaml` file (rendered into a synthetic conversation). |
@@ -662,10 +662,10 @@ notes: "Reference exemplar — concise narrative voice, 1100 words."
 
 ### 15. Model Routing per Prompt
 
-Mapping is defined in `config/model_routing.yaml` (PRD §Core Mechanisms — Model Routing). Each `model_route` key resolves to a primary model + the fallback chain frozen in PRD §Error Handling: **Grok-4 → Claude Opus → Zhipu GLM → MiniMax → DeepSeek**.
+Mapping is defined in `config/models.yaml` (PRD §Core Mechanisms — Model Routing). Each `model_route` key resolves to a primary model + the fallback chain frozen in PRD §Error Handling: **Grok-4 → Claude Opus → Zhipu GLM → MiniMax → DeepSeek**.
 
 ```yaml
-# config/model_routing.yaml (excerpt)
+# config/models.yaml (excerpt)
 routes:
   scout.signal:        { primary: "x-ai/grok-4",                temperature: 0.4 }
   scout.mood:          { primary: "deepseek/deepseek-chat",     temperature: 0.3 }

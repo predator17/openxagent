@@ -961,7 +961,7 @@ class TestFrozenChainOrder:
 
     def test_default_chain_order(self, models_config: ModelsConfig) -> None:
         """Default chain order should be frozen per ADR-0009."""
-        expected = [GROK4, CLAUDE_OPUS, GLM4, "minimax/maximize", DEEPSEEK]
+        expected = [GROK4, CLAUDE_OPUS, GLM4, "minimax/abab7-chat", DEEPSEEK]
         assert models_config.defaults.fallback_chain == expected
 
     def test_writer_chain_order(self, models_config: ModelsConfig) -> None:

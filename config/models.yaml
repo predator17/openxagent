@@ -13,19 +13,19 @@ defaults:
     - "x-ai/grok-4"
     - "anthropic/claude-opus-4-7"
     - "zhipu/glm-4-plus"
-    - "minimax/maximize"
+    - "minimax/abab7-chat"
     - "deepseek/deepseek-chat"
 
 # Per-agent model routing (Doc #8 §15, ADR-0010)
 agents:
   supervisor:
-    model: "x-ai/grok-4"
-    temperature: 0.3
+    model: "anthropic/claude-opus-4-7"
+    temperature: 0.0
     max_tokens: 2048
     timeout_seconds: 30       # PRD NFRs - p95 200ms decision budget
     fallback_chain:
-      - "x-ai/grok-4"
       - "anthropic/claude-opus-4-7"
+      - "x-ai/grok-4"
       - "deepseek/deepseek-chat"
 
   scout:
@@ -39,14 +39,14 @@ agents:
       - "deepseek/deepseek-chat"
 
   topic_selector:
-    model: "x-ai/grok-4"
-    temperature: 0.4
+    model: "deepseek/deepseek-chat"
+    temperature: 0.5
     max_tokens: 2048
     timeout_seconds: 30
     fallback_chain:
+      - "deepseek/deepseek-chat"
       - "x-ai/grok-4"
       - "anthropic/claude-opus-4-7"
-      - "deepseek/deepseek-chat"
 
   researcher:
     model: "anthropic/claude-opus-4-7"

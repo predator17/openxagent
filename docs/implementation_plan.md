@@ -372,16 +372,18 @@ flowchart TD
 
 **Task ID:** TASK-017.5
 **Title:** Async LLMGateway + models.yaml config wiring
+**Status:** In-Progress
 **Description:** **TDD.** Migrate `LLMGateway.complete()` from sync to async (`litellm.acompletion`). Wire per-agent `temperature`, `max_tokens`, `model`, `timeout` from `config/models.yaml` into all agents instead of hardcoding. Update `FallbackChain`, Supervisor, Scout, TopicSelector, and LLMModerationPass to async. Ensures TASK-018+ build on correct async pattern.
-**Source Documents:** Doc #8 §15 (models.yaml routing); PRD Tech Stack (LiteLLM async); ADR-0009 (fallback chain).
+**Source Documents:** Doc #6 §5/§9/§17 R-TOOL-07; Doc #7 §20; Doc #8 §15 (config/models.yaml); PRD Tech Stack (LiteLLM); ADR-0009.
 **Acceptance Criteria:**
 - Red: tests assert (a) gateway.complete is awaitable, (b) agents read temperature from models.yaml not hardcoded values, (c) fallback chain works with async callables, (d) all existing tests still pass after migration.
 - Green: implementation passes all four.
 - Refactor: remove hardcoded temperature/max_tokens/model_id and TODO markers from all agents.
+**Pre-Implementation Fixes:** C1 (Doc #8 file ref), C2 (supervisor model), C3 (topic_selector model), minimax ID fix.
 **Dependencies:** TASK-008, TASK-016, TASK-017
 **Estimated Effort:** Medium — 2–3 dev-days
 **Validation Steps:** `uv run pytest tests/ -q` (full regression), `uv run ruff check .`, `uv run mypy --strict src/`, `uv run lint-imports`.
-**Risks / Notes:** Supervisor `__call__` changes from sync to async — LangGraph supports both but callers must be verified.
+**Risks / Notes:** Supervisor `__call__` changes from sync to async — LangGraph supports both but callers must be verified. Pre-implementation fixes C1–C3 must complete before async migration begins.
 
 **Task ID:** TASK-018
 **Title:** Researcher agent + RAG over Memory

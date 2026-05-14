@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 _PROMPT_ID = "P-05.topic.select"
-_DEFAULT_MODEL = "x-ai/grok-4"
+_DEFAULT_MODEL = "deepseek/deepseek-chat"
 
 # Defaults used when no config is provided (matches config/thresholds.yaml).
 _DEFAULT_THRESHOLDS = TopicSelectorThresholdsConfig(
