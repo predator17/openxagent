@@ -3995,12 +3995,14 @@ flowchart TD
 | `src/pred17ator/config/models.py` | TopicSelectorThresholdsConfig | Added new Pydantic model | 2026-05-13 |
 | `src/pred17ator/agents/__init__.py` | __all__ | Added TopicSelector re-export | 2026-05-13 |
 | `pyproject.toml` | importlinter | Added agents.topic_selector → graph.state exemption | 2026-05-13 |
+| `docs/implementation_summary.md` | TASK-017 | QA fixes: 2 new tests, doc consistency, §9.1 open issues table, TODO markers | 2026-05-14 |
 
 ### 8. Git Commit ID
 
 | Commit | Message | Date |
 |--------|---------|------|
 | `77c3fe6` | `feat: TASK-017 Topic Selector agent — config-driven ranking + 25 tests` *(test count corrected to 27 in subsequent commits)* | 2026-05-13 |
+| `c9862a4` | `fix: TASK-017 QA fixes — 2 new tests, doc consistency, TODO markers for deferred issues` | 2026-05-14 |
 
 ### 9. Critical Notes
 
