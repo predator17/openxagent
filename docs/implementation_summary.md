@@ -4596,7 +4596,7 @@ Total estimated new tests: 2–3. All existing tests must continue to pass.
 
 | Commit | Message | Date |
 |--------|---------|------|
-| TBD | TBD | TBD |
+| `3a24f2d` | fix: TASK-017.8 post-audit config alignment, doc drift, and test coverage | 2026-05-15 |
 
 ### 9. Critical Notes
 
