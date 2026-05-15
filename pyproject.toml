@@ -212,6 +212,8 @@ ignore_imports = [
   "pred17ator.agents.scout -> pred17ator.graph.state",
   # TopicSelector consumes GraphState by architectural design (HLD §7 hub-and-spoke)
   "pred17ator.agents.topic_selector -> pred17ator.graph.state",
+  # Researcher consumes GraphState by architectural design (HLD §7 hub-and-spoke)
+  "pred17ator.agents.researcher -> pred17ator.graph.state",
   # Supervisor LLM fallback module uses PromptLoader + LLMRequest for P-04 (Doc #8 §13.2)
   "pred17ator.agents._llm_fallback -> pred17ator.graph.state",
   "pred17ator.agents._llm_fallback -> pred17ator.llm._gateway_types",
