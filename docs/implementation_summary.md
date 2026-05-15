@@ -31,6 +31,7 @@
 | 17 | TASK-017 | Topic Selector agent | Done | 2026-05-13 |
 | 17.5 | TASK-017.5 | Async LLMGateway + models.yaml config wiring | Done | 2026-05-14 |
 | 17.8 | TASK-017.8 | Post-TASK-017.5 cross-task audit fixes | Done | 2026-05-15 |
+| 18 | TASK-018 | Researcher agent + RAG over Memory | Planning | — |
 
 ---
 
@@ -4621,3 +4622,249 @@ Total estimated new tests: 2–3. All existing tests must continue to pass.
 10. **Caller propagation for `models_config`:** Phase 3 wiring adds `models_config: ModelsConfig | None = None` to `LLMModerationPass.__init__` and `MemoryPIIRedactor.__init__`. The propagation chain is: caller → `MemoryPIIRedactor(models_config=...)` → `LLMModerationPass(models_config=...)` → `_call_llm()` reads from `ModelsConfig.agents["memory_pii"]`. Both callers and any test fixtures that instantiate `MemoryPIIRedactor` must be updated to accept the new parameter (backward-compatible with `None` default).
 
 11. **F4 severity corrected from HIGH to MEDIUM:** The original audit classified F4 (PII async context skip test coverage) as HIGH. On review, the async context skip is a defensive fallback behavior — it skips LLM moderation when already in an async context to avoid nested event loops. This is not a primary code path and the behavior is correctness-preserving (regex+NER still runs). Reclassified to MEDIUM (coverage gap, not correctness bug).
+
+---
+
+## TASK-018 — Researcher Agent + RAG over Memory
+
+### 1. Task ID
+
+**TASK-018** — Researcher Agent + RAG over Memory
+
+| Field | Value |
+|-------|-------|
+| Phase | Phase 1 — Core Text Pipeline (MVP) |
+| Concern | Moderate (4 dev-days) |
+| Dependencies | TASK-011 (ChromaStore), TASK-008 (Tool Registry), TASK-007 (Pydantic contracts) |
+| Blocks | TASK-019 (Writer — consumes ResearchBrief), TASK-028 (Phase-1 E2E) |
+| Source Documents | PRD §Cycle Bounds, §Memory Layer; Doc #2 HLD §4.1, §5.2, §6.2, §7.1–7.2; Doc #3 §4.4, §11, §12; Doc #4 F-02, BR-04, BR-17; Doc #6 §5, §9, §10, §12, §13; Doc #7 §5.1, §7, §8, §13.2; Doc #8 P-06, P-07, §13.4, §15–16; Doc #9 §7–9; Doc #12 §9–10 |
+| Status | Planning |
+
+### 2. Execution Plan
+
+#### 2.1 Background & Carry-Over Items
+
+TASK-017.5 (async LLMGateway migration) was executed explicitly **before** TASK-018 so that the Researcher builds on the async pattern from day one (TASK-017.5 Critical Note 1: "The Researcher will have LLM calls via the gateway, and building it on the async pattern from day one prevents accumulating more sync debt"). TASK-017.8 aligned config values and fixed stale mocks.
+
+**Carry-over items from previous tasks that TASK-018 must address or acknowledge:**
+
+| Source | Item | Severity | Action in TASK-018 |
+|--------|------|----------|---------------------|
+| TASK-017.5 Note 1 | Researcher must use async `await LLMGateway.complete()` | Major | All LLM calls via async gateway |
+| TASK-017.5 Note 11 | `model_route` is dead field; agent-centric routing via `ModelsConfig.agents` | Info | Use `ModelsConfig.agents["researcher"]` pattern |
+| TASK-017 M2 | `_call_llm` silently returns None on unexpected content type | Major | Already fixed in TASK-017.5; Researcher inherits defensive pattern |
+| TASK-017 m3 | 8 duplicated helper functions across test_topic_selector files | Minor | Out of scope for TASK-018 — not touching those files |
+| TASK-017 m1 | `feedback_history` not read from GraphState | Minor | Deferred to TASK-043 (memory_query) — noted in §2.3 |
+| TASK-016 D1 | `rss_fetch`/`memory_query` tools are stubs | Info | Researcher uses `MemoryStore.query()` directly (no tool wrapper) |
+
+#### 2.2 Specification Analysis
+
+**Key normative references:**
+- PRD §Cycle Bounds (Researcher re-invoke ≤ 2), §Memory Layer (Chroma backend, all-MiniLM-L6-v2)
+- Doc #2 §4.1 Agent Catalogue (#3 Researcher), §5.2 Hub-and-Spoke, §6.2 ResearchBrief contract, §7.1 Routing rule `critic-factual-fail-then-researcher`, §7.2 Cycle Bounds
+- Doc #3 §4.4 Stage 4, §11 `tool:rag_retrieve`, `tool:web_search`, §12 Cycle control, §18 Latency 30–90s
+- Doc #4 §6 F-02 (FR-02.1, AC-02.2, AC-02.5, EC-02a, EC-02e), §8 F-04 FR-04.5, §4 BR-04, BR-17
+- Doc #7 §5.1 GraphState Read/Write matrix, §7 Citation schema, §8 Agent I/O Matrix, §13.2 ResearchBrief/ResearchClaim
+- Doc #8 §12 P-06/P-07 catalog entries, §13.4 Researcher spec, §15 model config, §16 cost budgets
+- Doc #9 §7.5 banned anti-patterns, §8.2 CT-routing-001/002, §9.3 IT-researcher-001..010
+- Doc #12 §10 L1–L5 injection defence, §9 egress controls, §13 PII redaction
+
+**Existing code artifacts:**
+
+| Artifact | Path | State |
+|----------|------|-------|
+| Researcher stub | `src/pred17ator/agents/researcher.py` | 7-line docstring stub — not exported from `__init__.py` |
+| ResearchBrief + ResearchClaim | `src/pred17ator/models/research.py` | Complete (43 lines), matches Doc #7 §13.2 verbatim |
+| Citation schema | `src/pred17ator/models/base.py` | Complete (6 fields including `source_type` Literal) |
+| GraphState.research_brief | `src/pred17ator/graph/state.py` | `ResearchBrief \| None` field exists (line ~96) |
+| researcher config | `config/models.yaml` | Entry exists: `anthropic/claude-opus-4-7`, temp 0.3, max_tokens 8192, 4-model fallback |
+| MemoryStore protocol | `src/pred17ator/memory/chroma_store.py` | `query(MemoryQueryInput) → MemoryQueryOutput` ready |
+| LLMGateway (async) | `src/pred17ator/llm/gateway.py` | `async complete(LLMRequest) → LLMResponse` ready |
+| ToolRegistry | `src/pred17ator/tools/registry.py` | `register()`, `resolve()`, `list_tools(allowed_for=)` ready |
+| x_search tool | `src/pred17ator/tools/search/x_search.py` | XSearchTool ready |
+| Prompt loader | `src/pred17ator/llm/prompts.py` | PromptLoader ready |
+| Prompt YAML files | `prompts/v1.0/researcher/` | **Directory does NOT exist** — must be created |
+
+#### 2.3 Specification Drift Analysis
+
+**To resolve pre-implementation:**
+
+| # | Issue | Severity | Resolution | Docs Updated |
+|---|-------|----------|------------|--------------|
+| D1 | Doc #8 §13.4 says "Citation 404 → mark claim `unverified`" but `ResearchClaim` schema has no `status` field | MEDIUM | Use `confidence=0.0` as proxy for unverified claims. CitationLedger tracks verification status internally. Critic can detect via `confidence < threshold`. Adding a `status` field to ResearchClaim would trigger frozen-anchor bump (Doc #9 §8.3) — deferred unless user requires explicit field. | Doc #7 §13.2 — add note about `confidence=0.0` convention |
+| D2 | Doc #8 P-06 lists `web_search`, `wechat_hotsearch` as allowed tools but no implementations exist | LOW | Follow TASK-016 D1 deferral pattern. Researcher uses `x_search` as its only web search tool. Prompt YAML lists available tools (`x_search`, `memory_recall`) only. `web_search`/`wechat_hotsearch` deferred to TASK-043. | No doc change needed |
+| D3 | Doc #3 §11 references `RagQuery`/`Chunk` schemas but actual implementation uses `MemoryQueryInput`/`MemoryQueryOutput` from `models/tools.py` | LOW | `RagQuery`/`Chunk` are abstract type names in the pipeline spec. Concrete implementation uses `MemoryQueryInput`/`MemoryQueryOutput`. No code or doc change needed — names are aliases for the same concept. | No doc change needed |
+
+> **Drift status: 3 items identified. D2 and D3 require no doc changes. D1 requires a note in Doc #7 §13.2 about the `confidence=0.0` convention for unverified claims. All resolutions pending user approval.**
+
+#### 2.4 Implementation Steps (expanded — MODERATE concern)
+
+| Sub-step | Action | Files | Acceptance Gate |
+|----------|--------|-------|-----------------|
+| 0a | Validate all doc refs; confirm schemas, tools, GraphState fields match docs | — | Cross-ref table complete |
+| 0b | Resolve specification drifts (D1 note in Doc #7) | `docs/07_interface_and_contract_specifications.md` | Drift banner updated |
+| 1a | Create `prompts/v1.0/researcher/` + `brief_compose.yaml` (P-06) | `prompts/v1.0/researcher/brief_compose.yaml` | PromptLoader can load it |
+| 1b | Create `citation_fix.yaml` (P-07) | `prompts/v1.0/researcher/citation_fix.yaml` | PromptLoader can load it |
+| 2a | Write failing contract tests: ResearchBrief min 3 claims, ResearchClaim min 1 citation, confidence bounds, Citation source_type literal, summary max_length | `tests/unit/agents/test_researcher.py` | `pytest` fails (Red) |
+| 2b | Write failing unit tests: P-06/P-07 dispatch, re-invocation guard (BR-04), CitationLedger, RAG retrieval, tool integration | `tests/unit/agents/test_researcher.py`, `tests/unit/agents/test_citation_ledger.py` | `pytest` fails (Red) |
+| 2c | Implement `Researcher.__init__` with dependency injection (LLMGateway, MemoryStore, ModelsConfig, PromptLoader, ToolRegistry) | `src/pred17ator/agents/researcher.py` | Type-checks with mypy |
+| 2d | Implement injection guard integration (L1–L5 pass on all inputs) | `src/pred17ator/agents/researcher.py` | Injection test passes |
+| 2e | Implement `_call_rag()` — query MemoryStore for `style_keywords` and `user_feedback_history` with top-k | `src/pred17ator/agents/researcher.py` | RAG test passes |
+| 2f | Implement `_call_search()` — resolve and call x_search tool via ToolRegistry | `src/pred17ator/agents/researcher.py` | Search test passes |
+| 2g | Implement P-06 path (initial brief): assemble LLMRequest with TopicProposal + RAG context + search results → LLM → parse ResearchBrief | `src/pred17ator/agents/researcher.py` | P-06 dispatch test passes |
+| 2h | Implement P-07 path (delta fix): read existing ResearchBrief + Critic flags from messages → focused LLMRequest → patch only flagged claims | `src/pred17ator/agents/researcher.py` | P-07 dispatch test passes |
+| 2i | Implement re-invocation guard: refuse if `iteration_count["researcher"] >= 2` (BR-04) | `src/pred17ator/agents/researcher.py` | BR-04 guard test passes |
+| 2j | Implement `CitationLedger`: track citations, mark unverified on 404, ensure 100% coverage | `src/pred17ator/agents/researcher.py` | CitationLedger tests pass |
+| 2k | Update `agents/__init__.py` to export `Researcher` | `src/pred17ator/agents/__init__.py` | Import works |
+| 3a | Refactor: extract CitationLedger to separate module if inline complexity warrants | TBD | No behavior change |
+| 3b | Run full suite: `pytest`, `ruff`, `mypy --strict`, coverage ≥ 95% | — | All green |
+| 4 | PM Pre-QA checklist (9 items) | — | All pass |
+| 5 | QA review loop until zero findings | — | QA formal PASS |
+| 6 | Commit + push + update docs | Multiple | Commit hash recorded |
+
+#### 2.5 Architecture Diagram — Researcher Agent Pipeline
+
+```mermaid
+flowchart TD
+    GS["GraphState<br/>(topic_proposal, messages,<br/>iteration_count, research_brief?)"] --> RES["Researcher.__call__(async)"]
+
+    RES --> GUARD["1. InjectionGuard.check()<br/>on topic_proposal + messages"]
+    GUARD --> BRANCH{"2. iteration_count<br/>['researcher']?"}
+
+    BRANCH -->|"= 0 (first call)"| P06["P-06 path<br/>(brief_compose)"]
+    BRANCH -->|"= 1 (re-invoke)"| P07["P-07 path<br/>(citation_fix)"]
+    BRANCH -->|"≥ 2 (exhausted)"| REFUSE["Raise: BR-04 cycle<br/>bound exceeded"]
+
+    P06 --> RAG["3a. MemoryStore.query()<br/>style_keywords + feedback"]
+    P06 --> SEARCH["3b. x_search tool<br/>(web results)"]
+    RAG --> ASSEMBLE_P06["4. Assemble LLMRequest<br/>TopicProposal + RAG + Search"]
+    SEARCH --> ASSEMBLE_P06
+    ASSEMBLE_P06 --> LLM_P06["5. await LLMGateway.complete()<br/>Structured JSON → ResearchBrief"]
+    LLM_P06 --> CITEDGER["6. CitationLedger.verify()"]
+    CITEDGER --> OUT
+
+    P07 --> PARSE_FLAGS["3. Parse Critic flags<br/>from messages"]
+    PARSE_FLAGS --> ASSEMBLE_P07["4. Assemble delta LLMRequest<br/>flagged claims only"]
+    ASSEMBLE_P07 --> LLM_P07["5. await LLMGateway.complete()<br/>Patched ResearchBrief"]
+    LLM_P07 --> CITEDGER
+
+    CITEDGER --> OUT["Return<br/>{research_brief, messages}"]
+    OUT --> SUP["→ Supervisor routes to writer"]
+
+    style RES fill:#2e8b2e,stroke:#2e8b2e,color:#fff
+    style GUARD fill:#a33,stroke:#a33,color:#fff
+    style REFUSE fill:#c00,stroke:#c00,color:#fff
+    style OUT fill:#3060a0,stroke:#3060a0,color:#fff
+    style P06 fill:#3a7,stroke:#3a7,color:#fff
+    style P07 fill:#e90,stroke:#e90,color:#fff
+```
+
+#### 2.6 Architecture Diagram — Re-invocation Cycle (BR-04)
+
+```mermaid
+sequenceDiagram
+    participant SUP as Supervisor
+    participant RES as Researcher
+    participant MEM as MemoryStore (Chroma)
+    participant LLM as LLMGateway
+
+    Note over SUP,RES: First invocation (iter=0)
+    SUP->>RES: route(researcher), state
+    RES->>MEM: query(style_keywords, k=5)
+    MEM-->>RES: chunks
+    RES->>LLM: P-06 brief_compose + context
+    LLM-->>RES: ResearchBrief (3+ claims, cited)
+    RES-->>SUP: {research_brief, messages}
+    SUP->>SUP: iteration_count["researcher"] += 1
+
+    Note over SUP,RES: Critic flags factual_accuracy < 100%
+    SUP->>RES: route(researcher), state (iter=1)
+    RES->>RES: Parse Critic flags from messages
+    RES->>LLM: P-07 citation_fix + flagged claims
+    LLM-->>RES: Patched ResearchBrief
+    RES-->>SUP: {research_brief, messages}
+    SUP->>SUP: iteration_count["researcher"] += 1
+
+    Note over SUP,RES: Critic flags again (iter=2) — BR-04 guard
+    SUP->>RES: route(researcher), state (iter=2)
+    RES-->>SUP: REFUSED — cycle bound exceeded
+    Note over SUP: Mark draft publish-blocked,<br/>surface to Human
+```
+
+#### 2.7 Key Design Decisions
+
+1. **Direct MemoryStore.query() calls** — no separate `memory_recall` tool adapter. Follows the established pattern where agents call injected dependencies directly (cf. Scout calls x_search via ToolRegistry but does not wrap it in a higher-level tool). The `MemoryQueryInput`/`MemoryQueryOutput` types from `models/tools.py` serve as the RAG I/O contract.
+
+2. **P-06/P-07 dispatch via `iteration_count["researcher"]`** — the Researcher reads `iteration_count` from GraphState to determine which prompt to load. `=0` → P-06 (full brief), `=1` → P-07 (delta fix), `≥2` → refuse (BR-04). The Supervisor increments the counter; Researcher is read-only.
+
+3. **Unverified claims use `confidence=0.0`** — Doc #8 §13.4 says "mark claim `unverified`" but `ResearchClaim` has no `status` field. Adding one would trigger a frozen-anchor bump (Doc #9 §8.3: schema version + CHANGELOG + migration test). Using `confidence=0.0` as a proxy is non-invasive; the Critic can detect unverified claims via `confidence < threshold`. CitationLedger tracks internal status for debugging.
+
+4. **Flagged-claim flow via `messages`** — Doc #7 §8 I/O matrix shows Researcher reads `current_draft?` (gap-fill) and `messages`. When the Critic flags `factual_accuracy < 100%`, the Supervisor routes back to Researcher with the Critic's feedback in `messages`. The Researcher parses messages for structured Critic flags to identify which claims need patching in P-07.
+
+5. **No web_search/wechat_hotsearch stubs** — follows TASK-016 D1 pattern. These tools are listed in Doc #8 P-06 allowed_tools but have no implementation. Creating stubs adds files with no real functionality. The Researcher's prompt YAML will list `x_search` and `memory_recall` as available tools only. Full web search integration deferred to TASK-043.
+
+#### 2.8 Testing Approach
+
+| Test Category | File | Estimated Tests | Doc #9 Reference |
+|---------------|------|-----------------|-------------------|
+| Contract — ResearchBrief/ResearchClaim | `tests/unit/agents/test_researcher.py` | 7 | §8.2 CT-graphstate-001 |
+| Unit — Re-invocation guard (BR-04) | `tests/unit/agents/test_researcher.py` | 4 | §7.5 |
+| Unit — CitationLedger | `tests/unit/agents/test_citation_ledger.py` | 5 | §7.5 |
+| Unit — RAG retrieval | `tests/unit/agents/test_researcher.py` | 3 | §7.5, TT-memory-001..010 |
+| Unit — Agent pipeline | `tests/unit/agents/test_researcher.py` | 6 | §7.2 |
+| **Total** | **2 files** | **~25** | |
+
+Test groups:
+- **TestResearchBriefContract** (7 tests): Pydantic validation of ResearchBrief, ResearchClaim, Citation fields
+- **TestResearcherReinvoke** (4 tests): P-06/P-07 dispatch, BR-04 guard, delta patching
+- **TestCitationLedger** (5 tests): tracking, unverified marking, 100% coverage, paywalled tag
+- **TestResearcherRAG** (3 tests): top-k, graceful degradation, collection queries
+- **TestResearcherAgent** (6 tests): TopicProposal reading, injection guard, output validation, AIMessage emission, correlation_id logging, cost breakdown
+
+All tests must comply with the 16 forbidden patterns (`.claude/agent-memory/qa-engineer/rejected_test_types.md`). Mocks at external boundaries only: `LLMGateway`, `MemoryStore`, `ToolRegistry`. No mocking of Researcher or CitationLedger itself.
+
+#### 2.9 Risks and Mitigations
+
+| Risk | Severity | Mitigation |
+|------|----------|------------|
+| Researcher exceeds 300-line soft limit | MEDIUM | Extract CitationLedger to separate module; scout.py (307 lines) is upper-bound reference |
+| LLM generates claims without citations | HIGH | Pydantic `min_length=1` on citations enforced at schema level; P-06 prompt emphasizes citation requirement; CitationLedger post-verification |
+| P-07 delta mechanism — flagged claims flow via messages, parsing may be fragile | MEDIUM | Design explicit message-parsing helper; add structured Critic flag format to message contract |
+| Re-invocation iteration_count race condition | LOW | iteration_count is Supervisor-only write (single-writer invariant, Doc #7 §11); Researcher reads only |
+| `confidence=0.0` for unverified may conflict with legitimate low-confidence claims | LOW | LLM rarely produces 0.0 confidence; CitationLedger distinguishes via internal tracking; Critic checks threshold, not exact zero |
+| Circular import between Researcher and tools/memory | LOW | Use `TYPE_CHECKING` guards; follow scout.py pattern |
+| Prompt YAML quality — P-06 must enforce 100% citation behavior | MEDIUM | Include explicit citation instructions in system prompt; structured output schema enforces `min_length=1` |
+
+### 3. Implementation Details
+
+(To be filled during execution — files created/modified, architecture decisions made, code patterns established)
+
+### 4. Test Cases
+
+(To be filled during execution — test names, assertions, results)
+
+### 5. Test Coverage
+
+(To be filled during execution — total tests, pass rate, ruff/mypy results, coverage percentage)
+
+### 6. Specification Drift
+
+> **Status: 3 drifts identified (2026-05-15). Resolution pending user approval. See §2.3 for details.**
+
+| # | Drift | Docs Updated | Resolution |
+|---|-------|-------------|------------|
+| D1 | Citation "unverified" marking — no `status` field on ResearchClaim | Doc #7 §13.2 (note) | `confidence=0.0` convention |
+| D2 | web_search/wechat_hotsearch tools not implemented | No change | Deferred to TASK-043 |
+| D3 | RagQuery/Chunk vs MemoryQueryInput/MemoryQueryOutput naming | No change | Alias names, same concept |
+
+### 7. Revised Documents
+
+(To be filled during execution)
+
+### 8. Git Commit ID
+
+(To be filled after commit)
+
+### 9. Critical Notes
+
+(To be filled during execution)
