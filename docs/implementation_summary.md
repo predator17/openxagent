@@ -4924,7 +4924,10 @@ All tests must comply with the 16 forbidden patterns (`.claude/agent-memory/qa-e
 
 ### 8. Git Commit ID
 
-(To be filled after commit)
+| Commit | Message | Date |
+|--------|---------|------|
+| `7b36ac0` | feat: TASK-018 Researcher agent with RAG, P-06/P-07 dispatch, and CitationLedger | 2026-05-15 |
+| `247b0b6` | chore: add Researcher to import-linter ignore list (HLD §7 hub-and-spoke) | 2026-05-15 |
 
 ### 9. Critical Notes
 
