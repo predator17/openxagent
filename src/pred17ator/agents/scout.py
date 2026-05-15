@@ -48,8 +48,8 @@ _ZERO_COST = CostBreakdown(llm_usd=0.0, total_usd=0.0)
 # Default config used when no ModelsConfig is provided.
 _DEFAULT_AGENT_CONFIG = ModelRoutingEntry(
     model="x-ai/grok-4",
-    temperature=0.3,
-    max_tokens=2048,
+    temperature=0.5,
+    max_tokens=4096,
     timeout_seconds=60,
 )
 

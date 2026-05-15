@@ -8,6 +8,25 @@ entry here and a semver-bumped filename (for versioned configs).
 
 ---
 
+## [models] - 2026-05-15
+
+### Added
+- `models.yaml` -- memory_pii: new agent entry with model `x-ai/grok-4.3`,
+  temperature 0.0, max_tokens 800, timeout 30s. Single source of truth for
+  LLM moderation model. Source: TASK-017.8 D7.
+
+### Changed
+- `models.yaml` -- scout: hardcoded defaults aligned to temperature 0.5,
+  max_tokens 4096 (matching models.yaml). Source: TASK-017.8 D8.
+- `models.yaml` -- supervisor LLM fallback: temperature 0.0, max_tokens 2048
+  (matching models.yaml supervisor entry). Source: TASK-017.8 D9.
+- `pii_redact.yaml` -- fallback_chain updated from `anthropic/claude-sonnet-4-6`
+  to `x-ai/grok-4.3` (matching models.yaml memory_pii entry). Source: TASK-017.8 F10.
+- `signal_extract.yaml` -- temperature 0.3 to 0.5, max_output_tokens 2048 to
+  4096 (matching models.yaml scout entry). Source: TASK-017.8 F6.
+
+---
+
 ## [models] - 2026-05-14
 
 ### Changed

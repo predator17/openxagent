@@ -9,7 +9,7 @@ safety/pii.py (facade).  Refs: Doc #12 ss13.1-13.2, Doc #8 ss13.12
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any, ClassVar, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol, runtime_checkable
 
 import structlog
 
@@ -27,6 +27,9 @@ from pred17ator.memory.pii_rules import (
     TOKEN_NAME,
     TOKEN_PHONE,
 )
+
+if TYPE_CHECKING:
+    from pred17ator.config.models import ModelsConfig
 
 # TOKEN_* re-exported for safety/pii.py and __init__.py consumers.
 __all__ = [
@@ -234,13 +237,23 @@ class MemoryPIIRedactor:
         nlp_fn: Any | None = None,  # noqa: ANN401
         gateway: Any | None = None,  # noqa: ANN401
         prompt_loader: Any | None = None,  # noqa: ANN401
+        models_config: ModelsConfig | None = None,
     ) -> None:
-        """Initialise pipeline steps."""
+        """Initialise pipeline steps.
+
+        Args:
+            nlp_fn: Optional spaCy NLP processing function.
+            gateway: Optional LLMGateway for moderation pass.
+            prompt_loader: Optional PromptLoader for P-28 prompt.
+            models_config: Optional ModelsConfig; propagated to
+                LLMModerationPass for model resolution.
+        """
         self._regex = RegexPass()
         self._ner = NERPass(nlp_fn=nlp_fn)
         self._llm = LLMModerationPass(
             gateway=gateway,
             prompt_loader=prompt_loader,
+            models_config=models_config,
         )
         self._audit_log: AuditLog = []
 

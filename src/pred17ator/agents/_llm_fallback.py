@@ -52,8 +52,8 @@ def build_llm_request(
     return LLMRequest(
         messages=messages,
         model_id=llm_fallback_model,
-        temperature=0.1,
-        max_tokens=512,
+        temperature=0.0,
+        max_tokens=2048,
     )
 
 

@@ -14,9 +14,12 @@ References:
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
+
+if TYPE_CHECKING:
+    from pred17ator.config.models import ModelsConfig
 
 logger = structlog.get_logger()
 
@@ -33,10 +36,20 @@ class LLMModerationPass:
         self,
         gateway: Any | None = None,  # noqa: ANN401
         prompt_loader: Any | None = None,  # noqa: ANN401
+        models_config: ModelsConfig | None = None,
     ) -> None:
-        """Initialise with gateway and prompt loader."""
+        """Initialise with gateway, prompt loader, and optional config.
+
+        Args:
+            gateway: LLMGateway for structured output generation.
+            prompt_loader: PromptLoader for P-28 prompt.
+            models_config: Optional ModelsConfig; when provided with
+                a ``memory_pii`` entry, its model/temperature/max_tokens
+                take precedence over prompt metadata fallback_chain.
+        """
         self._gateway = gateway
         self._prompt_loader = prompt_loader
+        self._models_config = models_config
 
     async def redact(
         self,
@@ -56,7 +69,9 @@ class LLMModerationPass:
             return text
 
     def _resolve_model_id(self) -> str:
-        """Resolve model from prompt metadata fallback chain."""
+        """Resolve model from ModelsConfig or prompt metadata fallback."""
+        if self._models_config is not None and "memory_pii" in self._models_config.agents:
+            return self._models_config.agents["memory_pii"].model
         if self._prompt_loader is not None:
             try:
                 pf = self._prompt_loader.load(self._PROMPT_ID)
@@ -64,10 +79,7 @@ class LLMModerationPass:
                     return str(pf.fallback_chain[0])
             except Exception:  # nosec B110
                 logger.debug("Failed to resolve model from prompt metadata")
-        # TODO(TASK-025): Read default model from ModelsConfig.defaults.model
-        # once config wiring is complete. Fallback to x-ai/grok-4 matches
-        # config/models.yaml defaults.
-        return "x-ai/grok-4"
+        return "x-ai/grok-4.3"
 
     async def _call_llm(self, text: str, language: str) -> str:
         """Execute LLM call for PII moderation."""
@@ -83,11 +95,18 @@ class LLMModerationPass:
         from pred17ator.llm._gateway_types import LLMRequest  # noqa: PLC0415
 
         model_id = self._resolve_model_id()
+        temperature = 0.0
+        max_tokens = 800
+        if self._models_config is not None and "memory_pii" in self._models_config.agents:
+            entry = self._models_config.agents["memory_pii"]
+            temperature = entry.temperature
+            max_tokens = entry.max_tokens
+
         request = LLMRequest(
             messages=messages,
             model_id=model_id,
-            temperature=0.0,
-            max_tokens=800,
+            temperature=temperature,
+            max_tokens=max_tokens,
         )
         response = await self._gateway.complete(request)  # type: ignore[union-attr]
 

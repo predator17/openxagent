@@ -660,38 +660,36 @@ notes: "Reference exemplar — concise narrative voice, 1100 words."
 
 ---
 
-### 15. Model Routing per Prompt
+### 15. Model Routing per Agent
 
-Mapping is defined in `config/models.yaml` (PRD §Core Mechanisms — Model Routing). Each `model_route` key resolves to a primary model + the fallback chain frozen in PRD §Error Handling: **Grok-4 → Claude Opus → Zhipu GLM → MiniMax → DeepSeek**.
+Model routing is defined in `config/models.yaml` (PRD §Core Mechanisms — Model Routing). The configuration uses an **agent-centric** structure: each agent has a primary model, temperature, max_tokens, timeout, and a per-agent fallback chain. The global default fallback chain is frozen per PRD §Error Handling: **Grok-4 → Claude Opus → Zhipu GLM → MiniMax → DeepSeek**.
 
 ```yaml
-# config/models.yaml (excerpt)
-routes:
-  scout.signal:        { primary: "x-ai/grok-4",                temperature: 0.5 }
-  scout.mood:          { primary: "deepseek/deepseek-chat",     temperature: 0.3 }
-  supervisor.route:    { primary: "anthropic/claude-opus-4-7",  temperature: 0.0 }
-  supervisor.fallback: { primary: "anthropic/claude-opus-4-7",  temperature: 0.2 }
-  topic.rank:          { primary: "x-ai/grok-4",                temperature: 0.5 }
-  researcher.brief:    { primary: "x-ai/grok-4",                temperature: 0.3 }
-  writer.medium:       { primary: "x-ai/grok-4",                temperature: 0.7 }
-  writer.wechat:       { primary: "zhipu/glm-4-plus",           temperature: 0.6 }
-  editor.refine:       { primary: "anthropic/claude-opus-4-7",  temperature: 0.4 }
-  critic.rubric:       { primary: "anthropic/claude-opus-4-7",  temperature: 0.0 }
-  safety.en:           { primary: "anthropic/claude-opus-4-7",  temperature: 0.0 }
-  safety.zh:           { primary: "zhipu/glm-4-plus",           temperature: 0.0 }
-  publisher.medium:    { primary: "deepseek/deepseek-chat",     temperature: 0.2 }
-  publisher.wechat:    { primary: "zhipu/glm-4-plus",           temperature: 0.2 }
-  analyst.report:      { primary: "x-ai/grok-4",                temperature: 0.3 }
-  memory.pii:          { primary: "deepseek/deepseek-chat",     temperature: 0.0 }
-  guardrails.inject:   { primary: "x-ai/grok-4-mini",           temperature: 0.0 }
-  guardrails.tool:     { primary: "x-ai/grok-4-mini",           temperature: 0.0 }
-  guardrails.audit:    { primary: "x-ai/grok-4-mini",           temperature: 0.0 }
+# config/models.yaml (excerpt — see full file for per-agent fallback chains)
 defaults:
-  fallback_chain:      ["x-ai/grok-4","anthropic/claude-opus-4-7","zhipu/glm-4-plus","minimax/abab7-chat","deepseek/deepseek-chat"]
-  max_retries: 3
+  model: "x-ai/grok-4"
+  temperature: 0.7
+  max_tokens: 4096
+  fallback_chain: ["x-ai/grok-4","anthropic/claude-opus-4-7","zhipu/glm-4-plus","minimax/abab7-chat","deepseek/deepseek-chat"]
+
+agents:
+  supervisor:       { model: "anthropic/claude-opus-4-7", temperature: 0.0, max_tokens: 2048 }
+  scout:            { model: "x-ai/grok-4",               temperature: 0.5, max_tokens: 4096 }
+  topic_selector:   { model: "deepseek/deepseek-chat",    temperature: 0.5, max_tokens: 2048 }
+  researcher:       { model: "anthropic/claude-opus-4-7", temperature: 0.3, max_tokens: 8192 }
+  writer:           { model: "anthropic/claude-opus-4-7", temperature: 0.7, max_tokens: 8192 }
+  visual_artist:    { model: "x-ai/grok-4",               temperature: 0.8, max_tokens: 4096 }
+  editor:           { model: "anthropic/claude-opus-4-7", temperature: 0.5, max_tokens: 8192 }
+  critic:           { model: "anthropic/claude-opus-4-7", temperature: 0.2, max_tokens: 4096 }
+  safety:           { model: "anthropic/claude-opus-4-7", temperature: 0.1, max_tokens: 4096 }
+  publisher:        { model: "x-ai/grok-4",               temperature: 0.3, max_tokens: 2048 }
+  analyst:          { model: "x-ai/grok-4",               temperature: 0.3, max_tokens: 4096 }
+  memory_pii:       { model: "x-ai/grok-4.3",             temperature: 0.0, max_tokens: 800  }
 ```
 
-> **Rule.** A prompt's `temperature` MAY be overridden in YAML (per-prompt) but the **fallback chain order is immutable** (PRD §Error Handling). High-stakes prompts (Critic, Safety, Supervisor) SHOULD use `temperature: 0.0`.
+> **Note (D5 deferral).** The prompt-level `model_route` field (e.g., `model_route: scout.signal`) in prompt YAML files is parsed but not yet consumed at runtime. Per-agent routing is resolved via `ModelsConfig.agents[<agent_name>]` in each agent's `_resolve_agent_config()` method. Prompt-level model overrides (per-prompt `model_route` → models.yaml lookup) are deferred to D5.
+
+> **Rule.** A prompt's `temperature` MAY be overridden in YAML (per-prompt) but the **fallback chain order is immutable** (PRD §Error Handling). High-stakes agents (Critic, Safety, Supervisor) use `temperature ≤ 0.2`.
 
 ---
 

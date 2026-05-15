@@ -249,7 +249,7 @@ class TestLLMModerationPass:
 
         # Mock load() to return a PromptFile with fallback_chain
         pf = MagicMock()
-        pf.fallback_chain = ["anthropic/claude-sonnet-4-6"]
+        pf.fallback_chain = ["x-ai/grok-4.3"]
         loader.load.return_value = pf
 
         return loader
@@ -722,3 +722,99 @@ class TestProductionConfig:
         # the fallback does NOT (after our DEFECT B fix).
         msg = "DOB regex lacks named-month pattern — likely loaded from fallback, not YAML"
         assert "January" in dob_pattern, msg
+
+
+# ---------------------------------------------------------------------------
+# Async context skip tests (3 tests — F4 coverage)
+# ---------------------------------------------------------------------------
+
+
+class TestAsyncContextSkip:
+    """Test MemoryPIIRedactor async context skip behavior.
+
+    When redact() is called from within an already-running async event
+    loop (e.g., from an agent __call__), asyncio.run() would raise
+    RuntimeError. The redactor detects this and skips LLM moderation,
+    logging a warning instead. Regex + NER passes still run.
+
+    References:
+        - Doc #12 ss13.2 (LLM moderation best-effort fallback)
+        - TASK-017.8 F4
+    """
+
+    def test_sync_context_invokes_llm_moderation(self) -> None:
+        """Sync context (no running loop) invokes LLM moderation.
+
+        When called from a synchronous context, redact() uses
+        asyncio.run() to bridge into the async LLMModerationPass.
+        """
+        gw = AsyncMock()
+        response = MagicMock()
+        response.content = '{"text": "Hello [REDACTED:NAME]"}'
+        gw.complete.return_value = response
+
+        loader = MagicMock()
+        rendered = MagicMock()
+        rendered.messages = [
+            MagicMock(role="system", content="sys"),
+            MagicMock(role="user", content="user"),
+        ]
+        loader.render.return_value = rendered
+
+        redactor = MemoryPIIRedactor(
+            gateway=gw,
+            prompt_loader=loader,
+        )
+        # Called from sync context — asyncio.run() should work.
+        redactor.redact("Hello John", field="test")
+        # LLM moderation should have been invoked (gateway called).
+        assert gw.complete.called
+
+    @pytest.mark.asyncio
+    async def test_async_context_skips_llm_moderation(self) -> None:
+        """Async context (running loop) skips LLM moderation with log.
+
+        When called from within an async event loop, redact() skips
+        the LLM moderation pass and logs a warning. The regex+NER
+        result is returned unchanged.
+        """
+        gw = AsyncMock()
+        response = MagicMock()
+        response.content = '{"text": "redacted text"}'
+        gw.complete.return_value = response
+
+        loader = MagicMock()
+        rendered = MagicMock()
+        rendered.messages = [
+            MagicMock(role="system", content="sys"),
+            MagicMock(role="user", content="user"),
+        ]
+        loader.render.return_value = rendered
+
+        redactor = MemoryPIIRedactor(
+            gateway=gw,
+            prompt_loader=loader,
+        )
+        # Called from async context — LLM moderation should be skipped.
+        result = redactor.redact("Hello John", field="test")
+        # Gateway should NOT have been called.
+        assert not gw.complete.called
+        # Regex pass still ran — no PII patterns matched so text
+        # passes through.
+        assert "Hello John" in result
+
+    def test_no_gateway_returns_regex_ner_only(self) -> None:
+        """gateway=None returns regex+NER result without LLM bridge.
+
+        When no gateway is provided, LLM moderation is not attempted.
+        The result contains only regex and NER redaction.
+        """
+        redactor = MemoryPIIRedactor(
+            gateway=None,
+            prompt_loader=None,
+        )
+        text = "Contact alice@example.com for details."
+        result = redactor.redact(text, field="test")
+        # Email should be redacted by regex pass.
+        assert TOKEN_EMAIL in result
+        assert "alice@example.com" not in result

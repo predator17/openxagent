@@ -25,6 +25,10 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from pred17ator.agents._llm_fallback import (
+    _LLM_FALLBACK_MODEL,
+    build_llm_request,
+)
 from pred17ator.graph.cycle_bounds import (
     CYCLE_LIMITS,
     NODE_TO_COUNTER,
@@ -84,8 +88,6 @@ class Supervisor:
         llm_fallback_model: Model ID for LLM fallback.  Defaults to
             ``anthropic/claude-opus-4-7`` per ADR-0010.
     """
-
-    _LLM_FALLBACK_MODEL = "anthropic/claude-opus-4-7"
 
     def __init__(
         self,
@@ -305,8 +307,6 @@ class Supervisor:
             )
 
         try:
-            from pred17ator.agents._llm_fallback import build_llm_request
-
             resp = await self._gateway.complete(
                 build_llm_request(state, self._llm_fallback_model),
             )

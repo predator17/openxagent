@@ -387,6 +387,7 @@ flowchart TD
 **Completion Notes:** 1425 tests pass (1414 existing + 11 new). Gateway migrated to `litellm.acompletion`. FallbackChain.execute() made async. Scout and TopicSelector `_call_llm` made async with ModelsConfig wiring via `models_config` parameter. Supervisor `__call__` and `_llm_fallback` made async. `_DEFAULT_MODEL` constant removed from topic_selector.py. LLMModerationPass.redact() made async; MemoryPIIRedactor.redact() bridges via asyncio.run(). All gates green: ruff, mypy --strict, pytest.
 
 **Task ID:** TASK-017.8
+**Status:** Done
 **Title:** Post-TASK-017.5 cross-task audit fixes
 **Description:** Fix documentation drift (model_routing.yaml references in Doc #10, Doc #12), align hardcoded config values with models.yaml (Scout, Supervisor LLM fallback, LLM moderation), add memory_pii agent to models.yaml with x-ai/grok-4.3, rewrite Doc #8 §15 to agent-centric structure, add PII async context skip tests, fix stale test mocks.
 **Source Documents:** Doc #8 §15; Doc #10 ADR-0009; Doc #12 §10/§13; config/models.yaml; prompts/v1.0/

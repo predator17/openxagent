@@ -129,3 +129,9 @@ agents:
       - "x-ai/grok-4"
       - "anthropic/claude-opus-4-7"
       - "deepseek/deepseek-chat"
+
+  memory_pii:
+    model: "x-ai/grok-4.3"
+    temperature: 0.0
+    max_tokens: 800
+    timeout_seconds: 30

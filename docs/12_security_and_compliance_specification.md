@@ -221,7 +221,7 @@ flowchart LR
 | LLM02 | Insecure Output Handling | §11 sanitised output, Pydantic strict, no auto-publish | AT-080..085 |
 | LLM03 | Training Data Poisoning | N/A — no training (third-party APIs); RAG corpus integrity via Chroma audit (§17.3) | — |
 | LLM04 | Model DoS / unbounded cost | Cycle Bounds + $20 cap (§16) | AT-040, AT-061 |
-| LLM05 | Supply-chain (model + deps) | SLSA L3, SBOM, Cosign sign, model pin in `model_routing.yaml` | §15 |
+| LLM05 | Supply-chain (model + deps) | SLSA L3, SBOM, Cosign sign, model pin in `models.yaml` | §15 |
 | LLM06 | Sensitive Info Disclosure | §13 PII redaction, secret-scan, output filter | AT-090..094 |
 | LLM07 | Insecure Plugin/Tool Design | Tool whitelist, Pydantic envelopes, idempotency keys | Doc #7 §16 |
 | LLM08 | Excessive Agency | No-auto-publish, single-writer invariant, deterministic Supervisor | §11 |
@@ -678,7 +678,7 @@ Builds are reproducible-byte-for-byte for `requires-python = "==3.13"` + locked 
 #### 15.7 Third-party model integrity
 - Local CLIP model (CLIP-L/14) pinned by SHA-256; verified on container start.
 - Guardrail/Llama-Guard model (if local) likewise pinned + verified.
-- Remote LLM models pinned by name+version in `model_routing.yaml`; deviation triggers regression tests.
+- Remote LLM models pinned by name+version in `models.yaml`; deviation triggers regression tests.
 
 ---
 

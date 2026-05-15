@@ -22,7 +22,7 @@ mode: json
 language: en
 model_route: memory.pii
 fallback_chain:
-  - "anthropic/claude-sonnet-4-6"
+  - "x-ai/grok-4.3"
 temperature: 0.0
 max_output_tokens: 800
 allowed_tools: []

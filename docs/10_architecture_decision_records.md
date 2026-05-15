@@ -454,7 +454,7 @@ The following short, permanent records capture the *initial* set of architectura
 
 **Context.** High-stakes nodes need the strongest reasoning + safety alignment; cost is justified given they run ≤ 1× per cycle.
 
-**Decision.** `quality_critic`, `content_safety`, and `supervisor_llm_fallback` route to `anthropic/claude-opus-4-7` (or latest equivalent) per PRD verbatim. Cost-efficient models (Zhipu GLM, DeepSeek) handle voluminous nodes (Writer, Editor) per `config/model_routing.yaml`.
+**Decision.** `quality_critic`, `content_safety`, and `supervisor_llm_fallback` route to `anthropic/claude-opus-4-7` (or latest equivalent) per PRD verbatim. Cost-efficient models (Zhipu GLM, DeepSeek) handle voluminous nodes (Writer, Editor) per `config/models.yaml`.
 
 **Positive.** Aligns with PRD; ≥ 0.7 Spearman correlation achievable; safety P/R ≥ 0.95 reachable.
 **Negative.** Vendor concentration — mitigated by ADR-0009 fallback chain.

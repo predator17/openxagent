@@ -20,8 +20,8 @@ model_route: scout_primary
 fallback_chain:
   - "x-ai/grok-4"
   - "anthropic/claude-opus-4-7"
-temperature: 0.3
-max_output_tokens: 2048
+temperature: 0.5
+max_output_tokens: 4096
 allowed_tools:
   - x_search
   - rss_fetch
