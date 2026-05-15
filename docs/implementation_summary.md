@@ -31,7 +31,7 @@
 | 17 | TASK-017 | Topic Selector agent | Done | 2026-05-13 |
 | 17.5 | TASK-017.5 | Async LLMGateway + models.yaml config wiring | Done | 2026-05-14 |
 | 17.8 | TASK-017.8 | Post-TASK-017.5 cross-task audit fixes | Done | 2026-05-15 |
-| 18 | TASK-018 | Researcher agent + RAG over Memory | Planning | — |
+| 18 | TASK-018 | Researcher agent + RAG over Memory | Done | 2026-05-15 |
 
 ---
 
