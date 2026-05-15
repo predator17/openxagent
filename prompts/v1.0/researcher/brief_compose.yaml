@@ -1,0 +1,75 @@
+# P-06 -- Researcher: Brief Compose (initial research)
+# References: PRD Researcher; Doc #8 P-06
+id: P-06.researcher.brief_compose
+version: "1.0"
+title: "Research Brief Composition"
+agent: researcher
+purpose: |
+  Given a TopicProposal, RAG context from memory, and web search results,
+  produce a ResearchBrief with verified, fully-cited factual claims.
+  Every claim must have at least one citation with source provenance.
+prd_refs:
+  - "PRD Researcher"
+feature_refs:
+  - F-02
+  - BR-04
+  - BR-17
+pipeline_stage: S-04-research
+mode: json
+language: en
+model_route: researcher_primary
+fallback_chain:
+  - "anthropic/claude-opus-4-7"
+  - "x-ai/grok-4"
+  - "zhipu/glm-4-plus"
+temperature: 0.3
+max_output_tokens: 8192
+allowed_tools:
+  - x_search
+  - memory_recall
+variables:
+  - name: topic_proposal
+    type: str
+    required: true
+    sanitize: strip_control+length_cap
+  - name: rag_context
+    type: str
+    required: false
+    default: ""
+    sanitize: strip_control
+  - name: web_context
+    type: str
+    required: false
+    default: ""
+    sanitize: strip_control+length_cap
+messages:
+  - role: system
+    content: |
+      You are the Researcher agent for a content-creation pipeline.
+      Your job is to produce a structured ResearchBrief with verified,
+      fully-cited factual claims. Every claim MUST have at least one
+      citation. Use the provided RAG context and web search results
+      as source material. Mark any claim you cannot verify with
+      confidence 0.0.
+  - role: user
+    content: |
+      Topic proposal:
+      {{ topic_proposal | tojson }}
+
+      RAG context from memory:
+      {{ rag_context | tojson }}
+
+      Web search results:
+      {{ web_context | tojson }}
+
+      Return a JSON object matching the ResearchBrief schema with:
+      - topic_id (UUID from the proposal)
+      - summary (max 4000 chars)
+      - key_facts: list of at least 3 ResearchClaim objects, each with
+        claim text, citations (min 1), and confidence (0.0-1.0)
+      - open_questions: list of unresolved questions
+      - style_tone_hints: tone/style suggestions for the Writer
+      - trace: TraceMetadata with run_id, node_name="researcher"
+metadata:
+  owner: "@prompt-eng"
+  created_at: "2026-05-15"

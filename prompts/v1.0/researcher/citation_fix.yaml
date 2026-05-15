@@ -1,0 +1,71 @@
+# P-07 -- Researcher: Citation Fix (delta re-invocation)
+# References: PRD Researcher re-invocation; Doc #8 P-07
+id: P-07.researcher.citation_fix
+version: "1.0"
+title: "Citation Fix (Delta Patch)"
+agent: researcher
+purpose: |
+  When the Critic flags factual accuracy issues, fix only the flagged
+  claims by re-researching with updated sources. Patch the existing
+  ResearchBrief with corrected claims and updated citations.
+prd_refs:
+  - "PRD Researcher"
+feature_refs:
+  - F-02
+  - BR-04
+  - BR-17
+pipeline_stage: S-04-research
+mode: json
+language: en
+model_route: researcher_primary
+fallback_chain:
+  - "anthropic/claude-opus-4-7"
+  - "x-ai/grok-4"
+  - "zhipu/glm-4-plus"
+temperature: 0.2
+max_output_tokens: 4096
+allowed_tools:
+  - x_search
+  - memory_recall
+variables:
+  - name: existing_brief
+    type: str
+    required: true
+    sanitize: strip_control+length_cap
+  - name: critic_flags
+    type: str
+    required: true
+    sanitize: strip_control+length_cap
+  - name: web_context
+    type: str
+    required: false
+    default: ""
+    sanitize: strip_control+length_cap
+messages:
+  - role: system
+    content: |
+      You are the Researcher agent performing a focused citation fix.
+      The Critic has flagged specific claims as factually inaccurate.
+      Your job is to:
+      1. Identify the flagged claims in the existing ResearchBrief.
+      2. Re-research ONLY those claims using the provided context.
+      3. Return a patched ResearchBrief with corrected claims and
+         updated citations. Unchanged claims MUST be preserved exactly.
+      Every claim must still have at least one citation.
+  - role: user
+    content: |
+      Existing brief:
+      {{ existing_brief | tojson }}
+
+      Critic flags:
+      {{ critic_flags | tojson }}
+
+      Updated web context:
+      {{ web_context | tojson }}
+
+      Return a complete JSON object matching the ResearchBrief schema
+      with the flagged claims corrected. Preserve all unflagged claims
+      unchanged.
+metadata:
+  owner: "@prompt-eng"
+  created_at: "2026-05-15"

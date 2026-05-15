@@ -415,8 +415,9 @@ flowchart TD
 - Refactor: extract `CitationLedger`.
 **Dependencies:** TASK-011, TASK-008, TASK-007
 **Estimated Effort:** Medium — 4 dev-days
-**Validation Steps:** `pytest tests/integration/test_researcher.py -q`.
+**Validation Steps:** `pytest tests/unit/agents/test_researcher.py -q`.
 **Risks / Notes:** `factual_accuracy < 100% cited` blocks publish (BR-17).
+**Status:** Done (2026-05-15)
 
 **Task ID:** TASK-019
 **Title:** Writer + per-platform adaptations (Medium/WeChat/X)

@@ -674,6 +674,8 @@ class ResearchBrief(VersionedModel):
     trace: TraceMetadata
 ```
 
+> **Unverified-claim convention (TASK-018, 2026-05-15):** `ResearchClaim` has no `status` field. When a citation URL returns 404 or a claim cannot be verified, the Researcher sets `confidence=0.0` as the proxy for "unverified" (per Doc #8 §13.4: "Citation 404 → mark claim unverified"). The Critic detects unverified claims via `confidence < threshold`. Adding a dedicated `status` field would require a frozen-anchor bump (§8.3) and is deferred unless explicitly requested. The internal `CitationLedger` tracks verification status for debugging purposes.
+
 ---
 
 ### 14. `VisualOutput` & Visual Asset Contract
