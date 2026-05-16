@@ -5252,7 +5252,8 @@ Created `prompts/v1.0/writer/draft_wechat.yaml` (88 lines, language=zh) with sam
 
 ### 8. Git Commit ID
 
-*To be filled after commit.*
+- `12a5e0a` — feat: TASK-019 Writer agent with RAG, P-09 dispatch, and platform constraint enforcement
+- `20bdd41` — chore: add Writer to import-linter ignore list (HLD §7 hub-and-spoke)
 
 ### 9. Critical Notes
 
