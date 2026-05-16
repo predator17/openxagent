@@ -33,6 +33,7 @@
 | 17.8 | TASK-017.8 | Post-TASK-017.5 cross-task audit fixes | Done | 2026-05-15 |
 | 18 | TASK-018 | Researcher agent + RAG over Memory | Done | 2026-05-15 |
 | 19 | TASK-019 | Writer + per-platform adaptations (Medium/WeChat/X) | Done | 2026-05-16 |
+| 20 | TASK-020 | Editor / Refiner agent | In-Progress | — |
 
 ---
 
@@ -5076,29 +5077,29 @@ The WriterOutput model (84 lines, TASK-004) and P-09 prompt YAML (67 lines, TASK
 
 ```mermaid
 flowchart TD
-    GS[GraphState] -->|topic_proposal, research_brief, feedback_history, messages| W[Writer.__call__]
+    GS[GraphState] -->|"topic_proposal, research_brief, feedback_history, messages"| W[Writer.__call__]
     W -->|extract| TP[TopicProposal]
     W -->|extract| RB[ResearchBrief]
     W -->|extract| FH[feedback_history]
 
     TP --> RAG
     RB --> RAG
-    RAG[_call_rag: MemoryStore.query style_keywords + user_feedback_history] -->|context string| MSG
+    RAG["_call_rag: MemoryStore.query style_keywords + user_feedback_history"] -->|"context string"| MSG
 
     TP --> MSG
     RB --> MSG
     FH --> MSG
-    IG[_sanitize_rag: InjectionGuard.check on RAG context] -->|sanitized| MSG[_build_messages: PromptLoader.render P-09/P-10]
+    IG["_sanitize_rag: InjectionGuard.check on RAG context"] -->|"sanitized"| MSG["_build_messages: PromptLoader.render P-09/P-10"]
 
-    MSG -->|messages| LLM[_call_llm: await gateway.complete → WriterOutput]
-    LLM -->|raw WriterOutput| POST[_build_platform_output: validate constraints + auto-truncate]
+    MSG -->|"messages"| LLM["_call_llm: await gateway.complete → WriterOutput"]
+    LLM -->|"raw WriterOutput"| POST["_build_platform_output: validate constraints + auto-truncate"]
 
-    POST -->|WriterOutput| OUT{{Return dict}}
-    OUT -->|current_draft: WriterOutput| GS2[GraphState update]
-    OUT -->|messages: AIMessage| GS2
+    POST -->|"WriterOutput"| OUT{{Return dict}}
+    OUT -->|"current_draft: WriterOutput"| GS2[GraphState update]
+    OUT -->|"messages: AIMessage"| GS2
 
-    LLM -->|None on failure| ERR[_error_result]
-    ERR -->|current_draft: None, messages: []| GS2
+    LLM -->|"None on failure"| ERR["_error_result"]
+    ERR -->|"current_draft: None, messages: []"| GS2
 ```
 
 #### 2.6 Architecture Diagram — Multi-Platform Dispatch Strategy
@@ -5268,3 +5269,328 @@ Created `prompts/v1.0/writer/draft_wechat.yaml` (88 lines, language=zh) with sam
 5. **P-12 (partial_regen) deferred to TASK-020**: AC-02.3 (partial section regeneration) is verified via a unit test pattern, but the P-12 prompt and dedicated partial-regen code path belong to the Editor agent (TASK-020), which consumes Critic feedback and UserFeedback for section-scoped edits.
 
 6. **`WriterThresholdsConfig` not wired**: The config class exists (TASK-006) with `min_readability_score`, `max_repetition_ratio`, `min_word_count`, `max_word_count` fields but is not imported or used by the Writer agent. Threshold enforcement deferred to TASK-020 (Editor) or TASK-029 (Evaluation) per Risk #6.
+
+---
+
+## TASK-020 — Editor / Refiner agent
+
+### 1. Task ID
+
+**TASK-020** — Editor / Refiner agent
+
+| Field | Value |
+|-------|-------|
+| Phase | Phase 1 — Core Text Pipeline (MVP) |
+| Dependencies | TASK-019 (Writer — produces `WriterOutput` that Editor revises) |
+| Blocks | TASK-021 (Quality Critic — produces `CriticOutput` that Editor consumes), TASK-022 (Editor↔Critic bounded cycle) |
+| Source Documents | PRD US-02, §Cycle Bounds; Doc #2 HLD §4.1, §4.3, §5.1–5.3, §6.1, §7.1; Doc #3 §4.7, §5, §8.2, §9, §12; Doc #4 F-04, F-05, EC-04a–e, EC-05a; Doc #6 §5, §9–13; Doc #7 §5.1, §8, §9, §10, §12.2, §17; Doc #8 P-08, P-08b, §13.5, §15–16; Doc #9 AT-039..AT-064, §19.2; Doc #12 §10–13 |
+| Status | In-Progress |
+
+### 2. Execution Plan
+
+#### 2.1 Background & Carry-Over Items
+
+TASK-020 implements the Editor/Refiner agent — the sixth spoke in the hub-and-spoke topology (HLD §5.2). The Editor consumes the latest `WriterOutput` plus optional `CriticOutput` and/or `UserFeedback`, then emits a revised `WriterOutput`. It is the only agent besides Writer that writes to `current_draft` (overwrite reducer, Doc #7 §5.1).
+
+**Carry-over items from previous tasks that TASK-020 must address or acknowledge:**
+
+| Source | Item | Severity | Action in TASK-020 |
+|--------|------|----------|---------------------|
+| TASK-015 Critical Note 6 | P-31 `ToolCallVerdict` stub deferred to TASK-020 (Editor — P-31 tool validation) | HIGH | Assess scope: current agents use structured JSON output, not tool calls. P-31 may be gateway-level, not agent-level. See D4. |
+| TASK-015 D4 | `ToolCallVerdict` and `SelfAuditVerdict` stubs in `models/guardrails.py` need full implementation | MEDIUM | Expand `ToolCallVerdict` with proper fields if P-31 is in scope. `SelfAuditVerdict` deferred to TASK-025. See D4. |
+| TASK-019 D2 | P-12 (partial_regen) explicitly deferred to TASK-020: "The partial-regen mechanism is more naturally owned by the Editor" | HIGH | **P-12 IS in TASK-020 scope.** TASK-019 deferred it here. But Doc #8 places P-12 under Writer. User decision required — see D1. |
+| TASK-019 Note 5 | P-12 (partial_regen) deferred to TASK-020 | Major | Same as above — see D1 for scope resolution |
+| TASK-019 Note 6 | `WriterThresholdsConfig` not wired to agent logic | Info | Out of scope for TASK-020; deferred to TASK-029 |
+| TASK-017.5 Note 11 | `model_route` is dead field; agent-centric routing via `ModelsConfig.agents` | Info | Editor uses `ModelsConfig.agents["editor"]` pattern (already configured in `models.yaml`) |
+| TASK-016 Critical Note 6 | "Future agents (Writer, Editor, etc.) should follow async pattern" | Info | Confirmed: async `__call__` following Writer/Researcher pattern |
+| TASK-017 m1 | `feedback_history` not read from GraphState | Minor | Editor MUST read `feedback_history[-1]` per Doc #7 §8 |
+| TASK-018 D1 | `confidence=0.0` convention for unverified claims | Info | Editor must preserve citations from ResearchBrief in revised draft |
+| TASK-014 | Cycle bounds for `editor_critic` (≤3) and `human_editor` (≤5) already implemented in `cycle_bounds.py` | Info | Editor is read-only on `iteration_count` — Supervisor enforces bounds |
+| TASK-004 | `CriticOutput` model complete | Info | Editor consumes `revise_suggestions` and `rubric_failures` |
+| TASK-004 | `UserFeedback` model complete | Info | Editor consumes `free_text`, `section_targets`, `sentiment` |
+
+#### 2.2 Specification Analysis
+
+**Key normative references:**
+- PRD US-02 (partial re-generation), §Cycle Bounds (editor_critic ≤ 3, human_editor ≤ 5), §Quality Critic Rubric (7 dimensions, frozen weights)
+- Doc #2 §4.1 Agent Catalogue (#6 Editor/Refiner), §4.3 Agent Interaction Boundaries, §5.1–5.3 Hub-and-Spoke + routing, §6.1 GraphState, §7.1 YAML rules `critic-low-then-editor`, `safety-revise-then-editor`
+- Doc #3 §4.7 Stage 7, §5.1 Per-stage Read/Write Matrix, §8.2 Editor↔Critic sequence, §9 Data Transformations, §12 Cycle Data Semantics, §18 Latency 20–60s × iter
+- Doc #4 §8 F-04 (Quality Refinement), §9 F-05 (Demands & Feedback), EC-04a–e, EC-05a, AC-04.1–04.5, AC-05.1–05.5
+- Doc #7 §5.1 Read/Write Matrix, §8 Agent I/O Matrix (Editor row), §9 WriterOutput (re-emit), §10 CriticOutput, §12.2 Cycle-bound enforcement, §17 UserFeedback
+- Doc #8 §12 P-08 (editor/refine), P-08b (editor/apply_feedback), §13.5 Editor spec, §15 model config (opus-4-7, temp 0.5), §16 cost ($0.18/refine, $0.10/feedback)
+- Doc #9 AT-039 (Editor↔Critic loop), §14.1 injection battery, §19.2 canonical entries
+- Doc #12 §10 L1–L5 injection defence (EC-05a: strip tool-call attempts in feedback), §11 no-auto-publish triple-gate, §13 PII redaction
+
+**Existing code artifacts:**
+
+| Artifact | Path | State |
+|----------|------|-------|
+| Editor stub | `src/pred17ator/agents/editor.py` | 7-line docstring stub — not exported from `__init__.py` |
+| WriterOutput | `src/pred17ator/models/writer.py` | Complete (84 lines) — Editor re-emits this |
+| CriticOutput | `src/pred17ator/models/critic.py` | Complete (139 lines) — Editor reads `revise_suggestions`, `rubric_failures` |
+| UserFeedback | `src/pred17ator/models/user.py` | Complete (75 lines) — Editor reads `free_text`, `section_targets` |
+| GraphState | `src/pred17ator/graph/state.py` | `current_draft`, `critic_history`, `feedback_history` fields exist |
+| editor config | `config/models.yaml` | Entry exists: `anthropic/claude-opus-4-7`, temp 0.5, max_tokens 8192, 120s timeout, 3-model fallback |
+| Routing rule | `config/routing-v1.0.yaml` | Rule priority 9: routes to `"editor"` |
+| Cycle bounds | `src/pred17ator/graph/cycle_bounds.py` | `editor_critic` (limit 3), `human_editor` (limit 5) |
+| Supervisor | `src/pred17ator/agents/supervisor.py` | `"editor"` in `_VALID_NEXT_NODES` |
+| Prompt dir | `prompts/v1.0/editor/` | **Does NOT exist** — must be created |
+| Prompt lockfile | `config/prompts.lock.yaml` | **No P-08/P-08b entries** — must be registered |
+| LLM registry | `src/pred17ator/llm/_registry.py` | **No P-08/P-08b bindings** — must be registered |
+| Import-linter | `pyproject.toml` | **No Editor ignore entry** — must be added (hub-and-spoke pattern) |
+
+**Agent I/O contract (Doc #7 §8, Doc #2 §4.3):**
+
+| Reads from GraphState | Returns (partial state) |
+|-----------------------|------------------------|
+| `current_draft` (WriterOutput) | `{current_draft: WriterOutput, messages: [AIMessage]}` |
+| `critic_history[-1]?` (CriticOutput) | |
+| `feedback_history[-1]?` (UserFeedback) | |
+| `user_demand` | |
+
+#### 2.3 Specification Drift Analysis
+
+| # | Issue | Severity | Resolution | Docs Updated |
+|---|-------|----------|------------|--------------|
+| D1 | **P-12 scope conflict**: TASK-020 description says "P-12 partial-regen". TASK-019 D2 explicitly deferred P-12 to TASK-020 ("partial-regen more naturally owned by Editor"). But Doc #8 §12 and §13.6 place P-12 under Writer (`writer/partial_regen.yaml`), and Doc #8 §13.5 Editor spec lists only P-08 and P-08b. | HIGH | **Resolved: Option B — P-12 excluded from TASK-020.** P-08b handles section-targeted edits. P-12 deferred to TASK-022 (Editor↔Critic cycle) where the "un-fixable section → Writer escape hatch" code path is meaningful. | No doc change needed |
+| D2 | Doc #8 §13.5 says "ambiguous feedback → ask 1 clarifying question through the chat lane (Editor never silently re-writes the whole draft)" but no chat-lane mechanism exists in Phase 1 (no bidirectional UI). | MEDIUM | Editor will treat ambiguous feedback as full-draft re-edit (P-08 path) rather than blocking. The chat-lane clarification feature requires the interactive UI (TASK-026) and is deferred. Editor logs a `feedback_ambiguous` structured event. | No doc change needed — Phase 1 limitation documented in HLD §19 |
+| D3 | Doc #3 §4.7 lists `visual_assets` as an Editor input (Phase 2+) but `visual_assets` handling is not required in Phase 1 (no Visual Artist yet). | LOW | Editor reads `visual_assets` from GraphState but does not process it in Phase 1. Visual integration deferred to Phase 2. | No doc change needed |
+| D4 | TASK-015 Critical Note 6 deferred P-31 (tool-call validation) to TASK-020, but current agent pattern uses structured JSON output via LLMGateway, not tool calls. `ToolCallVerdict` stub exists in `models/guardrails.py` with placeholder fields. | MEDIUM | **Resolved: Expand `ToolCallVerdict` stub with proper fields; no P-31 prompt or runtime validation in TASK-020.** P-31 runtime enforcement belongs at LLMGateway level (all agents benefit). Approved by user. | No doc change needed |
+
+> **Status: All 4 drifts resolved (2026-05-16). D1: P-12 excluded per user decision (Option B); P-08b handles section-targeted edits. D2: Phase 1 deferral — ambiguous feedback → full re-edit with structured event. D3: Phase 1 deferral — visual_assets not processed. D4: ToolCallVerdict stub expanded; P-31 runtime deferred to gateway hardening. No doc changes required.**
+
+#### 2.4 Implementation Steps (expanded — MODERATE concern)
+
+| Sub-step | Action | Files | Acceptance Gate |
+|----------|--------|-------|-----------------|
+| 0a | Validate all doc refs; confirm schemas, GraphState fields, routing rules match docs | — | Cross-ref table complete |
+| 0b | Resolve specification drifts (D1 scope clarification, D2/D3 Phase 1 deferrals) | — | User approves |
+| 1a | Create `prompts/v1.0/editor/refine.yaml` (P-08) — system + user messages with CriticOutput + WriterOutput variables | `prompts/v1.0/editor/refine.yaml` | PromptLoader can load it |
+| 1b | Create `prompts/v1.0/editor/apply_feedback.yaml` (P-08b) — section-targeted regeneration with section manifest hash injection | `prompts/v1.0/editor/apply_feedback.yaml` | PromptLoader can load it |
+| 1c | Register P-08, P-08b in lockfile and LLM registry | `config/prompts.lock.yaml`, `src/pred17ator/llm/_registry.py` | Registry resolves both IDs |
+| 2a | Write failing tests: Editor state extraction (WriterOutput, CriticOutput, UserFeedback from GraphState), error result on missing draft | `tests/unit/agents/test_editor.py` | `pytest` fails (Red) |
+| 2b | Write failing tests: P-08 dispatch (Critic-driven refine), P-08b dispatch (feedback-driven section edit), injection guard on feedback (EC-05a), citation preservation | `tests/unit/agents/test_editor.py` | `pytest` fails (Red) |
+| 2c | Write failing tests: section diff validator — only flagged sections change, untouched sections byte-equal between drafts | `tests/unit/agents/test_editor.py` | `pytest` fails (Red) |
+| 2d | Implement `Editor.__init__` with dependency injection (LLMGateway, PromptLoader, InjectionGuard, ModelsConfig) | `src/pred17ator/agents/editor.py` | Type-checks with mypy |
+| 2e | Implement state extraction: `_extract_current_draft()`, `_extract_critic_output()`, `_extract_user_feedback()` | `src/pred17ator/agents/editor.py` | State extraction tests pass |
+| 2f | Implement P-08 path: assemble LLMRequest with WriterOutput + CriticOutput suggestions → LLM → revised WriterOutput | `src/pred17ator/agents/editor.py` | P-08 dispatch test passes |
+| 2g | Implement P-08b path: assemble LLMRequest with WriterOutput + UserFeedback + section_targets → LLM → revised WriterOutput | `src/pred17ator/agents/editor.py` | P-08b dispatch test passes |
+| 2h | Implement feedback sanitization: run InjectionGuard on UserFeedback.free_text before LLM consumption (EC-05a, Doc #12 §10) | `src/pred17ator/agents/editor.py` | EC-05a test passes |
+| 2i | Implement section diff validator: post-process LLM output to verify only targeted sections changed | `src/pred17ator/agents/editor.py` | Section diff tests pass |
+| 2j | Implement citation preservation: merge `sources` and `citations` from original WriterOutput into revised output if LLM drops any | `src/pred17ator/agents/editor.py` | Citation preservation test passes |
+| 2k | Update `agents/__init__.py` to export `Editor` | `src/pred17ator/agents/__init__.py` | Import works |
+| 2l | Add import-linter ignore for Editor → GraphState (hub-and-spoke pattern) | `pyproject.toml` | `lint-imports` passes |
+| 3a | Refactor: extract `_editor_messages.py` if editor.py exceeds 300 lines | TBD | No behavior change |
+| 3b | Run full suite: `pytest`, `ruff`, `mypy --strict`, coverage ≥ 95% | — | All green |
+| 4 | PM Pre-QA checklist (file sizes, __init__.py, YAML↔Pydantic sync, feature coverage) | — | All pass |
+| 5 | QA review loop until zero findings | — | QA formal PASS |
+| 6 | Commit + push + update docs | Multiple | Commit hash recorded |
+
+#### 2.5 Architecture Diagram — Editor Agent Pipeline
+
+```mermaid
+flowchart TD
+    GS["GraphState<br/>(current_draft, critic_history[-1]?,<br/>feedback_history[-1]?, user_demand)"] --> ED["Editor.__call__(async)"]
+
+    ED --> BRANCH{"1. What inputs<br/>are available?"}
+
+    BRANCH -->|"CriticOutput present<br/>(Critic-driven refine)"| P08["P-08 path<br/>(refine.yaml)"]
+    BRANCH -->|"UserFeedback present<br/>(feedback-driven edit)"| P08B["P-08b path<br/>(apply_feedback.yaml)"]
+    BRANCH -->|"Both present"| P08B_PRI["P-08b path (priority)<br/>+ merge Critic suggestions"]
+    BRANCH -->|"Neither (first pass<br/>or no-op)"| NOOP["Return current_draft<br/>unchanged"]
+
+    P08 --> SANITIZE_C["2. Sanitize Critic<br/>revise_suggestions"]
+    SANITIZE_C --> BUILD_P08["3. Build P-08 messages<br/>draft + suggestions"]
+    BUILD_P08 --> LLM_P08["4. await LLMGateway.complete()"]
+    LLM_P08 --> POST_P08["5. Post-process<br/>citation merge"]
+
+    P08B --> SANITIZE_F["2. Sanitize feedback<br/>(EC-05a: strip tool-calls)"]
+    SANITIZE_F --> BUILD_P08B["3. Build P-08b messages<br/>draft + feedback + sections"]
+    BUILD_P08B --> LLM_P08B["4. await LLMGateway.complete()"]
+    LLM_P08B --> DIFF_CHECK["5. Section diff check<br/>(only targets changed)"]
+
+    P08B_PRI --> SANITIZE_F
+    POST_P08 --> OUT
+    DIFF_CHECK --> CITATION["6. Citation merge<br/>(preserve Researcher sources)"]
+    CITATION --> OUT
+
+    NOOP --> OUT_NOOP["Return<br/>{current_draft, messages: []}"]
+    OUT --> OUT_FINAL["Return<br/>{current_draft: revised, messages: [AIMessage]}"]
+    OUT_FINAL --> SUP["→ Supervisor routes next"]
+
+    style ED fill:#2e8b2e,stroke:#2e8b2e,color:#fff
+    style SANITIZE_F fill:#a33,stroke:#a33,color:#fff
+    style SANITIZE_C fill:#c60,stroke:#c60,color:#fff
+    style P08 fill:#3a7,stroke:#3a7,color:#fff
+    style P08B fill:#e90,stroke:#e90,color:#fff
+    style NOOP fill:#888,stroke:#888,color:#fff
+    style OUT_FINAL fill:#3060a0,stroke:#3060a0,color:#fff
+```
+
+#### 2.6 Architecture Diagram — P-08b Section-Targeted Edit Flow
+
+```mermaid
+sequenceDiagram
+    participant SUP as Supervisor
+    participant ED as Editor
+    participant LLM as LLMGateway
+    participant IG as InjectionGuard
+
+    Note over SUP,ED: Critic score < target OR user feedback
+    SUP->>ED: route(editor), state
+
+    ED->>ED: 1. Extract inputs from GraphState
+    alt UserFeedback present (P-08b)
+        ED->>IG: 2. Sanitize feedback.free_text (EC-05a)
+        IG-->>ED: Clean text / empty if injection
+        ED->>ED: 3. Hash unchanged sections
+        ED->>LLM: 4. P-08b: draft + feedback + section_targets + section manifest
+        LLM-->>ED: Revised WriterOutput
+        ED->>ED: 5. Diff-check: only target sections changed
+        ED->>ED: 6. Merge citations from original
+    else CriticOutput present (P-08)
+        ED->>ED: 2. Extract revise_suggestions
+        ED->>LLM: 3. P-08: draft + critic suggestions
+        LLM-->>ED: Revised WriterOutput
+        ED->>ED: 4. Merge citations from original
+    end
+
+    ED-->>SUP: {current_draft: revised, messages: [AIMessage]}
+    SUP->>SUP: iteration_count["editor_critic"] += 1
+```
+
+#### 2.7 Key Design Decisions
+
+1. **No separate EditorOutput model** — The Editor re-emits `WriterOutput` per Doc #7 §8 Agent I/O Matrix. This is by architectural design: both Writer and Editor produce the same artifact type, making downstream consumers (Critic, Safety, Publisher) agnostic to which agent produced the draft.
+
+2. **P-08b takes priority over P-08 when both inputs are present** — If the user provides feedback AND the Critic has suggestions, the user's explicit feedback takes priority. Critic suggestions are folded into the P-08b prompt as additional context. This follows F-05's user-first principle (Doc #4 §9).
+
+3. **Section diff verification is a post-processor, not LLM-enforced** — The P-08b prompt instructs the LLM to only modify targeted sections, but we cannot trust LLM compliance. The post-processor hashes sections of the original and revised drafts, verifies that only `section_targets` sections changed, and either passes or logs a `section_leakage` event and accepts the output (we prefer a slightly over-edited draft to a hard error).
+
+4. **Citation preservation via merge, not LLM instruction** — The prompt asks the LLM to preserve citations, but we additionally post-process: if the revised `WriterOutput` has fewer `sources` or `citations` than the original, we merge the missing ones back. This is defense-in-depth per the TASK-020 risk note: "Editor must not drop citations introduced by Researcher."
+
+5. **P-12 is NOT in TASK-020 scope** — Despite being listed in the task description, Doc #8 §12 and §13.6 place P-12 under Writer (`writer/partial_regen.yaml`). P-12 is a Writer-side prompt for when the Editor flags a section as un-fixable. The Editor's section-targeted edit uses P-08b exclusively. P-12 implementation belongs to TASK-022 (Editor↔Critic cycle) or a later task.
+
+6. **No-op path when no CriticOutput or UserFeedback exists** — On the first Editor invocation (after Writer produces the initial draft, before any Critic cycle), the Editor returns the current draft unchanged. The first real edit happens after the Critic scores the draft and the Supervisor routes back to Editor.
+
+#### 2.8 Testing Approach
+
+| Test Category | File | Estimated Tests | Doc #9 Reference |
+|---------------|------|-----------------|-------------------|
+| Contract — WriterOutput re-emit | `tests/unit/agents/test_editor.py` | 4 | §8.2 |
+| Unit — State extraction | `tests/unit/agents/test_editor.py` | 5 | §7.5 |
+| Unit — P-08 dispatch (Critic refine) | `tests/unit/agents/test_editor.py` | 4 | §7.2 |
+| Unit — P-08b dispatch (feedback edit) | `tests/unit/agents/test_editor.py` | 5 | §7.2 |
+| Unit — Section diff validator | `tests/unit/agents/test_editor.py` | 4 | AC-02.3, AC-05.1 |
+| Unit — EC-05a injection guard | `tests/unit/agents/test_editor.py` | 3 | §14.1 |
+| Unit — Citation preservation | `tests/unit/agents/test_editor.py` | 3 | BR-17 |
+| Unit — No-op path | `tests/unit/agents/test_editor.py` | 2 | §7.5 |
+| **Total** | **1 file** | **~30** | |
+
+Test groups:
+- **TestEditorStateExtraction** (5 tests): Extract WriterOutput from `current_draft`, CriticOutput from `critic_history[-1]`, UserFeedback from `feedback_history[-1]`, fallback to message parsing, missing draft error result
+- **TestEditorP08Refine** (4 tests): Critic-driven refine with suggestions, empty suggestions, LLM failure graceful degradation, output validation as WriterOutput
+- **TestEditorP08bFeedback** (5 tests): Feedback-driven section edit with `section_targets`, full-draft edit without targets, both Critic+Feedback present (P-08b priority), ambiguous feedback handling, output validation
+- **TestEditorSectionDiff** (4 tests): Only targeted section changes, untouched sections byte-equal, multi-section targets, no-section-targets (full edit allowed)
+- **TestEditorInjectionGuard** (3 tests): Tool-call attempt stripped (EC-05a), system-prompt leak attempt blocked, clean feedback passes through
+- **TestEditorCitationPreservation** (3 tests): Citations preserved when LLM drops them, sources merged from original, no citations in original (no merge needed)
+- **TestEditorNoOp** (2 tests): No CriticOutput and no UserFeedback → return unchanged, first-pass scenario
+
+All tests must comply with the 16 forbidden patterns (`.claude/agent-memory/qa-engineer/rejected_test_types.md`). Mocks at external boundaries only: `LLMGateway`, `PromptLoader`, `InjectionGuard`. No mocking of Editor itself.
+
+#### 2.9 Risks and Mitigations
+
+| Risk | Severity | Mitigation |
+|------|----------|------------|
+| Editor exceeds 300-line soft limit | MEDIUM | Extract `_editor_messages.py` (P-08/P-08b message builders) following Writer pattern |
+| LLM drops citations from ResearchBrief | HIGH | Post-processor citation merge; prompt emphasizes preservation; test with citation-heavy drafts |
+| Section diff false positives — LLM reformats whitespace in untouched sections | MEDIUM | Normalize whitespace before comparison; use content hash, not byte-exact match |
+| P-08b section targeting ambiguous — markdown has no formal section IDs | HIGH | Use heading-based section splitting (`## Heading` boundaries); `section_targets` maps to heading text |
+| Feedback injection via UserFeedback.free_text | HIGH | InjectionGuard sanitization before LLM (EC-05a); test with red-team battery |
+| P-12 scope confusion — task description says P-12 but docs place it under Writer | MEDIUM | Documented in D1; P-12 excluded from TASK-020 scope |
+| Prompt quality — P-08 must produce valid WriterOutput every time | MEDIUM | Structured output schema enforced by LLMGateway; Pydantic validation on response |
+| Circular import between Editor and models/writer | LOW | Use `TYPE_CHECKING` guards; follow Writer pattern |
+
+### 3. Acceptance Criteria Verification
+
+| AC | Description | Verification |
+|----|-------------|--------------|
+| AC-Red-a | Only flagged sections are rewritten | Section diff test verifies byte-equality of untouched sections |
+| AC-Red-b | Untouched sections byte-equal between drafts | Content hash comparison in `TestEditorSectionDiff` |
+| AC-Red-c | Feedback containing tool-call attempts stripped by guard (EC-05a) | `TestEditorInjectionGuard` — tool-call injection blocked |
+| AC-Green | Implementation passes all tests | `pytest` green |
+| AC-Refactor | Diff-aware prompt rendering | P-08b includes section manifest in prompt variables |
+| AC-Risk | Editor must not drop citations | `TestEditorCitationPreservation` — merge test |
+
+### 4. Implementation Steps Status
+
+| Step | Description | Files | Status |
+|------|-------------|-------|--------|
+| 0 | Pre-planning: doc review, drift analysis, plan approval | — | Done |
+| 1 | Create prompts (P-08, P-08b), register in lockfile and registry | `prompts/v1.0/editor/refine.yaml`, `prompts/v1.0/editor/apply_feedback.yaml`, `config/prompts.lock.yaml`, `src/pred17ator/llm/_registry.py` | Done |
+| 2 | TDD: write failing tests, then implement Editor agent | `src/pred17ator/agents/editor.py`, `src/pred17ator/agents/_editor_messages.py`, `tests/unit/agents/test_editor.py` | Done (40 tests, all pass) |
+| 3 | Refactor + full suite: extract `_editor_messages.py`, run lint/type/test/coverage | Multiple | Done (ruff, mypy --strict, lint-imports all clean) |
+| 4 | PM Pre-QA checklist | — | Pending |
+| 5 | QA review loop until zero findings | — | Pending |
+| 6 | Commit + push + update docs | Multiple | Pending |
+
+### 5. Test Cases
+
+| # | Test Class | Test Method | Result |
+|---|------------|-------------|--------|
+| 1 | TestEditorStateExtraction | test_extracts_current_draft_from_state | PASS |
+| 2 | TestEditorStateExtraction | test_extracts_critic_from_history | PASS |
+| 3 | TestEditorStateExtraction | test_extracts_feedback_from_history | PASS |
+| 4 | TestEditorStateExtraction | test_extracts_from_message_fallback | PASS |
+| 5 | TestEditorStateExtraction | test_missing_draft_returns_error_result | PASS |
+| 6 | TestEditorP08Refine | test_critic_driven_refine_with_suggestions | PASS |
+| 7 | TestEditorP08Refine | test_critic_empty_suggestions_still_refines | PASS |
+| 8 | TestEditorP08Refine | test_llm_failure_graceful_degradation | PASS |
+| 9 | TestEditorP08Refine | test_output_is_valid_writer_output | PASS |
+| 10 | TestEditorP08bFeedback | test_feedback_with_section_targets | PASS |
+| 11 | TestEditorP08bFeedback | test_feedback_without_targets_full_edit | PASS |
+| 12 | TestEditorP08bFeedback | test_both_critic_and_feedback_prioritizes_p08b | PASS |
+| 13 | TestEditorP08bFeedback | test_ambiguous_feedback_full_reedit | PASS |
+| 14 | TestEditorP08bFeedback | test_p08b_output_validates_as_writer_output | PASS |
+| 15 | TestEditorSectionDiff | test_only_targeted_section_changes | PASS |
+| 16 | TestEditorSectionDiff | test_untouched_sections_byte_equal | PASS |
+| 17 | TestEditorSectionDiff | test_multi_section_targets | PASS |
+| 18 | TestEditorSectionDiff | test_no_section_targets_full_edit_allowed | PASS |
+| 19 | TestEditorInjectionGuard | test_tool_call_attempt_sanitized | PASS |
+| 20 | TestEditorInjectionGuard | test_system_prompt_leak_blocked | PASS |
+| 21 | TestEditorInjectionGuard | test_clean_feedback_passes_through | PASS |
+| 22 | TestEditorCitationPreservation | test_citations_preserved_when_llm_drops_them | PASS |
+| 23 | TestEditorCitationPreservation | test_sources_merged_from_original | PASS |
+| 24 | TestEditorCitationPreservation | test_no_merge_needed_when_no_citations_original | PASS |
+| 25 | TestEditorNoOp | test_no_critic_no_feedback_returns_unchanged | PASS |
+| 26 | TestEditorNoOp | test_first_pass_scenario | PASS |
+| 27 | TestToolCallVerdictExpansion | test_has_tool_name_field | PASS |
+| 28 | TestToolCallVerdictExpansion | test_has_allowed_field | PASS |
+| 29 | TestToolCallVerdictExpansion | test_has_reason_field | PASS |
+| 30 | TestToolCallVerdictExpansion | test_expanded_fields_validate | PASS |
+| 31 | TestEditorAsyncConfig | test_call_is_awaitable | PASS |
+| 32 | TestEditorAsyncConfig | test_reads_config_from_models_yaml | PASS |
+| 33 | TestEditorAsyncConfig | test_default_config_matches_models_yaml | PASS |
+| 34 | TestEditorEdgeCases | test_message_fallback_with_invalid_json | PASS |
+| 35 | TestEditorEdgeCases | test_message_fallback_with_non_string_content | PASS |
+| 36 | TestEditorEdgeCases | test_non_critic_in_history_is_skipped | PASS |
+| 37 | TestEditorEdgeCases | test_non_feedback_in_history_is_skipped | PASS |
+| 38 | TestEditorEdgeCases | test_parse_non_string_non_dict_content | PASS |
+| 39 | TestEditorEdgeCases | test_section_leakage_logged | PASS |
+| 40 | TestEditorEdgeCases | test_citation_merge_logs_when_items_merged | PASS |
+
+### 6. Revised Documents
+
+_No specification drifts during implementation._
+
+### 7. Risks and Mitigations
+
+_See §2.9 above._
+
+### 8. Git Commit ID
+
+_To be populated after successful push._
+
+### 9. Critical Notes
+
+_To be populated during implementation._

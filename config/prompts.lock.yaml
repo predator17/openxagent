@@ -6,6 +6,8 @@ locks:
   P-05.topic.select: "1.0"
   P-06.researcher.brief_compose: "1.0"
   P-07.researcher.citation_fix: "1.0"
+  P-08.editor.refine: "1.0"
+  P-08b.editor.apply_feedback: "1.0"
   P-09.writer.draft_medium: "1.0"
   P-10.writer.draft_wechat: "1.0"
   P-30.guardrails.injection_check: "1.0"

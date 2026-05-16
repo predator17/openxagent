@@ -1,0 +1,82 @@
+# P-08 -- Editor: Critic-driven refine
+# References: PRD US-02; Doc #8 P-08
+id: P-08.editor.refine
+version: "1.0"
+title: "Editor Refine -- Critic-driven revision"
+agent: editor
+purpose: |
+  Refine an existing WriterOutput draft based on CriticOutput
+  revise_suggestions and rubric_failures. Produce a revised WriterOutput
+  with improved quality while preserving all citations and sources.
+prd_refs:
+  - "PRD US-02 Cycle Bounds"
+feature_refs:
+  - F-04
+pipeline_stage: S-07-edit
+mode: json
+language: en
+model_route: editor_primary
+fallback_chain:
+  - "anthropic/claude-opus-4-7"
+  - "x-ai/grok-4"
+temperature: 0.5
+max_output_tokens: 8192
+allowed_tools: []
+variables:
+  - name: current_draft
+    type: str
+    required: true
+    sanitize: strip_control+length_cap
+  - name: critic_suggestions
+    type: str
+    required: true
+    sanitize: strip_control+length_cap
+  - name: rubric_failures
+    type: str
+    required: false
+    default: "[]"
+    sanitize: strip_control+length_cap
+  - name: user_demand
+    type: str
+    required: false
+    default: ""
+    sanitize: strip_control+length_cap
+messages:
+  - role: system
+    content: |
+      You are the Editor/Refiner agent in a multi-agent content-creation
+      system. Your job is to revise an existing article draft based on
+      quality critique feedback. You must:
+
+      1. Address EVERY suggestion from the CriticOutput.
+      2. Fix ALL rubric failures identified.
+      3. PRESERVE all existing citations and sources exactly.
+      4. Return a complete WriterOutput JSON (same schema as Writer).
+
+      Do NOT drop any citations or sources. Do NOT remove sections
+      unless the critic explicitly requests it. Maintain the same
+      platform adaptations (Medium, WeChat, X) with updated content.
+  - role: user
+    content: |
+      Refine the following article draft based on critic feedback.
+
+      Original User Demand:
+      {{ user_demand }}
+
+      Current Draft (WriterOutput JSON):
+      {{ current_draft }}
+
+      Critic Suggestions:
+      {{ critic_suggestions }}
+
+      {% if rubric_failures and rubric_failures != "[]" %}
+      Rubric Failures (dimensions below threshold):
+      {{ rubric_failures }}
+      {% endif %}
+
+      Return a revised WriterOutput JSON with all improvements applied.
+      Keep the same structure, all citations, all sources, and updated
+      platform adaptations.
+metadata:
+  owner: "@prompt-eng"
+  created_at: "2026-05-16"
