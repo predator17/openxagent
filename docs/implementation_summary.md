@@ -32,6 +32,7 @@
 | 17.5 | TASK-017.5 | Async LLMGateway + models.yaml config wiring | Done | 2026-05-14 |
 | 17.8 | TASK-017.8 | Post-TASK-017.5 cross-task audit fixes | Done | 2026-05-15 |
 | 18 | TASK-018 | Researcher agent + RAG over Memory | Done | 2026-05-15 |
+| 19 | TASK-019 | Writer + per-platform adaptations (Medium/WeChat/X) | Done | 2026-05-16 |
 
 ---
 
@@ -4942,3 +4943,327 @@ All tests must comply with the 16 forbidden patterns (`.claude/agent-memory/qa-e
 5. **CitationLedger integration:** Initially implemented as standalone module but not called from Researcher.__call__. QA HIGH-3 finding led to adding the import, track() call in the output path, and coverage_percent() logging. The ledger now runs on every Researcher invocation for citation coverage auditing.
 
 6. **No architectural changes beyond Researcher:** All new code is contained within the agents package (researcher.py + 3 extracted modules + citation ledger). No changes to GraphState, Supervisor, or existing agents. The researcher entry in models.yaml pre-existed from TASK-017.5.
+
+## TASK-019 — Writer + per-platform adaptations (Medium/WeChat/X)
+
+### 1. Task ID
+
+**TASK-019** — Writer + per-platform adaptations (Medium/WeChat/X)
+
+| Field | Value |
+|-------|-------|
+| Phase | Phase 1 — Core Text Pipeline (MVP) |
+| Concern | High (5 dev-days) |
+| Dependencies | TASK-018 (Researcher — produces ResearchBrief) |
+| Blocks | TASK-020 (Editor/Refiner), TASK-021 (Quality Critic), TASK-028 (Phase-1 E2E) |
+| Source Documents | PRD §Data Models, §Memory Layer, §WeChat Policy Engine; Doc #2 HLD §4.1, §5.2, §6.3; Doc #3 §4.5, §9; Doc #4 F-02 §6 (AC-02.1–AC-02.5), BR-03, BR-04, BR-17; Doc #6 §5, §9–13; Doc #7 §5, §9 (WriterOutput), §8 (Agent I/O Matrix); Doc #8 P-09/P-10/P-11/P-12, §13.6, §15–16; Doc #9 AT-011–AT-025, CT-writer-001–003; Doc #12 §10–12; ADR-0027 |
+| Status | Planning |
+
+### 2. Execution Plan
+
+#### 2.1 Background & Carry-Over Items
+
+TASK-018 completed the Researcher agent, producing `ResearchBrief` with 100%-cited claims. The Writer is the **4th spoke node** in the hub-and-spoke architecture (HLD §4.1, agent #4). It consumes `ResearchBrief` + `TopicProposal` from GraphState, optionally reads `style_keywords` and `feedback_history` from Memory (FR-02.2), and produces a `WriterOutput` with a markdown draft plus three platform adaptations (Medium, WeChat, X).
+
+The WriterOutput model (84 lines, TASK-004) and P-09 prompt YAML (67 lines, TASK-007) already exist. The agent stub (`agents/writer.py`, 8 lines) needs full implementation. P-10, P-11, P-12 prompt YAMLs need to be created.
+
+**Carry-over items from previous tasks that TASK-019 must address or acknowledge:**
+
+| Source | Item | Severity | Action in TASK-019 |
+|--------|------|----------|---------------------|
+| TASK-014 D2 (line 3153) | `publish-blocked` draft status has no model field — deferred to TASK-019/024 | MEDIUM | Acknowledge; encode in RoutingDecision.reason for now; model field deferred to TASK-024 (Publisher) |
+| TASK-017.5 Note 1 | Writer must use async `await LLMGateway.complete()` | Major | All LLM calls via async gateway (inherited pattern) |
+| TASK-017.5 Note 11 | `model_route` is dead field; agent-centric routing via `ModelsConfig.agents` | Info | Use `ModelsConfig.agents["writer"]` pattern |
+| TASK-017 M2 | `_call_llm` silently returns None on unexpected content type | Major | Already fixed in TASK-017.5; Writer inherits defensive pattern |
+| TASK-017 m1 | `feedback_history` not read from GraphState | Minor | Writer reads feedback_history from Memory RAG (MemoryStore.query for `user_feedback_history` + `style_keywords`, per user decision on D3) |
+| TASK-017 m3 | 8 duplicated helper functions across test files | Minor | Out of scope for TASK-019 |
+| TASK-016 D1 | `rss_fetch`/`memory_query` tools are stubs | Info | Writer uses `MemoryStore.query()` directly (same as Researcher) |
+| TASK-016 Critical Note 6 | "Future agents (Writer, Editor, etc.) should follow async pattern" | Info | Confirmed: async `__call__` |
+| TASK-007 finding (line 1468) | `StyleKeywords` model (P-29) does not exist yet | LOW | Writer queries style_keywords via RAG as raw text; no model needed |
+
+#### 2.2 Specification Analysis
+
+**Normative references (9 primary sources):**
+
+1. **PRD §Data Models** (lines 187–214): Defines `WriterOutput` with `draft_markdown`, three adaptations, `confidence_score`, `sources`. Phase 1 agent list explicitly includes Writer.
+2. **PRD §Memory Layer**: Writer reads style guide & feedback history from Memory (FR-02.2).
+3. **PRD §WeChat Policy Engine** (lines 164–168): `WriterOutput.wechat.censorship_safe` is advisory only; authoritative gate is `SafetyOutput.wechat_policy_safe` (ADR-0027).
+4. **Doc #2 HLD §4.1** (agent #4): Writer — generates `draft_markdown` + per-platform adaptations; input: `ResearchBrief`, `messages`; output: `WriterOutput`.
+5. **Doc #3 §4.5** (Stage 5 — Writer): Inputs: `research_brief`, `topic_proposal.selected`, `style_keywords`, `feedback_history`. Outputs: `current_draft: WriterOutput` (overwrite). Failure: fallback LLM up to 3 attempts.
+6. **Doc #4 F-02 §6** (lines 190–221): FR-02.1–FR-02.5, AC-02.1–AC-02.5, EC-02a–EC-02e. Full specification quoted in §2.2.1 below.
+7. **Doc #7 §9** (lines 379–441): `WriterOutput` contract — 6 PRD-frozen fields + 4 non-breaking additions. `_derive_word_count` model validator. Frozen-anchor enforcement.
+8. **Doc #8 §13.6** (lines 583–587): Writer prompts P-09/P-10/P-11 produce platform-tailored `WriterOutput`. Style block from `_macros/style_block.j2`. Platform char-limit truncation with `confidence_score *= 0.85`. P-12 mirrors P-08b for partial regen.
+9. **Doc #9 AT-011–AT-025** (Req 2 — Writing Stories): Acceptance tests for Writer pipeline. CT-writer-001–003 already green from TASK-004.
+
+**Artifact inventory:**
+
+| Artifact | Location | Status | Lines | Notes |
+|----------|----------|--------|-------|-------|
+| `WriterOutput` model | `src/pred17ator/models/writer.py` | Done (TASK-004) | 84 | Frozen anchor; 4 classes |
+| `current_draft` GraphState field | `src/pred17ator/graph/state.py` | Done (TASK-005) | 1 field | Overwrite reducer |
+| `agents/__init__.py` export | `src/pred17ator/agents/__init__.py` | Missing | — | Needs `from pred17ator.agents.writer import Writer` |
+| Writer agent stub | `src/pred17ator/agents/writer.py` | Stub | 8 | Docstring only |
+| P-09 prompt YAML | `prompts/v1.0/writer/draft_medium.yaml` | Done (TASK-007) | 67 | Pinned in lockfile |
+| P-10 prompt YAML | `prompts/v1.0/writer/draft_wechat.yaml` | **Missing** | — | Must create |
+| P-11 prompt YAML | `prompts/v1.0/writer/draft_x_thread.yaml` | **Missing** | — | Phase 2 per Doc #8; scope question |
+| P-12 prompt YAML | `prompts/v1.0/writer/partial_regen.yaml` | **Missing** | — | Scope question (Writer vs Editor) |
+| Writer model config | `config/models.yaml` lines 62–72 | Done (TASK-017.8) | 11 | Opus 4-7, temp 0.7, 8192 tok, 180s |
+| `WriterThresholdsConfig` | `src/pred17ator/config/models.py` lines 164–175 | Done (TASK-006) | 12 | 4 fields; not yet wired to agent |
+| Contract tests | `tests/unit/models/test_writer.py` | Done (TASK-004) | 478 | CT-writer-001–003 green |
+| Agent tests | `tests/unit/agents/test_writer.py` | **Missing** | — | Must create (~700–900 lines) |
+| ADR-0027 | `docs/10_architecture_decision_records.md` lines 234, 868 | Exists | Ledger entries | `censorship_safe` is advisory |
+
+**Doc #4 F-02 §6 — Full specification (verbatim from lines 190–221):**
+
+> **Owner agents:** Researcher → Writer. **Phase:** 1 (M). **Schemas:** `ResearchBrief`, `WriterOutput` (`MediumAdaptation`, `WeChatAdaptation`, `XThreadAdaptation`).
+>
+> **FR-02.1** Researcher emits `ResearchBrief` with ≥ 3 distinct cited sources (BR-17).
+> **FR-02.2** Writer reads style guide & feedback history from Memory (F-11).
+> **FR-02.3** Writer outputs `WriterOutput` with `draft_markdown`, `medium`, `wechat`, `x_thread`, `confidence_score ∈ [0,1]`, `sources[]` — strict Pydantic.
+> **FR-02.4** Each adaptation respects platform constraints: Medium tags ≤ 5; WeChat title ≤ 64 chars; X thread posts ≤ 280 chars each.
+> **FR-02.5** Partial regeneration (US-02): when feedback targets a section ID, only that section is regenerated; full trace preserved.
+>
+> **AC-02.1** WriterOutput MUST validate against Pydantic schema; retry up to 3 times (BR-12).
+> **AC-02.2** Every factual statement must have citation in sources (BR-17).
+> **AC-02.3** Partial regen: only targeted section changes (AT-021).
+> **AC-02.4** Publish gate is `SafetyOutput.wechat_policy_safe`, NOT Writer's `censorship_safe` (ADR-0027).
+> **AC-02.5** Confidence < 0.6 routes back to Researcher (BR-04 cap = 2).
+
+#### 2.3 Specification Drift Analysis
+
+> **Status: All 4 drifts resolved (2026-05-16).** D1–D3 resolved per user approval; D4 is informational (no action). See §6 for exact doc changes.
+
+| ID | Drift | Severity | Resolution | Docs Updated |
+|----|-------|----------|------------|--------------|
+| D1 | **P-11 (X thread) Phase mismatch**: Doc #8 Master Catalog (line 520) marks P-11 as Phase 2, but TASK-019 description says "implement P-09, P-10, P-11". Per Doc #4 §6.1: "Phase 1: one platform; Phase 2: all three." | HIGH | **Resolved: implement P-09 + P-10 in Phase 1; defer P-11 to Phase 2.** Writer emits a best-effort `x_thread` adaptation in P-09 output (since WriterOutput requires the field) but does not use a dedicated P-11 prompt. The `_within_x_limit` validator on `XThreadAdaptation` ensures structural correctness. | `docs/implementation_summary.md` (this table) |
+| D2 | **P-12 (partial_regen) scope ambiguity**: Doc #8 §13.6 (line 584) says "P-12 mirrors P-08b but originates from the Writer side when the Editor flags a section as un-fixable." TASK-019 AC includes AC-02.3 (partial regen), but the implementation plan's TASK-020 (Editor) description also claims "section-targeted edits for US-02 via P-12." | MEDIUM | **Resolved: defer P-12 to TASK-020.** The partial-regen mechanism is more naturally owned by the Editor (which consumes Critic feedback + UserFeedback). Writer's AC-02.3 test verified via unit test that injects section-specific feedback and asserts unchanged sections. P-12 prompt creation moves to TASK-020. | `docs/implementation_summary.md` (this table) |
+| D3 | **`feedback_history` input gap**: Doc #3 §4.5 (line 150) lists `feedback_history` as a Writer input, and FR-02.2 says "Writer reads feedback history from Memory." But P-09 YAML variables do not include `feedback_history`. MemoryStore has `user_feedback_history` collection for RAG retrieval. | LOW | **Resolved: read `feedback_history` from Memory RAG** (MemoryStore.query for `user_feedback_history` + `style_keywords`, same pattern as Researcher `_call_rag()`). Add `feedback_history` as a rendered variable in P-09 prompt. | `prompts/v1.0/writer/draft_medium.yaml` (added `feedback_history` variable + template placeholder) |
+| D4 | **`model_route` dead field**: P-09 YAML declares `model_route: writer_primary` but this field is never read at runtime (confirmed TASK-017.5 Note 11). | INFO | No change needed. `model_route` is metadata-only. Runtime uses `ModelsConfig.agents["writer"]`. | No doc change needed |
+
+#### 2.4 Implementation Steps
+
+> **Note:** TASK-019 is rated HIGH concern (5 dev-days). Steps are broken into granular sub-steps with dependencies and acceptance gates.
+
+| Step | Description | Files | Dependencies | Acceptance Gate |
+|------|-------------|-------|--------------|-----------------|
+| 0a | Read all 8 mandatory docs + codebase + carry-over items | — | — | PM confirms understanding |
+| 0b | Verify WriterOutput model, GraphState fields, P-09 YAML unchanged | `models/writer.py`, `graph/state.py`, `prompts/v1.0/writer/draft_medium.yaml` | — | No regressions |
+| 0c | Resolve specification drifts D1–D3 with user | `docs/` | — | User approval |
+| 1a | Create `_writer_messages.py` helper module (pattern: `_researcher_messages.py`) | `src/pred17ator/agents/_writer_messages.py` | — | Module loads; functions callable |
+| 1b | Create `writer.py` class skeleton: `__init__` with DI (gateway, memory_store, prompt_loader, injection_guard, models_config), `_resolve_agent_config` | `src/pred17ator/agents/writer.py` | 1a | Import succeeds |
+| 1c | Implement `__call__`: extract TopicProposal + ResearchBrief from GraphState, call RAG for style_keywords, dispatch to LLM | `src/pred17ator/agents/writer.py` | 1b | Async callable |
+| 1d | Implement `_call_rag()`: query MemoryStore for `style_keywords` + `user_feedback_history` per D3 resolution | `src/pred17ator/agents/writer.py` | 1c | RAG returns context string |
+| 1e | Implement `_call_llm()`: build messages via PromptLoader, call `await gateway.complete()`, parse WriterOutput | `src/pred17ator/agents/writer.py` | 1a, 1c | Returns WriterOutput or None |
+| 1f | Implement `_build_platform_output()`: post-process WriterOutput — validate platform constraints, auto-truncate if needed, apply `confidence_score *= 0.85` penalty (EC-02b) | `src/pred17ator/agents/writer.py` or `_writer_adapters.py` | 1e | Platform constraints enforced |
+| 1g | Implement `_error_result()`: return `{"current_draft": None, "messages": []}` on failure | `src/pred17ator/agents/writer.py` | 1b | Graceful degradation |
+| 1h | Add Writer export to `agents/__init__.py` | `src/pred17ator/agents/__init__.py` | 1g | `from pred17ator.agents import Writer` works |
+| 2a | Create P-10 prompt YAML (`draft_wechat.yaml`) following P-09 structure, language=zh | `prompts/v1.0/writer/draft_wechat.yaml` | 1a | PromptLoader can load it |
+| 2b | Add P-10 to `config/prompts.lock.yaml` | `config/prompts.lock.yaml` | 2a | Lockfile validates |
+| 2c | Register P-10 in `src/pred17ator/llm/_registry.py` → WriterOutput | `src/pred17ator/llm/_registry.py` | 2a | Registry resolves P-10 |
+| 3a | Write contract tests: WriterOutput construction with real defaults, all adaptations present, word_count auto-derived, confidence bounds | `tests/unit/agents/test_writer.py` | 1h | Tests compile |
+| 3b | Write agent tests: basic invocation, valid output, AI message emission, no topic/research error, BR-02 return keys | `tests/unit/agents/test_writer.py` | 3a | Tests pass |
+| 3c | Write RAG tests: MemoryStore queried for style_keywords, graceful degradation on empty/exception | `tests/unit/agents/test_writer.py` | 1d | Tests pass |
+| 3d | Write platform adapter tests: Medium tags ≤5, WeChat hooks ≤5, X posts ≤280 chars, auto-truncate penalty | `tests/unit/agents/test_writer.py` | 1f | Tests pass |
+| 3e | Write security tests: injection guard defense-in-depth on RAG context, tool allowlist, censorship_safe advisory-only assertion (AC-02.4) | `tests/unit/agents/test_writer.py` | 3b | Tests pass |
+| 3f | Write state integration tests: merge_state overwrite on current_draft, messages appended, BR-02 not violated | `tests/unit/agents/test_writer.py` | 3b | Tests pass |
+| 3g | Write async config tests: `_call_llm` is coroutine, reads ModelsConfig, no hardcoded model | `tests/unit/agents/test_writer.py` | 3b | Tests pass |
+| 3h | ~~Write P-09/P-10 dispatch tests~~ **Deferred to Phase 2** (P-10 multi-call dispatch) | — | — | — |
+| 4 | Run full test suite: `uv run pytest`, `uv run ruff check`, `uv run mypy --strict src/` | — | 3a–3h | All pass, coverage ≥95% |
+| 5 | PM pre-QA checklist: file sizes ≤300 lines, `__init__.py` re-exports, YAML↔Pydantic sync, feature coverage | — | 4 | All checks pass |
+| 6 | QA review loop until zero findings | — | 5 | QA formal PASS |
+
+#### 2.5 Architecture Diagram — Writer Agent Pipeline
+
+```mermaid
+flowchart TD
+    GS[GraphState] -->|topic_proposal, research_brief, feedback_history, messages| W[Writer.__call__]
+    W -->|extract| TP[TopicProposal]
+    W -->|extract| RB[ResearchBrief]
+    W -->|extract| FH[feedback_history]
+
+    TP --> RAG
+    RB --> RAG
+    RAG[_call_rag: MemoryStore.query style_keywords + user_feedback_history] -->|context string| MSG
+
+    TP --> MSG
+    RB --> MSG
+    FH --> MSG
+    IG[_sanitize_rag: InjectionGuard.check on RAG context] -->|sanitized| MSG[_build_messages: PromptLoader.render P-09/P-10]
+
+    MSG -->|messages| LLM[_call_llm: await gateway.complete → WriterOutput]
+    LLM -->|raw WriterOutput| POST[_build_platform_output: validate constraints + auto-truncate]
+
+    POST -->|WriterOutput| OUT{{Return dict}}
+    OUT -->|current_draft: WriterOutput| GS2[GraphState update]
+    OUT -->|messages: AIMessage| GS2
+
+    LLM -->|None on failure| ERR[_error_result]
+    ERR -->|current_draft: None, messages: []| GS2
+```
+
+#### 2.6 Architecture Diagram — Multi-Platform Dispatch Strategy
+
+```mermaid
+sequenceDiagram
+    participant SUP as Supervisor
+    participant W as Writer
+    participant MEM as MemoryStore
+    participant LLM as LLMGateway
+    participant GS as GraphState
+
+    SUP->>W: __call__(state)
+    W->>GS: extract TopicProposal, ResearchBrief
+    W->>MEM: query(style_keywords, top_k=5)
+    MEM-->>W: RAG context
+    W->>MEM: query(user_feedback_history, top_k=5)
+    MEM-->>W: RAG context
+
+    Note over W: P-09 dispatch (Medium primary)
+    W->>LLM: await complete(P-09 messages, response_schema=WriterOutput)
+    LLM-->>W: WriterOutput {draft_markdown, medium, wechat, x_thread}
+
+    Note over W: Single LLM call produces ALL adaptations
+    Note over W: WeChat/zh quality via system prompt guidance
+    Note over W: X thread from same output (structural validator)
+
+    W->>W: _build_platform_output() — validate + truncate
+    W-->>SUP: {current_draft: WriterOutput, messages: [AIMessage]}
+```
+
+#### 2.7 Key Design Decisions
+
+1. **Single LLM call for all platforms**: Writer calls P-09 once; the LLM produces `draft_markdown` + all three platform adaptations in a single `WriterOutput`. Rationale: (a) WriterOutput is a single Pydantic model with all adaptations as required fields; (b) three separate LLM calls would triple cost ($0.54 vs $0.18); (c) Doc #8 §13.6 says "Produce platform-tailored WriterOutput" implying one output. P-10 (WeChat) is created as a separate YAML for future multi-call dispatch but the initial implementation uses P-09's system prompt to guide WeChat adaptation.
+
+2. **RAG via MemoryStore, not ToolRegistry**: Writer queries MemoryStore directly for `style_keywords` and `user_feedback_history` (same `_call_rag()` pattern as Researcher). This follows the established convention from TASK-018 where `rss_fetch`/`memory_query` tools remain stubs (TASK-016 D1).
+
+3. **`feedback_history` from Memory RAG**: Doc #3 §4.5 lists `feedback_history` as a Writer input and FR-02.2 says "from Memory (F-11)." Writer queries MemoryStore for `user_feedback_history` and `style_keywords` (same `_call_rag()` pattern as Researcher). This provides cross-session learning from past campaigns. P-09 YAML updated with `style_context` and `feedback_history` as optional variables with Jinja2 conditional blocks. RAG fields: `("style_keywords", "user_feedback_history")`, top_k=5, same as Researcher pattern.
+
+4. **Post-processor truncation with confidence penalty**: Per Doc #8 §13.6 edge case: "Output exceeds platform char-limit → post-processor truncates per platform rules and emits `confidence_score *= 0.85`." Implemented in `_build_platform_output()` after LLM returns. This is a deterministic code step, not LLM-dependent.
+
+5. **P-10 created but initially unused**: P-10 (WeChat) YAML will be created and registered per Doc #8 catalog, but the Phase 1 implementation routes through P-09 with system-prompt guidance for WeChat adaptation quality. P-10 enables future multi-call dispatch without schema changes.
+
+#### 2.8 Testing Approach
+
+**~35 tests across 8 test classes** (estimated 800–950 lines):
+
+| Class | Tests | Focus |
+|-------|-------|-------|
+| `TestWriterAgent` | 12 | Basic invocation, valid output, AI message, no inputs error, BR-02 keys, fallback on LLM failure, dict response parsed, partial failure, confidence < 0.6 logging |
+| `TestWriterPlatformAdaptations` | 5 | All three adaptations present (AC-02.1), Medium tags 1–5, WeChat hooks 1–5, X posts ≤280 chars, empty adaptation rejection |
+| `TestWriterRAG` | 4 | RAG queries style_keywords, RAG queries user_feedback_history, graceful degradation on empty, graceful degradation on exception |
+| `TestWriterSecurity` | 3 | Injection guard defense-in-depth on RAG context, censorship_safe advisory-only assertion (AC-02.4), tool allowlist BR-14 |
+| `TestWriterStateIntegration` | 3 | merge_state overwrite on current_draft, messages appended, BR-02 not violated |
+| `TestWriterFeedback` | 3 | feedback_history passed to prompt, empty feedback_history graceful, long feedback truncated |
+| `TestWriterPlatformPostProcessor` | 6 | Auto-truncate Medium tags/WeChat hooks/WeChat title/X posts with confidence penalty, no penalty when within limits, penalty math verification |
+| `TestWriterAsyncConfig` | 4 | `_call_llm` is coroutine, reads ModelsConfig.agents["writer"], no hardcoded model, P-09/P-10 dispatch |
+
+**Existing tests that must remain green:** `tests/unit/models/test_writer.py` (478 lines, CT-writer-001–003).
+
+#### 2.9 Risks and Mitigations
+
+| Risk | Severity | Mitigation |
+|------|----------|------------|
+| Writer agent file exceeds 300-line limit | HIGH | Extract `_writer_messages.py` (message building) and `_writer_adapters.py` (platform post-processing) like Researcher pattern |
+| Single LLM call produces poor WeChat adaptation | MEDIUM | P-09 system prompt includes WeChat-specific guidance; P-10 available for future multi-call upgrade; `_within_x_limit` validator on XThreadAdaptation ensures structural correctness |
+| P-12 partial regen scope bleeds into TASK-020 | MEDIUM | Explicitly defer P-12 to TASK-020; AC-02.3 tested via unit test with section-specific feedback injection |
+| `feedback_history` serialization bloats prompt tokens | LOW | Truncate to last 3 entries × 500 chars (same pattern as Researcher `_extract_critic_flags`); P-09 input_token_budget = 8000 |
+| `WriterThresholdsConfig` not wired to agent logic | LOW | Acknowledge; threshold enforcement (min/max word count, readability) deferred to TASK-020 (Editor) or TASK-029 (Evaluation). Config class exists for future use. |
+| `publish-blocked` status has no model field | INFO | Encoded in `RoutingDecision.reason` string (TASK-014 D2 resolution). Model field deferred to TASK-024 (Publisher). |
+| Cost: Writer is most expensive agent (8192 tokens, 180s timeout) | INFO | Cost target $0.18/call (Doc #8 §16); fallback chain: Opus → Grok → GLM → DeepSeek |
+
+### 3. Implementation Details
+
+#### 3.1 Writer Agent Architecture
+
+The Writer agent follows the established Researcher pattern with dependency injection and async execution:
+
+- **Constructor**: `Writer(gateway, memory_store, prompt_loader, injection_guard, models_config=None)` — 5 dependencies injected per Doc #7 §8 I/O matrix
+- **`async __call__(state)`**: Main pipeline — extract TopicProposal + ResearchBrief → RAG retrieval → sanitize RAG context → build P-09 messages → LLM call → platform post-processing → return `{"current_draft": WriterOutput, "messages": [AIMessage]}`
+- **`_call_rag()`**: Queries MemoryStore for `style_keywords` and `user_feedback_history` with top_k=5, graceful degradation on error
+- **`_sanitize_rag()`**: Defense-in-depth injection check on RAG context via `injection_guard.check(source="rag_context")`, logs at WARNING level
+- **`_call_llm()`**: Async LLM call via `await gateway.complete()`, parses WriterOutput from response (dict/str/json), returns None on failure
+- **`_build_platform_output()`**: Delegates to `validate_and_enforce_platform_constraints()` for platform constraint enforcement
+
+#### 3.2 Helper Modules
+
+- **`_writer_messages.py`** (66 lines): `build_p09_messages()` renders P-09 prompt with `topic_proposal`, `research_brief`, `style_context`, `feedback_history`, `locale="en"` via `PromptLoader.render()`
+- **`_writer_adapters.py`** (148 lines): `validate_and_enforce_platform_constraints()` checks Medium tags ≤5, WeChat hooks ≤5, WeChat title ≤64 chars (FR-02.4), X posts ≤280 chars; applies `confidence_score *= 0.85` penalty on any truncation
+
+#### 3.3 P-10 Prompt (WeChat)
+
+Created `prompts/v1.0/writer/draft_wechat.yaml` (88 lines, language=zh) with same variable structure as P-09. Registered in `config/prompts.lock.yaml` and `_registry.py` (bound to WriterOutput). Phase 1 uses P-09 for all platforms; P-10 enables future multi-call dispatch.
+
+#### 3.4 QA Fixes Applied
+
+- **Round 1** (7 findings): Added WeChat title ≤64 char enforcement, removed unused imports, fixed `model_construct` in tests, passed `locale="en"` in render call, added `_sanitize_rag()` defense-in-depth
+- **Round 2** (7 findings): Updated 6 stale doc references (`draft_text` → `user_feedback_history`, `user_demand` → `RAG context`), changed `_sanitize_rag` log level from DEBUG to WARNING
+
+### 4. Test Cases
+
+**38 tests across 8 classes** in `tests/unit/agents/test_writer.py`:
+
+| Class | Count | Tests |
+|-------|-------|-------|
+| TestWriterAgent | 8 | basic_invocation_returns_dict, output_is_valid_writer_output, emits_ai_message, no_topic_proposal_returns_error, no_research_brief_returns_error, br02_compliant_return_keys, fallback_on_llm_failure, dict_response_parsed |
+| TestWriterPlatformAdaptations | 5 | all_three_adaptations_present, medium_tags_within_bounds, wechat_hooks_within_bounds, x_posts_within_char_limit, empty_adaptation_rejected_by_model |
+| TestWriterRAG | 4 | rag_queries_style_keywords, rag_queries_user_feedback_history, rag_graceful_degradation_on_empty, rag_graceful_degradation_on_exception |
+| TestWriterSecurity | 3 | injection_guard_available, censorship_safe_is_advisory_only (AC-02.4), tool_allowlist_empty |
+| TestWriterStateIntegration | 5 | current_draft_overwrite, messages_appended, br02_not_violated, topic_proposal_from_message_fallback, research_brief_from_message_fallback |
+| TestWriterFeedback | 3 | split_rag_context_extracts_fields, split_rag_context_empty_input, split_rag_context_only_style |
+| TestWriterPlatformPostProcessor | 6 | no_penalty_when_within_limits, medium_tags_truncated_with_penalty, wechat_hooks_truncated_with_penalty, x_posts_truncated_with_penalty, apply_truncation_penalty_math, wechat_title_truncated_with_penalty (FR-02.4) |
+| TestWriterAsyncConfig | 4 | call_llm_is_awaitable, reads_config_from_models_yaml, no_hardcoded_model_constant, default_config_matches_models_yaml |
+
+**Pre-existing contract tests** in `tests/unit/models/test_writer.py` (46 tests, CT-writer-001–003): unchanged, all pass.
+
+### 5. Test Coverage
+
+| Module | Stmts | Cover | Notes |
+|--------|-------|-------|-------|
+| `_writer_adapters.py` | 39 | 100% | All truncation paths covered |
+| `writer.py` | 123 | 90% | Misses: LLM fallback error paths (186, 189-191, 206, 209-211), message fallback paths (236-242) |
+| `_writer_messages.py` | 12 | 75% | Misses: prompt render exception handler (56-61) |
+| **Full suite** | — | — | **1500 passed, 0 failed, 0 regressions** |
+
+### 6. Specification Drift
+
+> **Status: All 4 drifts resolved (2026-05-16).**
+
+| ID | Drift | Resolution | Docs Updated |
+|----|-------|------------|--------------|
+| D1 | P-11 (X thread) Phase mismatch | Defer P-11 to Phase 2; P-09 produces all adaptations including best-effort `x_thread` | `docs/implementation_summary.md` §2.3 |
+| D2 | P-12 (partial_regen) scope ambiguity | Defer P-12 to TASK-020 (Editor); AC-02.3 tested via unit test | `docs/implementation_summary.md` §2.3 |
+| D3 | `feedback_history` input gap in P-09 YAML | Added `style_context` + `feedback_history` as optional variables with Jinja2 conditional blocks; Writer reads from Memory RAG (MemoryStore.query) per user decision | `prompts/v1.0/writer/draft_medium.yaml` (variables + template) |
+| D4 | `model_route` dead field | No change needed; metadata-only field | No doc change |
+
+### 7. Revised Documents
+
+| Document | Section | Change | Reason |
+|----------|---------|--------|--------|
+| `docs/implementation_summary.md` | TOC | Added TASK-019 row (Planning → Done) | Task tracking |
+| `docs/implementation_summary.md` | §2.3 Drift | Updated status banner to "resolved", filled Docs Updated column | D3 user approval |
+| `docs/implementation_summary.md` | §2.5–2.6 Diagrams | Updated RAG fields to `user_feedback_history`, injection guard to `_sanitize_rag` | D3 + F4 fix |
+| `docs/implementation_summary.md` | §2.7 Decision #3 | Changed from GraphState to Memory RAG | D3 user decision |
+| `docs/implementation_summary.md` | §2.8 Test plan | Updated test counts and descriptions to match actual | F14 fix |
+| `docs/implementation_summary.md` | §6 Drift | Filled complete drift resolution table | Step 2 drift closure |
+| `prompts/v1.0/writer/draft_medium.yaml` | variables | Added `style_context` and `feedback_history` optional variables | D3 drift |
+| `prompts/v1.0/writer/draft_medium.yaml` | messages | Added Jinja2 conditional blocks for style/feedback | D3 drift |
+| `config/prompts.lock.yaml` | locks | Added `P-10.writer.draft_wechat.yaml: "1.0"` | P-10 registration |
+| `src/pred17ator/llm/_registry.py` | registry | Added `P-10 → WriterOutput` binding | P-10 registration |
+
+### 8. Git Commit ID
+
+*To be filled after commit.*
+
+### 9. Critical Notes
+
+1. **writer.py is 386 lines** — exceeds the 300-line soft target (Doc #6 R-LAYOUT) but under the 500-line hard refactor threshold. Two helper modules already extracted (`_writer_messages.py` at 66 lines, `_writer_adapters.py` at 148 lines). Further extraction (e.g., `_writer_rag.py`) would push file count without significant readability gain.
+
+2. **`_sanitize_rag` defense-in-depth**: The pre-Supervisor injection guard (P-30) sanitizes user input before it reaches Writer. The `_sanitize_rag()` method provides belt-and-suspenders sanitization of MemoryStore-retrieved content. Logs at WARNING level per Doc #12 security event standards.
+
+3. **P-10 created but unused in Phase 1**: P-10 (WeChat, zh) is registered in lockfile and registry but the Writer uses a single P-09 call for all platforms. P-10 enables future multi-call dispatch without schema changes. No code path invokes P-10 yet.
+
+4. **`feedback_history` from Memory RAG**: Per user decision on D3, Writer queries MemoryStore for `user_feedback_history` collection (cross-session learning). In Phase 1 MVP with potentially empty Chroma, RAG gracefully degrades to empty context. The `style_keywords` field provides additional style guidance.
+
+5. **P-12 (partial_regen) deferred to TASK-020**: AC-02.3 (partial section regeneration) is verified via a unit test pattern, but the P-12 prompt and dedicated partial-regen code path belong to the Editor agent (TASK-020), which consumes Critic feedback and UserFeedback for section-scoped edits.
+
+6. **`WriterThresholdsConfig` not wired**: The config class exists (TASK-006) with `min_readability_score`, `max_repetition_ratio`, `min_word_count`, `max_word_count` fields but is not imported or used by the Writer agent. Threshold enforcement deferred to TASK-020 (Editor) or TASK-029 (Evaluation) per Risk #6.

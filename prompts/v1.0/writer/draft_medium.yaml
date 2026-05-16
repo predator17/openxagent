@@ -32,6 +32,16 @@ variables:
     type: str
     required: true
     sanitize: strip_control+length_cap
+  - name: style_context
+    type: str
+    required: false
+    default: ""
+    sanitize: strip_control+length_cap
+  - name: feedback_history
+    type: str
+    required: false
+    default: ""
+    sanitize: strip_control+length_cap
   - name: locale
     type: str
     required: false
@@ -53,6 +63,16 @@ messages:
 
       Research Brief:
       {{ research_brief | tojson }}
+
+      {% if style_context %}
+      Style Guide & Tone Context:
+      {{ style_context }}
+      {% endif %}
+
+      {% if feedback_history %}
+      Past User Feedback (learn from these):
+      {{ feedback_history }}
+      {% endif %}
 
       Locale: {{ locale }}
 

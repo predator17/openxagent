@@ -49,6 +49,7 @@ def _build_registry() -> dict[str, type[StrictModel]]:
             "P-03.supervisor.route": RoutingDecision,
             "P-05.topic.select": TopicProposal,
             "P-09.writer.draft_medium": WriterOutput,
+            "P-10.writer.draft_wechat": WriterOutput,
             "P-30.guardrails.injection_check": InjectionVerdict,
         }
     )

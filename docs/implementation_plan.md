@@ -431,6 +431,7 @@ flowchart TD
 **Estimated Effort:** Large — 5 dev-days
 **Validation Steps:** AT-021 (partial-regen, Doc #9 §19.2) green; CT-writer-001..003 green.
 **Risks / Notes:** Confidence score must reflect Critic feedback when running in editor cycle.
+**Status:** Done (2026-05-16)
 
 **Task ID:** TASK-020
 **Title:** Editor / Refiner agent

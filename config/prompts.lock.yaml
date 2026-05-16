@@ -7,5 +7,6 @@ locks:
   P-06.researcher.brief_compose: "1.0"
   P-07.researcher.citation_fix: "1.0"
   P-09.writer.draft_medium: "1.0"
+  P-10.writer.draft_wechat: "1.0"
   P-30.guardrails.injection_check: "1.0"
   P-28.memory.pii_redact: "1.0"
