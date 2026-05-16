@@ -404,7 +404,7 @@ For every prompt with `mode: json`, the runtime wires the prompt to its Pydantic
 | Researcher | P-06 | `ResearchBrief` |
 | Writer | P-09/P-10/P-11 | `WriterOutput` |
 | Visual Artist | P-13 | `VisualOutput` |
-| Editor | P-08 | `WriterOutput` (re-emit) |
+| Editor | P-08, P-08b | `WriterOutput` (re-emit) |
 | Critic | P-14 | `CriticOutput` |
 | Safety | P-21/P-22/P-23 | `SafetyOutput` |
 | Publisher | P-24/P-25/P-26 | `PublisherOutput` |

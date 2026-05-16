@@ -5284,7 +5284,7 @@ Created `prompts/v1.0/writer/draft_wechat.yaml` (88 lines, language=zh) with sam
 | Dependencies | TASK-019 (Writer — produces `WriterOutput` that Editor revises) |
 | Blocks | TASK-021 (Quality Critic — produces `CriticOutput` that Editor consumes), TASK-022 (Editor↔Critic bounded cycle) |
 | Source Documents | PRD US-02, §Cycle Bounds; Doc #2 HLD §4.1, §4.3, §5.1–5.3, §6.1, §7.1; Doc #3 §4.7, §5, §8.2, §9, §12; Doc #4 F-04, F-05, EC-04a–e, EC-05a; Doc #6 §5, §9–13; Doc #7 §5.1, §8, §9, §10, §12.2, §17; Doc #8 P-08, P-08b, §13.5, §15–16; Doc #9 AT-039..AT-064, §19.2; Doc #12 §10–13 |
-| Status | In-Progress |
+| Status | Done |
 
 ### 2. Execution Plan
 
@@ -5528,11 +5528,11 @@ All tests must comply with the 16 forbidden patterns (`.claude/agent-memory/qa-e
 |------|-------------|-------|--------|
 | 0 | Pre-planning: doc review, drift analysis, plan approval | — | Done |
 | 1 | Create prompts (P-08, P-08b), register in lockfile and registry | `prompts/v1.0/editor/refine.yaml`, `prompts/v1.0/editor/apply_feedback.yaml`, `config/prompts.lock.yaml`, `src/pred17ator/llm/_registry.py` | Done |
-| 2 | TDD: write failing tests, then implement Editor agent | `src/pred17ator/agents/editor.py`, `src/pred17ator/agents/_editor_messages.py`, `tests/unit/agents/test_editor.py` | Done (40 tests, all pass) |
+| 2 | TDD: write failing tests, then implement Editor agent | `src/pred17ator/agents/editor.py`, `src/pred17ator/agents/_editor_messages.py`, `tests/unit/agents/test_editor.py` | Done (36 tests after QA removal of tangential ToolCallVerdict tests, all pass) |
 | 3 | Refactor + full suite: extract `_editor_messages.py`, run lint/type/test/coverage | Multiple | Done (ruff, mypy --strict, lint-imports all clean) |
-| 4 | PM Pre-QA checklist | — | Pending |
-| 5 | QA review loop until zero findings | — | Pending |
-| 6 | Commit + push + update docs | Multiple | Pending |
+| 4 | PM Pre-QA checklist | — | Done |
+| 5 | QA review loop until zero findings | — | Done (QA formal PASS, 2 rounds) |
+| 6 | Commit + push + update docs | Multiple | Done (`336c72b`, `2045378`) |
 
 ### 5. Test Cases
 
@@ -5564,20 +5564,16 @@ All tests must comply with the 16 forbidden patterns (`.claude/agent-memory/qa-e
 | 24 | TestEditorCitationPreservation | test_no_merge_needed_when_no_citations_original | PASS |
 | 25 | TestEditorNoOp | test_no_critic_no_feedback_returns_unchanged | PASS |
 | 26 | TestEditorNoOp | test_first_pass_scenario | PASS |
-| 27 | TestToolCallVerdictExpansion | test_has_tool_name_field | PASS |
-| 28 | TestToolCallVerdictExpansion | test_has_allowed_field | PASS |
-| 29 | TestToolCallVerdictExpansion | test_has_reason_field | PASS |
-| 30 | TestToolCallVerdictExpansion | test_expanded_fields_validate | PASS |
-| 31 | TestEditorAsyncConfig | test_call_is_awaitable | PASS |
-| 32 | TestEditorAsyncConfig | test_reads_config_from_models_yaml | PASS |
-| 33 | TestEditorAsyncConfig | test_default_config_matches_models_yaml | PASS |
-| 34 | TestEditorEdgeCases | test_message_fallback_with_invalid_json | PASS |
-| 35 | TestEditorEdgeCases | test_message_fallback_with_non_string_content | PASS |
-| 36 | TestEditorEdgeCases | test_non_critic_in_history_is_skipped | PASS |
-| 37 | TestEditorEdgeCases | test_non_feedback_in_history_is_skipped | PASS |
-| 38 | TestEditorEdgeCases | test_parse_non_string_non_dict_content | PASS |
-| 39 | TestEditorEdgeCases | test_section_leakage_logged | PASS |
-| 40 | TestEditorEdgeCases | test_citation_merge_logs_when_items_merged | PASS |
+| 27 | TestEditorAsyncConfig | test_call_is_awaitable | PASS |
+| 28 | TestEditorAsyncConfig | test_reads_config_from_models_yaml | PASS |
+| 29 | TestEditorAsyncConfig | test_default_config_matches_models_yaml | PASS |
+| 30 | TestEditorEdgeCases | test_message_fallback_with_invalid_json | PASS |
+| 31 | TestEditorEdgeCases | test_message_fallback_with_non_string_content | PASS |
+| 32 | TestEditorEdgeCases | test_non_critic_in_history_is_skipped | PASS |
+| 33 | TestEditorEdgeCases | test_non_feedback_in_history_is_skipped | PASS |
+| 34 | TestEditorEdgeCases | test_parse_non_string_non_dict_content | PASS |
+| 35 | TestEditorEdgeCases | test_section_leakage_logged | PASS |
+| 36 | TestEditorEdgeCases | test_citation_merge_logs_when_items_merged | PASS |
 
 ### 6. Revised Documents
 
@@ -5593,4 +5589,16 @@ _See §2.9 above._
 
 ### 9. Critical Notes
 
-_To be populated during implementation._
+1. **P-12 excluded from scope (D1):** TASK-020 description mentions "P-12 partial-regen" but Doc #8 places P-12 under Writer. User chose Option B: P-08b handles section-targeted edits; P-12 deferred to TASK-022. The `implementation_plan.md` description still references P-12 — update when TASK-022 begins.
+
+2. **QA Round 1 fixes (2026-05-16):** MEDIUM-01 (error result now preserves original draft), MEDIUM-02 (check_section_diff now compares hashes correctly), MEDIUM-03 (strengthened assertions), MEDIUM-04 (duplicate heading warning added), LOW-01 (type hint widened), LOW-03 (removed double `| tojson`). QA Round 2: formal PASS, zero findings.
+
+3. **TestToolCallVerdictExpansion removed:** QA identified 4 ToolCallVerdict tests as tangential to Editor (they test `models/guardrails.py`, not Editor logic). Removed from test_editor.py. ToolCallVerdict stub was expanded in models/guardrails.py per D4.
+
+4. **Pre-commit hooks:** ruff-format auto-fixed 3 files on first commit attempt; re-staged and recommitted. mypy `assert_not_called` on async mock required `# type: ignore[attr-defined]`.
+
+5. **Doc #8 Agent-to-Prompt Binding Table (§11) missing P-08b:** Updated to include `P-08b` alongside `P-08` for Editor.
+
+6. **Doc #8 §13.5 naming:** Spec uses `section_id` but `UserFeedback.section_targets` uses heading text strings. Functionally equivalent — headings ARE the section identifiers in markdown-based drafts.
+
+7. **EC-04a (Critic invalid JSON):** Handled indirectly via `_parse_writer_output` exception → `_error_result`. The 3x retry + fallback model escalation specified in F-04 is a gateway-level concern (not per-agent), deferred to LLMGateway hardening.

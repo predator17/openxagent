@@ -435,16 +435,16 @@ flowchart TD
 
 **Task ID:** TASK-020
 **Title:** Editor / Refiner agent
-**Description:** **TDD.** Implement `agents/editor.py` (P-08 refine, P-08b apply_feedback) consuming latest `WriterOutput` + `CriticOutput` ∪ `UserFeedback`, emitting revised `WriterOutput`; supports section-targeted edits for US-02 via P-12 partial-regen.
-**Source Documents:** Doc #4 F-04, F-05; Doc #8 P-08, P-08b, P-12; Doc #9 AT-039..AT-052 (Refine), AT-053..AT-064 (Demands & Feedback); PRD US-02.
+**Description:** **TDD.** Implement `agents/editor.py` (P-08 refine, P-08b apply_feedback) consuming latest `WriterOutput` + `CriticOutput` ∪ `UserFeedback`, emitting revised `WriterOutput`; supports section-targeted edits for US-02 via P-08b (P-12 partial-regen deferred to TASK-022 per D1 resolution).
+**Source Documents:** Doc #4 F-04, F-05; Doc #8 P-08, P-08b; Doc #9 AT-039..AT-052 (Refine), AT-053..AT-064 (Demands & Feedback); PRD US-02.
 **Acceptance Criteria:**
 - Red: tests verify (a) only flagged sections are rewritten, (b) untouched sections byte-equal between drafts, (c) feedback containing tool-call attempts stripped by guard (EC-05a).
 - Green: implementation passes.
 - Refactor: diff-aware prompt rendering.
 **Dependencies:** TASK-019
 **Estimated Effort:** Medium — 3 dev-days
-**Validation Steps:** AT-021 (partial-regen, Doc #9 §19.2) green; injection EC-05a green.
-**Risks / Notes:** Editor must not drop citations introduced by Researcher.
+**Validation Steps:** Unit tests (36 tests, all pass); injection EC-05a green; section-diff and citation-preservation post-processors verified. AT-039 (Editor↔Critic loop integration test) deferred to TASK-022.
+**Risks / Notes:** Editor must not drop citations introduced by Researcher. P-12 partial-regen excluded from scope (deferred to TASK-022 per D1 resolution).
 
 **Task ID:** TASK-021
 **Title:** Quality Critic — rubric scoring
