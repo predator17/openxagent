@@ -33,7 +33,7 @@
 | 17.8 | TASK-017.8 | Post-TASK-017.5 cross-task audit fixes | Done | 2026-05-15 |
 | 18 | TASK-018 | Researcher agent + RAG over Memory | Done | 2026-05-15 |
 | 19 | TASK-019 | Writer + per-platform adaptations (Medium/WeChat/X) | Done | 2026-05-16 |
-| 20 | TASK-020 | Editor / Refiner agent | In-Progress | — |
+| 20 | TASK-020 | Editor / Refiner agent | Done | 2026-05-16 |
 
 ---
 
@@ -5589,7 +5589,7 @@ _See §2.9 above._
 
 ### 8. Git Commit ID
 
-_To be populated after successful push._
+- `336c72b` — feat: TASK-020 Editor agent with P-08/P-08b dispatch, section-targeted edits, and citation preservation
 
 ### 9. Critical Notes
 
