@@ -6739,6 +6739,12 @@ sequenceDiagram
 
 ### 12. Critical Notes
 
+### 12a. Git Commit ID
+
+`4f23f21` — feat: TASK-023 Human Checkpoint + push notifications (Telegram/Discord/Slack/email)
+
+### 12b. Critical Notes (Detailed)
+
 _To be filled during execution._
 
 **Pre-implementation findings (carry-over audit, 2026-05-17):**
