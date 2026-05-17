@@ -34,7 +34,7 @@
 | 18 | TASK-018 | Researcher agent + RAG over Memory | Done | 2026-05-15 |
 | 19 | TASK-019 | Writer + per-platform adaptations (Medium/WeChat/X) | Done | 2026-05-16 |
 | 20 | TASK-020 | Editor / Refiner agent | Done | 2026-05-16 |
-| 21 | TASK-021 | Quality Critic — rubric scoring | In-Progress | — |
+| 21 | TASK-021 | Quality Critic — rubric scoring | Done | 2026-05-17 |
 
 ---
 
@@ -5974,7 +5974,7 @@ _See §2.9 above._
 
 ### 8. Git Commit ID
 
-_To be populated after commit._
+- `5a7f2da` — feat: TASK-021 Quality Critic agent with P-14/P-15 rubric scoring, anti-self-eval hard-block, and delta_summary field
 
 ### 9. Critical Notes
 

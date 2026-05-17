@@ -448,6 +448,7 @@ flowchart TD
 
 **Task ID:** TASK-021
 **Title:** Quality Critic — rubric scoring
+**Status:** Done (2026-05-17)
 **Description:** **TDD.** Implement `agents/critic.py` (P-14, P-15) with the **frozen rubric weights 25/20/20/15/10/5/5** (ADR-0017) producing `CriticOutput` with per-dimension scores, weighted total, and pass/fail vs targets.
 **Source Documents:** PRD §Quality Critic Rubric; Doc #4 F-06; Doc #8 P-14/P-15; Doc #9 AT-065..AT-078, AT-070 (Spearman ρ ≥ 0.7); ADR-0017.
 **Acceptance Criteria:**
@@ -456,8 +457,8 @@ flowchart TD
 - Refactor: rubric loaded from `config/critic-rubric-v1.0.yaml`.
 **Dependencies:** TASK-019, TASK-008
 **Estimated Effort:** Medium — 3 dev-days
-**Validation Steps:** `pytest tests/unit/agents/test_critic.py -q`.
-**Risks / Notes:** Generator self-eval forbidden for Visual Synergy.
+**Validation Steps:** `pytest tests/unit/agents/test_critic.py -q`. 1583 total tests pass; QA formal PASS (2 rounds).
+**Risks / Notes:** Generator self-eval forbidden for Visual Synergy. Anti-self-eval hard-block with model fallback per FR-06.6. P-14 + P-15 separate prompts; delta_summary field added to CriticOutput.
 
 **Task ID:** TASK-022
 **Title:** Editor ↔ Critic bounded cycle
