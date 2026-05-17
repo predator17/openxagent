@@ -142,6 +142,10 @@ mypy_path                = ["src"]
 files                    = ["src", "tests", "scripts"]
 
 [[tool.mypy.overrides]]
+module = ["pred17ator.graph.cycle_graph"]
+warn_unused_ignores = false
+
+[[tool.mypy.overrides]]
 module = ["chromadb.*", "wechatpy.*", "tweepy.*"]
 ignore_missing_imports = true
 

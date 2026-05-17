@@ -14,3 +14,4 @@ locks:
   P-14.critic.rubric_eval: "1.0"
   P-15.critic.delta_explain: "1.0"
   P-28.memory.pii_redact: "1.0"
+  P-12.writer.partial_regen: "1.0"

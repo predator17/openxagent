@@ -3,13 +3,16 @@
 Re-exports all public names from sub-modules per Doc #7 / HLD §6.1.
 """
 
+from .builder import build_cycle_graph
 from .cycle_bounds import (
     CYCLE_EXHAUSTION_BEHAVIORS,
     CYCLE_LIMITS,
     NODE_TO_COUNTER,
     CycleBoundsGuard,
     CycleBudget,
+    apply_cycle_policy,
     compute_critic_delta,
+    load_cycle_policy,
 )
 from .reducers import REDUCERS
 from .state import (
@@ -31,6 +34,9 @@ __all__ = [
     "EphemeralState",
     "GraphState",
     "IterationCounters",
+    "apply_cycle_policy",
+    "build_cycle_graph",
     "compute_critic_delta",
+    "load_cycle_policy",
     "merge_state",
 ]

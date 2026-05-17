@@ -245,6 +245,7 @@ class GraphState(TypedDict, total=False):
     # --- Append-only histories (checkpointed; reducer = list concat) --------
     critic_history:   Annotated[list[CriticOutput],  add]
     feedback_history: Annotated[list[UserFeedback],  add]
+    draft_history:    Annotated[list[WriterOutput],  add]
 
     # --- Routing & cycle control (checkpointed; SUPERVISOR-ONLY writers) ----
     routing_decision: RoutingDecision | None
@@ -264,6 +265,7 @@ class GraphState(TypedDict, total=False):
 | `safety_report` | Human, Publisher | Safety Agent | overwrite | yes |
 | `critic_history` | Editor, Supervisor, UI | Critic (append-only) | `operator.add` | yes |
 | `feedback_history` | Editor, Supervisor, Memory | Human Checkpoint | `operator.add` | yes |
+| `draft_history` | Supervisor | Editor | `operator.add` | yes |
 | `routing_decision` | Every conditional edge | **Supervisor only** | overwrite | yes |
 | `iteration_count` | Supervisor (guard) | **Supervisor only** | overwrite | yes |
 
@@ -296,6 +298,7 @@ LangGraph applies the reducer associated with each `Annotated[..., reducer]` fie
 | `messages` | `add_messages` | ✓ (deduped on `id`) | ✓ chronological | LangChain canonical; preserves tool/AI/User typing |
 | `critic_history` | `operator.add` | ✗ | ✓ | Each `CriticOutput` carries `iteration` counter to detect duplicates |
 | `feedback_history` | `operator.add` | ✗ | ✓ | Idempotency enforced upstream by Human node (§17) |
+| `draft_history` | `operator.add` | ✗ | ✓ | Appended by Editor on each revision; used to derive `last_best_draft` |
 | All others | overwrite | n/a | n/a | Single-writer per field (§5.1) |
 
 #### 6.1 Concurrency safety
@@ -365,7 +368,7 @@ Every node is a pure function `f(state: GraphState) -> dict[str, Any]` whose ret
 | Researcher | `topic_proposal`, `current_draft?` (gap-fill mode) | `{research_brief, messages}` | §13 |
 | Writer | `topic_proposal`, `research_brief`, `feedback_history` | `{current_draft, messages}` | §9 |
 | Visual Artist | `current_draft`, style refs (memory) | `{visual_assets, messages}` | §14 |
-| Editor | `current_draft`, `critic_history[-1]?`, `feedback_history[-1]?` | `{current_draft, messages}` | §9 |
+| Editor | `current_draft`, `critic_history[-1]?`, `feedback_history[-1]?` | `{current_draft, draft_history: [WriterOutput], messages}` | §9 |
 | Quality Critic | `current_draft`, `visual_assets?`, `topic_proposal` | `{critic_history: [CriticOutput]}` (append) | §10 |
 | Content Safety | `current_draft`, `visual_assets?` | `{safety_report, messages}` | §11 |
 | Human Checkpoint | full state | `{feedback_history: [UserFeedback]}` (append) or interrupt | §17 |

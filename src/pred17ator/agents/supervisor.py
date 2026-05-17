@@ -29,10 +29,12 @@ from pred17ator.agents._llm_fallback import (
     _LLM_FALLBACK_MODEL,
     build_llm_request,
 )
+from pred17ator.agents._supervisor_helpers import derive_last_best_draft
 from pred17ator.graph.cycle_bounds import (
     CYCLE_LIMITS,
     NODE_TO_COUNTER,
     CycleBoundsGuard,
+    compute_critic_delta,
 )
 from pred17ator.graph.state import DEFAULT_ITERATION_COUNT, GraphState
 from pred17ator.models.routing import RoutingDecision
@@ -140,10 +142,17 @@ class Supervisor:
             iteration_count=iteration_count,
         )
 
-        return {
+        result: dict[str, Any] = {
             "routing_decision": routing,
             "iteration_count": iteration_count,
         }
+
+        # Include last_best_draft when available (EC-04d score oscillation).
+        last_best = derive_last_best_draft(state)
+        if last_best is not None:
+            result["last_best_draft"] = last_best
+
+        return result
 
     # ------------------------------------------------------------------
     # Step 1: Counter bumping
@@ -206,6 +215,16 @@ class Supervisor:
         )
         critic_history = state.get("critic_history", [])
 
+        # Derive last_node from the previous routing decision.
+        prev_rd = state.get("routing_decision")
+        last_node = prev_rd.next_node if prev_rd else ""
+
+        # DeltaCritic: improvement between last two critic scores.
+        delta_raw = compute_critic_delta(critic_history)
+        delta_critic_pct = delta_raw if delta_raw is not None else float("inf")
+
+        critic_has_run = len(critic_history) > 0
+
         return {
             "has_draft": state.get("current_draft") is not None,
             "research_complete": (state.get("research_brief") is not None),
@@ -239,12 +258,11 @@ class Supervisor:
             ),
             "editor_iterations": ic.get("editor_critic", 0),
             "editor_critic_limit": CYCLE_LIMITS["editor_critic"],
-            "critic_score": (
-                critic_history[-1].score * 100
-                if critic_history and hasattr(critic_history[-1], "score")
-                else 0
-            ),
+            "critic_score": (critic_history[-1].overall_score if critic_history else 0),
             "critic_spearman_min": self._critic_quality_min,
+            "last_node": last_node,
+            "delta_critic_pct": delta_critic_pct,
+            "critic_has_run": critic_has_run,
         }
 
     # ------------------------------------------------------------------

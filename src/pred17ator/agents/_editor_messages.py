@@ -287,3 +287,54 @@ def merge_citations(
             "citations": merged_citations,
         }
     )
+
+
+# ------------------------------------------------------------------
+# P-12 dispatch helpers
+# ------------------------------------------------------------------
+
+_P12_PROMPT_ID = "P-12.writer.partial_regen"
+
+# Pattern to detect unfixable sections in rubric failures.
+_UNFIXABLE_PATTERNS: frozenset[str] = frozenset(
+    {"section_unfixable", "section-unfixable", "unfixable"},
+)
+
+
+def detect_unfixable_section(
+    critic_output: CriticOutput | None,
+) -> str | None:
+    """Detect if Critic flagged a section as unfixable.
+
+    Scans ``rubric_failures`` for entries matching the unfixable
+    pattern.  Returns the section identifier (the part after the
+    colon, or the full string) when found, ``None`` otherwise.
+
+    Args:
+        critic_output: Last CriticOutput from state.
+
+    Returns:
+        Section name if an unfixable entry was found, else ``None``.
+    """
+    if critic_output is None:
+        return None
+
+    for entry in critic_output.rubric_failures:
+        entry_lower = entry.lower()
+        for pattern in _UNFIXABLE_PATTERNS:
+            if pattern in entry_lower:
+                # Extract section name after colon if present.
+                if ":" in entry:
+                    return entry.split(":", 1)[1].strip()
+                return entry
+
+    # Also check revise_suggestions for unfixable markers.
+    for suggestion in critic_output.revise_suggestions:
+        suggestion_lower = suggestion.lower()
+        for pattern in _UNFIXABLE_PATTERNS:
+            if pattern in suggestion_lower:
+                if ":" in suggestion:
+                    return suggestion.split(":", 1)[1].strip()
+                return suggestion
+
+    return None

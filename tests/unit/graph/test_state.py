@@ -230,9 +230,13 @@ class TestGraphStateStructure:
         """iteration_count field must be present on GraphState."""
         assert "iteration_count" in GraphState.__annotations__
 
-    def test_total_fields_is_11(self) -> None:
-        """GraphState must define exactly 11 fields per HLD §6.1."""
-        assert len(GraphState.__annotations__) == 11
+    def test_field_draft_history_exists(self) -> None:
+        """draft_history field must be present on GraphState."""
+        assert "draft_history" in GraphState.__annotations__
+
+    def test_total_fields_is_12(self) -> None:
+        """GraphState must define exactly 12 fields (HLD §6.1 + draft_history)."""
+        assert len(GraphState.__annotations__) == 12
 
     def test_empty_dict_is_valid_state(self) -> None:
         """Initial empty state {} is valid (total=False TypedDict).
@@ -391,6 +395,57 @@ class TestFeedbackHistoryReducer:
         reducer = REDUCERS["feedback_history"]
         result = reducer([], [])
         assert result == []
+
+
+# ===================================================================
+# D2. Reducer: draft_history append via operator.add (TASK-022)
+# ===================================================================
+
+
+class TestDraftHistoryReducer:
+    """Verify operator.add reducer semantics for draft_history."""
+
+    def test_append_to_empty_history(self) -> None:
+        """Appending a WriterOutput to empty history produces a list."""
+        reducer = REDUCERS["draft_history"]
+        draft = _make_writer_output()
+        result = reducer([], [draft])
+        assert len(result) == 1
+
+    def test_append_multiple_concatenates(self) -> None:
+        """Appending multiple WriterOutputs concatenates the lists."""
+        reducer = REDUCERS["draft_history"]
+        d1 = _make_writer_output(draft_markdown="# Draft 1")
+        d2 = _make_writer_output(draft_markdown="# Draft 2")
+        result = reducer([d1], [d2])
+        assert len(result) == 2
+
+    def test_empty_append_is_noop(self) -> None:
+        """Appending an empty list is a no-op."""
+        reducer = REDUCERS["draft_history"]
+        d1 = _make_writer_output()
+        result = reducer([d1], [])
+        assert len(result) == 1
+
+    def test_both_empty_produces_empty(self) -> None:
+        """Empty + empty = empty."""
+        reducer = REDUCERS["draft_history"]
+        result = reducer([], [])
+        assert result == []
+
+    def test_merge_state_draft_history(self) -> None:
+        """merge_state concatenates draft_history entries."""
+        d1 = _make_writer_output(draft_markdown="# Draft 1")
+        d2 = _make_writer_output(draft_markdown="# Draft 2")
+        prev: GraphState = {"draft_history": [d1]}
+        result = merge_state(
+            prev,
+            {"draft_history": [d2]},
+            caller="editor",
+        )
+        assert len(result["draft_history"]) == 2
+        assert result["draft_history"][0] is d1
+        assert result["draft_history"][1] is d2
 
 
 # ===================================================================

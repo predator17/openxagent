@@ -1,0 +1,26 @@
+version: "1.0"
+description: |
+  Externalized cycle policy configuration.
+  Loaded by cycle_bounds.py at startup. Change-control: update CHANGELOG-config.md.
+limits:
+  editor_critic: 3
+  researcher: 2
+  human_editor: 5
+  safety: 2
+delta_critic_threshold: 5.0
+exhaustion_behaviors:
+  editor_critic:
+    next_node: "human"
+    reason_signal: "cycle_exhausted_editor_critic"
+  researcher:
+    next_node: "human"
+    reason_signal: "publish-blocked: researcher cycle exhausted"
+  human_editor:
+    next_node: "end"
+    reason_signal: "human_editor cycle exhausted"
+  safety:
+    next_node: "human"
+    reason_signal: "safety cycle exhausted: force block"
+metadata:
+  owner: "@lead-eng"
+  frozen_at: "2026-05-17"

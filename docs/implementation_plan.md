@@ -473,6 +473,8 @@ flowchart TD
 **Validation Steps:** AT-039 (Editor↔Critic loop bounds) + AT-040..AT-052 (Refine cycle suite, Doc #9 §19.1) green; AT-094 (cycle exhaustion → human) green.
 **Risks / Notes:** Avoid livelock — guard logs every pass with reason.
 
+**Status:** In-Progress (2026-05-17)
+
 **Task ID:** TASK-023
 **Title:** Human Checkpoint + push notifications (Telegram/Discord/Slack/email)
 **Description:** **TDD.** Implement LangGraph `interrupt()`-backed Human Checkpoint with notifications < 30 s SLA, 30/60/120-min escalation ladder, auto-pause on final escalation, and **no auto-publish**. WeChat drafts always require explicit approval irrespective of timeout (BR-01, BR-13, ADR-0011).

@@ -37,10 +37,12 @@ from langchain_core.messages import AIMessage
 import structlog
 
 from pred17ator.agents._editor_messages import (
+    _P12_PROMPT_ID,
     build_p08_messages,
     build_p08b_messages,
     build_section_manifest,
     check_section_diff,
+    detect_unfixable_section,
     merge_citations,
 )
 from pred17ator.config.models import ModelRoutingEntry, ModelsConfig
@@ -130,6 +132,7 @@ class Editor:
             )
             return {
                 "current_draft": original_draft,
+                "draft_history": list(state.get("draft_history", [])),
                 "messages": [],
             }
 
@@ -145,20 +148,36 @@ class Editor:
                 run_uuid,
             )
         else:
-            # P-08 path (CriticOutput only)
-            revised = await self._call_p08(
-                original_draft,
+            # Check for unfixable sections (P-12 dispatch)
+            unfixable_section = self._detect_unfixable_section(
                 critic_output,
-                state.get("user_demand") or "",
-                run_uuid,
             )
+            if unfixable_section is not None:
+                revised = await self._call_p12(
+                    original_draft,
+                    unfixable_section,
+                    critic_output,
+                    state.get("user_demand") or "",
+                    run_uuid,
+                )
+            else:
+                # P-08 path (CriticOutput only)
+                revised = await self._call_p08(
+                    original_draft,
+                    critic_output,
+                    state.get("user_demand") or "",
+                    run_uuid,
+                )
 
         if revised is None:
             logger.warning(
                 "editor_llm_failure",
                 correlation_id=str(run_uuid),
             )
-            return self._error_result(run_uuid, original_draft=original_draft)
+            return self._error_result(
+                run_uuid,
+                original_draft=original_draft,
+            )
 
         # 5. Post-process: citation preservation
         revised = merge_citations(original_draft, revised)
@@ -177,8 +196,13 @@ class Editor:
             sources_count=len(revised.sources),
             correlation_id=str(run_uuid),
         )
+        # Accumulate into existing draft_history (LangGraph overwrite
+        # semantics require the full list to be returned).
+        d_history = list(state.get("draft_history", []))
+        d_history.append(revised)
         return {
             "current_draft": revised,
+            "draft_history": d_history,
             "messages": [
                 AIMessage(content=revised.model_dump_json()),
             ],
@@ -230,6 +254,79 @@ class Editor:
             last = history[-1]
             if isinstance(last, UserFeedback):
                 return last
+        return None
+
+    # ------------------------------------------------------------------
+    # P-12 dispatch detection (delegates to _editor_messages)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _detect_unfixable_section(
+        critic_output: CriticOutput | None,
+    ) -> str | None:
+        """Detect if Critic flagged a section as unfixable.
+
+        Delegates to :func:`detect_unfixable_section` in the
+        ``_editor_messages`` helper module.
+        """
+        return detect_unfixable_section(critic_output)
+
+    async def _call_p12(
+        self,
+        draft: WriterOutput,
+        section_target: str,
+        critic: CriticOutput | None,
+        user_demand: str,
+        run_uuid: UUID,  # noqa: ARG002
+    ) -> WriterOutput | None:
+        """Call LLM via P-12 (partial section regeneration) path.
+
+        Used when the Critic flags a section as unfixable by normal
+        P-08 refinement. Regenerates only the target section.
+
+        Args:
+            draft: Current WriterOutput to revise.
+            section_target: Section heading that needs regeneration.
+            critic: Last CriticOutput (may contain suggestions).
+            user_demand: Original user demand text.
+            run_uuid: Correlation UUID for logging.
+
+        Returns:
+            Revised WriterOutput, or ``None`` on failure.
+        """
+        try:
+            critic_suggestions = ""
+            if critic is not None:
+                critic_suggestions = "\n".join(critic.revise_suggestions)
+
+            rendered = self._prompt_loader.render(
+                _P12_PROMPT_ID,
+                current_draft=draft.model_dump_json(),
+                section_target=section_target,
+                critic_suggestions=critic_suggestions,
+                user_demand=user_demand,
+            )
+            messages = [{"role": m.role, "content": m.content} for m in rendered.messages]
+            request = LLMRequest(
+                messages=messages,
+                model_id=self._agent_config.model,
+                temperature=self._agent_config.temperature,
+                max_tokens=self._agent_config.max_tokens,
+                timeout_s=float(self._agent_config.timeout_seconds),
+                tags=["editor", "partial_regen"],
+                response_schema_name="WriterOutput",
+            )
+            response = await self._gateway.complete(
+                request,
+                response_schema=WriterOutput,
+            )
+            return self._parse_writer_output(response.content)
+        except Exception:
+            logger.warning(
+                "editor_p12_failure",
+                prompt_id=_P12_PROMPT_ID,
+                section_target=section_target,
+            )
         return None
 
     # ------------------------------------------------------------------

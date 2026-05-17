@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from pred17ator.agents._rule_engine import _RuleEngine
+from pred17ator.agents._supervisor_helpers import derive_last_best_draft
 from pred17ator.agents.supervisor import Supervisor
 from pred17ator.graph.state import (
     DEFAULT_ITERATION_COUNT,
@@ -619,3 +620,200 @@ class TestMaxIterations:
         result = await supervisor(state)
         rd = result["routing_decision"]
         assert rd.next_node in {"human", "end"}
+
+
+# ---------------------------------------------------------------------------
+# Test: TASK-022 state variable extraction
+# ---------------------------------------------------------------------------
+
+
+class TestExtractStateVarsTask022:
+    """Verify new state vars for cycle-aware routing."""
+
+    def test_extract_state_vars_last_node(
+        self,
+        supervisor: Supervisor,
+    ) -> None:
+        """last_node derived from previous routing_decision.next_node."""
+        state = _make_state(
+            routing_decision=RoutingDecision(
+                next_node="critic",
+                reason="test",
+                max_iterations_remaining=49,
+            ),
+        )
+        state_vars = supervisor._extract_state_vars(state)
+        assert state_vars["last_node"] == "critic"
+
+    def test_extract_state_vars_last_node_empty(
+        self,
+        supervisor: Supervisor,
+    ) -> None:
+        """last_node is empty string when no previous routing_decision."""
+        state = _make_state()
+        state_vars = supervisor._extract_state_vars(state)
+        assert state_vars["last_node"] == ""
+
+    def test_extract_state_vars_delta_critic_pct_inf(
+        self,
+        supervisor: Supervisor,
+    ) -> None:
+        """delta_critic_pct is inf when < 2 critic entries."""
+        state = _make_state()
+        state_vars = supervisor._extract_state_vars(state)
+        assert state_vars["delta_critic_pct"] == float("inf")
+
+    def test_extract_state_vars_delta_critic_pct_value(
+        self,
+        supervisor: Supervisor,
+    ) -> None:
+        """delta_critic_pct computed from critic history."""
+        c1 = MagicMock()
+        c1.overall_score = 60.0
+        c2 = MagicMock()
+        c2.overall_score = 75.0
+        state = _make_state(critic_history=[c1, c2])
+        state_vars = supervisor._extract_state_vars(state)
+        assert state_vars["delta_critic_pct"] == pytest.approx(15.0)
+
+    def test_extract_state_vars_critic_has_run_false(
+        self,
+        supervisor: Supervisor,
+    ) -> None:
+        """critic_has_run is False when no critic history."""
+        state = _make_state()
+        state_vars = supervisor._extract_state_vars(state)
+        assert state_vars["critic_has_run"] is False
+
+    def test_extract_state_vars_critic_has_run_true(
+        self,
+        supervisor: Supervisor,
+    ) -> None:
+        """critic_has_run is True when critic history has entries."""
+        c = MagicMock()
+        c.overall_score = 75.0
+        state = _make_state(critic_history=[c])
+        state_vars = supervisor._extract_state_vars(state)
+        assert state_vars["critic_has_run"] is True
+
+    def test_critic_score_uses_overall_score(
+        self,
+        supervisor: Supervisor,
+    ) -> None:
+        """critic_score uses overall_score directly (not score * 100)."""
+        c = MagicMock()
+        c.overall_score = 88.5
+        state = _make_state(critic_history=[c])
+        state_vars = supervisor._extract_state_vars(state)
+        assert state_vars["critic_score"] == pytest.approx(88.5)
+
+
+# ---------------------------------------------------------------------------
+# Test: TASK-022 derive_last_best_draft
+# ---------------------------------------------------------------------------
+
+
+class TestDeriveLastBestDraft:
+    """Verify derive_last_best_draft for score oscillation (EC-04d)."""
+
+    def test_derive_last_best_draft_basic(self) -> None:
+        """Returns draft at index with highest critic overall_score."""
+        d1 = MagicMock()
+        d2 = MagicMock()
+        d3 = MagicMock()
+
+        def _mock_critic(score: float) -> MagicMock:
+            m = MagicMock()
+            m.overall_score = score
+            return m
+
+        state: GraphState = {
+            "critic_history": [
+                _mock_critic(60.0),
+                _mock_critic(80.0),
+                _mock_critic(70.0),
+            ],
+            "draft_history": [d1, d2, d3],
+        }
+        result = derive_last_best_draft(state)
+        assert result is d2  # 80.0 is highest
+
+    def test_derive_last_best_draft_oscillation(self) -> None:
+        """Returns best draft even when scores oscillate."""
+        d1 = MagicMock()
+        d2 = MagicMock()
+        d3 = MagicMock()
+        d4 = MagicMock()
+        d5 = MagicMock()
+
+        def _mock_critic(score: float) -> MagicMock:
+            m = MagicMock()
+            m.overall_score = score
+            return m
+
+        state: GraphState = {
+            "critic_history": [
+                _mock_critic(50.0),
+                _mock_critic(90.0),
+                _mock_critic(60.0),
+                _mock_critic(85.0),
+                _mock_critic(70.0),
+            ],
+            "draft_history": [d1, d2, d3, d4, d5],
+        }
+        result = derive_last_best_draft(state)
+        assert result is d2  # 90.0 is the peak
+
+    def test_derive_last_best_draft_insufficient_data(self) -> None:
+        """Returns None when critic_history or draft_history is empty."""
+        state: GraphState = {
+            "critic_history": [],
+            "draft_history": [],
+        }
+        result = derive_last_best_draft(state)
+        assert result is None
+
+    def test_derive_last_best_draft_no_draft_history(self) -> None:
+        """Returns None when draft_history is empty but critic exists."""
+        c = MagicMock()
+        c.overall_score = 80.0
+        state: GraphState = {
+            "critic_history": [c],
+            "draft_history": [],
+        }
+        result = derive_last_best_draft(state)
+        assert result is None
+
+    @pytest.mark.asyncio
+    async def test_supervisor_includes_last_best_draft(
+        self,
+        supervisor: Supervisor,
+    ) -> None:
+        """Supervisor includes last_best_draft in result when available."""
+        d1 = MagicMock()
+        d2 = MagicMock()
+
+        def _mock_critic(score: float) -> MagicMock:
+            m = MagicMock()
+            m.overall_score = score
+            return m
+
+        state = _make_state(
+            critic_history=[_mock_critic(60.0), _mock_critic(90.0)],
+            draft_history=[d1, d2],
+            current_draft=MagicMock(),
+            routing_decision=RoutingDecision(
+                next_node="critic",
+                reason="test",
+                max_iterations_remaining=48,
+            ),
+            iteration_count={
+                "editor_critic": 2,
+                "researcher": 0,
+                "human_editor": 0,
+                "safety": 0,
+            },
+        )
+        result = await supervisor(state)
+        assert "last_best_draft" in result
+        assert result["last_best_draft"] is d2

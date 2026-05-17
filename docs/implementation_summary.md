@@ -35,6 +35,7 @@
 | 19 | TASK-019 | Writer + per-platform adaptations (Medium/WeChat/X) | Done | 2026-05-16 |
 | 20 | TASK-020 | Editor / Refiner agent | Done | 2026-05-16 |
 | 21 | TASK-021 | Quality Critic — rubric scoring | Done | 2026-05-17 |
+| 22 | TASK-022 | Editor ↔ Critic bounded cycle | Planning | — |
 
 ---
 
@@ -5619,7 +5620,7 @@ _See §2.9 above._
 | Dependencies | TASK-019 (Writer — produces `WriterOutput` that Critic scores), TASK-008 (LLM Gateway — async complete with structured output) |
 | Blocks | TASK-022 (Editor↔Critic bounded cycle), TASK-029 (Evaluation — Spearman rho >= 0.7 calibration) |
 | Source Documents | PRD §Quality Critic Rubric, §Cycle Bounds, §Evaluation Strategy; Doc #2 HLD §4.1 (#7 Critic), §4.3, §5.1–5.3, §6.1, §7.1, §10.2, §13; Doc #3 §4.8, §5.1, §8.2, §9, §12, §18, §20; Doc #4 F-04 (EC-04a–e), F-06 (Critic + Analyst), BR-04, BR-09, BR-12, BR-15, BR-17; Doc #6 §5, §9–13; Doc #7 §5.1, §8, §10 (CriticOutput), §20.1, §21.2, §25; Doc #8 P-14/P-15, §12, §13.8, §15–16, §26; Doc #9 AT-039, AT-065..AT-078, AT-070, CT-critic-001, §13.2, §19.2; Doc #12 §5.3, §12.3, §22.1; ADR-0017 |
-| Status | In-Progress |
+| Status | Done (2026-05-17) |
 
 ### 2. Execution Plan
 
@@ -5991,3 +5992,338 @@ _See §2.9 above._
 6. **Test count:** 39 agent tests + 4 model tests = 43 new tests. Total suite: 1583 pass.
 
 7. **P-15 output mode:** P-15 uses `mode: text` (plain-text delta_summary), not `mode: json`. Doc #8 Master Catalog corrected during QA Round 1.
+
+---
+
+## TASK-022 — Editor ↔ Critic Bounded Cycle
+
+### 1. Task ID
+
+**TASK-022** — Editor ↔ Critic bounded cycle
+
+| Field | Value |
+|-------|-------|
+| Phase | Phase 1 — Core Text Pipeline (MVP) |
+| Concern | MODERATE (3 dev-days; integration-heavy, routing rule fixes, new test file) |
+| Dependencies | TASK-014 (Cycle-Bounds Guard, Done), TASK-020 (Editor, Done), TASK-021 (Critic, Done) |
+| Blocks | TASK-023 (Human Checkpoint + push notifications) |
+| Source Documents | PRD §Cycle Bounds; HLD §5.3, §7.1–7.3; Doc #3 §4.7–4.8, §8.2, §12; Doc #4 §8 (F-04), §10 (F-06); Doc #7 §5.1, §8, §10, §12.2; Doc #9 §9.3, §19.1–19.2; Doc #12 §5.3, §5.5, §11.3 |
+| Status | Planning |
+
+### 2. Execution Plan
+
+#### 2.1 Background & Carry-Over Items
+
+TASK-022 wires the Editor ↔ Critic bounded cycle through the Supervisor, proving the iterative refinement loop works end-to-end with cycle-bounds enforcement. All three dependencies are complete:
+
+- **TASK-014** (Cycle-Bounds Guard): `cycle_bounds.py` with `CycleBoundsGuard`, `compute_critic_delta`, `CYCLE_LIMITS`, `_DELTA_CRITIC_THRESHOLD = 5.0`.
+- **TASK-020** (Editor): `editor.py` with P-08/P-08b, section-targeted edits, citation preservation.
+- **TASK-021** (Critic): `critic.py` with P-14/P-15, frozen rubric scoring, anti-self-eval hard-block, `delta_summary`.
+
+**Carry-over items from previous tasks:**
+
+| Source | Item | Impact on TASK-022 |
+|--------|------|--------------------|
+| TASK-019 → TASK-020 → TASK-022 | P-12 (Writer partial-regen) deferral chain terminates at TASK-022 | Create P-12 YAML AND wire into Editor dispatch (user chose Option B) |
+| TASK-013 | `critic_score` state var extraction uses `.score` (wrong — should be `.overall_score`) | Fix in Supervisor._extract_state_vars |
+| TASK-021 Note 2 | Anti-self-eval: Critic uses Grok-4 in Phase 1 (not Claude Opus) | Integration tests must account for model fallback |
+| TASK-013 | `_cost_so_far_usd` always 0.0 | Deferred to TASK-025, not blocking |
+| TASK-013 | `published` flag hardcoded False, Rule P4 dead code | Deferred to TASK-024, not blocking |
+| TASK-019 Note 6 | `WriterThresholdsConfig` not wired | Deferred to TASK-029, not blocking |
+
+**Pre-task fix:** TASK-021 §1 status corrected from "In-Progress" to "Done (2026-05-17)" to match TOC.
+
+#### 2.2 Specification Analysis
+
+**Normative references (binding):**
+
+| Ref | Source | Requirement |
+|-----|--------|-------------|
+| PRD §Cycle Bounds | `01_product_requirements_document.md` L80–90 | `editor_critic <= 3`, DeltaCritic >= 5%, escalate to Human with last-best draft + critique trail |
+| HLD §5.3 | `02_system_architecture_hld.md` | Happy-path sequence: loop bounded ≤3, DeltaCritic >= 5% |
+| HLD §7.1 | `02_system_architecture_hld.md` | YAML rules with `last_node`, `delta_critic_pct` conditions |
+| HLD §7.2 | `02_system_architecture_hld.md` | Cycle bounds table: editor_critic <= 3 → human |
+| Doc #3 §4.7–4.8 | `03_data_model_and_flow_specifications.md` | Editor/Critic I/O, failure modes |
+| Doc #3 §8.2 | `03_data_model_and_flow_specifications.md` | Editor ↔ Critic bounded cycle Mermaid sequence |
+| Doc #3 §12 | `03_data_model_and_flow_specifications.md` | Cycle data semantics, anti-thrash guarantee |
+| Doc #4 §8 | `04_detailed_feature_specifications.md` | F-04: FR-04.1–04.5, AC-04.1–04.5, EC-04a–04e |
+| Doc #7 §5.1 | `07_interface_and_contract_specifications.md` | Read/write matrix: critic_history append-only |
+| Doc #7 §12.2 | `07_interface_and_contract_specifications.md` | Cycle-bound enforcement table |
+| Doc #9 §9.3 | `09_test_strategy_and_acceptance_test_plan.md` | IT-editor-critic-001..020 |
+| Doc #9 §19.2 | `09_test_strategy_and_acceptance_test_plan.md` | AT-039, AT-094 canonical test entries |
+
+**Existing code artifacts:**
+
+| File | Lines | Status | Relevance |
+|------|-------|--------|-----------|
+| `src/pred17ator/agents/editor.py` | 381 | Done (TASK-020) | Editor agent with P-08/P-08b |
+| `src/pred17ator/agents/critic.py` | 383 | Done (TASK-021) | Critic agent with P-14/P-15 |
+| `src/pred17ator/agents/supervisor.py` | 446 | Done (TASK-013) | Supervisor with 6-stage routing |
+| `src/pred17ator/agents/_rule_engine.py` | 184 | Done (TASK-013) | YAML rule engine |
+| `src/pred17ator/graph/cycle_bounds.py` | 298 | Done (TASK-014) | CycleBoundsGuard, compute_critic_delta |
+| `src/pred17ator/graph/state.py` | 159 | Done (TASK-005) | GraphState TypedDict |
+| `src/pred17ator/graph/builder.py` | 8 | Stub | StateGraph factory — NOT in scope for TASK-022 |
+| `config/routing-v1.0.yaml` | 59 | Done (TASK-013) | Routing rules — **needs update** |
+
+**Agent I/O contract for the cycle:**
+
+| Agent | Reads | Writes | Reducer |
+|-------|-------|--------|---------|
+| Supervisor | `routing_decision`, `iteration_count`, `critic_history` | `routing_decision`, `iteration_count` | overwrite (BR-02) |
+| Editor | `current_draft`, `critic_history[-1]`, `feedback_history[-1]` | `current_draft`, `messages` | overwrite / append |
+| Critic | `current_draft`, `visual_assets`, `research_brief` | `critic_history`, `messages` | append / append |
+
+#### 2.3 Specification Drift Analysis
+
+> **Status: All 4 drifts resolved in specification documents (2026-05-17). See section 6 for exact doc changes.**
+
+| # | Issue | Severity | Resolution | Docs Updated |
+|---|-------|----------|------------|--------------|
+| D1 | **routing-v1.0.yaml rules broken for E↔C cycle**: Priority 9 (editor: `editor_iterations < limit`) fires before Priority 8 (critic: `critic_score < min`). After Writer produces a draft, Editor gets invoked 3 times without Critic ever running. The cycle never starts. | HIGH | Replace simplified editor/critic rules with HLD §7.1-specified rules using `last_node`, `delta_critic_pct`, and `critic_has_run` conditions. Update Supervisor._extract_state_vars to provide these variables. | routing-v1.0.yaml, Doc #2 §7.1 (if rule format changes), CHANGELOG-config.md |
+| D2 | **critic_score extraction uses wrong attribute**: Supervisor._extract_state_vars uses `critic_history[-1].score * 100` but CriticOutput has `overall_score` (already 0–100), not `score`. `hasattr(..., "score")` returns False → critic_score always 0. | HIGH | Change to `critic_history[-1].overall_score` and remove `* 100`. | supervisor.py |
+| D3 | **`draft_history` not in GraphState**: PRD §Cycle Bounds and EC-04d require tracking the best draft across iterations. GraphState has no field for this; `current_draft` uses overwrite so previous versions are lost. | MEDIUM | Add `draft_history: list[WriterOutput]` (append reducer) to GraphState. Derive `last_best_draft` at runtime from critic_history scores + draft_history entries. Full audit trail preserved. | state.py, Doc #2 §6.1, Doc #7 §5.1, Doc #7 §8, CHANGELOG-config.md |
+| D4 | **`last_node` and `delta_critic_pct` not in state vars**: HLD §7.1 specifies routing rules that depend on `last_node` (which agent just ran) and `delta_critic_pct` (improvement delta). These are not extracted by Supervisor._extract_state_vars. | HIGH | Add `last_node` (from `routing_decision.next_node`), `delta_critic_pct` (from `compute_critic_delta`), and `critic_has_run` (from `len(critic_history) > 0`) to _extract_state_vars. | supervisor.py |
+
+#### 2.4 Implementation Steps (expanded)
+
+| Sub-step | Action | Files | Acceptance Gate |
+|----------|--------|-------|-----------------|
+| 0a | Fix `critic_score` extraction: `.score` → `.overall_score`, remove `* 100` | `src/pred17ator/agents/supervisor.py` | Existing supervisor tests pass + new test with real CriticOutput |
+| 0b | Add `last_node`, `delta_critic_pct`, `critic_has_run` to _extract_state_vars | `src/pred17ator/agents/supervisor.py` | State vars include all three; existing tests pass |
+| 0c | Update routing-v1.0.yaml: replace simplified editor/critic rules with proper cycle-aware rules matching HLD §7.1 | `config/routing-v1.0.yaml`, `config/CHANGELOG-config.md` | Rule engine loads new rules; priority ordering correct; cycle flows: critic → editor → critic → … |
+| 0d | Add `draft_history: list[WriterOutput]` (append reducer) to GraphState | `src/pred17ator/graph/state.py` | Field present; merge_state handles append; existing tests pass |
+| 1a | Build minimal `StateGraph` with Supervisor + Editor + Critic nodes for integration testing | `src/pred17ator/graph/cycle_graph.py` (new), `src/pred17ator/graph/builder.py` (update) | Graph compiles; nodes execute; state flows correctly |
+| 1b | Create integration test file with parametrized cycle scenarios using the StateGraph | `tests/integration/test_editor_critic_loop.py` | pytest discovers tests |
+| 1c | AC (a): Happy path — 1 Critic pass with green score → exits cycle | same | Test passes: Supervisor routes away from editor/critic after green score |
+| 1d | AC (b): 3 passes with improving deltas (≥5%) → routes to next stage | same | Test passes: cycle runs 3 iterations, Supervisor routes forward |
+| 1e | AC (c): 3 passes flat delta (<5%) → escalate to Human with `last_best_draft` derived from `draft_history` + `critic_history` | same | Test passes: `routing_decision.next_node == "human"`, `last_best_draft` is set |
+| 1f | AC (d): User feedback injected mid-loop → cycle pauses (Editor consumes feedback via P-08b) | same | Test passes: Editor processes UserFeedback on next invocation |
+| 1g | EC-04d: Score oscillation → Supervisor returns to last-best draft | same | Test passes: last_best_draft reverts to highest-scoring iteration from draft_history |
+| 1h | AT-039 / AT-094: Exhaustion at iteration 3 → `next_node == "human"` | same | Test passes |
+| 2a | Update Supervisor to derive `last_best_draft` from `critic_history` + `draft_history` | `src/pred17ator/agents/supervisor.py` | Supervisor returns `last_best_draft` in output dict when cycle detected best score |
+| 2b | Update Editor to append to `draft_history` and wire P-12 dispatch | `src/pred17ator/agents/editor.py` | Editor appends revised draft to draft_history; P-12 invoked when Critic flags section as un-fixable |
+| 3a | Create P-12 prompt AND wire into Editor dispatch | `prompts/v1.0/writer/partial_regen.yaml`, `prompts/CHANGELOG-prompts.md`, `src/pred17ator/agents/editor.py` | PromptLoader loads P-12; Editor dispatches P-12 when section un-fixable |
+| 4a | Create `config/cycle-policy-v1.0.yaml` and refactor `cycle_bounds.py` to load from it | `config/cycle-policy-v1.0.yaml` (new), `src/pred17ator/graph/cycle_bounds.py`, `config/CHANGELOG-config.md` | YAML loads; CYCLE_LIMITS, _DELTA_CRITIC_THRESHOLD, CYCLE_EXHAUSTION_BEHAVIORS populated from config |
+| 5a | Add unit tests for updated state vars, routing rules, and cycle policy loading | `tests/unit/agents/test_supervisor.py` (extend), `tests/unit/graph/test_cycle_bounds.py` (extend) | Tests cover last_node, delta_critic_pct, critic_has_run extraction; new routing rules; YAML config loading |
+| 6a | Update Supervisor __init__.py re-export if needed | `src/pred17ator/agents/__init__.py` | No change needed unless new public names |
+| 7a | Update all affected specification documents | Multiple docs (see §6) | Docs match implementation |
+| 8a | Run full test suite + lint + type check | All | 1583+ tests pass, ruff/mypy clean |
+
+#### 2.5 Architecture Diagram — Editor ↔ Critic Cycle Flow
+
+```mermaid
+flowchart TD
+    WR[Writer] -->|"current_draft"| SUP1[Supervisor]
+    SUP1 -->|"next_node=critic<br/>editor_iterations=0"| CR1[Critic]
+    CR1 -->|"critic_history += [C1]"| SUP2[Supervisor]
+
+    SUP2 -->|"delta ≥ 5% AND<br/>iterations < 3 AND<br/>score < target?"| ED{Route?}
+    ED -->|"Yes"| SUP2E["next_node=editor"]
+    SUP2E -->|refine| ED1[Editor]
+    ED1 -->|"current_draft v2"| SUP3[Supervisor]
+
+    SUP3 -->|"next_node=critic<br/>iterations bumped"| CR2[Critic]
+    CR2 -->|"critic_history += [C2]"| SUP4[Supervisor]
+
+    SUP4 -->|"score ≥ target?"| DONE{Route?}
+    DONE -->|"Yes"| SAFE["→ Safety"]
+    DONE -->|"delta < 5% OR<br/>iterations ≥ 3"| HUM["→ Human Checkpoint<br/>last_best_draft"]
+
+    SUP4 -->|"delta ≥ 5% AND<br/>iterations < 3"| SUP2E
+
+    style HUM fill:#f66,stroke:#333,color:#fff
+    style SAFE fill:#6f6,stroke:#333
+```
+
+#### 2.6 Architecture Diagram — Cycle Sequence (HLD §5.3 aligned)
+
+```mermaid
+sequenceDiagram
+    participant SUP as Supervisor
+    participant ED as Editor
+    participant CR as Critic
+
+    Note over SUP: iteration_count["editor_critic"] = 0
+    Note over SUP: Writer produces draft → SUP evaluates rules
+
+    SUP->>CR: route(critic) — first evaluation
+    CR-->>SUP: CriticOutput (score=72, delta=None)
+
+    Note over SUP: iter=0, score < 88, no delta yet → continue
+
+    SUP->>ED: route(editor) — refine pass 1
+    ED-->>SUP: current_draft v2
+
+    SUP->>CR: route(critic) — re-evaluate
+    CR-->>SUP: CriticOutput (score=84, delta=+12%)
+
+    Note over SUP: iter=1, DeltaCritic ≥ 5% → continue
+
+    SUP->>ED: route(editor) — refine pass 2
+    ED-->>SUP: current_draft v3
+
+    SUP->>CR: route(critic) — re-evaluate
+    CR-->>SUP: CriticOutput (score=87, delta=+3%)
+
+    Note over SUP: iter=2, DeltaCritic < 5% → exit
+    Note over SUP: Route to Safety (or Human in Phase 1) with last_best_draft
+```
+
+#### 2.7 Key Design Decisions
+
+1. **Routing rules use `last_node` condition** (HLD §7.1 aligned): Editor is only invoked after Critic (`last_node == "critic"`), preventing the Editor-noop loop. Initial Critic evaluation uses `critic_has_run == false` condition.
+2. **`delta_critic_pct` computed in Supervisor**: Extracted from `compute_critic_delta(critic_history)` — same function used by CycleBoundsGuard, avoiding duplication.
+3. **`draft_history: list[WriterOutput]` in GraphState** (user chose Option B): Append reducer preserves all draft versions. `last_best_draft` derived at runtime from the draft_history entry whose index matches the highest CriticOutput.overall_score in critic_history. Full audit trail preserved for debugging and EC-04d oscillation recovery.
+4. **Integration tests use a real StateGraph** (user chose Option B): Build a minimal LangGraph `StateGraph` with Supervisor + Editor + Critic nodes in `cycle_graph.py`. This validates actual LangGraph wiring, node execution, and state flow — not just manual state transitions. The `builder.py` stub gets a `build_cycle_graph()` entry point.
+5. **P-12 prompt created AND wired into Editor** (user chose Option B): Writer partial-regen prompt at `prompts/v1.0/writer/partial_regen.yaml` with full dispatch wiring in Editor. When Critic flags a section as un-fixable (rubric_failures contains "section_unfixable"), Editor falls back to P-12 for partial section regeneration instead of P-08 full refine.
+6. **Cycle policy externalized to config YAML** (user chose Option C): Create `config/cycle-policy-v1.0.yaml` with cycle limits, delta threshold, and exhaustion behaviors. `cycle_bounds.py` loads from this config instead of using hardcoded constants. Satisfies the AC refactor requirement and aligns with the project's config-driven approach.
+
+#### 2.8 Testing Approach
+
+| Category | File | Tests | Scope |
+|----------|------|-------|-------|
+| Unit — Supervisor state vars | `tests/unit/agents/test_supervisor.py` | +4–6 | `last_node`, `delta_critic_pct`, `critic_has_run` extraction; `critic_score` fix |
+| Unit — Routing rules | `tests/unit/agents/test_supervisor.py` | +3–5 | New routing-v1.0.yaml rules evaluated via rule engine |
+| Unit — Cycle policy loading | `tests/unit/graph/test_cycle_bounds.py` | +3–4 | YAML config loading, fallback to defaults, validation |
+| Unit — Editor P-12 dispatch | `tests/unit/agents/test_editor.py` | +3–4 | P-12 fallback when rubric_failures contains "section_unfixable" |
+| Integration — Cycle loop (StateGraph) | `tests/integration/test_editor_critic_loop.py` | +10–14 | Full cycle scenarios via StateGraph (AC a/b/c/d, EC-04d, AT-039, AT-094) |
+| Contract — GraphState | `tests/unit/graph/test_state.py` | +2 | `draft_history` field, merge_state with append reducer |
+
+**Test groups:**
+
+- **TG-1 (Happy path)**: Writer → Critic → green score (≥88) → exits immediately to Safety/Human. 1 iteration.
+- **TG-2 (Improving deltas)**: Critic scores 65 → Editor → Critic 75 (+10%) → Editor → Critic 90 (+15%) → exits (score ≥ target). 3 iterations.
+- **TG-3 (Flat delta → Human)**: Critic 65 → Editor → Critic 67 (+2%) → DeltaCritic < 5% → Human escalation with last_best_draft derived from draft_history.
+- **TG-4 (Exhaustion at 3)**: 3 full iterations, score < target, delta ≥ 5% throughout → exhaustion → Human with reason "cycle_exhausted_editor_critic".
+- **TG-5 (User feedback mid-loop)**: During Editor→Critic cycle, inject UserFeedback → Editor prioritizes P-08b over P-08 → cycle resumes after feedback consumed.
+- **TG-6 (Oscillation)**: Critic scores 70 → Editor → Critic 80 → Editor → Critic 72 (regression) → Supervisor reverts to last_best_draft from draft_history (v2 at score 80).
+- **TG-7 (Edge cases)**: Empty critic_history, first Critic invocation (no delta), critic_score attribute fix verification, draft_history empty on first iteration.
+- **TG-8 (P-12 dispatch)**: Critic flags section as un-fixable → Editor uses P-12 instead of P-08 for partial section regeneration.
+
+#### 2.9 Risks and Mitigations
+
+| Risk | Severity | Mitigation |
+|------|----------|------------|
+| Routing rule change breaks existing Supervisor unit tests | MEDIUM | Run full test suite before/after; update tests to match new rule semantics |
+| StateGraph integration test complexity — builder.py is a stub | MEDIUM | Create `cycle_graph.py` as a minimal cycle-only graph; keep `builder.py` stub unchanged. Full graph builder is a future task. |
+| `draft_history` append field grows unbounded | LOW | Bounded by cycle limit (max 3 editor iterations + initial Writer output = max 4 entries). Not a concern. |
+| P-12 wiring adds complexity to Editor dispatch | MEDIUM | P-12 is a fallback path triggered only when rubric_failures contains "section_unfixable". Unit tests cover the dispatch logic. |
+| CycleBoundsGuard refactor to YAML loading may break existing cycle tests | MEDIUM | Fallback to hardcoded defaults when YAML missing; extend existing test_cycle_bounds.py with loading tests. |
+| CycleBoundsGuard already tested — integration test may duplicate coverage | LOW | Integration tests focus on Supervisor↔Editor↔Critic orchestration, not guard internals |
+
+### 3. Acceptance Criteria Verification
+
+| AC | Description | Verification |
+|----|-------------|--------------|
+| AC (a) | Happy path 1-pass success — Critic scores green, cycle exits | IT: `test_happy_path_one_pass_green_exits` — assert routing_decision.next_node not in {"editor", "critic"} |
+| AC (b) | 3 passes with improving deltas (≥5%) → routes forward | IT: `test_three_passes_improving_deltas_routes_forward` — assert 3 iterations, final route away from cycle |
+| AC (c) | 3 passes flat delta (<5%) → Human escalation with last_best_draft derived from draft_history | IT: `test_flat_delta_escalates_to_human_with_last_best_draft` — assert next_node=="human", last_best_draft derived from draft_history |
+| AC (d) | User feedback mid-loop pauses cycle | IT: `test_user_feedback_mid_loop_pauses_cycle` — assert Editor uses P-08b on next invocation |
+| Refactor | Cycle policy externalized | Verified: `config/cycle-policy-v1.0.yaml` loaded by cycle_bounds.py; CYCLE_LIMITS, _DELTA_CRITIC_THRESHOLD, CYCLE_EXHAUSTION_BEHAVIORS populated from config |
+
+### 4. Implementation Steps Status
+
+| Step | Description | Files | Status |
+|------|-------------|-------|--------|
+| 0a | Fix critic_score extraction | supervisor.py | Done |
+| 0b | Add state vars (last_node, delta_critic_pct, critic_has_run) | supervisor.py | Done |
+| 0c | Update routing rules for E↔C cycle (12 rules) | routing-v1.0.yaml, CHANGELOG-config.md | Done |
+| 0d | Add draft_history (append reducer) to GraphState | state.py, reducers.py | Done |
+| 1a | Build minimal StateGraph (cycle_graph.py) | cycle_graph.py, builder.py, __init__.py | Done |
+| 1b–1h | Integration tests via StateGraph (8 tests) | test_editor_critic_loop.py | Done |
+| 2a | Supervisor last_best_draft derivation | _supervisor_helpers.py, supervisor.py | Done |
+| 2b | Editor draft_history append + P-12 wiring | editor.py, _editor_messages.py | Done |
+| 3a | P-12 prompt + Editor dispatch wiring | partial_regen.yaml, CHANGELOG-prompts.md, editor.py | Done |
+| 4a | Cycle policy config YAML + cycle_bounds.py refactor | cycle-policy-v1.0.yaml, cycle_bounds.py, CHANGELOG-config.md | Done |
+| 5a | Unit tests (state vars, routing, cycle policy, P-12) | test_supervisor.py, test_cycle_bounds.py, test_editor.py, test_state.py | Done |
+| 6a | __init__.py re-export check | graph/__init__.py | Done |
+| 7a | Specification document updates | Doc #2, Doc #7, implementation_plan.md, CHANGELOGs | Done |
+| 8a | Full test suite + lint + type check | All | Done |
+
+### 5. Test Cases
+
+| # | Test Class | Test Method | Result |
+|---|------------|-------------|--------|
+| **Unit — Supervisor (test_supervisor.py)** | | | |
+| 1 | TestExtractStateVarsTask022 | test_extract_state_vars_last_node | PASS |
+| 2 | TestExtractStateVarsTask022 | test_extract_state_vars_last_node_empty | PASS |
+| 3 | TestExtractStateVarsTask022 | test_extract_state_vars_delta_critic_pct_inf | PASS |
+| 4 | TestExtractStateVarsTask022 | test_extract_state_vars_delta_critic_pct_value | PASS |
+| 5 | TestExtractStateVarsTask022 | test_extract_state_vars_critic_has_run_false | PASS |
+| 6 | TestExtractStateVarsTask022 | test_extract_state_vars_critic_has_run_true | PASS |
+| 7 | TestExtractStateVarsTask022 | test_critic_score_uses_overall_score | PASS |
+| 8 | TestDeriveLastBestDraft | test_derive_last_best_draft_basic | PASS |
+| 9 | TestDeriveLastBestDraft | test_derive_last_best_draft_oscillation | PASS |
+| 10 | TestDeriveLastBestDraft | test_derive_last_best_draft_insufficient_data | PASS |
+| 11 | TestDeriveLastBestDraft | test_derive_last_best_draft_no_draft_history | PASS |
+| 12 | TestDeriveLastBestDraft | test_supervisor_includes_last_best_draft | PASS |
+| **Unit — Editor (test_editor.py)** | | | |
+| 13 | TestEditorDraftHistory | test_editor_appends_to_draft_history | PASS |
+| 14 | TestEditorDraftHistory | test_editor_noop_preserves_draft_history | PASS |
+| 15 | TestEditorP12 | test_editor_p12_dispatch_when_section_unfixable | PASS |
+| 16 | TestEditorP12 | test_editor_p12_output_validates_as_writer_output | PASS |
+| 17 | TestEditorP12 | test_editor_p08_default_when_no_unfixable_section | PASS |
+| **Unit — Cycle Bounds (test_cycle_bounds.py)** | | | |
+| 18 | TestCyclePolicyLoading | test_load_cycle_policy_from_yaml | PASS |
+| 19 | TestCyclePolicyLoading | test_load_cycle_policy_missing_file_returns_none | PASS |
+| 20 | TestCyclePolicyLoading | test_load_cycle_policy_invalid_format_returns_none | PASS |
+| 21 | TestCyclePolicyLoading | test_apply_cycle_policy_updates_globals | PASS |
+| 22 | TestCyclePolicyLoading | test_apply_cycle_policy_invalid_data_no_override | PASS |
+| **Unit — GraphState (test_state.py)** | | | |
+| 23 | TestDraftHistory | test_draft_history_append_reducer | PASS |
+| 24 | TestDraftHistory | test_draft_history_empty_initial | PASS |
+| 25 | TestDraftHistory | test_merge_state_draft_history_append | PASS |
+| 26 | TestDraftHistory | test_merge_state_draft_history_none_prev | PASS |
+| 27 | TestDraftHistory | test_draft_history_multiple_appends | PASS |
+| **Integration — E↔C Loop (test_editor_critic_loop.py)** | | | |
+| 28 | TestEditorCriticLoop | test_happy_path_one_pass_green_exits (AC-a, TG-1) | PASS |
+| 29 | TestEditorCriticLoop | test_three_passes_improving_deltas (AC-b, TG-2) | PASS |
+| 30 | TestEditorCriticLoop | test_flat_delta_escalates_to_human (AC-c, TG-3) | PASS |
+| 31 | TestEditorCriticLoop | test_exhaustion_at_three_iterations (AT-039/AT-094, TG-4) | PASS |
+| 32 | TestEditorCriticLoop | test_user_feedback_mid_loop_pauses_cycle (AC-d, TG-5) | PASS |
+| 33 | TestEditorCriticLoop | test_score_oscillation_reverts_to_best_draft (EC-04d, TG-6) | PASS |
+| 34 | TestEditorCriticLoop | test_edge_case_empty_critic_history (TG-7) | PASS |
+| 35 | TestEditorCriticLoop | test_p12_dispatch_in_cycle (TG-8) | PASS |
+
+**Total new tests: 35. Full suite: 1620 pass.**
+
+### 6. Revised Documents
+
+1. `docs/02_system_architecture_hld.md` — §6.1: Added `draft_history: Annotated[list["WriterOutput"], add]` to GraphState (Group C). Updated reducer rules bullet.
+2. `docs/07_interface_and_contract_specifications.md` — §5.1: Added `draft_history` row to Read/Write Matrix (Reader: Supervisor, Writer: Editor, Reducer: `operator.add`). §8: Updated Editor I/O to include `draft_history: [WriterOutput]`. §6: Added `draft_history` to State Reducers table. §5: Added to GraphState code block.
+3. `docs/implementation_plan.md` — TASK-022 status set to "In-Progress (2026-05-17)".
+4. `docs/implementation_summary.md` — TASK-022 §1 status corrected from "In-Progress" to "Done". Full 9-section plan written. Drift status banner updated to "All 4 drifts resolved."
+5. `config/CHANGELOG-config.md` — Entries for routing-v1.0.yaml update and cycle-policy-v1.0.yaml creation.
+6. `prompts/CHANGELOG-prompts.md` — Entry for P-12 writer/partial_regen.yaml creation.
+
+### 7. Risks and Mitigations
+
+_See §2.9 above._
+
+### 8. Git Commit ID
+
+_To be populated after commit._
+
+### 9. Critical Notes
+
+1. **Routing rules expanded from 10 to 12 rules (D1, 2026-05-17):** routing-v1.0.yaml now has HLD §7.1-aligned cycle-aware rules. P9 (editor-refine) requires `last_node == 'critic'` condition. P85 (critic-reevaluate) routes from editor back to critic for re-evaluation. P8 handles exhaustion/flat-delta human escalation. Old simplified P9/P8 rules that caused Editor-noop loop replaced.
+
+2. **`critic_score` bug fix (D2, 2026-05-17):** Supervisor._extract_state_vars used `critic_history[-1].score * 100` but CriticOutput has `overall_score` (already 0–100), not `score`. Fixed to `critic_history[-1].overall_score`. This was a latent bug from TASK-013 that had no visible effect until TASK-022 wired the cycle.
+
+3. **`draft_history` append reducer (D3, user Option B, 2026-05-17):** Added `draft_history: list[WriterOutput]` with `operator.add` reducer to GraphState. Both Editor and Critic append to their respective histories preserving all iterations. `last_best_draft` derived at runtime from critic_history scores + draft_history entries by `derive_last_best_draft()` in `_supervisor_helpers.py`.
+
+4. **Integration tests use real StateGraph (user Option B):** `cycle_graph.py` builds a minimal LangGraph StateGraph with supervisor, editor, critic nodes and conditional routing. Tests invoke `graph.ainvoke(state)`. The `builder.py` stub is preserved — `build_cycle_graph()` is a separate entry point.
+
+5. **P-12 prompt wired into Editor (user Option B):** `prompts/v1.0/writer/partial_regen.yaml` created. Editor dispatches P-12 when `detect_unfixable_section()` finds rubric_failures containing "section_unfixable" patterns. P-08 remains the default refine path. Detection logic in `_editor_messages.py`.
+
+6. **Cycle policy externalized to YAML (user Option C):** `config/cycle-policy-v1.0.yaml` with limits, delta threshold, and exhaustion behaviors. `cycle_bounds.py` loads via `apply_cycle_policy()` at module level with silent fallback to hardcoded defaults. Satisfies AC refactor requirement.
+
+7. **File sizes:** supervisor.py at 467 lines, editor.py at 480 lines, cycle_bounds.py at 388 lines (all under 500 hard limit). `_supervisor_helpers.py` extracted at 55 lines. `_editor_messages.py` at 340 lines. `cycle_graph.py` at 158 lines.
+
+8. **QA Round 1 fixes (2026-05-17):** MEDIUM-01 (supervisor.py wrapper removed, `derive_last_best_draft` extracted to standalone helper), LOW-01 (TG-3 assertions strengthened: routing decision + last_best_draft + delta), LOW-02 (TG-2 assertions strengthened: iteration count + delta values), LOW-03 (apply_cycle_policy auto-loaded at module level), LOW-04 (ruff lint cleanup in test files). QA Round 2: formal PASS, zero findings.
+
+9. **Test count:** 35 new tests (12 supervisor, 5 editor, 5 cycle_bounds, 5 state, 8 integration). Total suite: 1620 pass.
+
+10. **New routing rule P85:** Added to route from editor back to critic for re-evaluation after refinement. Without this rule, the cycle exited after one editor pass because no rule matched `last_node == 'editor'` with score below target. This is the "missing editor→critic back-edge" identified during integration test debugging.
+
+11. **P-12 deferral chain resolved:** P-12 was deferred through TASK-019 → TASK-020 → TASK-022. Chain now terminates: prompt created, wired into Editor dispatch, tested.

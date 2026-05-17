@@ -8,6 +8,21 @@ entry here and a semver-bumped filename (for versioned configs).
 
 ---
 
+## [routing-v1.0] - 2026-05-17
+
+### Changed
+- `routing-v1.0.yaml` -- replaced simplified editor/critic cycle rules with
+  HLD §7.1-specified rules using `last_node`, `delta_critic_pct`, and
+  `critic_has_run` conditions. Fixes priority ordering so Critic runs before
+  Editor in the E↔C cycle. Source: TASK-022 D1.
+
+## [cycle-policy-v1.0] - 2026-05-17
+
+### Added
+- `cycle-policy-v1.0.yaml` -- externalized cycle policy config. Contains
+  CYCLE_LIMITS, delta_critic_threshold, and cycle exhaustion behaviors,
+  previously hardcoded in `cycle_bounds.py`. Source: TASK-022 §2.4 step 4a.
+
 ## [critic-rubric-v1.0] - 2026-05-17
 
 ### Added

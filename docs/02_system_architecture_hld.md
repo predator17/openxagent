@@ -373,6 +373,7 @@ class GraphState(TypedDict):
     # --- Append-only histories (checkpointed; reducer = list concat) ---
     critic_history: Annotated[list["CriticOutput"], add]
     feedback_history: Annotated[list["UserFeedback"], add]
+    draft_history: Annotated[list["WriterOutput"], add]
 
     # --- Routing & cycle control (checkpointed) ---
     routing_decision: "RoutingDecision | None"
@@ -385,7 +386,7 @@ class GraphState(TypedDict):
 
 **Reducer rules (PRD-anchored):**
 
-- `messages`, `critic_history`, `feedback_history` → **append** reducers.
+- `messages`, `critic_history`, `feedback_history`, `draft_history` → **append** reducers.
 - All other fields → **overwrite-on-write**.
 - `iteration_count` is overwrite-on-write but mutated **only by the Supervisor** to avoid races.
 - Persistence: **SqliteSaver** (MVP) → **Postgres** (prod). Ephemeral fields are excluded from the checkpoint schema.

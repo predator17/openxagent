@@ -1,9 +1,9 @@
-"""Unit tests for _RuleEngine — YAML rule loading and condition evaluation.
+"""Unit tests for _RuleEngine -- YAML rule loading and condition evaluation.
 
 References:
     - TASK-013 acceptance criteria (a): every rule branch tested
     - HLD S7.1 deterministic router
-    - routing-v1.0.yaml (10 rules)
+    - routing-v1.0.yaml (11 rules, updated TASK-022)
 """
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ class TestRuleEngineLoading:
     def test_load_production_config(self, engine: _RuleEngine) -> None:
         """Engine loads without errors from production config."""
         assert engine.rules is not None
-        assert len(engine.rules) == 10
+        assert len(engine.rules) == 12
 
     def test_default_node_loaded(self, engine: _RuleEngine) -> None:
         """Default node is parsed from the YAML."""
@@ -88,7 +88,7 @@ class TestRuleEngineEvaluation:
     """Verify condition evaluation against state dicts."""
 
     # Mapping: rule description -> (state dict, expected next_node)
-    # Each test case covers exactly one of the 10 rules.
+    # Each test case covers exactly one of the 11 rules.
     RULE_BRANCH_CASES: list[tuple[str, dict[str, Any], str]] = [  # noqa: RUF012
         # P10: has_draft == false and research_complete == true -> writer
         (
@@ -106,12 +106,15 @@ class TestRuleEngineEvaluation:
                 "editor_critic_limit": 3,
                 "critic_score": 0,
                 "critic_spearman_min": 88,
+                "last_node": "",
+                "delta_critic_pct": float("inf"),
+                "critic_has_run": False,
             },
             "writer",
         ),
-        # P9: has_draft == true and editor_iterations < limit -> editor
+        # P9: last_node == 'critic', score < min, delta >= 5, rounds left
         (
-            "Draft exists, editor rounds remaining -> editor",
+            "Critic scored below target, delta >= 5%, editor rounds remaining -> editor",
             {
                 "has_draft": True,
                 "research_complete": True,
@@ -123,14 +126,17 @@ class TestRuleEngineEvaluation:
                 "trends_scanned": True,
                 "editor_iterations": 1,
                 "editor_critic_limit": 3,
-                "critic_score": 95,
+                "critic_score": 70,
                 "critic_spearman_min": 88,
+                "last_node": "critic",
+                "delta_critic_pct": 10.0,
+                "critic_has_run": True,
             },
             "editor",
         ),
-        # P8 rule test data
+        # P8: critic below target, can't continue cycle -> human
         (
-            "Draft below quality threshold -> critic",
+            "Critic below target but can't continue cycle -> human escalation",
             {
                 "has_draft": True,
                 "research_complete": True,
@@ -144,10 +150,35 @@ class TestRuleEngineEvaluation:
                 "editor_critic_limit": 3,
                 "critic_score": 70,
                 "critic_spearman_min": 88,
+                "last_node": "critic",
+                "delta_critic_pct": 10.0,
+                "critic_has_run": True,
+            },
+            "human",
+        ),
+        # P7: draft not yet evaluated or below threshold -> critic
+        (
+            "Draft not yet evaluated or below quality threshold -> critic",
+            {
+                "has_draft": True,
+                "research_complete": True,
+                "safety_approved": False,
+                "safety_checked": True,
+                "human_approved": False,
+                "published": False,
+                "topic_selected": True,
+                "trends_scanned": True,
+                "editor_iterations": 0,
+                "editor_critic_limit": 3,
+                "critic_score": 70,
+                "critic_spearman_min": 88,
+                "last_node": "",
+                "delta_critic_pct": float("inf"),
+                "critic_has_run": False,
             },
             "critic",
         ),
-        # P7: safety_approved == false and safety_checked == false -> safety
+        # P6: safety_approved == false and safety_checked == false -> safety
         (
             "Content not yet safety-checked -> safety",
             {
@@ -163,10 +194,13 @@ class TestRuleEngineEvaluation:
                 "editor_critic_limit": 3,
                 "critic_score": 95,
                 "critic_spearman_min": 88,
+                "last_node": "critic",
+                "delta_critic_pct": 10.0,
+                "critic_has_run": True,
             },
             "safety",
         ),
-        # P6: safety_approved == true and human_approved == false -> human
+        # P5: safety_approved == true and human_approved == false -> human
         (
             "Safety passed, awaiting human approval -> human",
             {
@@ -182,10 +216,13 @@ class TestRuleEngineEvaluation:
                 "editor_critic_limit": 3,
                 "critic_score": 95,
                 "critic_spearman_min": 88,
+                "last_node": "critic",
+                "delta_critic_pct": 10.0,
+                "critic_has_run": True,
             },
             "human",
         ),
-        # P5: human_approved == true and published == false -> publisher
+        # P4: human_approved == true and published == false -> publisher
         (
             "Human approved, ready to publish -> publisher",
             {
@@ -201,10 +238,13 @@ class TestRuleEngineEvaluation:
                 "editor_critic_limit": 3,
                 "critic_score": 95,
                 "critic_spearman_min": 88,
+                "last_node": "critic",
+                "delta_critic_pct": 10.0,
+                "critic_has_run": True,
             },
             "publisher",
         ),
-        # P4: published == true -> analyst
+        # P3: published == true -> analyst
         (
             "Published, run performance analysis -> analyst",
             {
@@ -220,10 +260,13 @@ class TestRuleEngineEvaluation:
                 "editor_critic_limit": 3,
                 "critic_score": 95,
                 "critic_spearman_min": 88,
+                "last_node": "critic",
+                "delta_critic_pct": 10.0,
+                "critic_has_run": True,
             },
             "analyst",
         ),
-        # P3: has_draft == false and research_complete == false -> researcher
+        # P2: has_draft == false and research_complete == false -> researcher
         (
             "Need research before writing -> researcher",
             {
@@ -239,13 +282,13 @@ class TestRuleEngineEvaluation:
                 "editor_critic_limit": 3,
                 "critic_score": 0,
                 "critic_spearman_min": 88,
+                "last_node": "",
+                "delta_critic_pct": float("inf"),
+                "critic_has_run": False,
             },
             "researcher",
         ),
-        # P2: topic_selected == false -> topic
-        # State must not match P10..P3: has_draft=True,
-        # editor at limit, critic above threshold,
-        # safety checked but not approved, not published.
+        # P1: topic_selected == false -> topic
         (
             "No topic selected yet -> topic",
             {
@@ -261,11 +304,13 @@ class TestRuleEngineEvaluation:
                 "editor_critic_limit": 3,
                 "critic_score": 95,
                 "critic_spearman_min": 88,
+                "last_node": "critic",
+                "delta_critic_pct": 10.0,
+                "critic_has_run": True,
             },
             "topic",
         ),
-        # P1: trends_scanned == false -> scout
-        # Same as P2 but topic_selected=True, trends_scanned=False.
+        # P0: trends_scanned == false -> scout
         (
             "Trends not yet scanned -> scout",
             {
@@ -281,6 +326,9 @@ class TestRuleEngineEvaluation:
                 "editor_critic_limit": 3,
                 "critic_score": 95,
                 "critic_spearman_min": 88,
+                "last_node": "critic",
+                "delta_critic_pct": 10.0,
+                "critic_has_run": True,
             },
             "scout",
         ),
@@ -303,11 +351,12 @@ class TestRuleEngineEvaluation:
         assert result is not None, f"No rule matched for: {desc}"
         assert result.next_node == expected_node, f"Wrong node: {desc}"
 
-    def test_priority_9_beats_priority_8(self, engine: _RuleEngine) -> None:
+    def test_priority_9_beats_priority_7(self, engine: _RuleEngine) -> None:
         """Higher priority rule wins when multiple rules match.
 
-        P9 (editor_iterations < limit) should beat P8
-        (critic_score < min) when both conditions are true.
+        P9 (editor refine) should beat P7 (critic evaluation)
+        when both conditions are true (draft below threshold,
+        last_node == critic, delta >= 5).
         """
         state = {
             "has_draft": True,
@@ -322,10 +371,13 @@ class TestRuleEngineEvaluation:
             "editor_critic_limit": 3,
             "critic_score": 70,
             "critic_spearman_min": 88,
+            "last_node": "critic",
+            "delta_critic_pct": 10.0,
+            "critic_has_run": True,
         }
         result = engine.evaluate(state)
         assert result is not None
-        assert result.next_node == "editor"  # P9 beats P8
+        assert result.next_node == "editor"  # P9 beats P7
 
     def test_rule_match_contains_rule_id(
         self,
@@ -345,6 +397,9 @@ class TestRuleEngineEvaluation:
             "editor_critic_limit": 3,
             "critic_score": 0,
             "critic_spearman_min": 88,
+            "last_node": "",
+            "delta_critic_pct": float("inf"),
+            "critic_has_run": False,
         }
         result = engine.evaluate(state)
         assert result is not None
@@ -355,7 +410,19 @@ class TestRuleEngineEvaluation:
         engine: _RuleEngine,
     ) -> None:
         """When no condition matches, evaluate returns None."""
-        # State explanation:
+        # Draft exists, critic above threshold, critic has run,
+        # editor at limit, safety checked but not approved.
+        # P10 doesn't match (has_draft=True).
+        # P9 doesn't match (critic_score >= min).
+        # P8 doesn't match (critic_score >= min).
+        # P7 doesn't match (critic_score >= min and critic_has_run=True).
+        # P6 doesn't match (safety_checked=True).
+        # P5 doesn't match (safety_approved=False).
+        # P4 doesn't match (human_approved=False).
+        # P3 doesn't match (published=False).
+        # P2 doesn't match (has_draft=True).
+        # P1 doesn't match (topic_selected=True).
+        # P0 doesn't match (trends_scanned=True).
         state = {
             "has_draft": True,
             "research_complete": True,
@@ -369,6 +436,9 @@ class TestRuleEngineEvaluation:
             "editor_critic_limit": 3,
             "critic_score": 95,
             "critic_spearman_min": 88,
+            "last_node": "critic",
+            "delta_critic_pct": 10.0,
+            "critic_has_run": True,
         }
         result = engine.evaluate(state)
         assert result is None

@@ -122,7 +122,7 @@ class Critic:
                 "critic_no_draft",
                 correlation_id=str(run_uuid),
             )
-            return self._error_result(run_uuid)
+            return self._error_result(run_uuid, state)
 
         # 2. Extract optional inputs
         previous_critic = self._extract_previous_critic(state)
@@ -148,7 +148,7 @@ class Critic:
                 "critic_p14_failure",
                 correlation_id=str(run_uuid),
             )
-            return self._error_result(run_uuid)
+            return self._error_result(run_uuid, state)
 
         # 5. Post-process: delta, quality band, failures, factual flags
         critic_output = compute_delta(critic_output, previous_critic)
@@ -172,8 +172,12 @@ class Critic:
             quality_band=critic_output.quality_band,
             correlation_id=str(run_uuid),
         )
+        # Accumulate into existing history (LangGraph overwrite semantics
+        # require the full list to be returned, not just the new entry).
+        history = list(state.get("critic_history", []))
+        history.append(critic_output)
         return {
-            "critic_history": [critic_output],
+            "critic_history": history,
             "messages": [
                 AIMessage(content=critic_output.model_dump_json()),
             ],
@@ -373,10 +377,14 @@ class Critic:
     @staticmethod
     def _error_result(
         run_uuid: UUID,
+        state: GraphState | None = None,
     ) -> dict[str, Any]:
-        """Return empty result dict on failure (no crash)."""
+        """Return result dict on failure, preserving existing history."""
         logger.debug(
             "critic_error_result",
             run_id=str(run_uuid),
         )
-        return {"critic_history": [], "messages": []}
+        # Preserve existing critic_history on failure so that
+        # LangGraph overwrite semantics don't lose prior evaluations.
+        history = list((state or {}).get("critic_history", []))
+        return {"critic_history": history, "messages": []}

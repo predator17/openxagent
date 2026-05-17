@@ -3,6 +3,14 @@
 All notable changes to prompt YAML files are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [1.0.1] - 2026-05-17
+
+### Added
+- P-12.writer.partial_regen v1.0 -- Writer partial section regeneration prompt.
+  Triggered when Critic flags a section as un-fixable; Editor dispatches P-12
+  to regenerate only the flagged section rather than the full draft.
+  Source: TASK-022 D1 (P-12 deferral chain from TASK-019/TASK-020).
+
 ## [1.0.0] - 2026-05-10
 
 ### Added

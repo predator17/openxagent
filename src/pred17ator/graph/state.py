@@ -9,22 +9,23 @@ References:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, TypedDict
+from typing import Any, TypedDict
+
+# Runtime imports required for LangGraph StateGraph's get_type_hints().
+# These cannot be in TYPE_CHECKING because LangGraph resolves annotations
+# at runtime to build its channel schema.
+from langchain_core.messages import BaseMessage  # noqa: TC002
 
 from pred17ator.graph.reducers import REDUCERS
 from pred17ator.models.base import _ITERATION_KEY_VALUES as _ITERATION_KEYS
-
-if TYPE_CHECKING:
-    from langchain_core.messages import BaseMessage
-
-    from pred17ator.models.critic import CriticOutput
-    from pred17ator.models.research import ResearchBrief
-    from pred17ator.models.routing import RoutingDecision
-    from pred17ator.models.safety import SafetyOutput
-    from pred17ator.models.scout import TopicProposal
-    from pred17ator.models.user import UserFeedback
-    from pred17ator.models.visual import VisualOutput
-    from pred17ator.models.writer import WriterOutput
+from pred17ator.models.critic import CriticOutput  # noqa: TC001
+from pred17ator.models.research import ResearchBrief  # noqa: TC001
+from pred17ator.models.routing import RoutingDecision  # noqa: TC001
+from pred17ator.models.safety import SafetyOutput  # noqa: TC001
+from pred17ator.models.scout import TopicProposal  # noqa: TC001
+from pred17ator.models.user import UserFeedback  # noqa: TC001
+from pred17ator.models.visual import VisualOutput  # noqa: TC001
+from pred17ator.models.writer import WriterOutput  # noqa: TC001
 
 # ---------------------------------------------------------------------------
 # Type aliases
@@ -69,6 +70,7 @@ class GraphState(TypedDict, total=False):
     # --- Group C: Append-only histories (checkpointed; reducer = list concat) ---
     critic_history: list[CriticOutput]
     feedback_history: list[UserFeedback]
+    draft_history: list[WriterOutput]
 
     # --- Group D: Routing & cycle control (checkpointed) ---
     routing_decision: RoutingDecision | None
@@ -95,7 +97,8 @@ def _apply_reducer(
     """Apply the correct reducer for *field* to merge *prev* and *new*.
 
     Uses the ``REDUCERS`` dispatch table from :mod:`pred17ator.graph.reducers`.
-    For append fields (``messages``, ``critic_history``, ``feedback_history``),
+    For append fields (``messages``, ``critic_history``,
+    ``feedback_history``, ``draft_history``),
     a ``None`` previous value is coerced to ``[]`` before dispatch.
     """
     reducer = REDUCERS.get(field)
@@ -118,7 +121,8 @@ def merge_state(
 
     This mirrors LangGraph's Annotated reducer semantics at runtime:
 
-    * Append fields (``messages``, ``critic_history``, ``feedback_history``)
+    * Append fields (``messages``, ``critic_history``,
+      ``feedback_history``, ``draft_history``)
       are concatenated via their reducers (``add_messages`` or
       ``operator.add``).
     * All other fields use last-write-wins (overwrite).

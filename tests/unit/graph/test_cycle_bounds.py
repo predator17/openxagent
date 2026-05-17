@@ -9,6 +9,7 @@ References:
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -21,6 +22,7 @@ from pred17ator.graph.cycle_bounds import (
     CycleBoundsGuard,
     CycleBudget,
     compute_critic_delta,
+    load_cycle_policy,
 )
 from pred17ator.models.routing import RoutingDecision
 
@@ -451,3 +453,103 @@ class TestEdgeCases:
         result = CycleBoundsGuard.check(routing, ic)
         assert result.rule_id == "P3"
         assert result.fallback_to_llm is False
+
+
+# ---------------------------------------------------------------------------
+# Test: load_cycle_policy (TASK-022)
+# ---------------------------------------------------------------------------
+
+
+class TestLoadCyclePolicy:
+    """Verify load_cycle_policy reads YAML config correctly."""
+
+    def test_load_cycle_policy_from_yaml(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        """load_cycle_policy reads valid YAML and returns dict."""
+        import yaml
+
+        yaml_path = tmp_path / "cycle-policy-v1.0.yaml"
+        yaml_path.write_text(
+            yaml.dump(
+                {
+                    "version": "1.0",
+                    "limits": {
+                        "editor_critic": 5,
+                        "researcher": 3,
+                        "human_editor": 10,
+                        "safety": 4,
+                    },
+                    "delta_critic_threshold": 7.5,
+                    "exhaustion_behaviors": {
+                        "editor_critic": {
+                            "next_node": "human",
+                            "reason_signal": "custom_exhausted",
+                        },
+                    },
+                }
+            )
+        )
+        result = load_cycle_policy(yaml_path)
+        assert result is not None
+        assert result["limits"]["editor_critic"] == 5
+        assert result["delta_critic_threshold"] == 7.5
+        assert (
+            result["exhaustion_behaviors"]["editor_critic"]["reason_signal"] == "custom_exhausted"
+        )
+
+    def test_cycle_policy_fallback_to_defaults(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        """Partial YAML uses defaults for missing keys."""
+        import yaml
+
+        yaml_path = tmp_path / "cycle-policy-v1.0.yaml"
+        yaml_path.write_text(
+            yaml.dump(
+                {
+                    "version": "1.0",
+                    "limits": {"editor_critic": 5},
+                }
+            )
+        )
+        result = load_cycle_policy(yaml_path)
+        assert result is not None
+        assert result["limits"]["editor_critic"] == 5
+        # delta_threshold falls back to default 5.0 when missing from YAML
+        assert result["delta_critic_threshold"] == 5.0
+
+    def test_cycle_policy_missing_file(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        """Missing file returns None (fallback to hardcoded defaults)."""
+        yaml_path = tmp_path / "nonexistent.yaml"
+        result = load_cycle_policy(yaml_path)
+        assert result is None
+
+    def test_cycle_policy_empty_file(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        """Empty YAML file returns None."""
+        yaml_path = tmp_path / "cycle-policy-v1.0.yaml"
+        yaml_path.write_text("")
+        result = load_cycle_policy(yaml_path)
+        assert result is None
+
+    def test_actual_config_file_loads(self) -> None:
+        """The actual config/cycle-policy-v1.0.yaml file loads."""
+        repo_root = Path(__file__).resolve()
+        for _ in range(20):
+            if (repo_root / ".git").exists():
+                break
+            repo_root = repo_root.parent
+        yaml_path = repo_root / "config" / "cycle-policy-v1.0.yaml"
+        result = load_cycle_policy(yaml_path)
+        assert result is not None
+        assert result["limits"]["editor_critic"] == 3
+        assert result["delta_critic_threshold"] == 5.0
+        assert "editor_critic" in result["exhaustion_behaviors"]

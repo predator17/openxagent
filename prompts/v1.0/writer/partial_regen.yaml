@@ -1,0 +1,49 @@
+id: "P-12.writer.partial_regen"
+version: "1.0"
+description: "Writer partial section regeneration — triggered when Critic flags a section as un-fixable via P-08"
+mode: json
+temperature: 0.5
+max_output_tokens: 4096
+fallback_chain:
+  - claude-opus-4-7
+  - grok-4
+variables:
+  current_draft:
+    type: string
+    required: true
+    description: "Current WriterOutput JSON"
+  section_target:
+    type: string
+    required: true
+    description: "Section heading that needs regeneration"
+  critic_suggestions:
+    type: string
+    required: true
+    description: "CriticOutput suggestions for this section"
+  user_demand:
+    type: string
+    required: false
+    default: ""
+messages:
+  - role: system
+    content: |
+      You are a partial section regeneration assistant. Regenerate ONLY the section
+      specified by `section_target` in the draft. All other sections must remain
+      byte-identical. Preserve all citations and sources. Return the complete revised
+      WriterOutput JSON with all sections.
+  - role: user
+    content: |
+      Current draft:
+      {{ current_draft }}
+
+      Regenerate this section: {{ section_target }}
+
+      Critic suggestions for this section:
+      {{ critic_suggestions }}
+      {% if user_demand %}
+
+      Original user demand: {{ user_demand }}
+      {% endif %}
+metadata:
+  cost_target: 0.05
+  p95_latency_ms: 5000

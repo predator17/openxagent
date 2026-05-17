@@ -57,6 +57,7 @@ REDUCERS: dict[str, Callable[[Any, Any], Any]] = {
     # Group C: Append-only histories
     "critic_history": operator.add,
     "feedback_history": operator.add,
+    "draft_history": operator.add,
     # Group D: Routing & cycle control (overwrite, BR-02 protected)
     "routing_decision": _overwrite,
     "iteration_count": _overwrite,

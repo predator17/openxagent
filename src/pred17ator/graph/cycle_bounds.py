@@ -12,10 +12,13 @@ References:
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import structlog
+import yaml
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -70,6 +73,83 @@ CYCLE_EXHAUSTION_BEHAVIORS: dict[str, dict[str, str]] = {
 # Escalate to human when the improvement between consecutive CriticOutput
 # overall_score values is strictly less than this value.
 _DELTA_CRITIC_THRESHOLD: float = 5.0
+
+
+# ---------------------------------------------------------------------------
+# Config loader — reads cycle-policy-v1.0.yaml when present
+# ---------------------------------------------------------------------------
+
+
+def load_cycle_policy(
+    path: Path,
+) -> dict[str, Any] | None:
+    """Load cycle policy from an external YAML config file.
+
+    Returns a dict with keys ``limits``, ``delta_critic_threshold``,
+    and ``exhaustion_behaviors`` when the file exists and parses
+    successfully.  Returns ``None`` when the file does not exist,
+    allowing callers to fall back to hardcoded defaults.
+
+    Args:
+        path: Path to ``config/cycle-policy-v1.0.yaml``.
+
+    Returns:
+        Dict with ``limits``, ``delta_critic_threshold``,
+        ``exhaustion_behaviors`` keys, or ``None``.
+    """
+    if not path.exists():
+        return None
+
+    with path.open("r") as f:
+        data = yaml.safe_load(f)
+
+    if data is None:
+        return None
+
+    return {
+        "limits": data.get("limits", {}),
+        "delta_critic_threshold": data.get("delta_critic_threshold", 5.0),
+        "exhaustion_behaviors": data.get("exhaustion_behaviors", {}),
+    }
+
+
+def apply_cycle_policy(path: Path | None = None) -> None:
+    """Apply an external cycle policy, overriding module-level defaults.
+
+    When *path* is ``None``, looks for ``config/cycle-policy-v1.0.yaml``
+    relative to the repo root.  When the file is missing, the hardcoded
+    defaults remain in effect.
+
+    Args:
+        path: Explicit path to the YAML policy file.
+    """
+    global CYCLE_LIMITS, _DELTA_CRITIC_THRESHOLD, CYCLE_EXHAUSTION_BEHAVIORS  # noqa: PLW0603
+
+    if path is None:
+        # Walk up to find config/ directory (repo root).
+        path = Path(__file__).resolve()
+        for _ in range(10):
+            candidate = path / "config" / "cycle-policy-v1.0.yaml"
+            if candidate.exists():
+                path = candidate
+                break
+            path = path.parent
+        else:
+            return
+
+    result = load_cycle_policy(path)
+    if result is None:
+        return
+
+    limits = result["limits"]
+    delta_threshold = result["delta_critic_threshold"]
+    behaviors = result["exhaustion_behaviors"]
+    if limits:
+        CYCLE_LIMITS = limits
+    if delta_threshold != 5.0 or limits:
+        _DELTA_CRITIC_THRESHOLD = delta_threshold
+    if behaviors:
+        CYCLE_EXHAUSTION_BEHAVIORS = behaviors
 
 
 # ---------------------------------------------------------------------------
@@ -295,3 +375,14 @@ class CycleBoundsGuard:
             )
 
         return routing
+
+
+# ---------------------------------------------------------------------------
+# Auto-load external cycle policy on module import
+# ---------------------------------------------------------------------------
+
+# Silent fallback to hardcoded defaults when config is missing or
+# malformed. This ensures the externalized config is used when present
+# without breaking imports when it is absent.
+with contextlib.suppress(Exception):
+    apply_cycle_policy()

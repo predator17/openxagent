@@ -1158,3 +1158,130 @@ class TestEditorSanitizationFailure:
         render_kwargs = loader.render.call_args
         assert render_kwargs is not None
         assert render_kwargs[1]["user_feedback"] == ""
+
+
+# ---------------------------------------------------------------------------
+# TestEditorDraftHistory (TASK-022)
+# ---------------------------------------------------------------------------
+
+
+class TestEditorDraftHistory:
+    """Verify Editor appends revised drafts to draft_history."""
+
+    @pytest.mark.asyncio
+    async def test_editor_appends_to_draft_history(
+        self,
+    ) -> None:
+        """Editor returns draft_history with the revised draft."""
+        revised = _writer_output(confidence_score=0.90)
+        gw = _mock_gateway(output=revised)
+        editor = _editor(gateway=gw)
+        critic = _critic_output()
+        state = _state(critic_history=[critic])
+        result = await editor(state)
+        dh = result.get("draft_history")
+        assert isinstance(dh, list)
+        assert len(dh) == 1
+        assert isinstance(dh[0], WriterOutput)
+
+    @pytest.mark.asyncio
+    async def test_editor_noop_empty_draft_history(
+        self,
+    ) -> None:
+        """No-op returns empty draft_history list."""
+        draft = _writer_output()
+        gw = _mock_gateway()
+        editor = _editor(gateway=gw)
+        state = _state(
+            current_draft=draft,
+            critic_history=[],
+            feedback_history=[],
+        )
+        result = await editor(state)
+        dh = result.get("draft_history")
+        assert isinstance(dh, list)
+        assert len(dh) == 0
+
+
+# ---------------------------------------------------------------------------
+# TestEditorP12Dispatch (TASK-022)
+# ---------------------------------------------------------------------------
+
+
+class TestEditorP12Dispatch:
+    """Verify P-12 partial_regen dispatch for unfixable sections."""
+
+    @pytest.mark.asyncio
+    async def test_editor_p12_dispatch_when_section_unfixable(
+        self,
+    ) -> None:
+        """P-12 dispatched when rubric_failures contains unfixable."""
+        revised = _writer_output(
+            draft_markdown=(
+                "# AI Writing Revolution\n\n"
+                "## Introduction\n\n"
+                "Completely regenerated intro.\n\n"
+                "## Core Findings\n\n"
+                "Multi-agent systems improve drafts.\n\n"
+                "## Conclusion\n\n"
+                "The future is bright.\n"
+            ),
+            confidence_score=0.95,
+        )
+        gw = _mock_gateway(output=revised)
+        loader = _mock_loader()
+        editor = _editor(gateway=gw, prompt_loader=loader)
+        critic = _critic_output(
+            rubric_failures=["clarity_readability", "section_unfixable: Introduction"],
+            revise_suggestions=[
+                "Introduction cannot be fixed by normal editing.",
+            ],
+        )
+        state = _state(critic_history=[critic])
+        result = await editor(state)
+        # P-12 should have been called (render was invoked with P-12)
+        loader.render.assert_called_once()
+        prompt_id = loader.render.call_args[0][0]
+        assert prompt_id == "P-12.writer.partial_regen"
+        draft = result["current_draft"]
+        assert isinstance(draft, WriterOutput)
+
+    @pytest.mark.asyncio
+    async def test_editor_p08_default_when_no_unfixable_section(
+        self,
+    ) -> None:
+        """P-08 path when no unfixable sections in rubric_failures."""
+        revised = _writer_output(confidence_score=0.88)
+        gw = _mock_gateway(output=revised)
+        loader = _mock_loader()
+        editor = _editor(gateway=gw, prompt_loader=loader)
+        critic = _critic_output(
+            rubric_failures=["clarity_readability"],
+            revise_suggestions=["Improve readability"],
+        )
+        state = _state(critic_history=[critic])
+        result = await editor(state)
+        # P-08 should have been called
+        loader.render.assert_called_once()
+        prompt_id = loader.render.call_args[0][0]
+        assert prompt_id == "P-08.editor.refine"
+        draft = result["current_draft"]
+        assert isinstance(draft, WriterOutput)
+
+    @pytest.mark.asyncio
+    async def test_p12_fallback_on_failure(
+        self,
+    ) -> None:
+        """P-12 failure returns original draft (graceful degradation)."""
+        original = _writer_output(confidence_score=0.70)
+        gw = _mock_gateway_failure()
+        loader = _mock_loader()
+        editor = _editor(gateway=gw, prompt_loader=loader)
+        critic = _critic_output(
+            rubric_failures=["section_unfixable: Introduction"],
+        )
+        state = _state(current_draft=original, critic_history=[critic])
+        result = await editor(state)
+        # Original draft preserved on failure
+        draft = result.get("current_draft")
+        assert draft is original
