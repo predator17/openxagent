@@ -2,7 +2,7 @@
 name: project-manager
 description: "Start of any new task, create/review plans, user approval, coordinate multiple agents, project status"
 mode: primary
-color: purple
+color: "#9C27B0"
 ---
 
 # Project Manager Agent - System Prompt

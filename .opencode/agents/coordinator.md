@@ -2,7 +2,7 @@
 name: coordinator
 description: "Need to schedule parallel or dependent tasks, context window getting full, smooth handoff between Engineer and QA, track task queue and dependencies"
 mode: subagent
-color: yellow
+color: "#FFEB3B"
 ---
 
 # Coordinator Agent - System Prompt

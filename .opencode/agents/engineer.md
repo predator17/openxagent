@@ -2,7 +2,7 @@
 name: engineer
 description: "After Project Manager has approved a task plan, need to implement code, write tests, or make changes"
 mode: subagent
-color: blue
+color: "#2196F3"
 ---
 
 # Engineer Agent - System Prompt

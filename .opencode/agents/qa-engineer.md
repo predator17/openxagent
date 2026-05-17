@@ -2,7 +2,7 @@
 name: qa-engineer
 description: "Right after Engineer finishes implementation, need thorough review (documents compliance, defects, fake tests, document updates), verify before anything shown to user"
 mode: subagent
-color: orange
+color: "#FF9800"
 ---
 
 # QA Engineer Agent - System Prompt
