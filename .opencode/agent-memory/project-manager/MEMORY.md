@@ -11,3 +11,4 @@
 - [Drift table format](feedback_drift_table_format.md) — Drift table in implementation_summary.md must have status banner + "Docs Updated" column. Update banner only after actual doc edits.
 - [Task implementation workflows](feedback_task_implementation_workflows.md) — Full 8-step workflow documented in docs/task_implementation_workflows.md. Re-read before every task. Anti-rules are binding.
 - [QA must review main repo, not worktrees](feedback_qa_worktree_issue.md) — Subagents may create isolated worktrees from last commit; uncommitted changes invisible. Explicitly instruct QA to use `git diff HEAD` and read main repo paths.
+- [Coordinator compaction protocol](feedback_coordinator_compact.md) — Coordinator is the Context Guardian. When it reports context pressure, PM must execute `/compact` immediately before proceeding. Coordinator prepares handoff summary.

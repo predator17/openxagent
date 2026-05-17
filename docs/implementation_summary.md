@@ -6737,15 +6737,12 @@ sequenceDiagram
 | AC-08.4 | Idempotency — no duplicate notifications | Unit test #12, #24 + integration test #32 |
 | AC-08.5 | Approval signed/authenticated (HMAC) | Placeholder infrastructure; full HMAC deferred to TASK-027 |
 
-### 12. Critical Notes
-
-### 12a. Git Commit ID
+### 12. Git Commit ID
 
 `4f23f21` — feat: TASK-023 Human Checkpoint + push notifications (Telegram/Discord/Slack/email)
+- `d974920` — docs: add TASK-023 git commit ID to implementation summary
 
-### 12b. Critical Notes (Detailed)
-
-_To be filled during execution._
+### 13. Critical Notes
 
 **Pre-implementation findings (carry-over audit, 2026-05-17):**
 
@@ -6759,7 +6756,29 @@ _To be filled during execution._
 
 5. **Dead routing rules**: Rules P3 (`published==true→analyst`) and P4 (`human_approved==true→publisher`) are dead code until TASK-024 adds `published` field and TASK-023 resolves `human_approved`. Not blocking but documented.
 
-6. **QA Round 1 Fix Cycle (2026-05-18)** — Coordinator dispatched Engineer to fix 2 HIGH, 5 MEDIUM, 4 LOW, 3 INFO findings from QA Round 1. All fixes applied:
+6. **Coordinator implemented code directly (protocol violation)**: Coordinator was dispatched but implemented code itself instead of dispatching a separate Engineer subagent. Caught by user. Code landed correctly (1664 tests passed) but workflow was wrong. Root cause: Coordinator has the same toolset as Engineer with no enforcement of dispatch-only behavior. This is an architectural gap in the agent dispatch protocol — the Coordinator role needs clearer separation from Engineer.
+
+7. **Coordinator lacked `task` tool (second protocol issue)**: After user flagged violation, PM re-dispatched Coordinator with explicit "use task tool to dispatch QA Engineer" instruction. Coordinator reported it had no `task` tool. Root cause: `opencode.json` had no `permission` entry for `task` on the coordinator agent. Fixed by adding `"agent": { "coordinator": { "permission": { "task": "allow" } } }` to `opencode.json`. **Requires opencode restart to take effect** — PM worked around by dispatching Engineer and QA Engineer directly as subagents.
+
+8. **`notifications.py` at 489 lines exceeds 300-line soft target (Doc #6 §5)**: 4 adapters + Protocol + ChannelRegistry + HMAC in one file. Under 500 mandatory refactor threshold. Should be extracted to a `tools/notifications/` package (one module per adapter) when adapters gain real credential wiring in TASK-027.
+
+9. **`settings.py` is dead code**: `NotificationSettings` and `load_notification_settings()` are never imported or used. Adapters receive credentials via constructor injection. Wire in during TASK-027 productionization or remove.
+
+10. **`_last_notified_draft_hash` is a ghost GraphState key**: `interrupts.py` reads `state.get("_last_notified_draft_hash")` but no code ever writes it. EC-08a stale-draft detection is a no-op. Needs LangGraph checkpoint persistence (TASK-027) to populate via checkpoint write-back. The `_` prefix was intended as private/internal but GraphState doesn't enforce keys at runtime.
+
+11. **`ToolEnvelope` generic type-arg errors (9 in `notifications.py`, 1 in `test_notifier.py`)**: `ToolEnvelope` requires type parameters but adapter return sites use bare `ToolEnvelope`. Suppressed with `# type: ignore[type-arg]`. Fix requires updating `ToolEnvelope` base class in `models/` to provide a type alias or default generic param — out of scope for TASK-023.
+
+12. **HMAC placeholder — not verified**: `generate_hmac_token()` creates HMAC-SHA256 signatures appended to approval URLs, but no server-side validation exists. Full HMAC verification deferred to TASK-027 when the web callback handler is built.
+
+13. **`critic_target` scale mismatch (QA L-05)**: `_get_critic_target()` returned Spearman 0–1 scale (0.70) but was displayed alongside `CriticOutput.overall_score` on 0–100 scale. Notification would render "Critic Score: 85.0/0.7". Fixed by `* 100`. This is a cross-field scale assumption bug — unit tests for each component pass individually, but the integration point (notification body) exposed the mismatch.
+
+14. **EC-08d test was a false positive (QA H-01)**: `test_approval_and_change_treated_as_change` used `approved=False` but the EC-08d branch requires `approved=True` with feedback. Test passed for the wrong reason (fell through to generic feedback path instead of the EC-08d-specific path). **Lesson:** edge-case tests must verify they exercise the intended code branch, not just produce the expected output.
+
+15. **Import-linter layer violation on push**: `tools/notifications.py` imports `llm/prompts.py` (PromptLoader). Both are on the same HLD §4 layer (`tools | llm | memory | safety`), so same-layer imports are forbidden. Added `ignore_imports` entry: `"pred17ator.tools.notifications -> pred17ator.llm.prompts"` with Doc #8 justification. **Alternative:** move `PromptLoader` to a shared utility layer or `config/` package to avoid cross-import.
+
+16. **Pre-commit hook cascade (32 mypy + 14 ruff + 4 detect-secrets + 2 markdownlint)**: Initial commit attempt failed 6 hooks. Root causes: (a) unused args in test helper functions — fixed with `_` prefix; (b) hardcoded test credentials — fixed with `# pragma: allowlist secret` and `# noqa: S106`; (c) TypedDict test fixture updates — suppressed with `# type: ignore[typeddict-item]`; (d) lambda loop variable capture (B023) — fixed with default-arg capture; (e) markdown indentation and heading position. **Lesson:** run `pre-commit run --all-files` before first commit attempt to catch issues earlier.
+
+17. **QA Round 1** — Coordinator dispatched Engineer to fix 2 HIGH, 5 MEDIUM, 4 LOW, 3 INFO findings from QA Round 1. All fixes applied:
 
     **HIGH fixes applied:**
     - **H-01**: `test_approval_and_change_treated_as_change` now uses `approved=True` with `feedback=UserFeedback(...)` to correctly exercise the EC-08d branch at `interrupts.py:96`.
@@ -6788,7 +6807,7 @@ _To be filled during execution._
     - `uv run mypy --strict src/pred17ator/graph/` → 0 errors
     - `uv run mypy --strict src/pred17ator/tools/notifications.py` → 9 pre-existing type-arg errors only
 
-7. **QA Round 2 Fix Cycle (2026-05-18)** — PM dispatched Engineer directly to fix 2 LOW findings from QA Round 2:
+18. **QA Round 2** — PM dispatched Engineer directly to fix 2 LOW findings:
 
     **LOW fixes applied:**
     - **L-05**: `_get_critic_target()` in `interrupts.py:58` now returns `cfg.thresholds.critic_spearman_min * 100` — converts Spearman 0–1 scale to 0–100 scale matching `CriticOutput.overall_score`. Added `TestCriticTargetScale` class with 2 tests verifying scale conversion (critic_target ≥ 1.0 and notification body renders correctly).
@@ -6798,7 +6817,7 @@ _To be filled during execution._
     - `uv run pytest tests/ -q` → 1669 passed (+2 from new `TestCriticTargetScale`)
     - `uv run ruff check src/` → All checks passed
 
-8. **QA Round 3 — Formal PASS (2026-05-18):**
+19. **QA Round 3 — Formal PASS**:
 
     QA Engineer re-reviewed L-05 and L-06 fixes plus full regression check. **Zero findings of any severity.** Formal PASS issued.
 
@@ -6815,4 +6834,4 @@ _To be filled during execution._
     | Round 2 | 0 | 0 | 2 | REJECT |
     | Round 3 | 0 | 0 | 0 | ✅ PASS |
 
-9. **Final TASK-023 test count:** 1669 (49 new/modified tests for TASK-023 features + 1620 pre-existing).
+20. **Final TASK-023 test count:** 1669 (49 new/modified tests for TASK-023 features + 1620 pre-existing).
