@@ -473,7 +473,7 @@ flowchart TD
 **Validation Steps:** AT-039 (Editor↔Critic loop bounds) + AT-040..AT-052 (Refine cycle suite, Doc #9 §19.1) green; AT-094 (cycle exhaustion → human) green.
 **Risks / Notes:** Avoid livelock — guard logs every pass with reason.
 
-**Status:** In-Progress (2026-05-17)
+**Status:** Done (2026-05-17)
 
 **Task ID:** TASK-023
 **Title:** Human Checkpoint + push notifications (Telegram/Discord/Slack/email)

@@ -6302,7 +6302,8 @@ _See §2.9 above._
 
 ### 8. Git Commit ID
 
-_To be populated after commit._
+`3064c7d` — feat: TASK-022 Editor-Critic bounded cycle
+- `858e859` — fix: move derive_last_best_draft to cycle_bounds (import-linter layer violation)
 
 ### 9. Critical Notes
 
