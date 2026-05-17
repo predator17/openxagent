@@ -1,0 +1,89 @@
+# P-27 — Human Checkpoint: Notification Template
+# References: PRD US-04; Doc #4 F-08; HLD §11; BR-13
+id: P-27.human_checkpoint.notification
+version: "1.0"
+title: "Human Checkpoint Notification"
+agent: human_checkpoint
+purpose: |
+  Jinja2 template for building the notification payload sent to users
+  when the pipeline reaches the Human Checkpoint interrupt. Includes
+  draft summary, critic score, safety verdict, and action links.
+prd_refs:
+  - "PRD US-04"
+  - "PRD Human Checkpoint & Supervisor Resilience"
+feature_refs:
+  - F-08
+  - BR-01
+  - BR-13
+pipeline_stage: S-09-human-checkpoint
+mode: text
+language: en
+model_route: notification
+fallback_chain: []
+temperature: 0.0
+max_output_tokens: 1024
+input_token_budget: 2048
+variables:
+  - name: draft_summary
+    type: string
+    required: true
+  - name: critic_score
+    type: float
+    required: true
+  - name: critic_target
+    type: float
+    required: true
+  - name: safety_verdict
+    type: string
+    required: true
+  - name: platform
+    type: string
+    required: true
+  - name: iteration_count
+    type: string
+    required: true
+  - name: escalation_tier
+    type: int
+    required: false
+    default: 0
+  - name: approve_url
+    type: string
+    required: true
+  - name: reject_url
+    type: string
+    required: true
+  - name: feedback_url
+    type: string
+    required: true
+  - name: draft_hash
+    type: string
+    required: true
+
+messages:
+  - role: user
+    content: |
+      {% if escalation_tier == 0 %}
+      🔔 **Content Review Required**
+      {% elif escalation_tier == 1 %}
+      ⏰ **Reminder: Content Review Pending** (30 min)
+      {% elif escalation_tier == 2 %}
+      🚨 **URGENT: Content Review Pending** (60 min)
+      {% elif escalation_tier == 3 %}
+      ⛔ **AUTO-PAUSED: Content Review** (120 min — pipeline paused)
+      {% endif %}
+
+      **Platform:** {{ platform | upper }}
+      **Critic Score:** {{ critic_score }}/{{ critic_target }}
+      **Safety:** {{ safety_verdict }}
+      **Iterations:** {{ iteration_count | default('{}') }}
+
+      **Draft Preview:**
+      > {{ draft_summary }}{% if draft_summary|length >= 200 %}...{% endif %}
+
+      ---
+
+      ✅ [Approve]({{ approve_url }})
+      ❌ [Reject]({{ reject_url }})
+      ✏️ [Review & Feedback]({{ feedback_url }})
+
+      _Draft hash: {{ draft_hash }}_

@@ -66,6 +66,7 @@ class GraphState(TypedDict, total=False):
     current_draft: WriterOutput | None
     visual_assets: VisualOutput | None
     safety_report: SafetyOutput | None
+    human_approved: bool | None
 
     # --- Group C: Append-only histories (checkpointed; reducer = list concat) ---
     critic_history: list[CriticOutput]

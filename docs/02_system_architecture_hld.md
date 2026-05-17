@@ -174,7 +174,7 @@ pred17ator/
 | Editor | `current_draft`, last `CriticOutput`, last `UserFeedback` | `current_draft` | `messages` |
 | Critic | `current_draft`, `visual_assets` | — | `critic_history`, `messages` |
 | Safety | `current_draft`, `visual_assets` | `safety_report` | `messages` |
-| Human Checkpoint | all | — | `feedback_history`, `messages` |
+| Human Checkpoint | all | `human_approved` | `feedback_history`, `messages` |
 | Publisher | approved artefacts | — | `messages` |
 | Analyst | `PublishReceipt`, Memory | — (writes to Memory only) | `messages` |
 
@@ -369,6 +369,7 @@ class GraphState(TypedDict):
     current_draft: WriterOutput | None
     visual_assets: VisualOutput | None
     safety_report: SafetyOutput | None
+    human_approved: bool | None              # TASK-023: set by Human Checkpoint on approval (BR-01)
 
     # --- Append-only histories (checkpointed; reducer = list concat) ---
     critic_history: Annotated[list["CriticOutput"], add]

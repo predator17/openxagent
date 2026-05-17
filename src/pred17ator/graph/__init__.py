@@ -15,6 +15,8 @@ from .cycle_bounds import (
     derive_last_best_draft,
     load_cycle_policy,
 )
+from .escalation_timer import EscalationTimer
+from .interrupts import human_checkpoint
 from .reducers import REDUCERS
 from .state import (
     DEFAULT_ITERATION_COUNT,
@@ -33,12 +35,14 @@ __all__ = [
     "CycleBoundsGuard",
     "CycleBudget",
     "EphemeralState",
+    "EscalationTimer",
     "GraphState",
     "IterationCounters",
     "apply_cycle_policy",
     "build_cycle_graph",
     "compute_critic_delta",
     "derive_last_best_draft",
+    "human_checkpoint",
     "load_cycle_policy",
     "merge_state",
 ]

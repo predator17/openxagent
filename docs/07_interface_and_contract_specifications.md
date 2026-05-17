@@ -241,6 +241,7 @@ class GraphState(TypedDict, total=False):
     current_draft:   WriterOutput   | None
     visual_assets:   VisualOutput   | None
     safety_report:   SafetyOutput   | None
+    human_approved:  bool           | None       # TASK-023: set by Human Checkpoint on approval (BR-01)
 
     # --- Append-only histories (checkpointed; reducer = list concat) --------
     critic_history:   Annotated[list[CriticOutput],  add]
@@ -263,6 +264,7 @@ class GraphState(TypedDict, total=False):
 | `current_draft` | Critic, Visual, Editor, Safety, Publisher | Writer, Editor | overwrite | yes |
 | `visual_assets` | Editor, Critic, Safety, Publisher | Visual Artist | overwrite | yes |
 | `safety_report` | Human, Publisher | Safety Agent | overwrite | yes |
+| `human_approved` | Supervisor (routing rules P4/P5) | Human Checkpoint | overwrite | yes |
 | `critic_history` | Editor, Supervisor, UI | Critic (append-only) | `operator.add` | yes |
 | `feedback_history` | Editor, Supervisor, Memory | Human Checkpoint | `operator.add` | yes |
 | `draft_history` | Supervisor | Editor | `operator.add` | yes |
@@ -371,7 +373,7 @@ Every node is a pure function `f(state: GraphState) -> dict[str, Any]` whose ret
 | Editor | `current_draft`, `critic_history[-1]?`, `feedback_history[-1]?` | `{current_draft, draft_history: [WriterOutput], messages}` | §9 |
 | Quality Critic | `current_draft`, `visual_assets?`, `topic_proposal` | `{critic_history: [CriticOutput]}` (append) | §10 |
 | Content Safety | `current_draft`, `visual_assets?` | `{safety_report, messages}` | §11 |
-| Human Checkpoint | full state | `{feedback_history: [UserFeedback]}` (append) or interrupt | §17 |
+| Human Checkpoint | full state | `{feedback_history: [UserFeedback], human_approved: bool}` (append + overwrite) or interrupt | §17 |
 | Publisher | `current_draft`, `visual_assets`, `safety_report` | `{messages}` + side-effect → `PublishReceipt` (out-of-band) | §15 |
 | Performance Analyst | `PublishReceipt` (memory), platform APIs | `{messages}` + memory write | §16 |
 

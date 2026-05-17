@@ -8,6 +8,12 @@ entry here and a semver-bumped filename (for versioned configs).
 
 ---
 
+## [default] - 2026-05-17
+
+### Added
+- `default.yaml` `human_checkpoint` section -- added `wechat_always_requires_approval: true` (BR-01, FR-08.4) and `notification_sla_seconds: 30` (BR-13) fields for TASK-023 Human Checkpoint implementation.
+- `config/models.py` `HumanCheckpointConfig` -- added `wechat_always_requires_approval: bool = True` and `notification_sla_seconds: int = 30` fields.
+
 ## [routing-v1.0] - 2026-05-17
 
 ### Changed

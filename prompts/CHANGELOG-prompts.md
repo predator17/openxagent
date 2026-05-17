@@ -3,6 +3,13 @@
 All notable changes to prompt YAML files are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [1.0.2] - 2026-05-17
+
+### Added
+- P-27.human_checkpoint.notification v1.0 -- Jinja2 notification template for
+  Human Checkpoint interrupt. Renders draft summary, critic score, safety verdict,
+  escalation tier, and action links (approve/reject/feedback). Source: TASK-023.
+
 ## [1.0.1] - 2026-05-17
 
 ### Added

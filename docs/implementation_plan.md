@@ -2,6 +2,8 @@ claude --resume 78d5aa63-d2a6-4e67-9043-c603c5e48f83
 
 claude --resume 944df1af-47cd-4ca4-817a-0292263c8834
 
+opencode -s ses_1c9a21283ffezBH0xjcs586sfp
+
 win: claude --resume 0fdf8cf4-f2c9-4bbc-a1ca-876961453d17
 
 <!-- Doc version: 1.1 · Last updated: 2026-05-11 · Status: Phase-1-in-progress · Owner: AI Project Manager Agent · Source of truth: PRD v1.4 + Docs #2..#13 (v1.1/v1.2) -->
@@ -487,6 +489,8 @@ flowchart TD
 **Estimated Effort:** Medium — 4 dev-days
 **Validation Steps:** AT-053..AT-064 (Demands & Feedback / Human path, Doc #9 §19.1) green; AT-104 (timeout never auto-publishes, Doc #9 §19.2) green; virtual-clock SLA test.
 **Risks / Notes:** Notifier credentials via Docker secrets only.
+
+**Status:** Done (2026-05-18)
 
 **Task ID:** TASK-024
 **Title:** Publisher (Phase 1, single platform)

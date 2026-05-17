@@ -230,6 +230,8 @@ ignore_imports = [
   "pred17ator.agents._llm_fallback -> pred17ator.llm.prompts",
   # safety/injection_guard.py delegates sanitisation to llm._sanitizers (Doc #12 §5, TASK-015)
   "pred17ator.safety.injection_guard -> pred17ator.llm._sanitizers",
+  # tools/notifications.py uses PromptLoader for P-27 prompt rendering (Doc #8, TASK-023)
+  "pred17ator.tools.notifications -> pred17ator.llm.prompts",
 ]
 
 # NOTE: "Agents do not import each other" forbidden contract deferred until

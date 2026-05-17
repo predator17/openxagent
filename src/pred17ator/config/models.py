@@ -66,10 +66,13 @@ class HumanCheckpointConfig(StrictModel):
     References:
         - Doc #6 section 18.1
         - PRD High-Level Architecture
+        - Doc #4 F-08 (BR-01, BR-13)
     """
 
     escalation_minutes: list[int]
     channels: list[str]
+    wechat_always_requires_approval: bool = True
+    notification_sla_seconds: int = 30
 
 
 class DefaultConfig(StrictModel):
