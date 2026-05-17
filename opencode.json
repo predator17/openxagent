@@ -1,0 +1,28 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "project-manager",
+  "instructions": [".opencode/AGENTS.md"],
+  "permission": {
+    "bash": {
+      "uv *": "allow",
+      "git *": "allow",
+      "grep *": "allow",
+      "wc *": "allow",
+      "find *": "allow",
+      "sed *": "allow",
+      "cat *": "allow",
+      "python3 *": "allow",
+      "mkdir *": "allow",
+      "ls *": "allow",
+      "echo *": "allow",
+      "source *": "allow",
+      "for *": "allow",
+      "black *": "allow",
+      "awk *": "allow",
+      "yamllint *": "allow",
+      "pre-commit *": "allow",
+      "pip *": "allow",
+      "*": "ask"
+    }
+  }
+}
