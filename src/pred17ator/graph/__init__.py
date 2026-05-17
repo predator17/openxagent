@@ -12,6 +12,7 @@ from .cycle_bounds import (
     CycleBudget,
     apply_cycle_policy,
     compute_critic_delta,
+    derive_last_best_draft,
     load_cycle_policy,
 )
 from .reducers import REDUCERS
@@ -37,6 +38,7 @@ __all__ = [
     "apply_cycle_policy",
     "build_cycle_graph",
     "compute_critic_delta",
+    "derive_last_best_draft",
     "load_cycle_policy",
     "merge_state",
 ]

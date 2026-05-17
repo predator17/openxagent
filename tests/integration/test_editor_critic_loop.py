@@ -31,10 +31,10 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from pred17ator.agents._rule_engine import _RuleEngine
-from pred17ator.agents._supervisor_helpers import derive_last_best_draft
 from pred17ator.agents.critic import Critic
 from pred17ator.agents.editor import Editor
 from pred17ator.agents.supervisor import Supervisor
+from pred17ator.graph.cycle_bounds import derive_last_best_draft
 from pred17ator.graph.cycle_graph import build_cycle_graph
 from pred17ator.graph.state import DEFAULT_ITERATION_COUNT, GraphState
 from pred17ator.models.base import CostBreakdown, TraceMetadata
@@ -409,7 +409,9 @@ class TestEditorCriticLoop:
         # Verify last_best_draft can be derived from the result state
         # (last_best_draft is derived at runtime by the Supervisor from
         # critic_history + draft_history, not stored as a GraphState field).
-        best_draft = derive_last_best_draft(result)
+        best_draft = derive_last_best_draft(
+            result.get("critic_history", []), result.get("draft_history", [])
+        )
         assert best_draft is not None, (
             "last_best_draft should be derivable from critic_history "
             "and draft_history after human escalation"
@@ -566,7 +568,9 @@ class TestEditorCriticLoop:
         }
 
         # Supervisor should derive the best draft
-        best = derive_last_best_draft(state)
+        best = derive_last_best_draft(
+            state.get("critic_history", []), state.get("draft_history", [])
+        )
         assert best is not None
         assert best.draft_markdown == "# Draft 2 (best)"
 

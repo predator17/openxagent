@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 
     from pred17ator.models.critic import CriticOutput
     from pred17ator.models.routing import RoutingDecision
+    from pred17ator.models.writer import WriterOutput
 
 logger = structlog.get_logger(__name__)
 
@@ -375,6 +376,46 @@ class CycleBoundsGuard:
             )
 
         return routing
+
+
+# ---------------------------------------------------------------------------
+# Best-draft derivation (EC-04d)
+# ---------------------------------------------------------------------------
+
+
+def derive_last_best_draft(
+    critic_history: Sequence[CriticOutput],
+    draft_history: Sequence[WriterOutput],
+) -> WriterOutput | None:
+    """Find the draft with the highest critic score (EC-04d).
+
+    Each entry in ``draft_history`` corresponds to the same index in
+    ``critic_history`` (each edit produces one critic evaluation).
+    Returns the ``draft_history`` entry whose matching
+    ``critic_history`` entry has the highest ``overall_score``.
+
+    Args:
+        critic_history: Chronological CriticOutput list.
+        draft_history: Chronological WriterOutput list.
+
+    Returns:
+        Best-scoring ``WriterOutput`` or ``None`` when insufficient
+        data exists.
+    """
+    if not critic_history or not draft_history:
+        return None
+
+    best_idx: int | None = None
+    best_score: float = -1.0
+    for i, critic in enumerate(critic_history):
+        if i < len(draft_history) and critic.overall_score > best_score:
+            best_score = critic.overall_score
+            best_idx = i
+
+    if best_idx is not None and best_idx < len(draft_history):
+        return draft_history[best_idx]
+
+    return None
 
 
 # ---------------------------------------------------------------------------

@@ -18,8 +18,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from pred17ator.agents._rule_engine import _RuleEngine
-from pred17ator.agents._supervisor_helpers import derive_last_best_draft
 from pred17ator.agents.supervisor import Supervisor
+from pred17ator.graph.cycle_bounds import derive_last_best_draft
 from pred17ator.graph.state import (
     DEFAULT_ITERATION_COUNT,
     GraphState,
@@ -735,7 +735,9 @@ class TestDeriveLastBestDraft:
             ],
             "draft_history": [d1, d2, d3],
         }
-        result = derive_last_best_draft(state)
+        result = derive_last_best_draft(
+            state.get("critic_history", []), state.get("draft_history", [])
+        )
         assert result is d2  # 80.0 is highest
 
     def test_derive_last_best_draft_oscillation(self) -> None:
@@ -761,7 +763,9 @@ class TestDeriveLastBestDraft:
             ],
             "draft_history": [d1, d2, d3, d4, d5],
         }
-        result = derive_last_best_draft(state)
+        result = derive_last_best_draft(
+            state.get("critic_history", []), state.get("draft_history", [])
+        )
         assert result is d2  # 90.0 is the peak
 
     def test_derive_last_best_draft_insufficient_data(self) -> None:
@@ -770,7 +774,9 @@ class TestDeriveLastBestDraft:
             "critic_history": [],
             "draft_history": [],
         }
-        result = derive_last_best_draft(state)
+        result = derive_last_best_draft(
+            state.get("critic_history", []), state.get("draft_history", [])
+        )
         assert result is None
 
     def test_derive_last_best_draft_no_draft_history(self) -> None:
@@ -781,7 +787,9 @@ class TestDeriveLastBestDraft:
             "critic_history": [c],
             "draft_history": [],
         }
-        result = derive_last_best_draft(state)
+        result = derive_last_best_draft(
+            state.get("critic_history", []), state.get("draft_history", [])
+        )
         assert result is None
 
     @pytest.mark.asyncio

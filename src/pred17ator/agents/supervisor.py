@@ -29,12 +29,12 @@ from pred17ator.agents._llm_fallback import (
     _LLM_FALLBACK_MODEL,
     build_llm_request,
 )
-from pred17ator.agents._supervisor_helpers import derive_last_best_draft
 from pred17ator.graph.cycle_bounds import (
     CYCLE_LIMITS,
     NODE_TO_COUNTER,
     CycleBoundsGuard,
     compute_critic_delta,
+    derive_last_best_draft,
 )
 from pred17ator.graph.state import DEFAULT_ITERATION_COUNT, GraphState
 from pred17ator.models.routing import RoutingDecision
@@ -148,7 +148,10 @@ class Supervisor:
         }
 
         # Include last_best_draft when available (EC-04d score oscillation).
-        last_best = derive_last_best_draft(state)
+        last_best = derive_last_best_draft(
+            critic_history,
+            state.get("draft_history", []),
+        )
         if last_best is not None:
             result["last_best_draft"] = last_best
 
