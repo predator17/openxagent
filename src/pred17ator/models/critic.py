@@ -92,6 +92,7 @@ class CriticOutput(VersionedModel):
     iteration: int = Field(ge=0)
     overall_score: float = Field(ge=0.0, le=100.0)
     delta_vs_previous: float | None = None
+    delta_summary: str | None = None
     rubric: list[RubricScore] = Field(min_length=7, max_length=7)
     weighted_average: float = Field(ge=0.0, le=100.0)
     rubric_failures: list[str] = Field(default_factory=list)

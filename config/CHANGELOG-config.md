@@ -8,6 +8,24 @@ entry here and a semver-bumped filename (for versioned configs).
 
 ---
 
+## [critic-rubric-v1.0] - 2026-05-17
+
+### Added
+- `critic-rubric-v1.0.yaml` -- frozen 7-dimension Quality Critic rubric
+  weights (engagement 0.25, clarity 0.20, emotional 0.20, trend 0.15,
+  factual 0.10, platform 0.05, visual 0.05), per-dimension targets,
+  version 1.0, and change-control metadata (ADR-0017).
+  Source: TASK-021, Doc #3 S20, Doc #7 S10.
+
+## [prompts.lock] - 2026-05-17
+
+### Changed
+- `prompts.lock.yaml` -- added P-14 (critic/rubric_eval) and P-15
+  (critic/delta_explain) version pins for Quality Critic agent prompts.
+  Source: TASK-021, Doc #8 P-14, P-15.
+
+---
+
 ## [models] - 2026-05-15
 
 ### Added

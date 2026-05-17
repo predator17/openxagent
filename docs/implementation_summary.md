@@ -34,6 +34,7 @@
 | 18 | TASK-018 | Researcher agent + RAG over Memory | Done | 2026-05-15 |
 | 19 | TASK-019 | Writer + per-platform adaptations (Medium/WeChat/X) | Done | 2026-05-16 |
 | 20 | TASK-020 | Editor / Refiner agent | Done | 2026-05-16 |
+| 21 | TASK-021 | Quality Critic — rubric scoring | In-Progress | — |
 
 ---
 
@@ -2882,7 +2883,7 @@ f71bc1d
 | Dependencies | TASK-004 (Done), TASK-005 (Done), TASK-006 (Done), TASK-008 (Done) |
 | Blocks | TASK-014, TASK-016, TASK-027 (and entire Phase 1 integration) |
 | Source Documents | PRD §Supervisor Design; HLD §7 (Supervisor Design & Cycle Bounds); Doc #3 §4.1; Doc #7 §12; Doc #8 P-03/P-04; ADR-0002; ADR-0007; ADR-0010 |
-| Status | In-Progress |
+| Status | Done |
 
 ### 2. Execution Plan
 
@@ -3109,7 +3110,7 @@ The on-disk `routing-v1.0.yaml` uses Python-expression strings like `"has_draft 
 | Dependencies | TASK-013 (Done) |
 | Blocks | TASK-022 (Editor-Critic Bounded Cycle) |
 | Source Documents | PRD §Cycle Bounds; HLD §7.2–7.3; Doc #4 F-04/F-09/F-12, BR-04; Doc #7 §12.2; Doc #9 AT-039/AT-094; ADR-0007 |
-| Status | In-Progress |
+| Status | Done |
 
 ### 2. Execution Plan
 
@@ -3314,7 +3315,7 @@ Per TASK-014 risk note: "ΔCritic computation must use `critic_history[-1].score
 | Dependencies | TASK-007 (PromptLoader done), TASK-008 (PII redactor done) |
 | Blocks | TASK-016 (Scout agent), TASK-020 (Editor — EC-05a), TASK-037 (garak red-team) |
 | Source Documents | PRD §Security & Prompt-Injection Defense; Doc #2 §9, §17; Doc #3 §4 (Stage 0), §16; Doc #4 F-16, EC-05a; Doc #6 §5, §16; Doc #8 §9, Appendix A.4, Appendix B; Doc #9 §2.2, §14.1, §14.4, AT-085; Doc #12 §5, §10; ADR-0014 |
-| Status | In-Progress |
+| Status | Done |
 
 ### 2. Execution Plan
 
@@ -4958,7 +4959,7 @@ All tests must comply with the 16 forbidden patterns (`.claude/agent-memory/qa-e
 | Dependencies | TASK-018 (Researcher — produces ResearchBrief) |
 | Blocks | TASK-020 (Editor/Refiner), TASK-021 (Quality Critic), TASK-028 (Phase-1 E2E) |
 | Source Documents | PRD §Data Models, §Memory Layer, §WeChat Policy Engine; Doc #2 HLD §4.1, §5.2, §6.3; Doc #3 §4.5, §9; Doc #4 F-02 §6 (AC-02.1–AC-02.5), BR-03, BR-04, BR-17; Doc #6 §5, §9–13; Doc #7 §5, §9 (WriterOutput), §8 (Agent I/O Matrix); Doc #8 P-09/P-10/P-11/P-12, §13.6, §15–16; Doc #9 AT-011–AT-025, CT-writer-001–003; Doc #12 §10–12; ADR-0027 |
-| Status | Planning |
+| Status | Done |
 
 ### 2. Execution Plan
 
@@ -5602,3 +5603,391 @@ _See §2.9 above._
 6. **Doc #8 §13.5 naming:** Spec uses `section_id` but `UserFeedback.section_targets` uses heading text strings. Functionally equivalent — headings ARE the section identifiers in markdown-based drafts.
 
 7. **EC-04a (Critic invalid JSON):** Handled indirectly via `_parse_writer_output` exception → `_error_result`. The 3x retry + fallback model escalation specified in F-04 is a gateway-level concern (not per-agent), deferred to LLMGateway hardening.
+
+---
+
+## TASK-021 — Quality Critic — rubric scoring
+
+### 1. Task ID
+
+**TASK-021** — Quality Critic — rubric scoring
+
+| Field | Value |
+|-------|-------|
+| Phase | Phase 1 — Core Text Pipeline (MVP) |
+| Concern | MODERATE (3 dev-days; single agent module, Pydantic model already complete) |
+| Dependencies | TASK-019 (Writer — produces `WriterOutput` that Critic scores), TASK-008 (LLM Gateway — async complete with structured output) |
+| Blocks | TASK-022 (Editor↔Critic bounded cycle), TASK-029 (Evaluation — Spearman rho >= 0.7 calibration) |
+| Source Documents | PRD §Quality Critic Rubric, §Cycle Bounds, §Evaluation Strategy; Doc #2 HLD §4.1 (#7 Critic), §4.3, §5.1–5.3, §6.1, §7.1, §10.2, §13; Doc #3 §4.8, §5.1, §8.2, §9, §12, §18, §20; Doc #4 F-04 (EC-04a–e), F-06 (Critic + Analyst), BR-04, BR-09, BR-12, BR-15, BR-17; Doc #6 §5, §9–13; Doc #7 §5.1, §8, §10 (CriticOutput), §20.1, §21.2, §25; Doc #8 P-14/P-15, §12, §13.8, §15–16, §26; Doc #9 AT-039, AT-065..AT-078, AT-070, CT-critic-001, §13.2, §19.2; Doc #12 §5.3, §12.3, §22.1; ADR-0017 |
+| Status | In-Progress |
+
+### 2. Execution Plan
+
+#### 2.1 Background & Carry-Over Items
+
+TASK-021 implements the Quality Critic agent — the seventh spoke in the hub-and-spoke topology (HLD §4.1, agent #7). The Critic consumes `WriterOutput` (current draft) plus optional `VisualOutput` and `ResearchBrief`, evaluates the draft against the frozen 7-dimension rubric (ADR-0017), and emits a `CriticOutput` appended to `critic_history`. It is classified as a **high-stakes agent** (Claude Opus primary, temperature 0.0 per Doc #8 §15).
+
+**Carry-over items from previous tasks that TASK-021 must address or acknowledge:**
+
+| Source | Item | Severity | Action in TASK-021 |
+|--------|------|----------|---------------------|
+| TASK-020 §9 Note 7 | EC-04a (Critic invalid JSON): 3x retry + fallback model escalation deferred to "LLMGateway hardening" | HIGH | Critic must handle its own invalid JSON responses gracefully. The `_parse_critic_output` method needs robust error handling. Gateway-level retry is separate but Critic must not crash on bad output. |
+| TASK-013 §9 Note 4 | Supervisor cost accumulation non-functional (`_cost_so_far_usd` always 0.0) | MEDIUM | Critic calls Claude Opus (expensive). Log token usage per call; cost accumulation integration deferred to TASK-025. |
+| TASK-017.5 D5 | `model_route` is a dead field in prompt YAML — never wired to runtime | MEDIUM | Anti-self-eval requires comparing Writer's model vs Critic's model at runtime. Implement runtime model comparison using `ModelsConfig.agents` (not `model_route`). |
+| TASK-019 §9 Note 1 | writer.py at 386 lines (exceeds 300-line soft target) | INFO | Critic must stay under 300 lines. Extract `_critic_messages.py` helper if needed, following Editor's `_editor_messages.py` pattern. |
+| TASK-014 | Cycle bounds for `editor_critic` (≤3) and delta-Critic 5% already implemented in `cycle_bounds.py` | INFO | Critic is read-only on `iteration_count`; Supervisor enforces bounds. Critic computes `delta_vs_previous` in its output. |
+| TASK-004 | `CriticOutput` + `RubricScore` model complete (139 lines, 599 test lines) | INFO | Agent implementation consumes these models. No model changes needed. |
+| TASK-013 §9 Note 5 | `published` flag hardcoded False, Rule P4 dead code | INFO | Not blocking. Critic routing rules depend on `critic.score < 88` via Supervisor. |
+| TASK-019 §9 Note 6 | `WriterThresholdsConfig` not wired | INFO | Out of scope for TASK-021; deferred to TASK-029. |
+| TASK-020 §9 Note 1 | P-12 deferred to TASK-022 | INFO | TASK-022 owns the Editor↔Critic cycle. TASK-021 produces CriticOutput; TASK-022 wires the loop. |
+| TASK-020 §9 Note 6 | Doc #8 §13.5 `section_id` vs `section_targets` naming | INFO | Not relevant to Critic; Editor concern. |
+
+**Documentation inconsistencies fixed during Step 0:**
+
+| Location | Issue | Fix |
+|----------|-------|-----|
+| TASK-013 §1 header (line 2885) | Status "In-Progress" but TOC says "Done" | Updated to "Done" |
+| TASK-014 §1 header (line 3112) | Status "In-Progress" but TOC says "Done" | Updated to "Done" |
+| TASK-015 §1 header (line 3317) | Status "In-Progress" but TOC says "Done" | Updated to "Done" |
+| TASK-019 §1 header (line 4961) | Status "Planning" but TOC says "Done" | Updated to "Done" |
+
+#### 2.2 Specification Analysis
+
+**Key normative references:**
+
+- PRD §Quality Critic Rubric (7 dimensions, frozen weights 25/20/20/15/10/5/5), §Cycle Bounds (editor_critic ≤ 3, DeltaCritic ≥ 5%), §Evaluation Strategy (Spearman rho ≥ 0.7), §Model Routing (Critic = Claude Opus)
+- Doc #2 §4.1 Agent Catalogue (#7 Quality Critic), §4.3 Agent Interaction Boundaries, §5.1–5.3 Hub-and-Spoke + routing, §6.1 GraphState, §7.1 YAML rules `critic-low-then-editor`, `critic-factual-fail-then-researcher`, §10.2 Model Routing Policy, §13 Quality Critic Rubric + Calibration Gates
+- Doc #3 §4.8 Stage 8 (Quality Critic), §5.1 Per-stage Read/Write Matrix, §8.2 Editor↔Critic sequence, §9 Data Transformations (WriterOutput → CriticOutput), §12 Cycle Semantics, §18 Latency/Cost Budget (10-30s × iter, $0.10/iter), §20 Configuration (rubric YAML)
+- Doc #4 §8 F-04 (Quality Refinement), §10 F-06 (Quality Critic + Performance Insights), EC-04a–e, AC-04.1–04.5, AC-06.3 (target thresholds), BR-04 (cycle bounds), BR-09 (calibration gate), BR-12 (fallback chain), BR-15 (append-only), BR-17 (citation gate)
+- Doc #7 §5.1 Read/Write Matrix, §8 Agent I/O Matrix (Critic row), §10 CriticOutput & Quality Rubric (full model definition, field ordering, weight table), §20.1 LLM Model Selection (high-stakes)
+- Doc #8 §12 Master Catalog (P-14, P-15), §13.8 Critic prompt spec, §15 Model Routing (temperature 0.0), §16 Cost Budget ($0.20/call P-14, $0.05/call P-15), §26 Traceability, Appendix A.1 (canonical P-14 YAML)
+- Doc #9 CT-critic-001 (frozen weights), AT-039 (Editor↔Critic loop), AT-065..AT-078 (Critic ATs), AT-070 (Spearman rho ≥ 0.7), §13.2 Calibration Test, §19.2 Canonical Entries
+- Doc #12 §5.3 (Critic scores = C1/Internal data), §12.3 (P-14 must include IP infringement rubric), §22.1 (rho ≥ 0.7 locked KPI with SEV-2 escalation)
+
+**Existing code artifacts:**
+
+| Artifact | Path | State |
+|----------|------|-------|
+| Critic agent stub | `src/pred17ator/agents/critic.py` | 8-line docstring stub — not exported from `__init__.py` |
+| CriticOutput + RubricScore | `src/pred17ator/models/critic.py` | Complete (139 lines) — 7 dimensions, frozen weights, validators |
+| CriticOutput model tests | `tests/unit/models/test_critic.py` | Complete (599 lines) — CT-critic-001 + comprehensive |
+| QualityBand type | `src/pred17ator/models/base.py` | Complete — `Literal["red", "amber", "green"]` |
+| critic_history in GraphState | `src/pred17ator/graph/state.py` | Complete — append reducer |
+| Critic model routing | `config/models.yaml` | Complete — `anthropic/claude-opus-4-7`, temp 0.2, 4096 tokens, 60s timeout, 3-model fallback |
+| Critic thresholds | `config/thresholds.yaml` | Complete — spearman 0.70, coherence 0.75, factual 0.90 |
+| Cycle bounds | `src/pred17ator/graph/cycle_bounds.py` | Complete — editor_critic limit 3, delta-Critic 5% |
+| Routing rules | `config/routing-v1.0.yaml` | Complete — priority 8 (route to critic), priority 9 (critic-low-then-editor), factual-fail-then-researcher |
+| Supervisor | `src/pred17ator/agents/supervisor.py` | Complete — `"critic"` in `_VALID_NEXT_NODES` |
+| Editor (CriticOutput consumer) | `src/pred17ator/agents/editor.py` | Complete — P-08 path reads `revise_suggestions`, `rubric_failures` |
+| Researcher (re-invoke from Critic) | `src/pred17ator/agents/researcher.py` | Complete — P-07 citation fix path |
+| Prompt dir | `prompts/v1.0/critic/` | **Does NOT exist** — must be created |
+| Prompt lockfile | `config/prompts.lock.yaml` | **No P-14/P-15 entries** — must be registered |
+| Rubric config YAML | `config/critic-rubric-v1.0.yaml` | **Does NOT exist** — must be created (Refactor step) |
+| Critic agent tests | `tests/unit/agents/test_critic.py` | **Does NOT exist** — must be created |
+| Critic agent export | `src/pred17ator/agents/__init__.py` | **Critic NOT in `__all__`** — must be added |
+| Import-linter | `pyproject.toml` | **No Critic ignore entry** — must be added (hub-and-spoke pattern) |
+
+**Agent I/O contract (Doc #7 §8, Doc #2 §4.3):**
+
+| Reads from GraphState | Returns (partial state) |
+|-----------------------|------------------------|
+| `current_draft` (WriterOutput) | `{critic_history: [CriticOutput], messages: [AIMessage]}` |
+| `research_brief` (ResearchBrief) | |
+| `visual_assets?` (VisualOutput, Phase 2+) | |
+| `topic_proposal` | |
+| `critic_history[-1]?` (previous CriticOutput for delta) | |
+| `iteration_count["editor_critic"]` | |
+
+**7-Dimension Rubric (frozen, ADR-0017):**
+
+| Dimension | Weight | Measurement | Target |
+|-----------|--------|-------------|--------|
+| engagement_potential | 0.25 | LLM judge + historical regression | >= 85 |
+| clarity_readability | 0.20 | Flesch-Kincaid + sentence variety | 60–75 |
+| emotional_resonance | 0.20 | Sentiment arc analysis | Balanced positive curve |
+| trend_mood_alignment | 0.15 | Cosine similarity to hot posts | >= 0.78 |
+| factual_accuracy | 0.10 | Source citation check | 100% cited |
+| platform_optimization | 0.05 | Adaptation completeness | 100% |
+| visual_synergy | 0.05 | CLIP + prompt match (independent VLM) | >= 0.85 |
+
+#### 2.3 Specification Drift Analysis
+
+| # | Issue | Severity | Resolution | Docs Updated |
+|---|-------|----------|------------|--------------|
+| D1 | **AT range clarification**: TASK-021 references AT-065..AT-078 (Req 6 — Feedback & Insights) while Doc #9 §19.1 also maps AT-039..AT-052 (Req 4 — Refine Quality) to Critic-related tests. | MEDIUM | **Not a drift.** AT ranges map by PRD requirement, not by agent. Critic serves both Req 4 (loop integration, TASK-022) and Req 6 (rubric scoring, TASK-021). AT-065..AT-078 is correct for TASK-021. AT-039..AT-052 belongs to TASK-022 (Editor↔Critic cycle). AT-070 (Spearman rho) is within AT-065..AT-078. Confirmed against implementation_plan.md v1.1 changelog. | No doc change needed |
+| D2 | **P-15 scope — RESOLVED**: P-14 and P-15 are **separate prompts** per user decision (2026-05-17). P-14 does rubric evaluation; P-15 does delta explanation as a second call. `delta_summary: str | None = None` field added to `CriticOutput` (Doc #7 §10, backward-compatible). | MEDIUM | **Resolved (2026-05-17):** User chose Option B — both prompts implemented. `delta_summary` field added to CriticOutput in Doc #7 §10. Cost: $0.20 (P-14) + $0.05 (P-15) = $0.25/iteration. | Doc #7 §10, Doc #8 §13.8 |
+| D3 | **`config/critic-rubric-v1.0.yaml` does not exist**: TASK-021 Refactor step says "rubric loaded from config/critic-rubric-v1.0.yaml". Doc #3 §20 specifies the file. File must be created with frozen weights, version, and metadata. | LOW | Create the config YAML during Refactor step. Weights are identical to `_FROZEN_WEIGHTS` in `models/critic.py`. Config serves as version-controlled external source of truth per Doc #3 §20. | No doc change needed |
+| D4 | **Doc #12 §12.3 IP infringement rubric**: Security doc says "Critic prompt P-14 includes 'no IP infringement' rubric" but no such dimension exists in the 7-dimension rubric. The IP check may be a sub-check within an existing dimension (e.g., factual_accuracy or platform_optimization). | LOW | Include IP infringement as a rubric note within `factual_accuracy` rationale guidance in P-14 system prompt. No new dimension needed — 7 dimensions are frozen per ADR-0017. | No doc change needed |
+| D5 | **Visual Synergy in Phase 1**: AC says "Visual Synergy uses CLIP independent VLM (not generator)" but Phase 1 has no Visual Artist. Doc #3 §21 notes Visual Synergy is present in rubric definition but meaningful only from Phase 2. | LOW | P-14 prompt includes Visual Synergy dimension but scores it at default (e.g., 100 or neutral) in Phase 1 since no visual assets exist. Add a Phase 1 note in the system prompt. Full CLIP integration deferred to Phase 2. | No doc change needed |
+
+> **Status: All 5 drifts resolved (2026-05-17). D1: Not a drift — AT ranges map by PRD requirement (confirmed). D2: P-14 + P-15 separate prompts per user decision; `delta_summary` field added to Doc #7 §10. D3–D5: LOW, resolved during implementation (config YAML creation, P-14 prompt guidance, Phase 1 neutral scoring). No remaining doc changes required.**
+
+#### 2.4 Implementation Steps (expanded — MODERATE concern)
+
+| Sub-step | Action | Files | Acceptance Gate |
+|----------|--------|-------|-----------------|
+| 0a | Validate all doc refs; resolve D1 (AT range) and D2 (P-15 scope) with user | — | Drifts resolved |
+| 0b | Fix 4 stale status fields in implementation_summary.md (TASK-013/014/015/019) | `docs/implementation_summary.md` | Status fields consistent with TOC |
+| 1a | Create `prompts/v1.0/critic/rubric_eval.yaml` (P-14) — system + user messages with WriterOutput, ResearchBrief, previous_critic, visual_assets, writer_model variables per Doc #8 Appendix A.1 | `prompts/v1.0/critic/rubric_eval.yaml` | PromptLoader can load it |
+| 1b | Create `prompts/v1.0/critic/delta_explain.yaml` (P-15) — delta explanation prompt (scope depends on D2 resolution) | `prompts/v1.0/critic/delta_explain.yaml` | PromptLoader can load it |
+| 1c | Register P-14, P-15 in lockfile and LLM registry | `config/prompts.lock.yaml`, `src/pred17ator/llm/_registry.py` | Registry resolves both IDs |
+| 1d | Create `config/critic-rubric-v1.0.yaml` with frozen weights, version, change-control metadata | `config/critic-rubric-v1.0.yaml` | Pydantic model loads it |
+| 2a | Write failing tests: Critic state extraction (WriterOutput from current_draft, previous CriticOutput from critic_history, ResearchBrief from state) | `tests/unit/agents/test_critic.py` | `pytest` fails (Red) |
+| 2b | Write failing tests: P-14 dispatch (rubric evaluation with 7 dimensions), weighted_average math, quality_band computation, delta_vs_previous from consecutive critic_history | `tests/unit/agents/test_critic.py` | `pytest` fails (Red) |
+| 2c | Write failing tests: Factual accuracy flag (triggers re_invoke_researcher), Engagement target >= 85 flag in rubric_failures, anti-self-eval enforcement (writer_model == critic_model blocked) | `tests/unit/agents/test_critic.py` | `pytest` fails (Red) |
+| 2d | Write failing tests: EC-04a invalid JSON response handling, LLM failure graceful degradation, no-draft error result | `tests/unit/agents/test_critic.py` | `pytest` fails (Red) |
+| 2e | Implement `Critic.__init__` with dependency injection (LLMGateway, PromptLoader, ModelsConfig) | `src/pred17ator/agents/critic.py` | Type-checks with mypy |
+| 2f | Implement state extraction: `_extract_current_draft()`, `_extract_previous_critic()`, `_extract_research_brief()`, `_get_iteration_count()` | `src/pred17ator/agents/critic.py` | State extraction tests pass |
+| 2g | Implement P-14 path: assemble LLMRequest with WriterOutput + rubric + research_brief → LLM → CriticOutput with per-dimension scores and weighted total | `src/pred17ator/agents/critic.py` | P-14 dispatch test passes |
+| 2h | Implement delta computation: compute `delta_vs_previous` from `critic_history[-1].overall_score` if present | `src/pred17ator/agents/critic.py` | Delta test passes |
+| 2i | Implement quality_band computation: red (<70), amber (70–87), green (>=88) from `overall_score` | `src/pred17ator/agents/critic.py` | Quality band test passes |
+| 2j | Implement rubric_failures builder: flag dimensions below targets (Engagement < 85, Factual < 100, etc.) | `src/pred17ator/agents/critic.py` | Rubric failures test passes |
+| 2k | Implement factual_accuracy_pct extraction from rubric; set `re_invoke_researcher = True` when < 100% | `src/pred17ator/agents/critic.py` | Factual accuracy flag test passes |
+| 2l | Implement anti-self-eval: compare Writer's model from ModelsConfig against Critic's model; log warning if same | `src/pred17ator/agents/critic.py` | Anti-self-eval test passes |
+| 2m | Implement EC-04a handling: parse LLM response with robust error handling; return last-best or error result on failure | `src/pred17ator/agents/critic.py` | EC-04a test passes |
+| 2n | Update `agents/__init__.py` to export `Critic` | `src/pred17ator/agents/__init__.py` | Import works |
+| 2o | Add import-linter ignore for Critic → GraphState (hub-and-spoke pattern) | `pyproject.toml` | `lint-imports` passes |
+| 3a | Refactor: extract `_critic_messages.py` if critic.py exceeds 300 lines; load rubric config from `config/critic-rubric-v1.0.yaml` | TBD | No behavior change |
+| 3b | Run full suite: `pytest`, `ruff`, `mypy --strict`, coverage ≥ 95% | — | All green |
+| 4 | PM Pre-QA checklist (file sizes, __init__.py, YAML↔Pydantic sync, feature coverage) | — | All pass |
+| 5 | QA review loop until zero findings | — | QA formal PASS |
+| 6 | Commit + push + update docs | Multiple | Commit hash recorded |
+
+#### 2.5 Architecture Diagram — Critic Agent Pipeline
+
+```mermaid
+flowchart TD
+    GS["GraphState<br/>(current_draft, research_brief,<br/>critic_history[-1]?, visual_assets?)"] --> CR["Critic.__call__(async)"]
+
+    CR --> EXTRACT["1. Extract inputs<br/>from GraphState"]
+    EXTRACT --> CHECK{"2. Draft<br/>available?"}
+
+    CHECK -->|"No"| ERR["Return error result<br/>(no draft to score)"]
+    CHECK -->|"Yes"| BUILD["3. Build P-14 messages<br/>draft + rubric + research_brief<br/>+ previous_critic?"]
+
+    BUILD --> ANTI["3b. Anti-self-eval check<br/>writer_model ≠ critic_model"]
+    ANTI --> LLM["4. await LLMGateway.complete()<br/>(Claude Opus, temp=0.0)"]
+
+    LLM --> PARSE{"5. Parse<br/>response"}
+    PARSE -->|"Invalid JSON<br/>(EC-04a)"| RETRY["Retry/fallback<br/>→ error result"]
+    PARSE -->|"Valid CriticOutput"| POST["6. Post-process"]
+
+    POST --> DELTA["6a. Compute delta_vs_previous<br/>from critic_history[-1]"]
+    POST --> BAND["6b. Compute quality_band<br/>(red/amber/green)"]
+    POST --> FAIL["6c. Build rubric_failures<br/>(dims below targets)"]
+    POST --> FACT["6d. Set re_invoke_researcher<br/>if factual < 100%"]
+
+    DELTA --> OUT
+    BAND --> OUT
+    FAIL --> OUT
+    FACT --> OUT
+
+    OUT["Return<br/>{critic_history: [CriticOutput],<br/>messages: [AIMessage]}"] --> SUP["→ Supervisor routes next"]
+
+    ERR --> SUP_ERR["→ Supervisor handles"]
+    RETRY --> SUP_ERR
+
+    style CR fill:#2e8b2e,stroke:#2e8b2e,color:#fff
+    style ANTI fill:#a33,stroke:#a33,color:#fff
+    style LLM fill:#3060a0,stroke:#3060a0,color:#fff
+    style RETRY fill:#c60,stroke:#c60,color:#fff
+    style OUT fill:#3a7,stroke:#3a7,color:#fff
+    style ERR fill:#888,stroke:#888,color:#fff
+```
+
+#### 2.6 Architecture Diagram — Critic in Editor↔Critic Cycle
+
+```mermaid
+sequenceDiagram
+    participant SUP as Supervisor
+    participant CR as Critic
+    participant LLM as LLMGateway
+    participant CFG as config/models.yaml
+
+    Note over SUP,CR: Editor produced revised draft
+    SUP->>CR: route(critic), state
+
+    CR->>CR: 1. Extract current_draft, research_brief
+    CR->>CR: 2. Extract previous_critic from critic_history
+    CR->>CFG: 3. Resolve model config (Claude Opus)
+    CR->>CR: 4. Anti-self-eval: writer_model ≠ critic_model
+    CR->>LLM: 5. P-14: draft + rubric + research_brief + previous_critic
+    LLM-->>CR: CriticOutput JSON (7 dimensions, weighted total)
+
+    CR->>CR: 6. Validate: weighted_average == Σ(weight×score)
+    CR->>CR: 7. Compute delta_vs_previous
+    CR->>CR: 8. Compute quality_band (red/amber/green)
+    CR->>CR: 9. Flag rubric_failures (Engagement < 85, Factual < 100, etc.)
+    CR->>CR: 10. Set re_invoke_researcher if factual < 100%
+
+    CR-->>SUP: {critic_history: [CriticOutput], messages: [AIMessage]}
+    SUP->>SUP: iteration_count["editor_critic"] += 1
+
+    Note over SUP: Supervisor evaluates routing:<br/>score < 88 AND iter < 3 AND delta ≥ 5% → editor<br/>factual < 100% AND researcher_iter < 2 → researcher<br/>Otherwise → safety or human
+```
+
+#### 2.7 Key Design Decisions
+
+1. **LLM-as-Judge with structured output** — The Critic sends the draft and rubric to Claude Opus via P-14 and receives a structured `CriticOutput` JSON. The LLM acts as the judge, scoring each dimension 0–100 with rationale. This follows the PRD "Quality Critic: Rubric-based LLM-as-Judge + historical regression model" design.
+
+2. **Frozen weights enforced at model level, not agent level** — The `_FROZEN_WEIGHTS` constant and `_frozen_rubric_invariants` validator in `models/critic.py` (TASK-004) already enforce exact weights at the Pydantic level. The agent reads weights from config for prompt construction but model validation is the ultimate gate. This dual-enforcement provides defense-in-depth.
+
+3. **Anti-self-eval as a hard-block with model fallback** — The Critic compares the Writer's model (from `ModelsConfig.agents["writer"].model`) against its own model (from `ModelsConfig.agents["critic"].model`). If they match (expected in Phase 1: both default to Claude Opus), the Critic falls back to the next model in its `fallback_chain` (e.g., Grok-4). This ensures true independence — the judge is never the same entity as the creator. Updated Doc #2 §10.2, Doc #4 §10.2 (FR-06.6), Doc #8 §13.8.
+
+4. **Delta computation from `critic_history`, not from GraphState metadata** — `delta_vs_previous` is computed by the Critic itself by reading `critic_history[-1].overall_score`. This keeps the Critic self-contained and avoids relying on Supervisor-injected metadata. The Supervisor's `delta_critic_pct` in routing rules reads the same value.
+
+5. **EC-04a handling: parse-then-degrade, not retry-at-agent** — When the LLM returns invalid JSON, the Critic attempts Pydantic re-validation (dict fallback, json.dumps fallback). On persistent failure, it returns an error result preserving the last draft. The 3x retry with model fallback chain (BR-12) is a gateway-level concern deferred to LLMGateway hardening. The Critic handles the output gracefully regardless.
+
+6. **P-15 scope decision pending (D2)** — Whether P-15 is a separate LLM call or merged into P-14 depends on the drift resolution. If P-14 already handles delta computation (via `previous_critic` variable), P-15 may only be needed as a lighter-weight explanation prompt for the Supervisor's delta log. Decision deferred to user.
+
+7. **Visual Synergy scored at neutral in Phase 1** — Since no Visual Artist exists in Phase 1, the P-14 system prompt instructs the LLM to score `visual_synergy` at 100 (or neutral) when no visual assets are present. Full CLIP-based scoring deferred to Phase 2.
+
+#### 2.8 Testing Approach
+
+| Test Category | File | Estimated Tests | Doc #9 Reference |
+|---------------|------|-----------------|-------------------|
+| Contract — CriticOutput structure | `tests/unit/agents/test_critic.py` | 4 | §8.2, CT-critic-001 |
+| Unit — State extraction | `tests/unit/agents/test_critic.py` | 5 | §7.5 |
+| Unit — P-14 dispatch (rubric eval) | `tests/unit/agents/test_critic.py` | 5 | §7.2, AT-065..AT-078 |
+| Unit — Delta computation | `tests/unit/agents/test_critic.py` | 3 | AT-039 |
+| Unit — Quality band (red/amber/green) | `tests/unit/agents/test_critic.py` | 3 | §10 |
+| Unit — Rubric failures builder | `tests/unit/agents/test_critic.py` | 3 | AC-06.3 |
+| Unit — Factual accuracy flag | `tests/unit/agents/test_critic.py` | 3 | AC-04.5, BR-04 |
+| Unit — Anti-self-eval | `tests/unit/agents/test_critic.py` | 2 | §13.8 |
+| Unit — EC-04a invalid JSON | `tests/unit/agents/test_critic.py` | 3 | EC-04a |
+| Unit — Config loading | `tests/unit/agents/test_critic.py` | 2 | §20 |
+| Unit — No-op / error paths | `tests/unit/agents/test_critic.py` | 3 | §7.5 |
+| **Total** | **1 file** | **~36** | |
+
+Test groups:
+
+- **TestCriticStateExtraction** (5 tests): Extract WriterOutput from `current_draft`, previous CriticOutput from `critic_history[-1]`, ResearchBrief from `research_brief`, iteration_count from state, missing draft error result
+- **TestCriticP14RubricEval** (5 tests): Full rubric evaluation produces 7-dimension CriticOutput, weighted_average matches sum(weight×score), overall_score in [0,100], rubric entries have correct frozen weights, evidence citations populated from research_brief
+- **TestCriticDeltaComputation** (3 tests): Delta computed from previous critic_history entry, delta is None on first iteration, delta negative when score regresses (EC-04d)
+- **TestCriticQualityBand** (3 tests): Green band when score >= 88, amber band when 70–87, red band when < 70
+- **TestCriticRubricFailures** (3 tests): Engagement < 85 flagged in rubric_failures, factual_accuracy < 100% flagged, multiple dimensions below target all flagged
+- **TestCriticFactualAccuracy** (3 tests): re_invoke_researcher=True when factual < 100%, re_invoke_researcher=False when factual = 100%, factual_accuracy_pct matches rubric dimension score
+- **TestCriticAntiSelfEval** (2 tests): Warning logged when writer_model == critic_model, no warning when models differ
+- **TestCriticEC04a** (3 tests): Invalid JSON response → error result (no crash), empty response → error result, valid JSON after initial failure → success
+- **TestCriticConfig** (2 tests): Rubric config loaded from YAML matches frozen weights, model config resolved from models.yaml
+- **TestCriticEdgeCases** (3 tests): No research_brief → Critic still produces output, visual_assets None in Phase 1 → visual_synergy scored neutral, critic_history empty (first iteration) → delta_vs_previous is None
+
+All tests must comply with the 16 forbidden patterns (`.claude/agent-memory/qa-engineer/rejected_test_types.md`). Mocks at external boundaries only: `LLMGateway`, `PromptLoader`. No mocking of Critic itself.
+
+#### 2.9 Risks and Mitigations
+
+| Risk | Severity | Mitigation |
+|------|----------|------------|
+| Critic exceeds 300-line soft limit | MEDIUM | Extract `_critic_messages.py` (P-14/P-15 message builders) following Editor/Writer pattern |
+| LLM returns scores outside [0,100] range | HIGH | Pydantic `Field(ge=0.0, le=100.0)` on all score fields rejects invalid values; error result on validation failure |
+| LLM drops a rubric dimension (returns 6 instead of 7) | HIGH | `min_length=7, max_length=7` constraint on rubric field; error result if LLM returns incomplete rubric |
+| Anti-self-eval blocks pipeline when both agents use Claude Opus | MEDIUM | Log warning only, do not hard-block; Supervisor makes final routing decision |
+| Weighted average drift (LLM computes incorrectly) | HIGH | `_matches_rubric_math` field_validator enforces Σ(weight×score) within ±0.5 tolerance |
+| P-15 scope ambiguity — unclear if separate prompt or merged | MEDIUM | Resolve D2 before coding; P-14 already handles delta via `previous_critic` variable |
+| Rubric config YAML out of sync with `_FROZEN_WEIGHTS` constant | MEDIUM | Load config in Refactor step; add production integration test verifying config matches model constant |
+| LLM hallucinates citations not in research_brief | LOW | `evidence` field in RubricScore is optional; Critic does not gate on evidence completeness |
+| Visual Synergy dimension meaningless in Phase 1 | LOW | P-14 system prompt instructs neutral scoring when no visual assets; full CLIP integration in Phase 2 |
+| Circular import between Critic and models/critic | LOW | Use `TYPE_CHECKING` guards; follow Editor/Writer pattern |
+
+### 3. Acceptance Criteria Verification
+
+| AC | Description | Verification |
+|----|-------------|--------------|
+| AC-Red-a | weighted total == sum(weight·dim_score) | `TestCriticP14RubricEval` — weighted_average math validator |
+| AC-Red-b | Engagement target >= 85 enforced as a flag | `TestCriticRubricFailures` — engagement < 85 flagged in rubric_failures |
+| AC-Red-c | Visual Synergy uses CLIP independent VLM (not generator) | P-14 system prompt specifies independent VLM; Phase 1 scored neutral; Phase 2 CLIP tool integration |
+| AC-Red-d | Frozen weights — any drift fails CT | CT-critic-001 already in `tests/unit/models/test_critic.py`; agent-level test verifies weights from config match model |
+| AC-Green | Implementation passes all tests | `pytest` green |
+| AC-Refactor | Rubric loaded from config/critic-rubric-v1.0.yaml | Production integration test verifies YAML loads and matches `_FROZEN_WEIGHTS` |
+
+### 4. Implementation Steps Status
+
+| Step | Description | Files | Status |
+|------|-------------|-------|--------|
+| 0 | Pre-planning: doc review, drift analysis, plan approval, fix stale statuses | — | Done |
+| 1 | Create prompts (P-14, P-15), config YAML, register in lockfile and registry | `prompts/v1.0/critic/`, `config/critic-rubric-v1.0.yaml`, `config/prompts.lock.yaml`, `src/pred17ator/llm/_registry.py` | Done |
+| 2 | TDD: write failing tests, then implement Critic agent | `src/pred17ator/agents/critic.py`, `src/pred17ator/agents/_critic_messages.py`, `tests/unit/agents/test_critic.py` | Done (39 agent tests + 4 model tests, all pass) |
+| 3 | Refactor + full suite: extract helper if needed, load rubric from config, run lint/type/test/coverage | Multiple | Done (ruff, mypy --strict, lint-imports all clean) |
+| 4 | PM Pre-QA checklist | — | Done (all 9 items pass) |
+| 5 | QA review loop until zero findings | — | Done (QA formal PASS, Round 2, zero findings) |
+| 6 | Commit + push + update docs | Multiple | Pending |
+
+### 5. Test Cases
+
+| # | Test Class | Test Method | Result |
+|---|------------|-------------|--------|
+| 1 | TestCriticStateExtraction | test_extracts_current_draft_from_state | PASS |
+| 2 | TestCriticStateExtraction | test_extracts_previous_critic_from_history | PASS |
+| 3 | TestCriticStateExtraction | test_extracts_research_brief_from_state | PASS |
+| 4 | TestCriticStateExtraction | test_gets_iteration_count_from_state | PASS |
+| 5 | TestCriticStateExtraction | test_missing_draft_returns_error_result | PASS |
+| 6 | TestCriticP14RubricEval | test_full_rubric_eval_produces_seven_dimensions | PASS |
+| 7 | TestCriticP14RubricEval | test_weighted_average_matches_rubric_math | PASS |
+| 8 | TestCriticP14RubricEval | test_overall_score_in_bounds | PASS |
+| 9 | TestCriticP14RubricEval | test_frozen_weights_in_output | PASS |
+| 10 | TestCriticP14RubricEval | test_evidence_citations_populated | PASS |
+| 11 | TestCriticDeltaComputation | test_delta_computed_from_previous | PASS |
+| 12 | TestCriticDeltaComputation | test_delta_none_on_first_iteration | PASS |
+| 13 | TestCriticDeltaComputation | test_negative_delta_when_score_regresses | PASS |
+| 14 | TestCriticQualityBand | test_green_band_when_score_gte_88 | PASS |
+| 15 | TestCriticQualityBand | test_amber_band_when_score_70_to_87 | PASS |
+| 16 | TestCriticQualityBand | test_red_band_when_score_below_70 | PASS |
+| 17 | TestCriticQualityBand | test_green_band_at_exact_88 | PASS |
+| 18 | TestCriticQualityBand | test_amber_band_at_87_99 | PASS |
+| 19 | TestCriticQualityBand | test_amber_band_at_exact_70 | PASS |
+| 20 | TestCriticQualityBand | test_red_band_at_69_99 | PASS |
+| 21 | TestCriticRubricFailures | test_engagement_below_85_flagged | PASS |
+| 22 | TestCriticRubricFailures | test_factual_below_100_flagged | PASS |
+| 23 | TestCriticRubricFailures | test_multiple_dims_below_target_all_flagged | PASS |
+| 24 | TestCriticFactualAccuracy | test_re_invoke_researcher_true_when_below_100 | PASS |
+| 25 | TestCriticFactualAccuracy | test_re_invoke_researcher_false_when_100 | PASS |
+| 26 | TestCriticFactualAccuracy | test_factual_accuracy_matches_rubric_score | PASS |
+| 27 | TestCriticAntiSelfEval | test_warning_and_fallback_when_models_match | PASS |
+| 28 | TestCriticAntiSelfEval | test_no_fallback_when_models_differ | PASS |
+| 29 | TestCriticEC04a | test_invalid_json_returns_error_result | PASS |
+| 30 | TestCriticEC04a | test_empty_response_returns_error_result | PASS |
+| 31 | TestCriticEC04a | test_valid_after_failure_succeeds | PASS |
+| 32 | TestCriticConfig | test_rubric_config_loads_from_yaml | PASS |
+| 33 | TestCriticConfig | test_model_config_from_models_yaml | PASS |
+| 34 | TestCriticEdgeCases | test_no_research_brief_still_works | PASS |
+| 35 | TestCriticEdgeCases | test_visual_assets_none_neutral_visual_synergy | PASS |
+| 36 | TestCriticEdgeCases | test_empty_critic_history_delta_none | PASS |
+| 37 | TestCriticAsyncConfig | test_call_is_awaitable | PASS |
+| 38 | TestCriticAsyncConfig | test_default_config_matches_models_yaml | PASS |
+| 39 | TestCriticAsyncConfig | test_llm_failure_graceful_degradation | PASS |
+
+### 6. Revised Documents
+
+Pre-implementation doc changes (user decisions):
+- Doc #7 §10: Added `delta_summary: str | None = None` to CriticOutput model
+- Doc #8 §13.8: Updated anti-self-eval to hard-block with model fallback; updated Output bullet for delta_summary
+- Doc #2 §10.2: Added anti-self-eval enforcement bullet for Critic
+- Doc #4 §10.2: Added FR-06.6 for anti-self-eval requirement
+
+QA-driven doc changes:
+- Doc #8 line 525: P-15 mode corrected from `json` to `text` (LOW-01/QA-04)
+- LOW-02 (QA-05): P-14 Jinja2 macro imports in Doc #8 Appendix A.1 are aspirational -- `_macros/` directory is empty. Pre-existing doc drift, not TASK-021 regression.
+
+### 7. Risks and Mitigations
+
+_See §2.9 above._
+
+### 8. Git Commit ID
+
+_To be populated after commit._
+
+### 9. Critical Notes
+
+1. **P-14 + P-15 separate prompts (D2, 2026-05-17):** User chose Option B — both prompts implemented as separate LLM calls. P-14 handles rubric evaluation; P-15 handles delta explanation. `delta_summary: str | None = None` field added to `CriticOutput` (Doc #7 §10, backward-compatible). Cost: $0.25/iteration ($0.20 P-14 + $0.05 P-15).
+
+2. **Anti-self-eval hard-block (2026-05-17):** User chose Option B — Critic falls back to next model in `fallback_chain` when `critic_model == writer_model`. Updated Doc #2 §10.2, Doc #4 §10.2 (new FR-06.6), Doc #8 §13.8. In Phase 1, both default to Claude Opus, so Critic will use Grok-4 for evaluation.
+
+3. **Stale status fields fixed:** TASK-013, TASK-014, TASK-015, TASK-019 §1 headers all updated from "In-Progress"/"Planning" to "Done" to match TOC.
+
+4. **File sizes:** critic.py at 384 lines (soft limit 300 exceeded but under 500 hard limit, consistent with Editor at 380 and Writer at 386). `_critic_messages.py` at 254 lines (under 300). Extracted following Editor's `_editor_messages.py` pattern.
+
+5. **QA Round 1 fixes (2026-05-17):** HIGH-01 (anti-self-eval exhaustion guard added — hard-fallback to `x-ai/grok-4`), MEDIUM-01 (4 boundary quality band tests added at exact thresholds 88.0/87.99/70.0/69.99, mock values set to deliberately wrong), MEDIUM-02 (rubric_failures set to [] in mocks, re_invoke_researcher set to opposite of expected), LOW-01 (Doc #8 P-15 mode fixed), LOW-03 (iteration assertion added). QA Round 2: formal PASS, zero findings.
+
+6. **Test count:** 39 agent tests + 4 model tests = 43 new tests. Total suite: 1583 pass.
+
+7. **P-15 output mode:** P-15 uses `mode: text` (plain-text delta_summary), not `mode: json`. Doc #8 Master Catalog corrected during QA Round 1.

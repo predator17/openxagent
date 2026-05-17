@@ -596,3 +596,69 @@ class TestCriticOutput:
         assert len(restored.rubric) == 7
         assert restored.re_invoke_researcher is False
         assert restored.schema_version == "1.0"
+
+    def test_delta_summary_default_none(self) -> None:
+        """delta_summary defaults to None (backward-compatible)."""
+        rubric = _make_rubric()
+        wa = sum(r.weight * r.score for r in rubric)
+        co = CriticOutput(
+            iteration=1,
+            overall_score=80.0,
+            weighted_average=wa,
+            rubric=rubric,
+            factual_accuracy_pct=90.0,
+            quality_band="green",
+            trace=_trace(),
+        )
+        assert co.delta_summary is None
+
+    def test_delta_summary_accepts_string(self) -> None:
+        """delta_summary accepts a string value."""
+        rubric = _make_rubric()
+        wa = sum(r.weight * r.score for r in rubric)
+        co = CriticOutput(
+            iteration=1,
+            overall_score=80.0,
+            weighted_average=wa,
+            rubric=rubric,
+            factual_accuracy_pct=90.0,
+            quality_band="green",
+            trace=_trace(),
+            delta_summary="Engagement improved by 5 points.",
+        )
+        assert co.delta_summary == "Engagement improved by 5 points."
+
+    def test_delta_summary_rejects_non_string(self) -> None:
+        """delta_summary rejects non-string values."""
+        rubric = _make_rubric()
+        wa = sum(r.weight * r.score for r in rubric)
+        with pytest.raises(ValidationError):
+            CriticOutput(
+                iteration=1,
+                overall_score=80.0,
+                weighted_average=wa,
+                rubric=rubric,
+                factual_accuracy_pct=90.0,
+                quality_band="green",
+                trace=_trace(),
+                delta_summary=42,  # type: ignore[arg-type]
+            )
+
+    def test_delta_summary_in_json_roundtrip(self) -> None:
+        """delta_summary survives JSON roundtrip."""
+        rubric = _make_rubric()
+        wa = sum(r.weight * r.score for r in rubric)
+        co = CriticOutput(
+            iteration=2,
+            overall_score=85.0,
+            weighted_average=wa,
+            delta_vs_previous=5.0,
+            rubric=rubric,
+            factual_accuracy_pct=95.0,
+            quality_band="green",
+            trace=_trace(),
+            delta_summary="Significant improvement in clarity.",
+        )
+        json_str = co.model_dump_json()
+        restored = CriticOutput.model_validate_json(json_str)
+        assert restored.delta_summary == "Significant improvement in clarity."

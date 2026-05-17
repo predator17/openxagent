@@ -694,6 +694,7 @@ flowchart LR
 - **High-stakes agents** (Critic, Safety, Supervisor) **prefer Claude Opus** as primary; cost-sensitive agents use the cost-efficient tier.
 - **Fallback chain on rate limit / timeout** (PRD verbatim): `Grok-4 → Claude Opus → Zhipu GLM → MiniMax → DeepSeek` with OpenRouter native exponential backoff.
 - Pydantic validation failure on agent output ⇒ retry on **DeepSeek** (cheap, fast), up to **3 attempts**, then escalate.
+- **Anti-self-eval enforcement (Critic):** The Critic is a high-stakes quality gate and MUST NOT evaluate a draft produced by the same model. At runtime, if `ModelsConfig.agents["critic"].model == ModelsConfig.agents["writer"].model`, the Critic automatically falls back to the next model in its `fallback_chain` (e.g., Grok-4). This ensures true independence — the judge is never the same entity as the creator.
 
 #### 10.3 Cost Model (PRD §NFRs & Cost Model)
 

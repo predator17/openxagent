@@ -463,6 +463,7 @@ class CriticOutput(VersionedModel):
     iteration:        int = Field(ge=0)              # mirrors iteration_count["editor_critic"]
     overall_score:    float = Field(ge=0.0, le=100.0)
     delta_vs_previous: float | None = None             # for ΔCritic ≥ 5% guard (PRD line 82)
+    delta_summary:    str | None = None                # P-15 delta explanation (Doc #8 §13.8)
     rubric:           list[RubricScore] = Field(min_length=7, max_length=7)
     weighted_average: float = Field(ge=0.0, le=100.0)  # MUST equal Σ(weight·score)
     rubric_failures:  list[str] = Field(default_factory=list)

@@ -522,7 +522,7 @@ Filter chain is declared in YAML `sanitize:` field as a `+`-delimited string. Th
 | P-13 | visual/image_prompt.yaml | Visual Artist | en | tool_call | `VisualOutput` | visual.image | 2 | US-03 | F-03 |
 | P-13b| visual/style_lock.yaml | Visual Artist | en | json | `VisualOutput.style_lock` | visual.style | 2 | §Core Mechanisms (Style Consistency) | F-03, BR-09 |
 | P-14 | critic/rubric_eval.yaml | Critic | en | json | `CriticOutput` | critic.rubric | 1 | §Quality Critic Rubric | F-04, BR-05 |
-| P-15 | critic/delta_explain.yaml | Critic | en | json | `CriticOutput.delta_summary` | critic.delta | 1 | §Cycle Bounds (ΔCritic ≥ 5%) | F-04, BR-02 |
+| P-15 | critic/delta_explain.yaml | Critic | en | text | `CriticOutput.delta_summary` | critic.delta | 1 | §Cycle Bounds (ΔCritic ≥ 5%) | F-04, BR-02 |
 | P-21 | safety/moderation_en.yaml | Safety | en | json | `SafetyOutput` | safety.en | 2 | §New Content Safety Agent | F-09, BR-06 |
 | P-22 | safety/moderation_zh.yaml | Safety | zh | json | `SafetyOutput` | safety.zh | 2 | §WeChat Policy Engine | F-09, BR-08 |
 | P-23 | safety/wechat_policy.yaml | Safety | zh | json | `SafetyOutput.wechat_policy_safe` | safety.wechat | 2 | §WeChat Policy Engine | F-09, BR-08 |
@@ -595,9 +595,9 @@ This section documents the **purpose, system contract, key variables, output sch
 
 - **Purpose.** Score draft against the 7-dimension rubric (PRD lines 287–297) and compute Δ vs. previous iteration to enforce the *5% improvement* cycle bound.
 - **Rubric weights** (frozen in system prompt; CI test asserts byte-equality): Engagement 25% · Clarity 20% · Emotional Resonance 20% · Trend/Mood 15% · Factual Accuracy 10% · Platform Optimisation 5% · Visual Synergy 5%.
-- **Output.** `CriticOutput` with per-dimension scores, weighted total, free-text rubric_notes, blocking flags.
+- **Output.** `CriticOutput` with per-dimension scores, weighted total, `delta_summary` (P-15), blocking flags.
 - **Calibration.** Spearman ρ ≥ 0.7 vs. golden human ratings (PRD §Evaluation Strategy). Promotion gate enforced in promptfoo (§17).
-- **Anti-self-eval.** The Critic prompt MUST NOT be the same model that produced the draft (enforced by `model_route` divergence check at runtime).
+- **Anti-self-eval.** The Critic MUST NOT use the same model that produced the draft. **Hard-block:** at runtime, if `critic_model == writer_model` (resolved from `ModelsConfig.agents`), the Critic falls back to the next model in its `fallback_chain` (e.g., Grok-4). This ensures true independence. The `model_route` field is advisory only; `ModelsConfig.agents` is the authoritative source.
 
 #### 13.9 Safety — P-21/P-22/P-23
 

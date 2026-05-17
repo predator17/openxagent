@@ -331,6 +331,7 @@ Two-fold feedback: pre-publish rubric scoring (Critic) and post-publish closed-l
 - FR-06.3 Analyst computes engagement delta vs. historical baseline (rolling 30-day median) and writes `performance_metrics` to Memory.
 - FR-06.4 Analyst delivers a `PerformanceReport` (markdown + structured) to the user.
 - FR-06.5 Quarterly recalibration of Critic weights gated by golden-set ρ ≥ 0.7 (BR-09).
+- FR-06.6 **Anti-self-eval:** Critic MUST NOT use the same model that produced the draft. If `critic_model == writer_model`, the Critic falls back to the next model in its fallback chain (e.g., Grok-4). This ensures the quality judge operates independently from the content creator.
 
 #### 10.3 Acceptance criteria
 - **AC-06.1** First report delivered within ≤ 24 h post-publish (US-05 acceptance).
