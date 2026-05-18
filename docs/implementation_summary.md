@@ -7204,7 +7204,8 @@ sequenceDiagram
 
 ### 7. Git Commit ID
 
-*(Pending user approval to commit)*
+`5f5acc7` — feat: TASK-024 Publisher (Phase 1, single platform — Medium)
+- `4e12af5` — fix: add publisher -> graph.state import-linter ignore rule
 
 ### 8. Revised Documents
 
