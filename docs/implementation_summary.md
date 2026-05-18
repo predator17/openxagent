@@ -7597,7 +7597,7 @@ Round 1 findings: F-H1 (Supervisor crash on over-cap RoutingDecision — fixed w
 
 ### 12. Git Commit ID
 
-*(Pending user approval to commit)*
+`9a77acd` — feat: TASK-025 Cost Tracker + Budget Cap Enforcement
 
 ### 13. Revised Documents
 
