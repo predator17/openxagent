@@ -1180,9 +1180,8 @@ class TestCriticConfig:
 
         import yaml
 
-        config_path = Path(
-            "/mnt/wd_hdd_18t/rd/github/pred17ator/config/critic-rubric-v1.0.yaml",
-        )
+        project_root = Path(__file__).resolve().parents[3]
+        config_path = project_root / "config" / "critic-rubric-v1.0.yaml"
         with config_path.open("r") as f:
             data = yaml.safe_load(f)
         dims = data["dimensions"]
