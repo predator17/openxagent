@@ -1,4 +1,4 @@
-"""Observability package — logging, tracing, and PII redaction.
+"""Observability package — logging, tracing, PII redaction, and cost tracking.
 
 Public API:
     - ``configure_logging`` — structlog JSON/console configuration
@@ -10,6 +10,8 @@ Public API:
     - ``validate_cost_tags`` — runtime validation of CostTags required keys
     - ``LangfuseExporter`` — Langfuse SDK wrapper with PII scrubbing
     - ``NullExporter`` — no-op exporter fallback
+    - ``CampaignBudget`` — immutable campaign cost snapshot (TASK-025)
+    - ``CostTracker`` — mutable per-thread cost accumulator (TASK-025)
 
 References:
     - PRD §Observability
@@ -20,6 +22,7 @@ References:
 
 from __future__ import annotations
 
+from pred17ator.observability.cost import CampaignBudget, CostTracker
 from pred17ator.observability.langfuse_exporter import (
     CostTags,
     LangfuseExporter,
@@ -37,7 +40,9 @@ from pred17ator.observability.redaction import (
 )
 
 __all__ = [
+    "CampaignBudget",
     "CostTags",
+    "CostTracker",
     "LangfuseExporter",
     "NullExporter",
     "NullScrubber",

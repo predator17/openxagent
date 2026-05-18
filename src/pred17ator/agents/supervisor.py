@@ -46,6 +46,8 @@ if TYPE_CHECKING:
         RuleMatch,
         _RuleEngine,
     )
+    from pred17ator.config.models import ModelsConfig
+    from pred17ator.observability.cost import CostTracker
 
 logger = structlog.get_logger(__name__)
 
@@ -84,11 +86,15 @@ class Supervisor:
         gateway: Optional LLMGateway for fallback.  When ``None``,
             ambiguous states route to default_node.
         default_max_iterations: Starting max_iterations_remaining.
-        cost_cap_usd: Hard budget ceiling per campaign.
+        cost_cap_usd: Hard budget ceiling per campaign (backward compat).
         critic_quality_min: Critic quality score threshold (0-100).
             Defaults to 88 per PRD quality targets.
         llm_fallback_model: Model ID for LLM fallback.  Defaults to
             ``anthropic/claude-opus-4-7`` per ADR-0010.
+        cost_tracker: Optional CostTracker for real accumulation.
+            When provided, overrides cost_cap_usd for enforcement.
+        thread_id: Thread identifier for CostTracker scoping.
+        models_config: Optional ModelsConfig for per-agent model routing.
     """
 
     def __init__(
@@ -99,6 +105,9 @@ class Supervisor:
         cost_cap_usd: float = 20.0,
         critic_quality_min: int = 88,
         llm_fallback_model: str = _LLM_FALLBACK_MODEL,
+        cost_tracker: CostTracker | None = None,
+        thread_id: str | None = None,
+        models_config: ModelsConfig | None = None,
     ) -> None:
         """Initialize Supervisor with rule engine and optional gateway."""
         self._rule_engine = rule_engine
@@ -106,9 +115,18 @@ class Supervisor:
         self._default_max_iterations = default_max_iterations
         self._cost_cap_usd = cost_cap_usd
         self._cost_so_far_usd: float = 0.0
-        # TODO(TASK-025): integrate with CostTracker for real accumulation
         self._critic_quality_min = critic_quality_min
-        self._llm_fallback_model = llm_fallback_model
+        self._cost_tracker = cost_tracker
+        self._thread_id = thread_id
+
+        # TASK-025 (C-9): read model/temperature from ModelsConfig
+        if models_config is not None and "supervisor" in models_config.agents:
+            entry = models_config.agents["supervisor"]
+            self._llm_fallback_model = entry.model
+            self._llm_fallback_temperature = entry.temperature
+        else:
+            self._llm_fallback_model = llm_fallback_model
+            self._llm_fallback_temperature = 0.0
 
     async def __call__(self, state: GraphState) -> dict[str, Any]:
         """Execute the Supervisor decision algorithm.
@@ -269,6 +287,36 @@ class Supervisor:
         }
 
     # ------------------------------------------------------------------
+    # Cost helper
+    # ------------------------------------------------------------------
+
+    def _effective_costs(self) -> tuple[float, float]:
+        """Return (cost_so_far_usd, cost_cap_usd) from tracker or legacy.
+
+        Returns the *unclamped* cost pair so that ``_enforce_cost_cap``
+        can correctly detect over-cap and redirect to human.
+        """
+        if self._cost_tracker is not None and self._thread_id is not None:
+            total = self._cost_tracker.total_usd(self._thread_id)
+            budget = self._cost_tracker.get_budget(self._thread_id)
+            cap = budget.cap_usd if budget is not None else self._cost_cap_usd
+            return total, cap
+        return self._cost_so_far_usd, self._cost_cap_usd
+
+    def _safe_cost_pair(self) -> tuple[float, float]:
+        """Return (cost_so_far_usd, cost_cap_usd) clamped for RoutingDecision.
+
+        ``RoutingDecision._cost_within_cap`` rejects instances where
+        ``cost_so_far_usd > cost_cap_usd``.  This helper clamps the
+        reported cost to the cap so that the model can be constructed
+        even when the real cost is over-budget.  ``_enforce_cost_cap``
+        uses the *unclamped* ``_effective_costs()`` to detect over-cap
+        and redirect routing to the human node.
+        """
+        cost_so_far, cost_cap = self._effective_costs()
+        return min(cost_so_far, cost_cap), cost_cap
+
+    # ------------------------------------------------------------------
     # Step 3: Build RoutingDecision
     # ------------------------------------------------------------------
 
@@ -283,18 +331,17 @@ class Supervisor:
             remaining = max(prev_rd.max_iterations_remaining - 1, 0)
         else:
             remaining = self._default_max_iterations
+        cost_so_far, cost_cap = self._safe_cost_pair()
         return RoutingDecision(
             next_node=match.next_node,  # type: ignore[arg-type]
             reason=match.description,
             max_iterations_remaining=remaining,
             rule_id=match.rule_id,
             fallback_to_llm=False,
-            cost_so_far_usd=self._cost_so_far_usd,
-            cost_cap_usd=self._cost_cap_usd,
+            cost_so_far_usd=cost_so_far,
+            cost_cap_usd=cost_cap,
         )
 
-    # TODO(TASK-025): Wire Supervisor config from
-    # ModelsConfig.agents["supervisor"] per TASK-017.5 AC-b.
     async def _llm_fallback(
         self,
         state: GraphState,
@@ -318,13 +365,14 @@ class Supervisor:
             remaining = self._default_max_iterations
 
         if self._gateway is None:
+            cost_so_far, cost_cap = self._safe_cost_pair()
             return RoutingDecision(
                 next_node=self._rule_engine.default_node,  # type: ignore[arg-type]
                 reason=_NO_GATEWAY_MSG,
                 max_iterations_remaining=remaining,
                 fallback_to_llm=False,
-                cost_so_far_usd=self._cost_so_far_usd,
-                cost_cap_usd=self._cost_cap_usd,
+                cost_so_far_usd=cost_so_far,
+                cost_cap_usd=cost_cap,
             )
 
         try:
@@ -351,13 +399,14 @@ class Supervisor:
             next_node = "human"
             reason = _LLM_FALLBACK_MSG
 
+        cost_so_far, cost_cap = self._safe_cost_pair()
         return RoutingDecision(
             next_node=next_node,
             reason=reason,
             max_iterations_remaining=remaining,
             fallback_to_llm=True,
-            cost_so_far_usd=self._cost_so_far_usd,
-            cost_cap_usd=self._cost_cap_usd,
+            cost_so_far_usd=cost_so_far,
+            cost_cap_usd=cost_cap,
         )
 
     # ------------------------------------------------------------------
@@ -396,8 +445,9 @@ class Supervisor:
     ) -> RoutingDecision:
         """Override routing when cost exceeds cap.
 
-        Routes to human with auto-pause when cost_so_far_usd >=
-        cost_cap_usd.
+        Uses ``_effective_costs()`` which reads from CostTracker when
+        available, or falls back to legacy ``_cost_so_far_usd``.
+        Routes to human with auto-pause when cost >= cap.
 
         Args:
             routing: Current RoutingDecision.
@@ -405,20 +455,20 @@ class Supervisor:
         Returns:
             Possibly overridden RoutingDecision.
         """
-        if self._cost_so_far_usd >= self._cost_cap_usd and routing.next_node not in {
+        current_cost, effective_cap = self._effective_costs()
+
+        if current_cost >= effective_cap and routing.next_node not in {
             "human",
             "end",
         }:
             logger.warning(
                 "cost_cap_exceeded",
-                cost_so_far=self._cost_so_far_usd,
-                cost_cap=self._cost_cap_usd,
+                cost_so_far=current_cost,
+                cost_cap=effective_cap,
             )
             _cost_msg = (
-                f"Cost cap exceeded: "
-                f"${self._cost_so_far_usd:.2f} >= "
-                f"${self._cost_cap_usd:.2f}. "
-                f"Auto-pausing for human review."
+                f"Cost cap exceeded: ${current_cost:.2f} >= "
+                f"${effective_cap:.2f}. Auto-pausing for human review."
             )
             return routing.model_copy(
                 update={

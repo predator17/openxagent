@@ -234,6 +234,14 @@ ignore_imports = [
   "pred17ator.safety.injection_guard -> pred17ator.llm._sanitizers",
   # tools/notifications.py uses PromptLoader for P-27 prompt rendering (Doc #8, TASK-023)
   "pred17ator.tools.notifications -> pred17ator.llm.prompts",
+  # TASK-025: observability.cost imports from config.models (CostConfig) and models.errors
+  "pred17ator.observability.cost -> pred17ator.config.models",
+  "pred17ator.observability.cost -> pred17ator.models.errors",
+  "pred17ator.observability.cost -> pred17ator.observability.langfuse_exporter",
+  # TASK-025: Supervisor uses CostTracker (agents -> observability for cost enforcement)
+  "pred17ator.agents.supervisor -> pred17ator.observability.cost",
+  # TASK-025: llm/budget.py is a re-export shim to observability.cost
+  "pred17ator.llm.budget -> pred17ator.observability.cost",
 ]
 
 # NOTE: "Agents do not import each other" forbidden contract deferred until

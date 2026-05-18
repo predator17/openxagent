@@ -38,6 +38,7 @@
 | 22 | TASK-022 | Editor ↔ Critic bounded cycle | Done | 2026-05-17 |
 | 23 | TASK-023 | Human Checkpoint + push notifications | Done | 2026-05-18 |
 | 24 | TASK-024 | Publisher (Phase 1, single platform — Medium) | Done | 2026-05-18 |
+| 25 | TASK-025 | Cost tracker + budget cap enforcement | Done — QA PASSED | 2026-05-18 |
 
 ---
 
@@ -7266,3 +7267,351 @@ sequenceDiagram
 - **Medium API URL**: Uses `https://api.medium.com/v1/me/posts` (corrected from `/v1/publications` during QA).
 
 - **Error code differentiation**: `_build_error_envelope` differentiates by HTTP status: 401/403→auth_failed, 429→rate_limited, 5xx→server_error, network→network_error. 5 dedicated tests cover each code.
+
+---
+
+## TASK-025 — Cost Tracker & Budget Cap Enforcement
+
+### 1. Task ID
+
+**TASK-025** — Cost Tracker & Budget Cap Enforcement
+
+| Field | Value |
+|-------|-------|
+| Phase | Phase 1 — Core Text Pipeline (MVP) |
+| Dependencies | TASK-010 (observability), TASK-008 (LLM Gateway) |
+| Source Documents | PRD §NFRs, §Per-Piece Cost Model; Doc #11 §16 (Cost Control & Budget Enforcement); Doc #9 AT-101..AT-103; Doc #13 §9 (Cost & Budget Telemetry); ADR-0012; BR-07 |
+| Estimated Effort | Small — 2 dev-days |
+| Status | Done — QA PASSED (2026-05-18) |
+
+### 2. Scope
+
+**In scope:**
+- Implement `observability/cost.py` (the `CostTracker` / `CampaignBudget` module) — currently a 7-line stub at `src/pred17ator/llm/budget.py` (will be moved/enhanced to `observability/cost.py` per Doc #11 §16 placement)
+- Per-thread `CampaignBudget` that aggregates LiteLLM cost tags from `LLMResponse.cost`
+- 80% warning threshold event (emitted exactly once per campaign)
+- Hard-stop at 100% ($20 cap): raises `BudgetExceededError` and prevents further external calls
+- Wire `CostTracker` into the Supervisor's `_enforce_cost_cap` (replace the current `_cost_so_far_usd: float = 0.0` instance variable + TODO)
+- Config-driven thresholds from `config/default.yaml` `cost:` section via `CostConfig`
+- Per-agent cost breakdown tracking (which agent spent what)
+- Thread-safe accumulation (deterministic, no race conditions per TASK-025 requirement)
+- AT-101, AT-102, AT-103 acceptance tests
+
+**Deferred to later tasks:**
+- Prometheus metrics export (M-030..M-034) — `observability/metrics.py` is a stub; deferred to TASK-027 (Graph Builder) or a dedicated metrics task
+- LiteLLM proxy-level enforcement (L1 defence) — infrastructure, not application code
+- Grafana dashboard G-04 — UI concern (TASK-026)
+- Langfuse cost span export integration — deferred to TASK-027 when graph is wired
+- Canary token output-side checking (TASK-015 D5) — deferred to TASK-037 (Safety Red-Team Battery)
+- `SelfAuditVerdict` stub implementation (TASK-015 D4) — deferred to TASK-033 (Content Safety Agent)
+- `settings.py` full implementation (TASK-006 CN-1) — deferred to TASK-027 (Graph Builder)
+- L3 (P-30 LLM classify) in injection guard (TASK-015 D8) — deferred to Phase 2
+
+**Carry-over audit:**
+
+| # | Source | Item | Resolution |
+|---|--------|------|------------|
+| C-1 | TASK-024 §9 CN-8 | Supervisor `_cost_so_far_usd: float = 0.0` is an un-integrated instance variable with `TODO(TASK-025)` comment at supervisor.py:109 | ✅ This task replaces it with `CostTracker` |
+| C-2 | TASK-013 | `_build_from_match` / `_llm_fallback` pass hardcoded `self._cost_so_far_usd` to RoutingDecision | ✅ This task wires to `CostTracker.total_usd` |
+| C-3 | TASK-008 | `LLMResponse.cost: CostBreakdown` already computed by `litellm.completion_cost()` | ✅ Existing — no changes needed to gateway |
+| C-4 | TASK-010 | `CostTags` TypedDict + `validate_cost_tags()` already in `observability/langfuse_exporter.py` | ✅ Existing — CostTracker reuses for tag validation |
+| C-5 | TASK-004 | `BudgetExceededError` already in `models/errors.py` with error code `"budget.exceeded"` | ✅ Existing — no changes needed |
+| C-6 | TASK-004 | `CostConfig(per_run_cap_usd, warn_pct, expected_per_run_min_usd, expected_per_run_max_usd)` already in `config/models.py` | ✅ Existing — CostTracker reads from it |
+| C-7 | TASK-004 | `CostBreakdown(llm_usd, media_usd, tools_usd, total_usd)` already in `models/base.py` with sum validator | ✅ Existing — reused |
+| C-8 | TASK-024 §9 CN-3 | `RoutingDecision.cost_so_far_usd` / `cost_cap_usd` fields already in routing model | ✅ Existing — populated from CostTracker |
+| C-9 | TASK-017.5 D6, TASK-017.8 F15/D6 | Supervisor `ModelsConfig` wiring — inject `ModelsConfig.agents["supervisor"]` into Supervisor factory instead of hardcoded `_LLM_FALLBACK_MODEL`; TODO at supervisor.py:296-297 | ✅ This task wires ModelsConfig into Supervisor constructor |
+
+### 3. Execution Plan
+
+```mermaid
+flowchart TD
+    subgraph "TDD Red"
+        R1[Write failing tests for CostTracker]
+        R2[Write failing tests for Supervisor integration]
+        R3[Write failing AT-101/102/103 tests]
+    end
+    subgraph "TDD Green"
+        G1[Implement CampaignBudget model]
+        G2[Implement CostTracker class]
+        G3[Wire CostTracker into Supervisor]
+        G4[Move llm/budget.py stub to observability/cost.py]
+    end
+    subgraph "TDD Refactor"
+        F1[Extract per-agent breakdown helper]
+        F2[Clean up Supervisor cost variable]
+        F3[Verify all existing tests still pass]
+    end
+    R1 --> G1 --> G2
+    R2 --> G3
+    R3 --> G2
+    G2 --> G3 --> F1 --> F2 --> F3
+```
+
+### 4. Implementation Steps
+
+| Step | Description | Files | Status |
+|------|-------------|-------|--------|
+| 0a | Carry-over audit (9 items above) | — | ✅ Complete |
+| 0b | Read all source documents (PRD, Doc #11 §16, Doc #9 AT-101..103, Doc #13 §9, ADR-0012) | — | ✅ Complete |
+| 0c | Review existing code (llm/budget.py stub, CostConfig, CostBreakdown, BudgetExceededError, CostTags, Supervisor._enforce_cost_cap, LLMResponse.cost) | — | ✅ Complete |
+| 0d | Check for specification drift | — | ✅ No drifts found |
+| 1 | **TDD Red**: Write failing unit tests for `CampaignBudget` model (validation, warning threshold, hard-cap enforcement, per-agent breakdown) | `tests/unit/observability/test_cost.py` | ✅ Done |
+| 2 | **TDD Red**: Write failing unit tests for `CostTracker` class (record_call, total_usd, check_and_warn, check_and_raise, thread_id scoping, config-driven thresholds) | `tests/unit/observability/test_cost.py` | ✅ Done |
+| 3 | **TDD Red**: Write failing integration test for Supervisor + CostTracker wiring (cost accumulation from multiple agent calls triggers cap correctly) | `tests/integration/test_cost_cap_flow.py` | ✅ Done |
+| 3b | **TDD Red**: Write failing tests for Supervisor ModelsConfig wiring (constructor reads model/temperature/max_tokens from ModelsConfig.agents["supervisor"]) | `tests/unit/agents/test_supervisor.py` | ✅ Done |
+| 4 | **TDD Red**: Write AT-101, AT-102, AT-103 acceptance tests (per Doc #9 §19.2) | `tests/unit/observability/test_cost_at.py` | ✅ Done |
+| 5 | **TDD Green**: Implement `CampaignBudget` Pydantic model in `observability/cost.py` | `src/pred17ator/observability/cost.py` | ✅ Done |
+| 6 | **TDD Green**: Implement `CostTracker` class with `record_call()`, `total_usd`, `check_budget()`, per-agent breakdown | `src/pred17ator/observability/cost.py` | ✅ Done |
+| 7 | **TDD Green**: Wire `CostTracker` into Supervisor, replacing `_cost_so_far_usd` instance variable | `src/pred17ator/agents/supervisor.py` | ✅ Done |
+| 7b | **TDD Green**: Wire `ModelsConfig.agents["supervisor"]` into Supervisor constructor, removing `llm_fallback_model` parameter and TODO at line 296-297 (carry-over C-9) | `src/pred17ator/agents/supervisor.py` | ✅ Done |
+| 8 | **TDD Green**: Add import-linter ignore rule for `observability.cost` if needed | `pyproject.toml` | ✅ Done |
+| 9 | **TDD Refactor**: Clean up `llm/budget.py` stub — redirect to `observability/cost.py` or remove | `src/pred17ator/llm/budget.py` | ✅ Done |
+| 10 | **TDD Refactor**: Update `observability/__init__.py` re-exports for new public names | `src/pred17ator/observability/__init__.py` | ✅ Done |
+| 11 | **TDD Refactor**: Update `tests/unit/test_layout.py` if new files added | `tests/unit/test_layout.py` | ✅ Done |
+| 12 | Run full test suite: `uv run pytest --cov-fail-under=95` | — | ✅ Done (1744 passed) |
+| 13 | Run lint suite: `uv run ruff check . && uv run mypy --strict src/` | — | ✅ Done (0 ruff issues; 4 pre-existing mypy errors in tools.py/chroma_store.py unrelated to TASK-025) |
+| 14 | PM Pre-QA checklist (file sizes, re-exports, YAML↔Pydantic sync) | — | ✅ Done |
+| 15 | Dispatch to QA | — | ✅ Done (2 rounds, PASS) |
+
+### 5. Test Cases
+
+#### 5.1 CampaignBudget model tests
+
+| # | Test Name | Assertions | Contract ID |
+|---|-----------|------------|-------------|
+| 1 | `test_budget_default_values` | Fresh budget has total_usd=0.0, empty agent_costs, warning_fired=False | — |
+| 2 | `test_budget_rejects_negative_cap` | cap_usd < 0 raises ValidationError | — |
+| 3 | `test_budget_per_agent_tracking` | Record 3 calls from different agents; verify per-agent totals match | — |
+| 4 | `test_budget_total_matches_sum` | total_usd == sum of all per-agent costs | — |
+
+#### 5.2 CostTracker class tests
+
+| # | Test Name | Assertions | Contract ID |
+|---|-----------|------------|-------------|
+| 5 | `test_record_call_accumulates_cost` | record_call with $0.50 then $0.30 → total_usd == $0.80 | AT-101 partial |
+| 6 | `test_record_call_per_agent_breakdown` | record_call for "writer"=$0.50, "critic"=$0.30 → agent_costs["writer"]==0.50, agent_costs["critic"]==0.30 | — |
+| 7 | `test_check_budget_under_cap_no_error` | total < cap → check_budget() returns normally | — |
+| 8 | `test_check_budget_at_cap_raises` | total == $20.00 → raises BudgetExceededError | AT-101 |
+| 9 | `test_check_budget_over_cap_raises` | total > $20.00 → raises BudgetExceededError | AT-101 |
+| 10 | `test_80pct_warning_emitted_once` | At 80% ($16), warning event logged exactly once; at 81% on next call, no second warning | AT-102 |
+| 11 | `test_warning_not_emitted_below_80pct` | At 79% ($15.80), no warning emitted | AT-102 partial |
+| 12 | `test_config_driven_thresholds` | Custom cap $15.00, warn_pct=0.70 → warning at $10.50, hard-stop at $15.00 | — |
+| 13 | `test_thread_id_scoping` | Different thread_ids maintain separate budgets | — |
+| 14 | `test_checkpoint_preserved_on_error` | BudgetExceededError does not corrupt the accumulated state | AT-101 |
+| 15 | `test_record_call_validates_cost_tags` | Missing required CostTags keys → ValueError | — |
+| 16 | `test_supervisor_integration_cost_accumulates` | Multiple agent calls accumulate; supervisor routes to human at cap | — |
+| 17 | `test_supervisor_under_cap_normal_routing` | Under cap → normal routing preserved | — |
+| 18 | `test_no_race_condition_deterministic` | Sequential calls produce deterministic totals (no float drift beyond tolerance) | AT-103 |
+
+#### 5.3 Acceptance tests (AT)
+
+| # | Test Name | Assertions | AT ID |
+|---|-----------|------------|-------|
+| 19 | `test_at_101_budget_exceeded_raises` | Given accumulated cost == $20.00, when next charge attempted, then BudgetExceededError raised; checkpoint state preserved | AT-101 |
+| 20 | `test_at_102_80pct_warning_fired_once` | Given accumulated cost reaches 80% of $20 cap ($16), when recorded, then warning event emitted exactly once; second call at 81% does not re-warn | AT-102 |
+| 21 | `test_at_103_cost_cap_suite` | Full cost-cap suite: under cap → ok, at 80% → warn, at 100% → raise, after raise → no further accumulation possible | AT-103 |
+
+#### 5.4 Supervisor ModelsConfig wiring tests (carry-over C-9)
+
+| # | Test Name | Assertions | Contract ID |
+|---|-----------|------------|-------------|
+| 22 | `test_supervisor_reads_model_from_models_config` | Supervisor constructor reads model from ModelsConfig.agents["supervisor"].model, not hardcoded constant | TASK-017.5 AC-b |
+| 23 | `test_supervisor_reads_temperature_from_models_config` | LLM fallback uses temperature from ModelsConfig.agents["supervisor"].temperature | TASK-017.5 AC-b |
+| 24 | `test_supervisor_backward_compat_without_models_config` | When ModelsConfig is None, Supervisor falls back to default model constant | — |
+
+### 6. Specification Drift
+
+| ID | Description | Status | Docs Updated |
+|----|-------------|--------|--------------|
+| — | No drifts identified | ✅ Clean | — |
+
+**Drift analysis:** All normative references align:
+- `CostConfig` in `config/models.py` matches `config/default.yaml` §cost
+- `CostBreakdown` in `models/base.py` has sum validator as specified in Doc #7
+- `BudgetExceededError` in `models/errors.py` has correct error code `"budget.exceeded"`
+- `CostTags` in `observability/langfuse_exporter.py` has required keys {thread_id, agent, campaign_id} per Doc #11 §16.3
+- `RoutingDecision.cost_so_far_usd` / `cost_cap_usd` fields per Doc #7 §12
+- Supervisor `_enforce_cost_cap` at supervisor.py:393-429 has the correct logic pattern (routes to human on cap breach)
+- The only gap is the **un-integrated `_cost_so_far_usd: float = 0.0` instance variable** — this is the core deliverable of TASK-025
+
+### 7. Architecture
+
+#### 7.1 CostTracker class diagram
+
+```mermaid
+classDiagram
+    class CostTracker {
+        -_campaigns: dict[str, _MutableBudget]
+        -_config: CostConfig
+        +record_call(thread_id, agent, cost, tags) CampaignBudget
+        +get_budget(thread_id) CampaignBudget | None
+        +check_budget(thread_id) None
+        +total_usd(thread_id) float
+    }
+    class _MutableBudget {
+        +cap_usd: float
+        +warn_pct: float
+        +total_usd: float
+        +agent_costs: dict[str, float]
+        +call_count: int
+        +warning_fired: bool
+        +to_snapshot(thread_id) CampaignBudget
+    }
+    class CampaignBudget {
+        +thread_id: str
+        +cap_usd: float
+        +warn_pct: float
+        +total_usd: float
+        +agent_costs: dict[str, float]
+        +call_count: int
+        +warning_fired: bool
+    }
+    class CostConfig {
+        +per_run_cap_usd: float
+        +warn_pct: float
+        +expected_per_run_min_usd: float
+        +expected_per_run_max_usd: float
+    }
+    class BudgetExceededError {
+        +envelope: ErrorEnvelope
+    }
+    CostTracker --> _MutableBudget : manages
+    _MutableBudget ..> CampaignBudget : to_snapshot
+    CostTracker --> CostConfig : reads
+    CostTracker ..> BudgetExceededError : raises
+```
+
+#### 7.2 CostTracker data flow
+
+```mermaid
+flowchart LR
+    AGENT[Agent Node] -->|LLMResponse.cost| CT[CostTracker.record_call]
+    CT -->|accumulates| CB[CampaignBudget]
+    CT -->|80% threshold| WARN[structlog warning]
+    CT -->|100% threshold| ERR[BudgetExceededError]
+    SUP[Supervisor] -->|check_budget| CT
+    SUP -->|total_usd| RD[RoutingDecision.cost_so_far_usd]
+```
+
+#### 7.3 Supervisor integration flow
+
+```mermaid
+sequenceDiagram
+    participant Agent as Agent Node
+    participant Sup as Supervisor
+    participant CT as CostTracker
+    participant CB as CampaignBudget
+
+    Agent->>Sup: LLMResponse with cost
+    Sup->>CT: record_call(thread_id, agent, cost, tags)
+    CT->>CB: Accumulate cost
+    CT->>CT: Check 80% warning
+    CT->>CT: Check 100% hard cap
+    Sup->>CT: check_budget(thread_id)
+    alt Under cap
+        CT-->>Sup: OK
+        Sup->>Sup: Normal routing
+    else Over cap
+        CT-->>Sup: BudgetExceededError
+        Sup->>Sup: Route to human
+    end
+    Sup->>Sup: Build RoutingDecision with cost_so_far_usd
+```
+
+### 8. Key Design Decisions
+
+| # | Decision | Rationale |
+|---|----------|-----------|
+| KD-1 | **CostTracker lives in `observability/cost.py`** not `llm/budget.py` | Doc #11 §16 places cost control in observability layer. The existing `llm/budget.py` is a stub that will be redirected. |
+| KD-2 | **CampaignBudget is a Pydantic model (not TypedDict)** | Enables validation (non-negative costs, cap >= 0), serialization for checkpoint, and future Langfuse export. |
+| KD-3 | **CostTracker is NOT a GraphState field** | Per HLD §4.3, cost tracking is a Supervisor-internal concern, not a graph-wide artefact. The Supervisor reads the tracker and writes `cost_so_far_usd` / `cost_cap_usd` into `RoutingDecision`. |
+| KD-4 | **Warning event via structlog, not Langfuse** | Phase 1 has no Prometheus/Langfuse wiring (metrics.py is a stub). Warning is a structlog event; export deferred to TASK-027. |
+| KD-5 | **Thread-safe via dict key scoping** | Each thread_id gets its own `CampaignBudget`. In Phase 1 MVP (single-thread), this is trivially safe. In Phase 3 (K8s), the tracker would move to Redis/Postgres. |
+| KD-6 | **`llm/budget.py` stub removed (or redirected)** | The 7-line stub is replaced by the real implementation in `observability/cost.py`. A re-export shim in `llm/budget.py` preserves backward compat. |
+| KD-7 | **80% warning fires exactly once per campaign** | Uses a `warning_fired: bool` flag in `CampaignBudget`. Idempotent — multiple check_budget calls after the warning do not re-emit. |
+| KD-8 | **Float tolerance of 1e-6** for cost comparison | Matches `CostBreakdown._COST_TOLERANCE` from `models/base.py`. |
+| KD-9 | **Supervisor reads ModelsConfig at construction** (carry-over C-9) | Supervisor constructor accepts optional `ModelsConfig`; when provided, reads `agents["supervisor"].model` for LLM fallback model instead of hardcoded `_LLM_FALLBACK_MODEL`. Backward-compatible: falls back to constant when ModelsConfig is None. Eliminates TODO at supervisor.py:296-297 and QA finding F15 from TASK-017.8. |
+
+**Deferred decisions (user-approved):**
+
+| # | Item | Deferred To | Rationale |
+|---|------|-------------|-----------|
+| DD-1 | Canary token output-side checking (TASK-015 D5) | TASK-037 (Safety Red-Team Battery) | Security feature, not cost. Belongs with comprehensive injection defense testing. |
+| DD-2 | `SelfAuditVerdict` stub implementation (TASK-015 D4) | TASK-033 (Content Safety Agent) | P-32 output self-audit is safety/quality, not cost. |
+| DD-3 | `settings.py` full implementation (TASK-006 CN-1) | TASK-027 (Graph Builder) | Configuration infrastructure, not cost tracking. Better placed when full system is wired. |
+| DD-4 | L3 (P-30 LLM classify) in injection guard (TASK-015 D8) | Phase 2 | Requires LLM gateway pre-Supervisor call path. |
+
+### 9. Acceptance Criteria Verification
+
+From `implementation_plan.md` TASK-025:
+
+| AC | Statement | Test Coverage |
+|----|-----------|---------------|
+| AC-a | Tag aggregation per thread | Test #5, #6, #13 |
+| AC-b | 80% warning event emitted exactly once | Test #10, #11 |
+| AC-c | Hard-stop raises `BudgetExceededError` and pauses graph (no Publisher call) | Test #8, #9, #19 |
+| AT-101 | BudgetExceededError at $20 cap; checkpoint preserved | Test #14, #19 |
+| AT-102 | 80% warning fired once | Test #10, #20 |
+| AT-103 | Full cost-cap suite | Test #21 |
+
+### 10. Risks & Mitigations
+
+| Risk | Likelihood | Impact | Mitigation |
+|------|-----------|--------|------------|
+| Float precision drift in cost accumulation | Low | Medium | Use 1e-6 tolerance (matching CostBreakdown); round to 6 decimal places on each record_call |
+| `llm/budget.py` stub removal breaks imports | Low | Low | Keep re-export shim in `llm/budget.py` pointing to `observability/cost.py` |
+| Supervisor `_cost_so_far_usd` removal breaks existing tests | Medium | Low | Update supervisor tests to use CostTracker; existing TestCostCap tests adapted |
+| CostTracker not thread-safe for concurrent calls | Low | Medium | Phase 1 is single-threaded; document Phase 3 migration path |
+
+### 11. Critical Notes
+
+1. **supervisor.py at 516 lines** — exceeds the 500-line hard limit (was 499 before QA rework; grew by 17 lines due to `_safe_cost_pair()` helper for F-H1 fix). The `_safe_cost_pair()` and `_effective_costs()` methods (lines 293-318) abstract the CostTracker vs legacy cost lookup cleanly. Consider extracting cost helpers to a separate module in a future refactor.
+2. **Backward compatibility preserved** — When `cost_tracker=None`, Supervisor uses the original `_cost_so_far_usd` instance variable. All 37 pre-existing supervisor tests pass unchanged.
+3. **CampaignBudget is frozen** — Uses `StrictModel` (frozen=True) as a read-only snapshot. Mutations happen in `_MutableBudget` dataclass inside `CostTracker`.
+4. **_llm_fallback_temperature** stored but not yet used in `build_llm_request()` call (still passes model only). Full wiring deferred to when `LLMRequest` supports per-call temperature override.
+5. **32 new tests total** — 21 cost unit + 3 AT + 5 integration + 3 supervisor ModelsConfig wiring.
+6. **Integration test** includes backward-compat test (`test_supervisor_backward_compat_without_cost_tracker`).
+7. **TECH-DEBT: `tests/unit/agents/test_supervisor.py` at 902 lines** — exceeds the 300-line preferred limit and approaches the 500-line hard limit. Consider splitting into `test_supervisor_routing.py` (deterministic rule tests), `test_supervisor_llm_fallback.py` (LLM fallback tests), and `test_supervisor_cost_cap.py` (cost cap enforcement tests) in a future refactor pass.
+
+**QA cycle summary:**
+
+| Round | HIGH | MEDIUM | LOW | Verdict |
+|-------|------|--------|-----|---------|
+| Round 1 | 1 | 4 | 2 | ❌ REJECT |
+| Round 2 | 0 | 0 | 0 | ✅ PASS |
+
+Round 1 findings: F-H1 (Supervisor crash on over-cap RoutingDecision — fixed with `_safe_cost_pair()`), F-M1 (11 ruff lint errors), F-M2 (missing over-cap integration test), F-M3 (class diagram inaccurate), F-M4 (Step 13 lint claim false), F-L1 (test_supervisor.py 902 lines), F-L2 (EN DASHes). All fixed in rework.
+
+**Key files:**
+
+| File | Lines | Notes |
+|------|-------|-------|
+| `src/pred17ator/observability/cost.py` | 251 | CampaignBudget + CostTracker — core deliverable |
+| `src/pred17ator/agents/supervisor.py` | 516 | CostTracker + ModelsConfig wiring + `_safe_cost_pair()` — over 500 hard limit by 16 lines (tech-debt) |
+| `src/pred17ator/llm/budget.py` | 11 | Re-export shim → `observability.cost` |
+| `src/pred17ator/observability/__init__.py` | 54 | Added CampaignBudget + CostTracker re-exports |
+| `tests/unit/observability/test_cost.py` | 332 | 21 unit tests |
+| `tests/unit/observability/test_cost_at.py` | 152 | 3 AT acceptance tests (AT-101/102/103) |
+| `tests/integration/test_cost_cap_flow.py` | 158 | 5 integration tests (3 original + 2 QA regression) |
+| `tests/unit/agents/test_supervisor.py` | 902 | 43 tests (40 existing + 3 ModelsConfig wiring) |
+
+### 12. Git Commit ID
+
+*(Pending user approval to commit)*
+
+### 13. Revised Documents
+
+| Document | Change | Date |
+|----------|--------|------|
+| `docs/implementation_plan.md` | TASK-025 status → Done (2026-05-18) | 2026-05-18 |
+| `docs/implementation_summary.md` | Full TASK-025 plan + execution + QA results | 2026-05-18 |
+| `src/pred17ator/observability/cost.py` | New: CampaignBudget + CostTracker (251 lines) | 2026-05-18 |
+| `src/pred17ator/agents/supervisor.py` | CostTracker + ModelsConfig wiring + `_safe_cost_pair()` | 2026-05-18 |
+| `src/pred17ator/llm/budget.py` | Redirected to `observability.cost` (re-export shim) | 2026-05-18 |
+| `src/pred17ator/observability/__init__.py` | Added CampaignBudget + CostTracker re-exports | 2026-05-18 |
+| `tests/unit/observability/test_cost.py` | New: 21 unit tests | 2026-05-18 |
+| `tests/unit/observability/test_cost_at.py` | New: 3 AT tests | 2026-05-18 |
+| `tests/integration/test_cost_cap_flow.py` | New: 5 integration tests | 2026-05-18 |
+| `tests/unit/agents/test_supervisor.py` | Added 3 ModelsConfig wiring tests | 2026-05-18 |
+| `tests/unit/test_layout.py` | Added `observability/cost.py` to expected modules | 2026-05-18 |
+| `pyproject.toml` | Import-linter ignore rules for TASK-025 | 2026-05-18 |

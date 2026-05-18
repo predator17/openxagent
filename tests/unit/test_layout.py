@@ -120,6 +120,7 @@ REQUIRED_STUB_MODULES = [
     "observability/redaction.py",
     "observability/langfuse_exporter.py",
     "observability/metrics.py",
+    "observability/cost.py",
     "ui/theme.py",
     "ui/state_binding.py",
     "utils/ids.py",

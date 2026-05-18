@@ -1,6 +1,6 @@
 opencode -s ses_1c9a21283ffezBH0xjcs586sfp
 
-win:
+opencode -s ses_1c7576c12ffe1jMFDSkaYJf6wE
 
 <!-- Doc version: 1.1 · Last updated: 2026-05-11 · Status: Phase-1-in-progress · Owner: AI Project Manager Agent · Source of truth: PRD v1.4 + Docs #2..#13 (v1.1/v1.2) -->
 <!-- v1.1 changelog: full self-review against PRD v1.4 + Docs #2..#13. Fixes: (a) AT-range citations realigned to Doc #9 §19.1 mapping (Req 1→AT-001..010, Req 2→AT-011..025, Req 3→AT-026..038, Req 4→AT-039..052, Req 5→AT-053..064, Req 6→AT-065..078, Req 7→AT-079..088, US E2E→AT-089..093, Cycle Bounds→AT-094..100, Cost cap→AT-101..103, No-auto-publish→AT-104..106, Safety→AT-107..110); (b) Phase-block AT ranges in TASK-028/040/048 redefined along requirement boundaries instead of arbitrary block boundaries; (c) Doc #11 section refs corrected (§14 Observability, §10/§11 Backup/Restore, §16 Cost Control, §13 Scaling); (d) Doc #13 section refs corrected (§6 Critic Calibration, §10 Latency Telemetry, §11 Observability Architecture); (e) HLD §3.2 → HLD §3 (NFR table); (f) ADR-0006 mis-citation removed from TASK-002 (CI gates trace to Standards Doc #6 + Doc #9 §20, not ADR-0006 which is Pydantic strict-mode); (g) Phase-1 Publisher safety semantics clarified — Phase 1 has no Safety Agent (per PRD §Implementation Phases), so the WeChat-policy gate cited in TASK-024 applies only when WeChat is the chosen single platform AND only after TASK-033 lands in Phase 2; until then WeChat is not a valid Phase-1 single-platform target; (h) added missing prompt references: P-08b (editor feedback), P-12 (writer partial regen), P-24/P-25/P-26 (publisher prompts), P-29 (style keyword extraction), P-32 (output self-audit); (i) AT-085 Unicode-Tag stripping (Doc #9 §19.2) added to TASK-015 acceptance; (j) TASK-029 anchor corrected to AT-070 (per Doc #9 §19.2 canonical entry); (k) TASK-013 latency benchmark trace includes AT-094 (cycle-exhaustion routing) in addition to CT-routing-001/002. -->
@@ -505,6 +505,7 @@ flowchart TD
 
 **Task ID:** TASK-025
 **Title:** Cost tracker + budget cap enforcement
+**Status:** Done (2026-05-18)
 **Description:** **TDD.** Implement `observability/cost.py` aggregating LiteLLM tags into a per-thread `CampaignBudget`; emit dashboard event at 80 % threshold; **hard-stop** the run when 100 % of `$20` cap is reached (ADR-0012, BR-07).
 **Source Documents:** PRD §NFRs, §Cost Model; Doc #11 §16 (Cost Control & Budget Enforcement); Doc #9 AT-101..AT-103 (Cost cap); Doc #13 §9 (Cost & Budget Telemetry); ADR-0012; BR-07.
 **Acceptance Criteria:**

@@ -825,3 +825,78 @@ class TestDeriveLastBestDraft:
         result = await supervisor(state)
         assert "last_best_draft" in result
         assert result["last_best_draft"] is d2
+
+
+# ---------------------------------------------------------------------------
+# Test: TASK-025 ModelsConfig wiring (carry-over C-9)
+# ---------------------------------------------------------------------------
+
+
+class TestModelsConfigWiring:
+    """Verify Supervisor reads model settings from ModelsConfig (#22-#24)."""
+
+    def test_supervisor_reads_model_from_models_config(self) -> None:
+        """When models_config is provided, supervisor reads model from it."""
+        from pred17ator.config.models import ModelRoutingEntry, ModelsConfig
+
+        models_config = ModelsConfig(
+            defaults=ModelRoutingEntry(
+                model="gpt-4o-mini",
+                temperature=0.5,
+                max_tokens=1000,
+                timeout_seconds=30,
+            ),
+            agents={
+                "supervisor": ModelRoutingEntry(
+                    model="anthropic/claude-opus-4-7",
+                    temperature=0.1,
+                    max_tokens=2048,
+                    timeout_seconds=60,
+                ),
+            },
+        )
+
+        sup = Supervisor(
+            rule_engine=_RuleEngine(ROUTING_YAML),
+            gateway=None,
+            models_config=models_config,
+        )
+        assert sup._llm_fallback_model == "anthropic/claude-opus-4-7"
+
+    def test_supervisor_reads_temperature_from_models_config(self) -> None:
+        """Supervisor reads temperature from models_config."""
+        from pred17ator.config.models import ModelRoutingEntry, ModelsConfig
+
+        models_config = ModelsConfig(
+            defaults=ModelRoutingEntry(
+                model="gpt-4o-mini",
+                temperature=0.5,
+                max_tokens=1000,
+                timeout_seconds=30,
+            ),
+            agents={
+                "supervisor": ModelRoutingEntry(
+                    model="anthropic/claude-opus-4-7",
+                    temperature=0.1,
+                    max_tokens=2048,
+                    timeout_seconds=60,
+                ),
+            },
+        )
+
+        sup = Supervisor(
+            rule_engine=_RuleEngine(ROUTING_YAML),
+            gateway=None,
+            models_config=models_config,
+        )
+        assert sup._llm_fallback_temperature == pytest.approx(0.1)
+
+    def test_supervisor_backward_compat_without_models_config(self) -> None:
+        """Without models_config, Supervisor uses _LLM_FALLBACK_MODEL constant."""
+        from pred17ator.agents._llm_fallback import _LLM_FALLBACK_MODEL
+
+        sup = Supervisor(
+            rule_engine=_RuleEngine(ROUTING_YAML),
+            gateway=None,
+        )
+        assert sup._llm_fallback_model == _LLM_FALLBACK_MODEL
