@@ -253,8 +253,8 @@ class Supervisor:
                     False,
                 )
             ),
-            # TODO(TASK-024): derive from PublishReceipt when Publisher lands
-            "published": False,
+            # TASK-024: derived from published field in GraphState
+            "published": bool(state.get("published") is True),
             "topic_selected": (state.get("topic_proposal") is not None),
             "trends_scanned": (
                 state.get("messages") is not None and len(state.get("messages", [])) > 0

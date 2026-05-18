@@ -175,7 +175,7 @@ pred17ator/
 | Critic | `current_draft`, `visual_assets` | — | `critic_history`, `messages` |
 | Safety | `current_draft`, `visual_assets` | `safety_report` | `messages` |
 | Human Checkpoint | all | `human_approved` | `feedback_history`, `messages` |
-| Publisher | approved artefacts | — | `messages` |
+| Publisher | approved artefacts | `published` | `messages` |
 | Analyst | `PublishReceipt`, Memory | — (writes to Memory only) | `messages` |
 
 > **Invariant.** No node other than the Supervisor mutates `iteration_count`. Pydantic models are **frozen** (`model_config = ConfigDict(frozen=True)`) for all artefact outputs to prevent accidental in-place mutation across nodes.
@@ -370,6 +370,7 @@ class GraphState(TypedDict):
     visual_assets: VisualOutput | None
     safety_report: SafetyOutput | None
     human_approved: bool | None              # TASK-023: set by Human Checkpoint on approval (BR-01)
+    published: bool | None                   # TASK-024: set by Publisher on successful publish; activates rule P3
 
     # --- Append-only histories (checkpointed; reducer = list concat) ---
     critic_history: Annotated[list["CriticOutput"], add]

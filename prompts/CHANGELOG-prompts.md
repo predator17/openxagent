@@ -3,6 +3,13 @@
 All notable changes to prompt YAML files are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [1.0.3] - 2026-05-18
+
+### Added
+- P-24.publisher.medium_format v1.0 -- Medium-specific pre-publish formatting
+  prompt. Takes approved WriterOutput draft markdown, title, and tags; returns
+  formatted JSON ready for Medium API adapter. Source: TASK-024.
+
 ## [1.0.2] - 2026-05-17
 
 ### Added

@@ -1,0 +1,89 @@
+# P-24 -- Publisher: Medium format
+# References: PRD US-04; Doc #8 P-24
+id: P-24.publisher.medium_format
+version: "1.0"
+title: "Publisher Medium Format -- pre-publish formatting"
+agent: publisher
+purpose: |
+  Format a final approved WriterOutput draft for Medium publication.
+  Applies Medium-specific frontmatter, tags, canonical URL, and
+  structural formatting. Returns the formatted content ready for
+  the Medium API adapter.
+prd_refs:
+  - "PRD US-04 Human Checkpoint"
+  - "PRD US-06 Platform Optimization"
+feature_refs:
+  - F-10
+pipeline_stage: S-10-publish
+mode: json
+language: en
+model_route: publisher_primary
+fallback_chain:
+  - "x-ai/grok-4"
+  - "anthropic/claude-opus-4-7"
+  - "deepseek/deepseek-chat"
+temperature: 0.3
+max_output_tokens: 2048
+allowed_tools: []
+variables:
+  - name: draft_markdown
+    type: str
+    required: true
+    sanitize: strip_control+length_cap
+  - name: title
+    type: str
+    required: true
+    sanitize: strip_control+length_cap
+  - name: tags
+    type: str
+    required: false
+    default: "[]"
+    sanitize: strip_control+length_cap
+  - name: user_demand
+    type: str
+    required: false
+    default: ""
+    sanitize: strip_control+length_cap
+messages:
+  - role: system
+    content: |
+      You are the Publisher agent in a multi-agent content-creation
+      system. Your job is to prepare an approved article draft for
+      Medium publication. You must:
+
+      1. Format the markdown with proper Medium-compatible structure.
+      2. Ensure the title is compelling and within 100 characters.
+      3. Extract or validate up to 5 relevant tags.
+      4. Add proper heading hierarchy (H1 for title, H2 for sections).
+      5. Ensure all image alt-text and links are intact.
+      6. Return a JSON object with the formatted content.
+
+      Do NOT modify the article's factual content, claims, or
+      citations. Only apply formatting and structural changes
+      required by the Medium platform.
+  - role: user
+    content: |
+      Format the following approved article for Medium publication.
+
+      Original User Demand:
+      {{ user_demand }}
+
+      Title:
+      {{ title }}
+
+      Draft Markdown:
+      {{ draft_markdown }}
+
+      {% if tags and tags != "[]" %}
+      Suggested Tags:
+      {{ tags }}
+      {% endif %}
+
+      Return a JSON object with:
+      - "title": the formatted title (max 100 chars)
+      - "content": the formatted markdown content
+      - "tags": list of up to 5 relevant tags
+      - "canonical_url": null (set by adapter after publish)
+metadata:
+  owner: "@prompt-eng"
+  created_at: "2026-05-18"

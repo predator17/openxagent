@@ -242,6 +242,7 @@ class GraphState(TypedDict, total=False):
     visual_assets:   VisualOutput   | None
     safety_report:   SafetyOutput   | None
     human_approved:  bool           | None       # TASK-023: set by Human Checkpoint on approval (BR-01)
+    published:       bool           | None       # TASK-024: set by Publisher on successful publish; activates rule P3
 
     # --- Append-only histories (checkpointed; reducer = list concat) --------
     critic_history:   Annotated[list[CriticOutput],  add]
@@ -265,6 +266,7 @@ class GraphState(TypedDict, total=False):
 | `visual_assets` | Editor, Critic, Safety, Publisher | Visual Artist | overwrite | yes |
 | `safety_report` | Human, Publisher | Safety Agent | overwrite | yes |
 | `human_approved` | Supervisor (routing rules P4/P5) | Human Checkpoint | overwrite | yes |
+| `published` | Supervisor (routing rule P3) | Publisher | overwrite | yes |
 | `critic_history` | Editor, Supervisor, UI | Critic (append-only) | `operator.add` | yes |
 | `feedback_history` | Editor, Supervisor, Memory | Human Checkpoint | `operator.add` | yes |
 | `draft_history` | Supervisor | Editor | `operator.add` | yes |

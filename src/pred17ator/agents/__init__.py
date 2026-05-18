@@ -8,10 +8,12 @@ Public API:
     Critic -- 7-dimension rubric scoring with frozen weights (P-14/P-15).
     Editor -- section-targeted edits from Critic/User feedback (P-08/P-08b).
     Writer -- platform-adapted drafts (Medium/WeChat/X, P-09).
+    Publisher -- platform adapters with rollback (P-24, Phase 1 Medium).
 """
 
 from pred17ator.agents.critic import Critic
 from pred17ator.agents.editor import Editor
+from pred17ator.agents.publisher import Publisher
 from pred17ator.agents.researcher import Researcher
 from pred17ator.agents.scout import Scout
 from pred17ator.agents.supervisor import Supervisor
@@ -21,6 +23,7 @@ from pred17ator.agents.writer import Writer
 __all__ = [
     "Critic",
     "Editor",
+    "Publisher",
     "Researcher",
     "Scout",
     "Supervisor",

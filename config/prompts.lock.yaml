@@ -16,3 +16,4 @@ locks:
   P-28.memory.pii_redact: "1.0"
   P-12.writer.partial_regen: "1.0"
   P-27.human_checkpoint.notification: "1.0"
+  P-24.publisher.medium_format: "1.0"

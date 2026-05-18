@@ -28,7 +28,7 @@ from pred17ator.models.tools import (
 )
 from pred17ator.tools.images.clip_similarity import ClipSimilarityStub
 from pred17ator.tools.images.grok_imagine import GrokImagineStub
-from pred17ator.tools.publishing.medium import MediumPublisherStub
+from pred17ator.tools.publishing.stub import MediumPublisherStub
 from pred17ator.tools.publishing.wechat import WeChatPublisherStub
 from pred17ator.tools.publishing.x import XPublisherStub
 from pred17ator.tools.safety import SafetyModerationStub

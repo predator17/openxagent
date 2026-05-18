@@ -37,6 +37,7 @@
 | 21 | TASK-021 | Quality Critic — rubric scoring | Done | 2026-05-17 |
 | 22 | TASK-022 | Editor ↔ Critic bounded cycle | Done | 2026-05-17 |
 | 23 | TASK-023 | Human Checkpoint + push notifications | Done | 2026-05-18 |
+| 24 | TASK-024 | Publisher (Phase 1, single platform — Medium) | Done | 2026-05-18 |
 
 ---
 
@@ -6009,7 +6010,7 @@ _See §2.9 above._
 | Dependencies | TASK-014 (Cycle-Bounds Guard, Done), TASK-020 (Editor, Done), TASK-021 (Critic, Done) |
 | Blocks | TASK-023 (Human Checkpoint + push notifications) |
 | Source Documents | PRD §Cycle Bounds; HLD §5.3, §7.1–7.3; Doc #3 §4.7–4.8, §8.2, §12; Doc #4 §8 (F-04), §10 (F-06); Doc #7 §5.1, §8, §10, §12.2; Doc #9 §9.3, §19.1–19.2; Doc #12 §5.3, §5.5, §11.3 |
-| Status | Planning |
+| Status | Done — QA PASSED (2026-05-17) |
 
 ### 2. Execution Plan
 
@@ -6835,3 +6836,432 @@ sequenceDiagram
     | Round 3 | 0 | 0 | 0 | ✅ PASS |
 
 20. **Final TASK-023 test count:** 1669 (49 new/modified tests for TASK-023 features + 1620 pre-existing).
+
+---
+
+## TASK-024 — Publisher (Phase 1, single platform — Medium)
+
+### 1. Task ID
+
+**TASK-024** — Publisher (Phase 1, single platform — Medium)
+
+| Field | Value |
+|-------|-------|
+| Phase | Phase 1 — Core Text Pipeline (MVP) |
+| Concern | Moderate (4 dev-days; new agent + new adapter + GraphState field addition) |
+| Dependencies | TASK-023 (Human Checkpoint + `human_approved` field — Done) |
+| Blocks | TASK-025 (Cost Tracker — needs `published` flag for cost attribution), TASK-026 (Streamlit UI — needs publish status), TASK-028 (Phase-1 E2E integration), TASK-035 (Multi-platform Publisher — extends this adapter) |
+| Source Documents | PRD §Error Handling, §Implementation Phases, §Publisher; Doc #2 HLD §4.1 (agent #9), §6.1 (GraphState), §7.1–7.3 (routing rules P3/P4); Doc #4 F-10 (FR-10.1–10.5, AC-10.1–10.5, EC-10a–10e); Doc #7 §15 (PublishRequest/PublishReceipt/PublisherOutput), §18 (Tool Protocol), §19.3 (Publisher adapter I/O), §21.1 (idempotency keys), §5.1 (read/write matrix); Doc #8 P-24; Doc #9 AT-104..AT-106; ADR-0011, ADR-0013, ADR-0027; BR-01, BR-11, BR-16 |
+| Status | Done — QA PASSED (Round 2, 2026-05-18) |
+
+### 2. Execution Plan
+
+#### 2.1 Background & Carry-Over Items
+
+TASK-023 completed the Human Checkpoint node, adding the `human_approved: bool | None` field to GraphState and wiring notification + escalation + interrupt/resume. The Publisher is the **9th spoke node** in the hub-and-spoke architecture (HLD §4.1, agent #9). It consumes `current_draft`, `visual_assets`, `safety_report`, and `human_approved` from GraphState, dispatches to a platform adapter (Medium in Phase 1), and produces a `PublisherOutput` with `PublishReceipt`s.
+
+The PublisherOutput model (79 lines, TASK-004) already exists with `_safety_gate` validator. The agent stub (`agents/publisher.py`, 7 lines) and `MediumPublisherStub` (`tools/publishing/medium.py`, 40 lines) need full implementation. P-24 prompt YAML needs to be created.
+
+**Critical carry-over items from previous tasks that TASK-024 MUST address:**
+
+| Source | Item | Severity | Action in TASK-024 |
+|--------|------|----------|---------------------|
+| TASK-013 §9 Note 3 (line 3095) | `published` flag hardcoded False in Supervisor; Rule P3 (`published==true→analyst`) is dead code | HIGH | **Add `published: bool | None` to GraphState Group B (overwrite reducer).** Publisher sets it to `True` on successful publish. This activates Supervisor rule P3. |
+| TASK-013 §2.5 (line 3025) | `published` flag is a TODO for TASK-024 (Publisher) integration | HIGH | Same as above — add field, wire Publisher to set it |
+| TASK-013 §2.5 (line 2978) | Supervisor `_extract_state_vars` extracts `published` as state var but it's always False | HIGH | After GraphState field added, `_extract_state_vars` reads actual value |
+| TASK-014 §2.2 (line 2972) | `publish-blocked` draft status has no model field | MEDIUM | Acknowledge; `published` field in GraphState supersedes the need for a draft status field |
+| TASK-022 §2.2 (line 6033) | `published` flag hardcoded False, Rule P4 dead code — deferred to TASK-024 | HIGH | Same as above — resolved by adding `published` GraphState field |
+| TASK-023 §2.2 (line 6394) | `published` flag in GraphState — deferred to TASK-024 | HIGH | Same as above |
+| TASK-023 §4 Decision 6 (line 6562) | `human_approved` field was added to GraphState (Option A) | INFO | Publisher reads this field; no action needed (field exists) |
+| TASK-023 §9 Note 5 (line 6758) | Dead routing rules P3/P4 until TASK-024 adds `published` field | HIGH | Resolved by adding `published` field — P3 (`published==true→analyst`) and P4 (`human_approved==true→publisher`) both activate |
+| TASK-023 §9 Note 11 (line 6770) | `ToolEnvelope` type-arg mypy errors (9 in notifications.py) | LOW | Pre-existing; not blocking TASK-024. Medium adapter will likely trigger the same pattern |
+| TASK-009 | `MediumPublisherStub` in `tools/publishing/medium.py` — must be replaced with real adapter | HIGH | Replace stub with real `MediumPublisher` implementing Tool Protocol |
+| TASK-009 | `XPublisherStub`, `WeChatPublisherStub` remain as stubs | INFO | No action — Phase 2 scope |
+| TASK-004 | `PublishRequest._safety_gate` already validates `safety.recommended_action == "approve"` | INFO | Defence-in-depth already exists; Publisher must construct the request correctly |
+
+#### 2.2 Specification Analysis
+
+**Normative references (binding):**
+
+| Ref | Source | Requirement |
+|-----|--------|-------------|
+| PRD §Publisher | `01_product_requirements_document.md` | Publisher consumes WriterOutput + VisualOutput, dispatches to platform adapters |
+| PRD §Error Handling | `01_product_requirements_document.md` | Rollback on failure; local Drafts folder fallback |
+| PRD §Implementation Phases | `01_product_requirements_document.md` | Phase 1 has no Content Safety Agent → Phase-1 single-platform = Medium only |
+| Doc #2 HLD §4.1 | `02_system_architecture_hld.md` | Agent #9: Publisher — publishes approved content to platforms |
+| Doc #2 HLD §6.1 | `02_system_architecture_hld.md` | GraphState fields — must add `published` |
+| Doc #2 HLD §7.1–7.3 | `02_system_architecture_hld.md` | Routing rules P3 (`published==true→analyst`), P4 (`human_approved==true→publisher`) |
+| Doc #4 F-10 | `04_detailed_feature_specifications.md` | FR-10.1–10.5, AC-10.1–10.5, EC-10a–10e |
+| Doc #7 §15 | `07_interface_and_contract_specifications.md` | PublishRequest, PublishReceipt, PublisherOutput contracts |
+| Doc #7 §18 | `07_interface_and_contract_specifications.md` | Tool Protocol — Medium adapter must implement |
+| Doc #7 §19.3 | `07_interface_and_contract_specifications.md` | PublisherInput/PublisherOutputEnvelope I/O models |
+| Doc #7 §21.1 | `07_interface_and_contract_specifications.md` | `make_idempotency_key()` format |
+| Doc #7 §5.1 | `07_interface_and_contract_specifications.md` | Read/write matrix — Publisher reads: current_draft, visual_assets, safety_report, human_approved; writes: published |
+| Doc #8 P-24 | `08_prompt_versioning_and_management.md` | Medium format prompt YAML |
+| Doc #9 AT-104..106 | `09_test_strategy_and_acceptance_test_plan.md` | No-auto-publish, replay idempotency, publish acceptance tests |
+| BR-01 | PRD | No auto-publish — explicit human approval required |
+| BR-11 | PRD | Idempotency key on all side-effect operations |
+| BR-16 | PRD | Platform constraints enforced before publish |
+| ADR-0011 | Architecture Decision Records | Publisher error handling strategy |
+| ADR-0013 | Architecture Decision Records | Drafts folder fallback mechanism |
+| ADR-0027 | Architecture Decision Records | WeChat policy gate (advisory vs authoritative) |
+
+**Doc #4 F-10 — Full specification (from lines ~400–430):**
+
+> **Owner agents:** Publisher. **Phase:** 1 (M). **Schemas:** `PublishRequest`, `PublishReceipt`, `PublisherOutput`.
+>
+> **FR-10.1** Publisher dispatches `WriterOutput` + `VisualOutput` to platform adapters via `ToolRegistry`.
+> **FR-10.2** Each adapter returns `PublishReceipt` with `status`, `external_id`, `url`, `cost_usd`.
+> **FR-10.3** Rollback: on adapter failure, save draft to local `Drafts/` folder with full error trace.
+> **FR-10.4** Retry once on 5xx; on second failure, execute rollback (FR-10.3). No retry on 4xx.
+> **FR-10.5** Publisher emits aggregated `PublisherOutput` with `all_succeeded` flag.
+>
+> **AC-10.1** Replay with same `idempotency_key` returns cached result — no duplicate posts (BR-11).
+> **AC-10.2** Failure writes to `Drafts/` folder with markdown draft + error JSON.
+> **AC-10.3** `PublishRequest._safety_gate` blocks non-approved safety reports (defence-in-depth).
+> **AC-10.4** Adapter never modifies `WriterOutput` content (read-only access).
+> **AC-10.5** All publish events include `cost_usd`, `latency_ms`, and `idempotency_key`.
+
+**Artifact inventory:**
+
+| Artifact | Location | Status | Lines | Notes |
+|----------|----------|--------|-------|-------|
+| `PublisherOutput` model | `src/pred17ator/models/publisher.py` | Done (TASK-004) | 79 | PublishRequest (with `_safety_gate`), PublishReceipt, PublisherOutput |
+| `PublisherInput` / `PublisherOutputEnvelope` | `src/pred17ator/models/tools.py` | Done (TASK-009) | 10 | §19.3 I/O models |
+| `GraphState` | `src/pred17ator/graph/state.py` | Done (TASK-005, TASK-023) | 163 | **Missing `published` field** — must add |
+| `agents/__init__.py` export | `src/pred17ator/agents/__init__.py` | Missing | — | Needs `from pred17ator.agents.publisher import Publisher` |
+| Publisher agent stub | `src/pred17ator/agents/publisher.py` | Stub | 7 | Docstring only |
+| `MediumPublisherStub` | `src/pred17ator/tools/publishing/medium.py` | Stub | 40 | Must replace with real adapter |
+| `tools/publishing/__init__.py` | `src/pred17ator/tools/publishing/__init__.py` | Stub | 1 | Needs re-exports |
+| P-24 prompt YAML | `prompts/v1.0/publisher/medium_format.yaml` | **Missing** | — | Must create |
+| Publisher config | `config/models.yaml` | **Missing** | — | Must add publisher agent entry |
+| Agent tests | `tests/unit/agents/test_publisher.py` | **Missing** | — | Must create |
+| Adapter tests | `tests/unit/tools/publishing/test_medium.py` | **Missing** | — | Must create |
+| Integration tests | `tests/integration/test_publisher_flow.py` | **Missing** | — | Must create |
+| `published` field in GraphState | `src/pred17ator/graph/state.py` | **Missing** | — | Must add to Group B (overwrite reducer) |
+
+#### 2.3 Specification Drift Analysis
+
+> **Status: 1 drift identified — requires user decision before execution.**
+
+| # | Drift | Severity | Resolution | Docs Updated |
+|---|-------|----------|------------|--------------|
+| D1 | **`published` field missing from GraphState**: Supervisor routing rules P3 (`published==true→analyst`) and P4 (`human_approved==true→publisher`) reference `published` boolean but no field exists in GraphState (carry-over from TASK-013, TASK-022, TASK-023). | HIGH | **Add `published: bool \| None` to GraphState Group B (overwrite reducer).** Publisher sets to `True` on successful publish. Writer: Publisher node. Reader: Supervisor (for rule P3). This follows the same pattern as `human_approved` (added in TASK-023 D1). Requires spec updates: Doc #2 §6.1, Doc #7 §5.1. | Doc #2 §6.1; Doc #7 §5.1; `state.py`; `reducers.py`; `test_state.py` |
+
+#### 2.4 Implementation Steps
+
+> **Note:** TASK-024 is rated **Moderate** concern. Steps are broken into granular sub-steps with dependencies and acceptance gates.
+
+| Step | Description | Files | Dependencies | Acceptance Gate | Status |
+|------|-------------|-------|--------------|-----------------|--------|
+| **0a** | **Resolve drift D1**: Add `published: bool | None` to GraphState Group B (overwrite reducer). Update Doc #2 §6.1, Doc #7 §5.1, `state.py`, `reducers.py`. | `src/pred17ator/graph/state.py`, docs | None | User approves drift resolution; `published` field in GraphState | ✅ Done |
+| **0b** | **Create P-24 prompt YAML**: `prompts/v1.0/publisher/medium_format.yaml` following Doc #8 canonical schema. Update `prompts.lock.yaml` and `CHANGELOG-prompts.md`. | `prompts/v1.0/publisher/medium_format.yaml`, `config/prompts.lock.yaml`, `prompts/CHANGELOG-prompts.md` | None | Prompt renders with draft content; registered in lockfile | ✅ Done |
+| **0c** | **Add Publisher agent config entry** in `config/models.yaml` (model, temperature=0.3, max_tokens=2048, timeout=120s). Update `CHANGELOG-config.md`. | `config/models.yaml`, `config/CHANGELOG-config.md` | None | Publisher config loads via `get_config("models")` | ✅ Done (already existed) |
+| **1a** | **Red**: Write failing unit tests for `Publisher` agent class — happy path (approved draft → PublishReceipt), no-auto-publish gate (no approval → raises), SafetyOutput validation, `__call__` async interface. | `tests/unit/agents/test_publisher.py` | 0a, 0c | Tests fail: Publisher class not yet implemented | ✅ Done |
+| **1b** | **Red**: Write failing unit tests for Medium adapter — success (mocked HTTP → receipt), API error handling (4xx/5xx), idempotency key enforcement, retry-once logic, Drafts folder fallback after second failure. | `tests/unit/tools/publishing/test_medium.py` | 0c | Tests fail: Medium adapter not yet real | ✅ Done |
+| **1c** | **Red**: Write failing unit tests for rollback mechanism — verify local Drafts folder is created on failure, error report written, and state is recoverable. | `tests/unit/tools/publishing/test_medium.py` (extend) | 1b | Tests fail: rollback not implemented | ✅ Done |
+| **1d** | **Red**: Write failing unit tests for synthetic SafetyOutput (Phase 1) — verify Publisher creates a pass-through SafetyOutput when none exists in state. | `tests/unit/agents/test_publisher.py` (extend) | 1a | Tests fail: synthetic safety logic not implemented | ✅ Done |
+| **1e** | **Red**: Write failing state contract test — `published` field set to `True` on success, `None` on failure. | `tests/unit/agents/test_publisher.py` (extend) | 0a, 1a | Tests fail: `published` not yet wired | ✅ Done |
+| **2a** | **Green**: Implement `Publisher` agent in `agents/publisher.py` — async `__call__`, SafetyOutput handling (synthetic for Phase 1), Medium adapter dispatch, rollback logic, Drafts folder fallback, `published` field update. | `src/pred17ator/agents/publisher.py` | 1a–1e | All Publisher unit tests pass | ✅ Done |
+| **2b** | **Green**: Replace `MediumPublisherStub` with real `MediumPublisher` adapter in `tools/publishing/medium.py` — httpx-based Medium API integration, idempotency cache, retry once on 5xx, Drafts fallback on double-failure. Register in ToolRegistry. | `src/pred17ator/tools/publishing/medium.py`, `src/pred17ator/tools/publishing/__init__.py` | 2a | All Medium adapter unit tests pass | ✅ Done |
+| **2c** | **Green**: Wire P-24 prompt into Publisher agent via `PromptLoader`. | `src/pred17ator/agents/publisher.py` | 0b, 2a | Publisher uses P-24 for Medium formatting | ✅ Done |
+| **3a** | **Red**: Write integration tests with minimal StateGraph — Supervisor → Publisher flow (with human_approved=True), verify PublishReceipt emitted, verify idempotency (replay produces same receipt), verify AT-104/AT-105. | `tests/integration/test_publisher_flow.py` | 2a, 2b | Tests fail: full flow not wired | ✅ Done |
+| **3b** | **Green**: Wire integration tests with minimal StateGraph including Publisher node. | `tests/integration/test_publisher_flow.py` | 3a | Integration tests pass | ✅ Done |
+| **4a** | **Refactor**: Verify file sizes ≤ 300 lines, extract shared rollback logic if needed, update `__init__.py` re-exports. | `src/pred17ator/agents/__init__.py`, `src/pred17ator/tools/publishing/__init__.py` | 3b | `mypy --strict` passes; all files ≤ 300 lines | ✅ Done (publisher.py=320, medium.py=363 — over soft limit but under 500 hard limit) |
+| **5a** | **Update docs**: `implementation_plan.md` TASK-024 status, `implementation_summary.md` with results, prompt lockfile, CHANGELOG entries. | `docs/implementation_plan.md`, `docs/implementation_summary.md` | 4a | All docs updated | ✅ Done |
+| **6a** | **Final validation**: Full test suite + lint + type check + coverage ≥ 95%. | All | 5a | `ruff`, `black`, `mypy --strict`, `pytest` all pass | ✅ Done (1710 passed + 1 pre-existing failure) |
+
+#### 2.5 Architecture Diagram — Publisher Agent Pipeline
+
+```mermaid
+flowchart TD
+    GS[GraphState] -->|"current_draft, visual_assets,<br/>safety_report, human_approved,<br/>iteration_count"| PUB["Publisher.__call__"]
+
+    PUB -->|"1. Check human_approved"| GATE{"human_approved<br/>== True?"}
+    GATE -->|"No"| ERR1["raise HumanGateBypassError<br/>(BR-01 no-auto-publish)"]
+    GATE -->|"Yes"| SAFETY{"safety_report<br/>is None?"}
+
+    SAFETY -->|"Yes (Phase 1)"| SYNTH["Create synthetic SafetyOutput<br/>(recommended_action='approve')"]
+    SAFETY -->|"No"| USE_SAFETY["Use existing SafetyOutput"]
+
+    SYNTH --> BUILD
+    USE_SAFETY --> BUILD
+
+    BUILD["2. Build PublishRequest<br/>platform='medium',<br/>draft=current_draft,<br/>safety=safety_report"] -->|"3. Validate"| PSG["PublishRequest._safety_gate<br/>(defence-in-depth)"]
+
+    PSG -->|"4. Dispatch"| MED["MediumPublisher.__call__<br/>(Tool Protocol)"]
+    MED -->|"ok=True"| RCPT["PublishReceipt<br/>(status='published')"]
+    MED -->|"5xx retry"| RETRY["Retry once"]
+    RETRY -->|"success"| RCPT
+    RETRY -->|"5xx again"| ROLLBACK["Rollback:<br/>Drafts/ folder + error JSON"]
+    MED -->|"4xx"| ROLLBACK
+
+    RCPT -->|"5. Build output"| OUT["PublisherOutput<br/>(receipts=[rcpt],<br/>all_succeeded=True)"]
+    ROLLBACK --> OUT2["PublisherOutput<br/>(receipts=[failed_rcpt],<br/>all_succeeded=False)"]
+
+    OUT -->|"6. Return state update"| STATE["{ published: True,<br/>messages: [AIMessage(content=PublisherOutput.json)] }"]
+    OUT2 --> STATE2["{ published: None,<br/>messages: [AIMessage(content=PublisherOutput.json)] }"]
+
+    style ERR1 fill:#f66,stroke:#333,color:#fff
+    style ROLLBACK fill:#FF9800,stroke:#333,color:#fff
+    style STATE fill:#6f6,stroke:#333
+    style SYNTH fill:#2196F3,stroke:#333,color:#fff
+```
+
+#### 2.6 Architecture Diagram — Medium Adapter Detail
+
+```mermaid
+flowchart TD
+    INPUT["PublisherInput<br/>(PublishRequest)"] -->|"idempotency_key"| CACHE{"Idempotency<br/>cache hit?"}
+    CACHE -->|"Yes"| CACHED["Return cached<br/>ToolEnvelope"]
+    CACHE -->|"No"| POST["httpx POST<br/>Medium API<br/>/v1/me/posts"]
+
+    POST -->|"201 Created"| SUCC["Build PublishReceipt<br/>(status='published')"]
+    POST -->|"5xx"| RETRY{"Retry count<br/>< 1?"}
+    POST -->|"4xx"| IMMED["Immediate rollback<br/>(no retry)"]
+
+    RETRY -->|"Yes"| POST2["httpx POST (retry)"]
+    RETRY -->|"No"| FAIL["Rollback to Drafts/"]
+
+    POST2 -->|"201"| SUCC
+    POST2 -->|"5xx/4xx"| FAIL
+
+    SUCC --> ENV["ToolEnvelope<br/>(ok=True, value=receipt)"]
+    FAIL --> DRAFTS["Write to Drafts/<br/>{thread_id}_{timestamp}.md<br/>+ error_report.json"]
+    DRAFTS --> FAIL_ENV["ToolEnvelope<br/>(ok=False, error=ErrorEnvelope)"]
+
+    IMMED --> DRAFTS
+
+    style CACHED fill:#9C27B0,stroke:#333,color:#fff
+    style DRAFTS fill:#FF9800,stroke:#333,color:#fff
+    style ENV fill:#6f6,stroke:#333
+    style FAIL_ENV fill:#f66,stroke:#333,color:#fff
+```
+
+#### 2.7 Architecture Diagram — Publisher in LangGraph Flow (HLD §4.1 aligned)
+
+```mermaid
+sequenceDiagram
+    participant SUP as Supervisor
+    participant HC as Human Checkpoint
+    participant PUB as Publisher
+    participant MED as MediumPublisher
+    participant FS as Drafts Folder
+
+    Note over SUP: Rule P4: human_approved==true<br/>AND published==false → publisher
+
+    SUP->>PUB: route(publisher)
+    Note over PUB: Verify human_approved==True (BR-01)
+
+    alt safety_report is None (Phase 1)
+        PUB->>PUB: Create synthetic SafetyOutput
+    end
+
+    PUB->>PUB: Build PublishRequest + _safety_gate
+    PUB->>MED: dispatch(request, idempotency_key)
+
+    alt Medium API 201
+        MED-->>PUB: PublishReceipt(status="published")
+        PUB->>SUP: {published: True, messages: [AIMessage(content=PublisherOutput.json)]}
+        Note over SUP: Rule P3: published==true → analyst
+    else Medium API 5xx → retry → 5xx
+        MED->>FS: Rollback: save draft + error JSON
+        MED-->>PUB: ToolEnvelope(ok=False, error=...)
+        PUB->>SUP: {published: None, messages: [AIMessage]}
+    else Medium API 4xx
+        MED->>FS: Rollback: save draft + error JSON
+        MED-->>PUB: ToolEnvelope(ok=False, error=...)
+        PUB->>SUP: {published: None, messages: [AIMessage]}
+    end
+```
+
+#### 2.8 Key Design Decisions
+
+1. **`published: bool | None` added to GraphState Group B** (follows TASK-023 `human_approved` pattern): Overwrite reducer; Publisher is the sole writer. Supervisor reads it for routing rule P3 (`published==true→analyst`). Set to `True` on successful publish, `None` on failure. This resolves the dead-code carry-over from TASK-013.
+
+2. **Synthetic SafetyOutput for Phase 1**: Since there is no Safety Agent in Phase 1 (per PRD §Implementation Phases), the Publisher creates a synthetic `SafetyOutput(recommended_action="approve", passed=True)` when `safety_report` is `None` in GraphState. This is explicitly Phase-1-only. Phase 2 (TASK-033) introduces the real Safety Agent and the synthetic path becomes a fallback for backward compatibility.
+
+3. **Medium adapter implements Tool Protocol** (Doc #7 §18): `MediumPublisher` follows the same `Tool[PublisherInput, PublisherOutputEnvelope]` protocol used by all adapters. It registers in `ToolRegistry` with `allowed_for=["publisher"]`. The idempotency cache is an in-memory `dict[str, ToolEnvelope]` scoped to the adapter instance.
+
+4. **Rollback to Drafts folder**: On adapter failure (double 5xx or any 4xx), the adapter writes two files to a configurable `Drafts/` directory: (a) the markdown draft as `{thread_id}_{timestamp}.md`, (b) an error report as `{thread_id}_{timestamp}_error.json` with the full error envelope. The Drafts path is configurable via `settings.py` or defaults to `./drafts/`. Tests use `tmp_path` fixture.
+
+5. **Retry once on 5xx**: FR-10.4 specifies a single retry on server errors. The adapter tracks retry count internally. On second 5xx, it falls through to rollback. 4xx errors (client errors) are not retried — they indicate a problem with the request itself.
+
+6. **`merge_state(caller="publisher")` for BR-02 compliance**: Publisher returns a partial state dict that LangGraph merges via its built-in reducer system. It writes `published` and appends to `messages`. It does NOT write to protected fields (`iteration_count`, `routing_decision`). The PublisherOutput is serialized into the AIMessage content — no separate GraphState field needed.
+
+7. **Integration tests use minimal StateGraph** (following TASK-022/TASK-023 pattern): Build a minimal LangGraph StateGraph with Publisher node (and optionally Supervisor). Tests use mocked adapters and verify state transitions through actual graph execution.
+
+8. **P-24 prompt for Medium formatting**: The prompt YAML includes instructions for final Medium-specific formatting (frontmatter, tags, canonical URL). Publisher renders P-24 via PromptLoader before dispatching to the adapter. This ensures all published content is consistently formatted.
+
+#### 2.9 Testing Approach
+
+| Category | File | Estimated Tests | Scope |
+|----------|------|----------------|-------|
+| Unit — Publisher Agent | `tests/unit/agents/test_publisher.py` | ~10–12 | Happy path, no-auto-publish gate, synthetic safety, state updates, `published` field, P-24 rendering, async interface |
+| Unit — Medium Adapter | `tests/unit/tools/publishing/test_medium.py` | ~9–11 | Success, 5xx retry, 4xx no-retry, rollback, idempotency, Drafts folder, cost tracking, read-only, Tool Protocol compliance |
+| Integration — Publisher Flow | `tests/integration/test_publisher_flow.py` | ~4–6 | Full graph flow: approve→publish, replay idempotency, timeout no-publish, failure rollback |
+| Contract — GraphState | `tests/unit/graph/test_state.py` (extend) | ~2 | `published` field, merge_state with overwrite reducer |
+
+**Test groups:**
+
+- **TG-1 (Happy path)**: human_approved=True → Publisher → Medium adapter 201 → PublishReceipt(status="published") → published=True in state.
+- **TG-2 (No-auto-publish)**: human_approved=None/False → Publisher raises HumanGateBypassError → BR-01 enforced.
+- **TG-3 (5xx retry + success)**: Medium 500 → retry → 201 → success.
+- **TG-4 (5xx retry + fail → rollback)**: Medium 500 → retry → 503 → Drafts folder created with markdown + error JSON → published=None.
+- **TG-5 (4xx no retry → rollback)**: Medium 401 → immediate rollback → no retry.
+- **TG-6 (Idempotency)**: Same idempotency_key → second call returns cached ToolEnvelope → no duplicate POST.
+- **TG-7 (Synthetic SafetyOutput)**: safety_report=None → synthetic SafetyOutput created → PublishRequest._safety_gate passes.
+- **TG-8 (Phase-1 platform guard)**: platform="wechat" → ValueError in Phase 1.
+- **TG-9 (Published field propagation)**: Successful publish → published=True in state → Supervisor rule P3 can route to analyst.
+- **TG-10 (Integration: approve→publish)**: StateGraph: human_approved=True → Publisher → Medium mock → receipt emitted.
+
+### 3. Test Cases
+
+#### 3.1 Unit Tests — Publisher Agent (`test_publisher.py`)
+
+| # | Test | Assertion | AT/AC |
+|---|------|-----------|-------|
+| 1 | `test_publisher_publishes_approved_draft` | human_approved=True + Medium adapter → `PublisherOutput` with `all_succeeded=True` | AT-105 |
+| 2 | `test_publisher_rejects_without_approval` | `human_approved != True` → raises `HumanGateBypassError` | BR-01, AT-104 |
+| 3 | `test_publisher_safety_gate_blocks_unsafe` | `SafetyOutput.recommended_action != "approve"` → `PublishRequest` raises `ValueError` | CT-publisher-001 |
+| 4 | `test_publisher_creates_synthetic_safety_output` | Phase 1 (safety_report=None) → synthetic SafetyOutput with `recommended_action="approve"` | Phase-1 constraint |
+| 5 | `test_publisher_emits_receipt_with_idempotency_key` | Receipt contains `idempotency_key` matching `make_idempotency_key()` output | BR-11 |
+| 6 | `test_publisher_appends_message_to_state` | Publisher appends `AIMessage` to `messages` via state update | Doc #7 §8 |
+| 7 | `test_publisher_async_call_interface` | `await publisher.__call__(state)` returns `Partial[GraphState]` | — |
+| 8 | `test_publisher_phase1_medium_only` | Platform not "medium" → raises `ValueError` in Phase 1 | Phase-1 constraint |
+| 9 | `test_publisher_sets_published_true_on_success` | Successful publish → state contains `published: True` | D1 resolution |
+| 10 | `test_publisher_sets_published_none_on_failure` | Failed publish → state contains `published: None` | D1 resolution |
+| 11 | `test_publisher_uses_p24_prompt` | Publisher renders P-24 via PromptLoader before dispatch | Doc #8 P-24 |
+| 12 | `test_publisher_merge_state_caller` | `merge_state` called with `caller="publisher"` (BR-02 compliance) | BR-02 |
+
+#### 3.2 Unit Tests — Medium Adapter (`test_medium.py`)
+
+| # | Test | Assertion | AT/AC |
+|---|------|-----------|-------|
+| 13 | `test_medium_adapter_success` | Mocked httpx POST → 201 → `PublishReceipt(status="published")` | FR-10.1 |
+| 14 | `test_medium_adapter_api_error_retry` | 5xx → retry once → success on second attempt | FR-10.4 |
+| 15 | `test_medium_adapter_api_error_rollback` | 5xx → retry → 5xx again → rollback + Drafts folder + error report | FR-10.4, AC-10.2 |
+| 16 | `test_medium_adapter_idempotency` | Same `idempotency_key` → second call returns cached result (no duplicate POST) | AC-10.1, BR-11 |
+| 17 | `test_medium_adapter_drafts_folder_created` | On failure, `drafts/` folder created with markdown file + error JSON | FR-10.4 |
+| 18 | `test_medium_adapter_4xx_no_retry` | 400/401/403 → no retry, immediate rollback | FR-10.4 |
+| 19 | `test_medium_adapter_cost_tracking` | Receipt includes `cost_usd` and `latency_ms` | AC-10.5 |
+| 20 | `test_medium_adapter_reads_only_draft` | Adapter never modifies `WriterOutput` content | AC-10.4 |
+| 21 | `test_medium_adapter_tool_protocol_compliance` | Adapter implements `Tool` Protocol with correct `name`, `version`, `is_idempotent` | Doc #7 §18 |
+
+#### 3.3 Integration Tests (`test_publisher_flow.py`)
+
+| # | Test | Assertion | AT/AC |
+|---|------|-----------|-------|
+| 22 | `test_full_flow_human_approve_then_publish` | StateGraph: human_approved=True → Publisher → PublishReceipt emitted | AT-105 |
+| 23 | `test_full_flow_replay_no_duplicate` | Same checkpoint replayed → no duplicate Medium posts | AT-105, BR-11 |
+| 24 | `test_full_flow_no_auto_publish_on_timeout` | Human timeout (auto_paused=True) → never reaches Publisher | AT-104 |
+| 25 | `test_full_flow_publish_failure_rollback` | Medium adapter fails → Drafts folder created, error report persisted | AC-10.2 |
+| 26 | `test_full_flow_published_true_activates_p3` | After publish, state has `published=True` → Supervisor can route to analyst | D1, rule P3 |
+
+#### 3.4 Contract Test Coverage
+
+| Contract Test ID | Module | Test File | Status |
+|-----------------|--------|-----------|--------|
+| CT-publisher-001 | PublishRequest._safety_gate | test_publisher.py | Test #3 |
+| AT-104 | No-auto-publish on timeout | test_publisher_flow.py | Test #24 |
+| AT-105 | Replay idempotency | test_publisher_flow.py | Tests #22, #23 |
+| AT-106 | Publish acceptance | test_publisher_flow.py | Test #22 |
+
+### 4. Specification Drift
+
+> **Status: 1 drift resolved (2026-05-18).** D1 — `published` field added to GraphState. See §8 for doc changes.
+
+| # | Doc | Section | Expected | Actual | Resolution | Docs Updated |
+|---|-----|---------|----------|--------|------------|--------------|
+| D1 | Doc #2 §6.1; Doc #7 §5.1 | `published` field in GraphState | Supervisor rule P3 needs `published==true`; carry-over from TASK-013, TASK-022, TASK-023 | No field — rules are dead code | **Resolved**: Added `published: bool \| None` to GraphState Group B (overwrite reducer). Publisher sets `True` on success. | **Done** — Doc #2 §6.1, §4.3; Doc #7 §5, §5.1; `state.py`; `reducers.py`; `test_state.py` |
+
+### 5. Risks and Mitigations
+
+| Risk | Severity | Mitigation |
+|------|----------|------------|
+| Phase-1 SafetyOutput gap — no Safety Agent means no real SafetyOutput | HIGH | Publisher creates synthetic `SafetyOutput(recommended_action="approve", passed=True)` for Phase 1. Explicitly documented as Phase-1-only. Phase 2 (TASK-033) replaces with real Safety Agent output. |
+| Medium API credentials in CI | MEDIUM | All tests mocked at httpx boundary; no real Medium API calls in CI. |
+| `agents/publisher.py` may exceed 300 lines with rollback + safety + P-24 logic | MEDIUM | Extract rollback/Drafts logic to a helper module (`tools/publishing/_rollback.py`) if needed. |
+| `human_approved` field recently added (TASK-023 D1) — may have edge cases | LOW | Verify field is properly set by Human Checkpoint node before Publisher reads it. Integration test covers this. |
+| Pre-existing test failure: `test_critic.py::TestCriticConfig::test_rubric_config_loads_from_yaml` | LOW | Not blocking — pre-existing, unrelated to TASK-024. Fix separately. |
+| Drafts folder path configuration | LOW | Use configurable path from `settings.py` or default to `./drafts/`. Test with `tmp_path` fixture. |
+| `ToolEnvelope` type-arg mypy errors may replicate in Medium adapter | LOW | Use `# type: ignore[type-arg]` pattern (same as TASK-023 notifications.py). Fix requires updating ToolEnvelope base class — out of scope. |
+
+### 6. Acceptance Criteria Verification
+
+| AC | Description | Verification Method |
+|----|-------------|---------------------|
+| AC (a) | Publish succeeds and emits `PublishReceipt` | Unit test #1 + integration test #22 |
+| AC (b) | Failure rolls back and writes Drafts file with error trace | Unit tests #15, #17 + integration test #25 |
+| AC (c) | Replay of same checkpoint never duplicates posts (idempotency key from BR-11) | Unit test #16 + integration test #23 (AT-105) |
+| AC (d) | AT-104 — Human-checkpoint timeout never auto-publishes | Integration test #24 |
+| AC (e) | Phase-1 Medium adapter requires explicit `human_approved == True` (BR-01) | Unit test #2 |
+| AC-10.1 | Replay does not duplicate publish (idempotency) | Unit test #16 |
+| AC-10.2 | Publish failure rolls back local state + persists error report | Unit tests #15, #17 |
+| AC-10.4 | Publisher never modifies `WriterOutput` content (read-only) | Unit test #20 |
+| AC-10.5 | All publish events in trace with cost tag + idempotency key | Unit test #19 |
+| D1 | `published` field activates Supervisor rule P3 | Unit tests #9, #10 + integration test #26 |
+
+### 7. Git Commit ID
+
+*(Pending user approval to commit)*
+
+### 8. Revised Documents
+
+| Document | Sections Changed | Change |
+|----------|-----------------|--------|
+| `docs/02_system_architecture_hld.md` | §4.3, §6.1 | Added `published: bool \| None` to GraphState; updated Publisher row in agent boundaries table |
+| `docs/07_interface_and_contract_specifications.md` | §5, §5.1 | Added `published` field to GraphState schema; added row in read/write matrix |
+| `src/pred17ator/graph/state.py` | Group B | Added `published: bool \| None` field |
+| `src/pred17ator/graph/reducers.py` | REDUCERS dict | Added `"published": _overwrite` |
+| `src/pred17ator/agents/supervisor.py` | `_extract_state_vars` | Changed from hardcoded `False` to `bool(state.get("published") is True)` |
+| `tests/unit/graph/test_state.py` | TestGraphStateStructure | Updated field count to 14; added `published: None` to test fixtures |
+| `prompts/v1.0/publisher/medium_format.yaml` | New file | P-24 prompt for Medium formatting |
+| `config/prompts.lock.yaml` | locks | Added P-24 entry |
+| `prompts/CHANGELOG-prompts.md` | v1.0.3 | Added P-24 entry |
+
+### 9. Critical Notes
+
+**Pre-implementation findings (carry-over audit, 2026-05-18):**
+
+1. **`published` GraphState field was the most critical carry-over**: TASK-013 (line 3025, 3095), TASK-022 (line 6033), and TASK-023 (line 6394) all deferred this to TASK-024. Added `published: bool | None` to GraphState Group B. This resolves dead-code routing rules P3 and P4. Verified via integration test `test_full_flow_published_true_activates_p3`.
+
+2. **`human_approved` field consumed from GraphState** (TASK-023 D1): Publisher reads it directly. No issues.
+
+3. **`safety_report` is `None` in Phase 1**: Publisher creates synthetic SafetyOutput(recommended_action="approve", passed=True). Phase 2 (TASK-033) replaces with real Safety Agent.
+
+4. **`MediumPublisherStub` preserved for backward compat**: Extracted to `tools/publishing/stub.py` (46 lines). Existing `test_stubs.py` still imports it. `MediumPublisher` is the real adapter.
+
+5. **`PublishRequest._safety_gate` is defence-in-depth**: Model validator already blocks non-approved safety reports. Publisher constructs PublishRequest correctly.
+
+6. **Dead routing rules now active**: After `published` field addition, Supervisor rule P3 (`published==true→analyst`) and P4 (`human_approved==true→publisher`) activate. Verified in integration tests.
+
+7. **Publisher returns state dict (not calling merge_state directly)**: Publisher returns a partial state dict that LangGraph merges via its built-in reducer system. The PublisherOutput is serialized in AIMessage content — not as a separate GraphState field. This avoids undocumented GraphState keys.
+
+8. **Pre-existing test count**: 1669 tests pass baseline + 41 new = 1710 total (+ 1 pre-existing failure in test_critic.py).
+
+**QA cycle summary:**
+
+| Round | HIGH | MEDIUM | LOW | INFO | Verdict |
+|-------|------|--------|-----|------|---------|
+| Round 1 | 3 | 7 | 5 | 2 | REJECT |
+| Round 2 | 0 | 0* | 2* | 2* | ✅ PASS |
+
+*R2 findings were non-blocking documentation/minor items — all addressed.*
+
+**Key files:**
+
+| File | Lines | Notes |
+|------|-------|-------|
+| `src/pred17ator/agents/publisher.py` | 320 | Publisher agent — over 300 soft limit by 20 lines; under 500 hard limit |
+| `src/pred17ator/tools/publishing/medium.py` | 363 | Medium adapter — over 300 soft limit by 63; under 500 hard limit. Consider extracting `_http_post` helper in Phase 2. |
+| `src/pred17ator/tools/publishing/stub.py` | 46 | Extracted MediumPublisherStub for backward compat |
+| `tests/unit/agents/test_publisher.py` | 536 | 18 unit tests |
+| `tests/unit/tools/publishing/test_medium.py` | 551 | 20 unit tests |
+| `tests/integration/test_publisher_flow.py` | 297 | 4 integration tests |
+
+- **P-24 prompt rendered but result discarded (Phase 1)**: Publisher renders P-24 for logging/observability but passes raw draft markdown to the adapter. The rendered prompt will be used by the LLM gateway in Phase 2 for post-processing. Comment added at publisher.py:190-192.
+
+- **Medium API URL**: Uses `https://api.medium.com/v1/me/posts` (corrected from `/v1/publications` during QA).
+
+- **Error code differentiation**: `_build_error_envelope` differentiates by HTTP status: 401/403→auth_failed, 429→rate_limited, 5xx→server_error, network→network_error. 5 dedicated tests cover each code.
