@@ -39,6 +39,7 @@
 | 23 | TASK-023 | Human Checkpoint + push notifications | Done | 2026-05-18 |
 | 24 | TASK-024 | Publisher (Phase 1, single platform — Medium) | Done | 2026-05-18 |
 | 25 | TASK-025 | Cost tracker + budget cap enforcement | Done — QA PASSED | 2026-05-18 |
+| 26 | TASK-026 | Streamlit MVP UI (chat + dashboard) | Planning | — |
 
 ---
 
@@ -7615,3 +7616,362 @@ Round 1 findings: F-H1 (Supervisor crash on over-cap RoutingDecision — fixed w
 | `tests/unit/agents/test_supervisor.py` | Added 3 ModelsConfig wiring tests | 2026-05-18 |
 | `tests/unit/test_layout.py` | Added `observability/cost.py` to expected modules | 2026-05-18 |
 | `pyproject.toml` | Import-linter ignore rules for TASK-025 | 2026-05-18 |
+
+---
+
+## TASK-026 — Streamlit MVP UI (chat + dashboard)
+
+### 1. Task ID
+
+**TASK-026** — Streamlit MVP UI (chat + dashboard)
+
+| Field | Value |
+|-------|-------|
+| Phase | Phase 1 — Core Text Pipeline (MVP) |
+| Concern | High (5 dev-days) |
+| Dependencies | TASK-024 (Publisher MVP, Done), TASK-025 (Cost Tracker, Done) |
+| Source Documents | Doc #5 §3–§7, §11, §13, §18; PRD §Tech Stack, §US-01..US-05; Doc #9 §17 (Layer 11 UI Tests), §22.1 (UI coverage target); ADR-0015 |
+| Estimated Effort | Large — 5 dev-days |
+| Status | Planning — Awaiting user approval |
+
+### 2. Scope
+
+#### 2.1 In scope
+
+- `.streamlit/config.toml` — cyber-noir dark-mode theme tokens (Doc #5 §18.3)
+- `src/pred17ator/ui/app.py` — Streamlit multi-page entry point with `st.set_page_config` (replaces current 6-line stub)
+- `src/pred17ator/ui/pages/` — Page modules for Phase 1 screens: S-02 (Home), S-03 (New Run), S-04 (Active Run Cockpit), S-06 (Human Review Checkpoint), S-08 (Publish Confirmation), S-13 (Cost Dashboard)
+- `src/pred17ator/ui/components/` — Reusable Streamlit components: `agent_card.py`, `cycle_meter.py`, `cost_meter.py`, `safety_banner.py`, `score_chip.py`, `chat_lane.py`, `review_panel.py`, `topic_proposal_grid.py`
+- `src/pred17ator/ui/theme.py` — Design tokens as Python constants + CSS injection (replaces current stub)
+- `src/pred17ator/ui/state_binding.py` — Read-only GraphState selectors for UI rendering (replaces current stub)
+- `frontend/icons/agents/` — 11 front-of-house agent icons (24 px + 16 px) + 2 back-of-house icons
+- `tests/ui/` — Playwright headless tests covering acceptance criteria (a)–(d)
+- `tests/unit/ui/` — Unit tests for components, state bindings, theme tokens
+- `pyproject.toml` — Add `playwright` + `pytest-playwright` dev dependencies
+
+#### 2.2 Deferred to later tasks
+
+- S-01 (Onboarding Wizard) — minimal value for single-user MVP; settings available on first visit
+- S-05 (Agent Drawer deep-dive) — Phase 2; S-04 agent sidebar is sufficient for MVP
+- S-07 (Diff & Partial-Regen) — requires TASK-027 (Graph Builder) for interrupt/resume
+- S-09 (Analytics) — Phase 3 (Performance Analyst)
+- S-10 (Settings) — Phase 2; config edits via YAML files for MVP
+- S-11 (Trend Radar) — Phase 2
+- S-12 (Trace & Replay) — Phase 2; Langfuse provides trace UI for MVP
+- S-14 (Mobile Review) — responsive CSS handled but not a separate page
+- Visual generation UI — Phase 2 (`visual_artist` is a stub)
+- Hold-to-confirm button (custom component) — defer to Phase 2; use standard `st.button` with confirmation dialog
+- SSE/WebSocket live updates — Phase 1 uses Streamlit auto-rerun polling; real-time events deferred
+- `i18n/` — English only for Phase 1
+- `design-tokens/tokens.json` — Theme values hardcoded in `theme.py` as Python constants; Style Dictionary generation deferred
+
+#### 2.3 Carry-over audit
+
+| # | Source | Item | Resolution |
+|---|--------|------|------------|
+| C-1 | TASK-025 §11 CN-7 | `test_supervisor.py` at 902 lines — needs split | Out of scope (separate refactor pass) |
+| C-2 | TASK-025 §11 CN-1 | `supervisor.py` at 516 lines — over 500 limit | Out of scope |
+| C-3 | TASK-005 §9 CN-10 | `merge_state` caller is string-based (`caller: str`) | Noted; UI uses `channel="ui"` in `HumanCheckpointDecision`. No action needed. |
+| C-4 | Doc #5 §18.1 vs TASK-001 | **DRIFT: Layout conflict** — Doc #5 §18.1 specifies `frontend/` layout but TASK-001 created `src/pred17ator/ui/` | ✅ Resolved as Drift D1 below |
+| C-5 | TASK-024 §9 CN-8 | Supervisor `_cost_so_far_usd` integrated in TASK-025 | ✅ Already resolved — CostTracker wired |
+| C-6 | TASK-015 D5 | Canary token output-side checking deferred to TASK-037 | No action — not UI concern |
+| C-7 | TASK-023 | `HumanCheckpointDecision` has `channel` field supporting `"ui"` value | ✅ Existing model — UI will use `channel="ui"` |
+| C-8 | TASK-004 | All Pydantic models (`WriterOutput`, `CriticOutput`, `SafetyOutput`, `RoutingDecision`, `TopicProposal`, `UserFeedback`, `PublisherOutput`) already exist | ✅ UI renders existing models |
+| C-9 | TASK-025 | `CostTracker` + `CampaignBudget` already implemented | ✅ Cost dashboard reads from `CostTracker.get_budget()` |
+| C-10 | Doc #9 §22.1 | UI coverage target: 75% branch / 85% line for `ui/` package | ✅ Tracked in §9 acceptance criteria |
+
+### 3. Execution Plan
+
+```mermaid
+flowchart TD
+    subgraph "TDD Red"
+        R1[Write failing unit tests for theme tokens]
+        R2[Write failing unit tests for state selectors]
+        R3[Write failing unit tests for components]
+        R4[Write failing icon asset tests]
+        R5[Write failing Playwright E2E tests]
+    end
+    subgraph "TDD Green — Foundation"
+        G1[Implement theme.py design tokens]
+        G2[Implement state_binding.py selectors]
+        G3[Create .streamlit/config.toml]
+        G4[Create agent icon SVGs]
+    end
+    subgraph "TDD Green — Components"
+        G5[Implement 8 reusable components]
+    end
+    subgraph "TDD Green — Pages"
+        G6[Implement 6 Streamlit pages]
+        G7[Implement app.py entry point]
+    end
+    subgraph "TDD Refactor"
+        F1[Enforce file size limits]
+        F2[WCAG axe-core audit]
+        F3[Update __init__.py re-exports]
+        F4[Update import-linter + test_layout]
+    end
+    R1 --> G1
+    R2 --> G2
+    R3 --> G5
+    R4 --> G4
+    R5 --> G6
+    G1 --> G5 --> G6 --> G7
+    G2 --> G5
+    G3 --> G7
+    G4 --> G5
+    G7 --> F1 --> F2 --> F3 --> F4
+```
+
+### 4. Implementation Steps
+
+| Step | Description | Files | Status |
+|------|-------------|-------|--------|
+| 0a | Carry-over audit (10 items above) | — | ✅ Complete |
+| 0b | Read all source documents (Doc #5 §3–§18, PRD §Tech Stack, ADR-0015, Doc #9 §17) | — | ✅ Complete |
+| 0c | Review existing code (ui/ stubs, GraphState, all Pydantic models, graph state) | — | ✅ Complete |
+| 0d | Check for specification drift | — | ✅ 1 drift found (D1) |
+| 0e | Add `playwright` + `pytest-playwright` to `[dev]` in `pyproject.toml`; run `uv sync --dev`; install Chromium | `pyproject.toml`, `uv.lock` | Pending |
+| 1a | **TDD Red**: Write failing unit tests for `theme.py` design tokens (all color hex values, typography, spacing, radius, motion, elevation, z-index constants) | `tests/unit/ui/test_theme.py` | Pending |
+| 1b | **TDD Red**: Write failing unit tests for `state_binding.py` selectors (active_agent, cycle_meters, critic_score, safety_status, draft_preview, cost_summary, topic_proposals) | `tests/unit/ui/test_state_binding.py` | Pending |
+| 1c | **TDD Red**: Write failing unit tests for components (agent_card, cycle_meter, cost_meter, safety_banner, score_chip renders correct HTML/aria attributes) | `tests/unit/ui/test_components.py` | Pending |
+| 1d | **TDD Red**: Write failing icon asset test (all 11 front-of-house + 2 back-of-house SVGs exist at correct sizes) | `tests/unit/ui/test_icons.py` | Pending |
+| 1e | **TDD Red**: Write failing Playwright E2E tests: (a) demand→3 proposals, (b) approve→progresses, (c) feedback→UserFeedback, (d) 11 icons present | `tests/ui/test_e2e_flow.py` | Pending |
+| 2a | **TDD Green**: Implement `theme.py` — DesignTokens frozen Pydantic model + CSS injection helper; all tokens from Doc #5 §5 | `src/pred17ator/ui/theme.py` | Pending |
+| 2b | **TDD Green**: Implement `state_binding.py` — Pure selector functions: `get_active_agent()`, `get_cycle_meters()`, `get_critic_score()`, `get_safety_status()`, `get_draft_preview()`, `get_cost_summary()`, `get_topic_proposals()` | `src/pred17ator/ui/state_binding.py` | Pending |
+| 2c | **TDD Green**: Create `.streamlit/config.toml` with cyber-noir theme per Doc #5 §18.3 | `.streamlit/config.toml` | Pending |
+| 2d | **TDD Green**: Create agent icon SVGs (11 front-of-house at 24px + 16px, 2 back-of-house) in `frontend/icons/agents/` | `frontend/icons/agents/*.svg` | Pending |
+| 3 | **TDD Green**: Implement components — agent_card, cycle_meter, cost_meter, safety_banner, score_chip with correct CSS classes and ARIA attributes | `src/pred17ator/ui/components/*.py` | Pending |
+| 4a | **TDD Green**: Implement `chat_lane.py` — message rendering with agent monograms | `src/pred17ator/ui/components/chat_lane.py` | Pending |
+| 4b | **TDD Green**: Implement `topic_proposal_grid.py` — 3-card grid with virality/mood/citation pills | `src/pred17ator/ui/components/topic_proposal_grid.py` | Pending |
+| 4c | **TDD Green**: Implement `review_panel.py` — Critic rubric breakdown + safety summary + approve/revise/reject footer | `src/pred17ator/ui/components/review_panel.py` | Pending |
+| 5a | **TDD Green**: Implement `app.py` entry point — `st.set_page_config`, theme CSS injection, multi-page nav | `src/pred17ator/app.py` | Pending |
+| 5b | **TDD Green**: Implement page S-02 (Home) — active runs list + pending reviews + empty state | `src/pred17ator/ui/pages/01_Home.py` | Pending |
+| 5c | **TDD Green**: Implement page S-03 (New Run) — demand composer + topic proposal grid | `src/pred17ator/ui/pages/02_New_Run.py` | Pending |
+| 5d | **TDD Green**: Implement page S-04 (Cockpit) — 3-pane layout with agent sidebar + chat + artefact tabs | `src/pred17ator/ui/pages/03_Cockpit.py` | Pending |
+| 5e | **TDD Green**: Implement page S-06 (Review) — 2-column draft + review panel with approve/revise/reject | `src/pred17ator/ui/pages/04_Review.py` | Pending |
+| 5f | **TDD Green**: Implement page S-08 (Publish Confirmation) — platform tiles with status + rollback | `src/pred17ator/ui/pages/05_Publish.py` | Pending |
+| 5g | **TDD Green**: Implement page S-13 (Cost Dashboard) — cost meter + breakdown + per-thread spenders | `src/pred17ator/ui/pages/06_Cost.py` | Pending |
+| 6 | **TDD Refactor**: Enforce file size limits (≤300 lines preferred, ≤500 mandatory); extract shared patterns | All UI files | Pending |
+| 7 | **WCAG audit**: Run axe-core via Playwright on all pages; fix any violations | — | Pending |
+| 8 | Update `__init__.py` re-exports for all public UI names | `src/pred17ator/ui/__init__.py`, `components/__init__.py`, `pages/__init__.py` | Pending |
+| 9 | Update import-linter if needed; add `frontend/` as allowed static asset path | `pyproject.toml` | Pending |
+| 10 | Update `tests/unit/test_layout.py` with new UI module entries | `tests/unit/test_layout.py` | Pending |
+| 11 | Run full test suite: `uv run pytest --cov-fail-under=95` | — | Pending |
+| 12 | Run lint suite: `uv run ruff check . && uv run mypy --strict src/` | — | Pending |
+| 13 | PM Pre-QA checklist (file sizes, re-exports, YAML↔Pydantic sync) | — | Pending |
+| 14 | Dispatch to QA | — | Pending |
+
+### 5. Test Cases
+
+#### 5.1 Design token tests
+
+| # | Test Name | Assertions | Contract ID |
+|---|-----------|------------|-------------|
+| 1 | `test_all_color_tokens_match_doc5_section_5_1` | Each of the 16 color constants matches Doc #5 §5.1 hex values exactly | Doc #5 §5.1 |
+| 2 | `test_typography_tokens_inter_variable` | Font family tokens equal "Inter Variable" with system-ui fallback | Doc #5 §5.2 |
+| 3 | `test_spacing_scale_4px_base` | 10 spacing tokens match `4, 8, 12, 16, 20, 24, 32, 40, 56, 80` | Doc #5 §5.3 |
+| 4 | `test_radius_tokens` | `sm=6, md=10, lg=16, pill=999` | Doc #5 §5.4 |
+| 5 | `test_css_injection_produces_valid_style_block` | `inject_theme_css()` returns `<style>...</style>` containing all CSS variables | KD-2 |
+
+#### 5.2 State selector tests
+
+| # | Test Name | Assertions | Contract ID |
+|---|-----------|------------|-------------|
+| 6 | `test_get_active_agent_returns_routing_next_node` | Given `routing_decision.next_node="writer"`, selector returns `"writer"` | Doc #5 §11 |
+| 7 | `test_get_cycle_meters_editor_critic` | Given `iteration_count={"editor_critic": 2}`, returns `{label: "editor_critic", current: 2, max: 3}` | Doc #5 §11 |
+| 8 | `test_get_critic_score_last_entry` | Given `critic_history=[{score: 75}, {score: 82}]`, returns `82` | Doc #5 §11 |
+| 9 | `test_get_safety_status_block` | Given `safety_report.recommended_action="block"`, returns `{action: "block", color: "danger"}` | Doc #5 §11 |
+| 10 | `test_get_safety_status_pass` | Given `safety_report.recommended_action="approve"`, returns `{action: "approve", color: "success"}` | Doc #5 §11 |
+| 11 | `test_get_draft_preview_platform_tabs` | Given `current_draft` with Medium/WeChat/X adaptations, returns 3 preview dicts | Doc #5 §11 |
+| 12 | `test_get_cost_summary_under_cap` | Given `cost_so_far_usd=5.0, cost_cap_usd=20.0`, returns `{pct: 0.25, status: "normal"}` | Doc #5 §11 |
+| 13 | `test_get_cost_summary_at_80pct_warn` | Given `cost_so_far_usd=16.0, cost_cap_usd=20.0`, returns `{pct: 0.80, status: "warning"}` | Doc #5 §11 |
+| 14 | `test_get_cost_summary_over_cap` | Given `cost_so_far_usd=20.50, cost_cap_usd=20.0`, returns `{pct: 1.025, status: "over"}` | Doc #5 §11 |
+| 15 | `test_get_topic_proposals_three_ranked` | Given `topic_proposal` with alternatives, returns 3 ranked items with virality/mood | Doc #5 §11 |
+| 16 | `test_all_selectors_handle_empty_state` | Every selector returns a safe default (None, empty list, or zero) when GraphState is `{}` | KD-3 |
+
+#### 5.3 Component tests
+
+| # | Test Name | Assertions | Contract ID |
+|---|-----------|------------|-------------|
+| 17 | `test_agent_card_renders_name_and_status` | HTML output contains agent name + `role="status"` aria attribute | Doc #5 §6.2 |
+| 18 | `test_cycle_meter_renders_fill_segments` | Given current=2, max=3 → 2 of 3 segments filled; correct `aria-label` | Doc #5 §6.2 |
+| 19 | `test_cost_meter_renders_bar_with_breakdown` | Horizontal bar renders with text/image/video sub-segments | Doc #5 §6.2 |
+| 20 | `test_safety_banner_block_state_red` | `recommended_action="block"` → red surface, "block" text visible, approve hidden | Doc #5 §6.2 |
+| 21 | `test_safety_banner_pass_state_green` | `recommended_action="approve"` → green "✓ Safety pass" chip | Doc #5 §6.2 |
+| 22 | `test_score_chip_low_mid_high_bands` | Score < 70 → red; 70–84 → amber; ≥ 85 → green | Doc #5 §6.1 |
+
+#### 5.4 Icon asset tests
+
+| # | Test Name | Assertions | Contract ID |
+|---|-----------|------------|-------------|
+| 23 | `test_11_front_of_house_24px_exist` | All 11 agent icon SVGs exist at `frontend/icons/agents/<name>_24.svg` | Doc #5 §4.3 |
+| 24 | `test_11_front_of_house_16px_exist` | All 11 agent icon SVGs exist at `frontend/icons/agents/<name>_16.svg` | Doc #5 §4.3 |
+| 25 | `test_2_back_of_house_24px_exist` | Memory + Guardrails SVGs exist at 24px | Doc #5 §4.3 |
+| 26 | `test_all_svgs_valid_xml` | Every SVG file is parseable XML with `<svg>` root | Doc #5 §4.3 |
+
+#### 5.5 Playwright E2E tests
+
+| # | Test Name | Assertions | AT ID |
+|---|-----------|------------|-------|
+| 27 | `test_demand_renders_three_proposals` | Type demand → submit → 3 proposal cards render with virality scores within 60s | UI-S03-001 |
+| 28 | `test_approve_button_progresses_graph` | At review screen → click Approve (with dialog confirm) → graph state advances | UI-S07-001 |
+| 29 | `test_feedback_round_trips_to_user_feedback` | Type feedback → submit → `UserFeedback` model populated with `free_text`, `sentiment`, `section_targets` | AC-c |
+| 30 | `test_all_11_agent_icons_present` | Page source contains all 11 agent icon `<img>` elements → CI gate | AC-d |
+| 31 | `test_home_empty_state_shows_cta` | No active runs → "Start one" CTA visible | UI-S01-001 |
+| 32 | `test_cost_dashboard_warns_at_80pct` | Cost at 80% → amber warning indicator visible | UI-S09-001 |
+
+**Test coverage target:** 75% branch / 85% line for `pred17ator.ui` package (Doc #9 §22.1).
+
+### 6. Specification Drift
+
+| ID | Description | Status | Docs Updated |
+|----|-------------|--------|--------------|
+| D1 | **`frontend/` vs `src/pred17ator/ui/` layout conflict**: Doc #5 §18.1 (L612–638) specifies `frontend/` with `app.py`, `pages/`, `components/`, `design-tokens/`, `i18n/`. TASK-001 created `src/pred17ator/ui/` as the Python package. Changing to `frontend/` would break `pyproject.toml` package resolution, import-linter layers (`pred17ator.ui`), pre-commit hooks, and all existing tests. | Awaiting user approval | Pending |
+
+**Drift analysis:** The remaining Doc #5 references align:
+- §5.1–5.7 design tokens can be implemented as Python constants — no build tooling required
+- §6.1–6.3 component library maps 1:1 to `src/pred17ator/ui/components/` Python modules
+- §11 GraphState→UI bindings map to `state_binding.py` selectors (pure functions)
+- §18.2 Streamlit APIs (`st.fragment`, `st.write_stream`, `st.dialog`, `st.popover`, `st.toast`, `st.session_state`) are all available in Streamlit ≥1.40
+- §18.3 `.streamlit/config.toml` theme values are exact hex constants
+- §4.3 agent icons path `frontend/icons/agents/` is a static asset directory, not a Python package — no import conflict with `src/pred17ator/ui/`
+
+### 7. Architecture
+
+#### 7.1 UI module layout
+
+```mermaid
+graph TD
+    subgraph "Streamlit UI Layer — src/pred17ator/ui/"
+        APP[app.py<br/>set_page_config + theme]
+        APP --> PAGES[pages/]
+        PAGES --> S02[S-02 Home<br/>01_Home.py]
+        PAGES --> S03[S-03 New Run<br/>02_New_Run.py]
+        PAGES --> S04[S-04 Cockpit<br/>03_Cockpit.py]
+        PAGES --> S06[S-06 Review<br/>04_Review.py]
+        PAGES --> S08[S-08 Publish<br/>05_Publish.py]
+        PAGES --> S13[S-13 Cost<br/>06_Cost.py]
+    end
+
+    subgraph "Shared Components — components/"
+        COMP[components/]
+        COMP --> AC[agent_card.py]
+        COMP --> CM[cycle_meter.py]
+        COMP --> COST[cost_meter.py]
+        COMP --> SB[safety_banner.py]
+        COMP --> SC[score_chip.py]
+        COMP --> CL[chat_lane.py]
+        COMP --> RP[review_panel.py]
+        COMP --> TPG[topic_proposal_grid.py]
+    end
+
+    subgraph "Foundation"
+        THEME[theme.py<br/>DesignTokens + CSS]
+        BIND[state_binding.py<br/>GraphState selectors]
+        ICONS[frontend/icons/agents/<br/>11 front + 2 back SVGs]
+        CONFIG[.streamlit/config.toml<br/>cyber-noir theme]
+    end
+
+    S04 --> COMP
+    S06 --> COMP
+    S03 --> TPG
+    S13 --> COST
+    COMP --> THEME
+    COMP --> BIND
+    APP --> THEME
+    APP --> CONFIG
+```
+
+#### 7.2 GraphState → UI data flow (read-only)
+
+```mermaid
+flowchart LR
+    GS[GraphState<br/>TypedDict] --> |read-only| BIND[state_binding.py<br/>selectors]
+    BIND --> |derives| S02[S-02 Home<br/>active runs list]
+    BIND --> |derives| S03[S-03 New Run<br/>topic proposals]
+    BIND --> |derives| S04[S-04 Cockpit<br/>draft + agents + cost]
+    BIND --> |derives| S06[S-06 Review<br/>critic + safety + draft]
+    BIND --> |derives| S08[S-08 Publish<br/>receipts]
+    BIND --> |derives| S13[S-13 Cost<br/>budget + breakdown]
+
+    USER[User Actions] --> |messages + interrupts| GS
+```
+
+#### 7.3 User action flow (Human Checkpoint)
+
+```mermaid
+sequenceDiagram
+    participant U as User (S-06)
+    participant SS as st.session_state
+    participant SUP as Supervisor
+    participant GS as GraphState
+
+    U->>SS: Click Approve
+    SS->>SUP: HumanCheckpointDecision(approved=True, channel="ui")
+    SUP->>GS: Merge feedback into state
+    SUP->>SUP: Route to next node (Publisher)
+    GS-->>SS: Updated state (via auto-rerun)
+    SS-->>U: Navigate to S-08 Publish
+```
+
+### 8. Key Design Decisions
+
+| # | Decision | Rationale |
+|---|----------|-----------|
+| KD-1 | **Use `src/pred17ator/ui/` not `frontend/`** for Python code | TASK-001 established the canonical layout; changing would break import-linter, pyproject.toml, pre-commit, tests. `frontend/` used only for static assets (icons). |
+| KD-2 | **Theme tokens as Python constants in `theme.py`** | No Style Dictionary build step; tokens are compile-time verified via Pydantic model. `tokens.json` generation deferred. |
+| KD-3 | **State selectors are pure functions** in `state_binding.py` | No Streamlit dependency; testable without browser. Each selector takes `GraphState` dict, returns UI-ready dataclass. |
+| KD-4 | **Pages use `st.session_state` keyed by `thread_id`** | Per Doc #5 §18.2. Never write to `GraphState` directly; user actions post messages/interrupts via Supervisor. |
+| KD-5 | **Phase 1 uses Streamlit auto-rerun, not SSE/WebSocket** | SSE requires a running graph server. MVP runs graph inline; `st.fragment` polling sufficient for Phase 1. |
+| KD-6 | **Playwright tests mock the graph invocation** | Inject canned `GraphState` into `st.session_state`. Per Doc #9 §15, deterministic layers never call live LLM. |
+| KD-7 | **S-01 Onboarding deferred** | Single-user MVP doesn't need wizard; settings available via YAML edit or Phase 2 S-10. |
+| KD-8 | **Hold-to-confirm deferred to Phase 2** | Custom Streamlit component required; standard `st.button` + `@st.dialog` acceptable for MVP. |
+| KD-9 | **Agent icons are SVG files in `frontend/icons/agents/`** | Doc #5 §4.3 specifies this path. `frontend/` is a static asset directory, not a Python package — no import conflict. |
+| KD-10 | **Component tests mock `st.*` calls** | Streamlit rendering is side-effect-based; unit tests verify correct st.* calls are made with correct arguments rather than parsing HTML. |
+
+**Deferred decisions (pending user input):**
+
+| # | Item | Deferred To | Rationale |
+|---|------|-------------|-----------|
+| DD-1 | S-01 Onboarding Wizard | Phase 2 | Single-user MVP; no multi-user setup needed |
+| DD-2 | Hold-to-confirm button | Phase 2 | Custom Streamlit component; `st.button` + dialog sufficient |
+| DD-3 | SSE/WebSocket real-time updates | TASK-027 (Graph Builder) | Requires running graph server infrastructure |
+| DD-4 | `design-tokens/tokens.json` Style Dictionary | Phase 2 | Python constants sufficient; build step not justified for MVP |
+
+### 9. Acceptance Criteria Verification
+
+From `implementation_plan.md` TASK-026:
+
+| AC | Statement | Test Coverage |
+|----|-----------|---------------|
+| AC-a | Sending demand renders 3 topic proposals | Test #27 (Playwright) |
+| AC-b | Approve button progresses graph | Test #28 (Playwright) |
+| AC-c | Feedback box round-trips into `UserFeedback` | Test #29 (Playwright) |
+| AC-d | All 11 agent icons present (missing-asset CI gate) | Test #30 (Playwright), Tests #23–26 (unit) |
+| Green | Implementation passes | All 32 tests pass |
+| Refactor | Components extracted under `ui/components/` | 8 component files in `src/pred17ator/ui/components/` |
+| UI read-only | Never mutates `iteration_count` | `state_binding.py` is pure functions; no GraphState writes |
+| Coverage | ≥ 75% branch / 85% line for `pred17ator.ui` | `pytest --cov=pred17ator.ui` |
+
+### 10. Risks & Mitigations
+
+| Risk | Likelihood | Impact | Mitigation |
+|------|-----------|--------|------------|
+| Playwright tests slow / flaky in CI | Medium | Medium | Use `--headed=false`; `@pytest.mark.ui`; run only when `ui/` touched (Doc #9 §20.1 step 9) |
+| Streamlit components hard to unit test | Medium | Low | Test `state_binding.py` (pure functions) and `theme.py` (constants) without Streamlit. Component tests mock `st.*` calls (KD-10). |
+| File size limits: 6 pages + 8 components could exceed 300 lines each | Medium | Medium | Strict component extraction; shared layout helpers in `theme.py`. Refactor early if approaching limit. |
+| `frontend/icons/` outside `src/pred17ator/` — import-linter may flag | Low | Low | Icons loaded via file path at runtime, not Python import. Add `frontend/` as allowed static asset path. |
+| WCAG 2.2 AA requires custom CSS beyond Streamlit theme | Medium | Medium | Start with `.streamlit/config.toml` theme + CSS injection. Axe-core validation in Playwright. |
+| Live graph integration not yet available (TASK-027) | High | High | MVP pages render from `st.session_state` with canned GraphState fixtures. Real graph wiring is TASK-027 scope. |
+
+### 11. Critical Notes
+
+*(To be filled during execution)*
+
+### 12. Git Commit ID
+
+*(Pending — awaiting implementation and user approval to commit)*
+
+### 13. Revised Documents
+
+*(To be filled during execution — will list all files created/modified)*
