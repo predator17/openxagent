@@ -3,7 +3,7 @@
 **Version:** 1.0
 **Date:** 2026-05-12
 **Status:** MANDATORY — applies to every task executed by the PM → Coordinator → Engineer → QA pipeline
-**Source:** Distilled from CLAUDE.md, `.claude/agents/*.md`, and `feedback_task_workflow.md` after TASK-015 learnings
+**Source:** Distilled from `.opencode/AGENTS.md`, `.opencode/agents/*.md`, and `feedback_task_workflow.md` after TASK-015 learnings
 
 ---
 
@@ -156,7 +156,7 @@ These rules must NEVER be violated:
 | PM must never fix QA findings directly | Dispatch through Coordinator to Engineer |
 | Never commit or push without user instruction | User must explicitly say "commit and push" |
 | Never skip the QA loop | QA must issue formal PASS before user sees results |
-| Never update memory in system scope (`~/.claude/`) | Project scope only: `.claude/agent-memory/<role>/` |
+| Never update memory in system scope (`~/.opencode/`) | Project scope only: `.opencode/agent-memory/<role>/` |
 | Never dispatch Engineer or QA directly | Always through Coordinator |
 | Never proceed without user plan approval | Explicit "go ahead" required at Step 1 |
 | Never continue when docs are out of sync | Pause, present drift, get approval, update docs first |
@@ -194,9 +194,9 @@ All agent memories must reside in project scope:
 
 | Agent | Memory Path |
 |-------|-------------|
-| Project Manager | `.claude/agent-memory/project-manager/` |
-| Coordinator | `.claude/agent-memory/coordinator/` |
-| Engineer | `.claude/agent-memory/engineer/` |
-| QA Engineer | `.claude/agent-memory/qa-engineer/` |
+| Project Manager | `.opencode/agent-memory/project-manager/` |
+| Coordinator | `.opencode/agent-memory/coordinator/` |
+| Engineer | `.opencode/agent-memory/engineer/` |
+| QA Engineer | `.opencode/agent-memory/qa-engineer/` |
 
-Never use system scope (`~/.claude/projects/.../memory/`) for any agent memory.
+Never use system scope (`~/.opencode/projects/.../memory/`) for any agent memory.
