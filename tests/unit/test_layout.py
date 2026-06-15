@@ -54,6 +54,7 @@ REQUIRED_TOP_DIRS = [
     "eval",
     "scripts",
     "deploy",
+    "frontend/icons/agents",
 ]
 
 # --- Required __init__.py packages ---
@@ -123,6 +124,20 @@ REQUIRED_STUB_MODULES = [
     "observability/cost.py",
     "ui/theme.py",
     "ui/state_binding.py",
+    "ui/components/agent_card.py",
+    "ui/components/chat_lane.py",
+    "ui/components/cost_meter.py",
+    "ui/components/cycle_meter.py",
+    "ui/components/review_panel.py",
+    "ui/components/safety_banner.py",
+    "ui/components/score_chip.py",
+    "ui/components/topic_proposal_grid.py",
+    "ui/pages/01_Home.py",
+    "ui/pages/02_New_Run.py",
+    "ui/pages/03_Cockpit.py",
+    "ui/pages/04_Review.py",
+    "ui/pages/05_Publish.py",
+    "ui/pages/06_Cost.py",
     "utils/ids.py",
     "utils/retry.py",
     "utils/time.py",
@@ -139,6 +154,7 @@ REQUIRED_ROOT_FILES = [
     ".env.example",
     "pyproject.toml",
     "tests/conftest.py",
+    ".streamlit/config.toml",
 ]
 
 

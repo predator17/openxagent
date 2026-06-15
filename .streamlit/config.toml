@@ -1,0 +1,17 @@
+# Streamlit base theme — cyber-noir dark mode (Doc #5 §18.3).
+# Design tokens are mirrored in src/pred17ator/ui/theme.py (DesignTokens).
+# Custom CSS variables are injected at runtime via inject_theme_css().
+
+[theme]
+base = "dark"
+primaryColor = "#3CE0FF"
+backgroundColor = "#0A0F1F"
+secondaryBackgroundColor = "#0F1730"
+textColor = "#E6ECFF"
+font = "Inter"
+
+[server]
+maxUploadSize = 50
+
+[browser]
+gatherUsageStats = false

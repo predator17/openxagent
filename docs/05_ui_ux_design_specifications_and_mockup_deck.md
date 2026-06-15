@@ -120,7 +120,12 @@ Inspired by the PRD mockup deck (`docs/images/*.jpg`): **midnight control-room**
 
 ### 5. Design Tokens
 
-> All tokens live in `frontend/design-tokens/tokens.json` (Style-Dictionary format) and are exported to Streamlit via `.streamlit/config.toml` + a generated `theme.css`.
+> Design tokens are implemented as Python constants in
+> `src/pred17ator/ui/theme.py` (`DesignTokens` frozen Pydantic v2 model)
+> and are exported to Streamlit via `.streamlit/config.toml` +
+> `inject_theme_css()`. The `frontend/design-tokens/tokens.json`
+> (Style-Dictionary format) is **deferred to Phase 2** (KD-2 in
+> `implementation_summary.md` TASK-026).
 
 #### 5.1 Color — Core palette (dark mode first; light mode is Phase 3)
 
@@ -607,34 +612,51 @@ Per-thread, per-event-class, per 60 s window — prevents notification storms du
 
 > Phase 1 ships on **Streamlit ≥ 1.40 (2026 line)** + **Python 3.13**. The cyber-noir theme is delivered via a small custom-component layer where Streamlit primitives are insufficient.
 
-#### 18.1 Project layout (frontend slice)
+#### 18.1 Project layout (UI slice)
+
+> **Revision (2026-06-14, TASK-026 D1 drift resolution):**
+> Python UI code lives in `src/pred17ator/ui/` (the canonical package
+> established in TASK-001, per Doc #6 §5 and `pyproject.toml`
+> `[tool.hatch.build.targets.wheel] packages`).
+> `frontend/` is used **only for static assets** (SVG icons, future
+> Style-Dictionary tokens, i18n locale files). This avoids breaking
+> import-linter layers, package resolution, pre-commit hooks, and
+> 1,700+ existing tests.
+
 ```
-frontend/
-  app.py                  # entrypoint; configures st.set_page_config & theme
-  pages/                  # one file per top-level screen
-    01_Home.py
-    02_New_Run.py
-    03_Cockpit.py
-    04_Review.py
-    05_Publish.py
-    06_Analytics.py
-    07_Trace.py
-    08_Cost.py
-    09_Settings.py
-  components/             # custom components
-    agent_card.py
-    cycle_meter.py
-    cost_meter.py
-    diff_block.py
-    image_tile.py
-    safety_banner.py
-  design-tokens/
-    tokens.json
-    theme.css             # generated from tokens
-  i18n/
-    en.json
+src/pred17ator/ui/             # Python package — all importable UI code
+  __init__.py
+  app.py                       # entrypoint; st.set_page_config & theme injection
+  theme.py                     # DesignTokens (frozen Pydantic) + CSS generator
+  state_binding.py             # GraphState → UI selectors (pure functions)
+  pages/                       # one module per top-level screen
+    __init__.py
+    01_Home.py                 # S-02 Home
+    02_New_Run.py              # S-03 New Run
+    03_Cockpit.py              # S-04 Cockpit
+    04_Review.py               # S-06 Review
+    05_Publish.py              # S-08 Publish Confirmation
+    06_Cost.py                 # S-13 Cost Dashboard
+  components/                  # reusable Streamlit components
+    __init__.py
+    agent_card.py              # AgentCard molecule
+    cycle_meter.py             # CycleMeter molecule
+    cost_meter.py              # CostMeter molecule
+    safety_banner.py           # SafetyBanner molecule
+    score_chip.py              # ScoreChip atom
+    chat_lane.py               # ChatLane organism
+    topic_proposal_grid.py     # TopicProposalGrid organism
+    review_panel.py            # ReviewPanel organism
+
+frontend/                      # static assets only (NOT a Python package)
+  icons/agents/                # agent SVG icons (24px + 16px)
+    supervisor_24.svg
+    ...                        # see §4.3 for full icon manifest
+  design-tokens/               # Phase 2 — Style-Dictionary tokens.json
+  i18n/                        # Phase 2 — locale JSON files
+
 .streamlit/
-  config.toml             # base theme (primary, background, text, font)
+  config.toml                  # base theme (primary, background, text, font)
 ```
 
 #### 18.2 Key Streamlit APIs (2026)
@@ -844,7 +866,7 @@ interface ToastProps {
 }
 ```
 
-> All component props are mirrored 1:1 in the Streamlit custom-component Python wrappers under `frontend/components/`. Validation uses Pydantic v2 to enforce ranges (e.g., `clipScore ∈ [0, 1]`, `cycle.current ≤ cycle.max`).
+> All component props are mirrored 1:1 in the Streamlit component Python wrappers under `src/pred17ator/ui/components/`. Validation uses Pydantic v2 to enforce ranges (e.g., `clipScore ∈ [0, 1]`, `cycle.current ≤ cycle.max`).
 
 ---
 

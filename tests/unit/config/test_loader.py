@@ -168,7 +168,7 @@ class TestLoadVersionedConfig:
     def test_load_routing_v1_by_name(
         self,
         loader: ConfigLoader,
-        routing_v1_yaml: Path,  # noqa: ARG002 -- fixture triggers file creation
+        routing_v1_yaml: Path,
     ) -> None:
         """Loading 'routing' returns the versioned file routing-v1.0.yaml."""
         config = loader.get_config("routing")
@@ -179,8 +179,8 @@ class TestLoadVersionedConfig:
     def test_load_routing_exact_version(
         self,
         loader: ConfigLoader,
-        routing_v1_yaml: Path,  # noqa: ARG002 -- fixture triggers file creation
-        routing_v2_yaml: Path,  # noqa: ARG002 -- fixture triggers file creation
+        routing_v1_yaml: Path,
+        routing_v2_yaml: Path,
     ) -> None:
         """Requesting version='1.0' returns routing-v1.0.yaml specifically."""
         config = loader.get_config("routing", version="1.0")
@@ -190,8 +190,8 @@ class TestLoadVersionedConfig:
     def test_load_routing_v2_explicit(
         self,
         loader: ConfigLoader,
-        routing_v1_yaml: Path,  # noqa: ARG002 -- fixture triggers file creation
-        routing_v2_yaml: Path,  # noqa: ARG002 -- fixture triggers file creation
+        routing_v1_yaml: Path,
+        routing_v2_yaml: Path,
     ) -> None:
         """Requesting version='2.0' returns routing-v2.0.yaml."""
         config = loader.get_config("routing", version="2.0")
@@ -261,9 +261,9 @@ class TestChangelogValidation:
     def test_valid_changelog(
         self,
         config_dir: Path,
-        default_yaml: Path,  # noqa: ARG002 -- fixture triggers file creation
-        routing_v1_yaml: Path,  # noqa: ARG002 -- fixture triggers file creation
-        changelog_file: Path,  # noqa: ARG002 -- fixture triggers file creation
+        default_yaml: Path,
+        routing_v1_yaml: Path,
+        changelog_file: Path,
     ) -> None:
         """All config files have CHANGELOG entries -- returns empty list."""
         loader = ConfigLoader(config_dir=config_dir)
@@ -273,7 +273,7 @@ class TestChangelogValidation:
     def test_missing_changelog_entry(
         self,
         config_dir: Path,
-        default_yaml: Path,  # noqa: ARG002 -- fixture triggers file creation
+        default_yaml: Path,
     ) -> None:
         """A config without CHANGELOG entry is reported as missing."""
         # No CHANGELOG-config.md created
@@ -285,7 +285,7 @@ class TestChangelogValidation:
     def test_changelog_missing_versioned_entry(
         self,
         config_dir: Path,
-        routing_v1_yaml: Path,  # noqa: ARG002 -- fixture triggers file creation
+        routing_v1_yaml: Path,
     ) -> None:
         """Versioned config without CHANGELOG entry is reported."""
         loader = ConfigLoader(config_dir=config_dir)
@@ -305,8 +305,8 @@ class TestHighestSemverSelection:
     def test_selects_highest_version(
         self,
         loader: ConfigLoader,
-        routing_v1_yaml: Path,  # noqa: ARG002 -- fixture triggers file creation
-        routing_v2_yaml: Path,  # noqa: ARG002 -- fixture triggers file creation
+        routing_v1_yaml: Path,
+        routing_v2_yaml: Path,
     ) -> None:
         """When multiple versions exist, the highest is selected."""
         config = loader.get_config("routing")
@@ -317,7 +317,7 @@ class TestHighestSemverSelection:
     def test_single_version_selected(
         self,
         loader: ConfigLoader,
-        routing_v1_yaml: Path,  # noqa: ARG002 -- fixture triggers file creation
+        routing_v1_yaml: Path,
     ) -> None:
         """When only one version exists, it is selected."""
         config = loader.get_config("routing")
@@ -360,7 +360,7 @@ class TestLoadNonVersionedConfig:
     def test_load_default_yaml(
         self,
         loader: ConfigLoader,
-        default_yaml: Path,  # noqa: ARG002 -- fixture triggers file creation
+        default_yaml: Path,
     ) -> None:
         """Loading 'default' returns DefaultConfig from default.yaml."""
         config = loader.get_config("default")
@@ -371,7 +371,7 @@ class TestLoadNonVersionedConfig:
     def test_load_default_thresholds(
         self,
         loader: ConfigLoader,
-        default_yaml: Path,  # noqa: ARG002 -- fixture triggers file creation
+        default_yaml: Path,
     ) -> None:
         """DefaultConfig thresholds are validated with correct values."""
         config = loader.get_config("default")
@@ -384,7 +384,7 @@ class TestLoadNonVersionedConfig:
     def test_load_default_fallback_chain(
         self,
         loader: ConfigLoader,
-        default_yaml: Path,  # noqa: ARG002 -- fixture triggers file creation
+        default_yaml: Path,
     ) -> None:
         """DefaultConfig llm_fallback_chain has 5 entries."""
         config = loader.get_config("default")
@@ -395,7 +395,7 @@ class TestLoadNonVersionedConfig:
     def test_load_default_human_checkpoint(
         self,
         loader: ConfigLoader,
-        default_yaml: Path,  # noqa: ARG002 -- fixture triggers file creation
+        default_yaml: Path,
     ) -> None:
         """DefaultConfig human_checkpoint has correct escalation + channels."""
         config = loader.get_config("default")
@@ -414,7 +414,7 @@ class TestLoadNonVersionedConfig:
     def test_versioned_requested_but_only_nonversioned_exists(
         self,
         loader: ConfigLoader,
-        default_yaml: Path,  # noqa: ARG002 -- fixture triggers file creation
+        default_yaml: Path,
     ) -> None:
         """Requesting version for a non-versioned config falls back."""
         config = loader.get_config("default", version="1.0")
@@ -432,7 +432,7 @@ class TestConfigImmutability:
     def test_default_config_frozen(
         self,
         loader: ConfigLoader,
-        default_yaml: Path,  # noqa: ARG002 -- fixture triggers file creation
+        default_yaml: Path,
     ) -> None:
         """DefaultConfig fields cannot be modified after load."""
         config = loader.get_config("default")
@@ -443,7 +443,7 @@ class TestConfigImmutability:
     def test_routing_config_frozen(
         self,
         loader: ConfigLoader,
-        routing_v1_yaml: Path,  # noqa: ARG002 -- fixture triggers file creation
+        routing_v1_yaml: Path,
     ) -> None:
         """RoutingConfig fields cannot be modified after load."""
         config = loader.get_config("routing")
@@ -454,7 +454,7 @@ class TestConfigImmutability:
     def test_routing_rule_frozen(
         self,
         loader: ConfigLoader,
-        routing_v1_yaml: Path,  # noqa: ARG002 -- fixture triggers file creation
+        routing_v1_yaml: Path,
     ) -> None:
         """Individual routing rules cannot be modified after load."""
         config = loader.get_config("routing")
@@ -642,8 +642,8 @@ class TestGetConfigModuleFunction:
 
     def test_module_get_config_default(
         self,
-        default_yaml: Path,  # noqa: ARG002 -- fixture triggers file creation
-        config_dir: Path,  # noqa: ARG002 -- fixture triggers file creation
+        default_yaml: Path,
+        config_dir: Path,
     ) -> None:
         """Module-level get_config() loads from project config/ dir."""
         # The module function uses the project root config/ directory
@@ -709,7 +709,7 @@ class TestEdgeCases:
     def test_nonexistent_version_raises_not_found(
         self,
         config_dir: Path,
-        routing_v1_yaml: Path,  # noqa: ARG002 -- fixture triggers file creation
+        routing_v1_yaml: Path,
     ) -> None:
         """Requesting a non-existent version raises ConfigNotFoundError."""
         loader = ConfigLoader(config_dir=config_dir)
@@ -719,7 +719,7 @@ class TestEdgeCases:
     def test_versioned_fallback_to_nonversioned(
         self,
         config_dir: Path,
-        default_yaml: Path,  # noqa: ARG002 -- fixture triggers file creation
+        default_yaml: Path,
     ) -> None:
         """When no versioned files exist, loader falls back to plain name."""
         loader = ConfigLoader(config_dir=config_dir)
@@ -729,7 +729,7 @@ class TestEdgeCases:
     def test_config_loader_uses_provided_dir(
         self,
         config_dir: Path,
-        default_yaml: Path,  # noqa: ARG002 -- fixture triggers file creation
+        default_yaml: Path,
     ) -> None:
         """ConfigLoader respects the provided config_dir argument."""
         loader = ConfigLoader(config_dir=config_dir)

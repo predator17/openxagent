@@ -1,4 +1,5 @@
-<!-- Doc version: 1.2 · Last updated: 2026-05-06 · Status: Implementation-ready (Phase 1) · Owner: QA Lead / Test Architect · Source of truth: PRD v1.4 + HLD v1.2 + Pipeline Spec v1.1 + Feature Spec v1.1 + UI Spec v1.1 + Standards v1.2 + Contract Spec v1.2 + Prompt Catalog v1.2 -->
+<!-- Doc version: 1.3 · Last updated: 2026-06-15 · Status: Implementation-ready (Phase 1) · Owner: QA Lead / Test Architect · Source of truth: PRD v1.4 + HLD v1.2 + Pipeline Spec v1.1 + Feature Spec v1.1 + UI Spec v1.1 + Standards v1.2 + Contract Spec v1.2 + Prompt Catalog v1.2 -->
+<!-- v1.3 changelog: §6.4 invariant 1 — added E2E subprocess-readiness exemption for `time.sleep` in `tests/ui/conftest.py::_wait_ready` (TASK-026 QA Round 2 fix). -->
 <!-- v1.2 changelog: tooling baseline `langgraph.testing` aligned with LangGraph 1.1 (the 2026 stable line; see ADR-0029); no test-case changes. -->
 <!-- v1.1 changelog: §8.2 contract tests updated — CT-writer-002 wording aligned with Doc #7's strict-but-extensible model; new CT-writer-003 (`test_prd_writer_output_roundtrip`) and CT-safety-002 (`test_safety_output_prd_anchor`) anchor tests added; CT-routing-001 literal-count corrected from 9 to 12 to match PRD v1.4; new CT-routing-002 enforces `re_invoke_nodes` whitelist. -->
 # Test Strategy & Acceptance Test Plan — pred17ator
@@ -242,6 +243,7 @@ For LLM-as-judge tests:
 
 #### 6.4 Anti-flake invariants
 1. **No `time.sleep` in tests** — use clock fixtures or `asyncio.wait_for` with deterministic loop.
+   - **Exemption — E2E subprocess readiness polling.** `tests/ui/conftest.py::_wait_ready` uses `time.sleep` to poll a real Streamlit subprocess health endpoint. This is E2E infrastructure (waiting for an external OS process to bind a TCP port and serve HTTP), not test-timing logic. A clock fixture (freezegun) or `asyncio.wait_for` cannot substitute for waiting on a live subprocess. See `implementation_summary.md` TASK-026 §Phase C-3 for the full rationale.
 2. **No order dependence** — tests run with `pytest-randomly` enabled.
 3. **No shared mutable state** — every fixture is function-scoped unless explicitly justified.
 

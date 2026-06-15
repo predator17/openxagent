@@ -78,7 +78,7 @@ class AnotherTool:
 
     async def __call__(
         self,
-        payload: _DummyInput,  # noqa: ARG002
+        payload: _DummyInput,
         *,
         idempotency_key: str,
     ) -> ToolEnvelope[_DummyOutput]:

@@ -37,6 +37,7 @@ dev = [
   "bandit>=1.8", "pip-audit>=2.7", "detect-secrets>=1.5",
   "import-linter>=2.0", "yamllint>=1.35",
   "types-PyYAML>=6.0",
+  "playwright>=1.48", "pytest-playwright>=0.5",
 ]
 eval     = ["scikit-learn>=1.5", "scipy>=1.14", "pandas>=2.2"]
 obs      = ["langfuse>=2.0", "opentelemetry-sdk>=1.27", "prometheus-client>=0.21"]
@@ -98,9 +99,10 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**"    = ["S101", "D", "ANN", "PLR2004", "PLC0415", "PLW0108"]
+"tests/**"    = ["S101", "D", "ANN", "PLR2004", "PLC0415", "PLW0108", "ARG002"]
 "scripts/**"  = ["T201", "D"]
 "src/pred17ator/ui/**" = ["T201"]
+"src/pred17ator/ui/pages/**" = ["N999"]  # Streamlit multipage: digit-prefixed filenames
 "src/pred17ator/models/**" = ["TC001", "TC003", "TRY003", "PLR2004", "SIM102", "UP046"]
 "src/pred17ator/llm/_registry.py" = ["PLC0415"]
 "src/pred17ator/memory/chroma_store.py" = ["PLC0415"]
@@ -108,6 +110,7 @@ ignore = [
 "src/pred17ator/agents/supervisor.py" = ["PLC0415"]
 "src/pred17ator/agents/_llm_fallback.py" = ["PLC0415", "ANN401"]
 "src/pred17ator/graph/cycle_bounds.py" = ["PLR2004"]
+"src/pred17ator/ui/state_binding.py" = ["ANN401", "PLR2004"]  # TASK-026: generic _get_attr helper uses Any; cycle-guard thresholds are UI constants
 
 [tool.ruff.lint.isort]
 known-first-party = ["pred17ator"]
@@ -176,7 +179,7 @@ filterwarnings       = [
   "ignore::pytest.PytestUnraisableExceptionWarning",
 ]
 markers = [
-  "unit", "integration", "e2e", "eval",
+  "unit", "integration", "e2e", "eval", "ui",
   "slow: marks tests > 5s",
   "live_llm: hits a real LLM provider — opt-in only",
 ]
@@ -264,4 +267,5 @@ dev = [
     "bandit>=1.8", "pip-audit>=2.7", "detect-secrets>=1.5",
     "import-linter>=2.0", "yamllint>=1.35",
     "types-PyYAML>=6.0",
+    "playwright>=1.48", "pytest-playwright>=0.5",
 ]

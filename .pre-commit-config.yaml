@@ -42,7 +42,9 @@ repos:
           - "types-jinja2"
           - "pytest>=8.3"
           - "litellm>=1.40"
+          - "streamlit>=1.40"
         args: ["--strict", "--config-file=pyproject.toml"]
+        exclude: "^tests/"  # mypy runs on src/ via direct invocation; test conftest.py duplicates cause false errors
 
   # --- Security lint ---
   - repo: https://github.com/PyCQA/bandit
