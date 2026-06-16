@@ -1,7 +1,7 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "default_agent": "project-manager",
-  "instructions": [".opencode/AGENTS.md"],
+  "instructions": [".opencode/AGENTS.md", ".opencode/ZCODE_INHERITANCE.md"],
   "agent": {
     "coordinator": {
       "permission": {

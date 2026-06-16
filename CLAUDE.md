@@ -1,6 +1,9 @@
 ## Project Overview
 pred17ator is a self-hosted, stateful, cyclic, human-in-the-loop multi-agent content-creation system orchestrated by **LangGraph 1.1** (the 2026 stable line). It consists of **eleven specialised agents** (Supervisor, Trend & Mood Scout, Topic Selector, Researcher, Writer, Visual Artist, Editor/Refiner, Quality Critic, Content Safety Agent, Publisher, Performance Analyst) plus one **Human Checkpoint interrupt**. The system ingests natural-language demands, produces platform-optimized articles with consistent visuals, supports iterative refinement, publishes to Medium/WeChat/X behind strict safety and human gates, and closes the loop with performance analytics. All state is managed via `GraphState` (TypedDict + reducers) with Pydantic v2 StrictModel contracts. Persistent storage uses Chroma (MVP) with daily backups; cost is capped at $20 per campaign via LiteLLM. The AI agent (e.g., Junie, Claude) must generate clean, tested code that adheres to team conventions, prioritizes readability, follows TDD, and maintains the deterministic, observable, contract-driven design.
 
+## ZCode Inheritance (read at session start)
+The distilled PM/Engineer/QA collaboration rules migrated from opencode live in [.opencode/ZCODE_INHERITANCE.md](.opencode/ZCODE_INHERITANCE.md). It is **MANDATORY** for every ZCode session and covers: how the 4-role opencode pipeline maps onto ZCode's single-agent model, the 8-step task workflow, the PM pre-QA checklist, QA-until-zero-defects, the 16 rejected test types, drift-table format, and hard rules (no commit/push without instruction, project-scoped files, maximum-intelligence protocol). Re-read [docs/task_implementation_workflows.md](docs/task_implementation_workflows.md) before starting any task.
+
 ## Agent Workflow
 To ensure controlled, transparent execution, follow this step-by-step loop for every task:
 
