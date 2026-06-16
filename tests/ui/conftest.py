@@ -106,8 +106,9 @@ def streamlit_url() -> Iterator[str]:
     """Start a headless Streamlit server for E2E tests; yield its URL.
 
     The server runs the fixture app ``tests/ui/_test_app.py`` from the repo
-    root (so relative ``st.page_link`` paths resolve identically to
-    production).  It is terminated deterministically at session teardown.
+    root so its file-resolution context matches production (both load page
+    modules under ``src/pred17ator/ui/pages/``).  It is terminated
+    deterministically at session teardown.
     """
     port = _free_port()
     url = f"http://localhost:{port}"

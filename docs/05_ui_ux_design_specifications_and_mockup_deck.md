@@ -626,7 +626,7 @@ Per-thread, per-event-class, per 60 s window — prevents notification storms du
 ```
 src/pred17ator/ui/             # Python package — all importable UI code
   __init__.py
-  app.py                       # entrypoint; st.set_page_config & theme injection
+  app.py                       # entrypoint; st.set_page_config, theme injection, st.Page/st.navigation registration
   theme.py                     # DesignTokens (frozen Pydantic) + CSS generator
   state_binding.py             # GraphState → UI selectors (pure functions)
   pages/                       # one module per top-level screen
@@ -661,6 +661,7 @@ frontend/                      # static assets only (NOT a Python package)
 
 #### 18.2 Key Streamlit APIs (2026)
 - `st.set_page_config(layout="wide", page_title="pred17ator", initial_sidebar_state="expanded")`
+- `st.Page(path, title=..., icon=...)` + `st.navigation(pages).run()` — explicit multipage registration (pages live outside the auto-discovered `pages/` dir)
 - `st.fragment` (auto-rerun scoped to a single section) — use for live cost meter and active agent ring.
 - `st.write_stream(generator)` — token streaming into chat bubbles.
 - `st.dialog("…")` — confirm-publish modal (S-06).

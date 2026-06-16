@@ -39,7 +39,7 @@
 | 23 | TASK-023 | Human Checkpoint + push notifications | Done | 2026-05-18 |
 | 24 | TASK-024 | Publisher (Phase 1, single platform — Medium) | Done | 2026-05-18 |
 | 25 | TASK-025 | Cost tracker + budget cap enforcement | Done — QA PASSED | 2026-05-18 |
-| 26 | TASK-026 | Streamlit MVP UI (chat + dashboard) | Done — QA PASSED · QA R2 fixes applied (pending re-review) | 2026-06-15 |
+| 26 | TASK-026 | Streamlit MVP UI (chat + dashboard) | Done — QA PASSED · QA R2 fixes applied (pending re-review) · **Bug fix: `KeyError: 'url_pathname'` on app load (2026-06-15)** — see §14 | 2026-06-15 |
 
 ---
 
@@ -7639,7 +7639,7 @@ Round 1 findings: F-H1 (Supervisor crash on over-cap RoutingDecision — fixed w
 #### 2.1 In scope
 
 - `.streamlit/config.toml` — cyber-noir dark-mode theme tokens (Doc #5 §18.3)
-- `src/pred17ator/ui/app.py` — Streamlit multi-page entry point with `st.set_page_config` (replaces current 6-line stub)
+- `src/pred17ator/app.py` — Streamlit multi-page entry point with `st.set_page_config` (replaces current 6-line stub)
 - `src/pred17ator/ui/pages/` — Page modules for Phase 1 screens: S-02 (Home), S-03 (New Run), S-04 (Active Run Cockpit), S-06 (Human Review Checkpoint), S-08 (Publish Confirmation), S-13 (Cost Dashboard)
 - `src/pred17ator/ui/components/` — Reusable Streamlit components: `agent_card.py`, `cycle_meter.py`, `cost_meter.py`, `safety_banner.py`, `score_chip.py`, `chat_lane.py`, `review_panel.py`, `topic_proposal_grid.py`
 - `src/pred17ator/ui/theme.py` — Design tokens as Python constants + CSS injection (replaces current stub)
@@ -7969,7 +7969,7 @@ From `implementation_plan.md` TASK-026:
 #### Phase C-1 (app.py + 3 simpler pages + tests) — Complete (2026-06-15)
 
 **Files created/modified:**
-- `src/pred17ator/app.py` (91 lines) — Streamlit entry point: `set_page_config(layout="wide")`, `inject_theme_css()`, 6 sidebar `page_link`s (Home/New Run/Cockpit/Review/Publish/Cost)
+- `src/pred17ator/app.py` (120 lines — was 91; see §14 for bug fix) — Streamlit entry point: `set_page_config(layout="wide")`, `inject_theme_css()`, 6 pages registered via `st.Page` + `st.navigation().run()` (Home/New Run/Cockpit/Review/Publish/Cost)
 - `src/pred17ator/ui/pages/01_Home.py` (100 lines) — S-02 Home: active runs cards (thread_id, phase, cost), pending reviews, empty-state CTA to New Run
 - `src/pred17ator/ui/pages/02_New_Run.py` (59 lines) — S-03 New Run: demand `st.text_area`, submit stores to `session_state["user_demand"]`, delegates to `render_topic_proposal_grid`
 - `src/pred17ator/ui/pages/06_Cost.py` (75 lines) — S-13 Cost: `render_cost_meter` delegation, per-agent breakdown, `$20` cap display, warning at ≥80%
@@ -7991,7 +7991,7 @@ From `implementation_plan.md` TASK-026:
 |---|-----------|--------|------------|
 | 1 | `test_app_sets_page_config` | app.py | `st.set_page_config` called with `layout="wide"`, `page_title="pred17ator"` |
 | 2 | `test_app_injects_theme_css` | app.py | `st.markdown` called with `inject_theme_css()` output (sentinel) |
-| 3 | `test_app_renders_navigation` | app.py | `st.page_link` called for all 6 labels (Home/New Run/Cockpit/Review/Publish/Cost) |
+| 3 | `test_app_renders_navigation` | app.py | `st.Page` registered for all 6 titles (Home/New Run/Cockpit/Review/Publish/Cost) + `st.navigation` called once with 6 page objects (see §14) |
 | 4 | `test_home_shows_active_runs_header` | 01_Home | `st.subheader("Active Runs")` called |
 | 5 | `test_home_shows_pending_reviews_header` | 01_Home | `st.subheader("Pending Reviews")` called |
 | 6 | `test_home_empty_state_shows_cta` | 01_Home | "Start one" CTA in `st.info` or `st.page_link` |
@@ -8053,7 +8053,7 @@ From `implementation_plan.md` TASK-026:
 **Files created/modified:**
 - `src/pred17ator/ui/__init__.py` (22 lines) — Re-exports `DesignTokens`, `inject_theme_css`, and 7 `state_binding` selectors (`get_active_agent`, `get_cost_summary`, `get_critic_score`, `get_cycle_meters`, `get_draft_preview`, `get_safety_status`, `get_topic_proposals`); `__all__` alphabetically sorted
 - `src/pred17ator/ui/components/__init__.py` (22 lines) — Re-exports all 8 `render_*` functions (`render_agent_card`, `render_chat_lane`, `render_cost_meter`, `render_cycle_meter`, `render_review_panel`, `render_safety_banner`, `render_score_chip`, `render_topic_proposal_grid`); `__all__` alphabetically sorted
-- `src/pred17ator/ui/pages/__init__.py` (1 line docstring) — Left as simple docstring; pages are loaded by Streamlit's page router, not imported as a package
+- `src/pred17ator/ui/pages/__init__.py` (1 line docstring) — Left as simple docstring; pages are registered explicitly via `st.Page()` in `app.py` (§14), not imported as a package
 - `tests/unit/test_layout.py` — Added 14 new `REQUIRED_STUB_MODULES` entries (8 components + 6 pages), 1 `REQUIRED_TOP_DIRS` entry (`frontend/icons/agents`), 1 `REQUIRED_ROOT_FILES` entry (`.streamlit/config.toml`)
 - `src/pred17ator/ui/state_binding.py` — Fixed 3 RUF002 en-dashes in docstrings (replaced `–` with `-`); auto-removed unused `TYPE_CHECKING` import (F401)
 - `tests/unit/ui/test_state_binding.py` — Fixed RUF002 en-dash; auto-removed unused `uuid4` import (F401); auto-fixed import sorting (I001)
@@ -8118,7 +8118,7 @@ QA Round 2 identified four issues (1 MEDIUM, 3 LOW). All resolved:
 | File | Tests | Lines |
 |------|-------|-------|
 | `tests/unit/ui/_page_fixtures.py` | — (helper) | 67 |
-| `tests/unit/ui/test_app.py` | 3 | 82 |
+| `tests/unit/ui/test_app.py` | 3 *(→ 5 after §14)* | 82 *(→ 129 after §14)* |
 | `tests/unit/ui/test_home_page.py` | 4 | 122 |
 | `tests/unit/ui/test_new_run_page.py` | 4 | 112 |
 | `tests/unit/ui/test_cockpit_page.py` | 6 | 250 |
@@ -8155,7 +8155,7 @@ Original `test_pages.py` deleted. All 35 test names preserved (same class + meth
 
 | File | Lines | Phase |
 |------|-------|-------|
-| `src/pred17ator/app.py` | 91 | C-1 |
+| `src/pred17ator/app.py` | 120 (was 91 — bug fix §14) | C-1 |
 | `src/pred17ator/ui/theme.py` | 204 | A |
 | `src/pred17ator/ui/state_binding.py` | 327 | A |
 | `src/pred17ator/ui/__init__.py` | 28 (modified) | D |
@@ -8169,7 +8169,7 @@ Original `test_pages.py` deleted. All 35 test names preserved (same class + meth
 | `src/pred17ator/ui/components/safety_banner.py` | 119 | B |
 | `src/pred17ator/ui/components/score_chip.py` | 86 | B |
 | `src/pred17ator/ui/components/topic_proposal_grid.py` | 104 | B |
-| `src/pred17ator/ui/pages/01_Home.py` | 102 | C-1 |
+| `src/pred17ator/ui/pages/01_Home.py` | 121 (was 102 — bug fix §14) | C-1 |
 | `src/pred17ator/ui/pages/02_New_Run.py` | 60 | C-1 |
 | `src/pred17ator/ui/pages/03_Cockpit.py` | 175 | C-2 |
 | `src/pred17ator/ui/pages/04_Review.py` | 173 | C-2 |
@@ -8187,7 +8187,7 @@ Original `test_pages.py` deleted. All 35 test names preserved (same class + meth
 | `tests/unit/ui/test_organisms.py` | 20 | B |
 | `tests/unit/ui/test_icons.py` | 12 | C |
 | `tests/unit/ui/_page_fixtures.py` | — (helper) | QA R2 |
-| `tests/unit/ui/test_app.py` | 3 | QA R2 (was test_pages.py) |
+| `tests/unit/ui/test_app.py` | 5 (was 3 — bug fix §14) | QA R2 (was test_pages.py) |
 | `tests/unit/ui/test_home_page.py` | 4 | QA R2 (was test_pages.py) |
 | `tests/unit/ui/test_new_run_page.py` | 4 | QA R2 (was test_pages.py) |
 | `tests/unit/ui/test_cockpit_page.py` | 6 | QA R2 (was test_pages.py) |
@@ -8197,6 +8197,7 @@ Original `test_pages.py` deleted. All 35 test names preserved (same class + meth
 | `tests/ui/conftest.py` | fixture | C-3 |
 | `tests/ui/_test_app.py` | fixture app | C-3 |
 | `tests/ui/test_e2e_flow.py` | 6 | C-3 |
+| `tests/ui/test_app_smoke.py` | 1 (bug fix §14) | Post-completion |
 
 #### Config files created/modified
 
@@ -8207,3 +8208,129 @@ Original `test_pages.py` deleted. All 35 test names preserved (same class + meth
 | `.pre-commit-config.yaml` | +streamlit in mypy additional_dependencies |
 | `uv.lock` | Updated for new deps |
 | `tests/unit/test_layout.py` | +14 module entries, +frontend/icons/agents, +.streamlit/config.toml |
+
+---
+
+### 14. Post-Completion Bug Fix — `KeyError: 'url_pathname'` on app load (2026-06-15)
+
+**Symptom.** `streamlit run src/pred17ator/app.py` started cleanly (HTTP
+200, health `ok`) but **crashed the moment a browser connected** with
+`KeyError: 'url_pathname'` at the `st.page_link(<file path>)` calls in
+`app.py` (former line 83).
+
+**Root cause.** `st.page_link(<file path>)` only resolves for pages
+auto-discovered in a `pages/` directory **relative to the entry script**
+(`src/pred17ator/pages/`). The pred17ator pages live at
+`src/pred17ator/ui/pages/`, so Streamlit never registered them and the
+internal `page_data["url_pathname"]` lookup threw `KeyError`.
+
+**Why it slipped through.**
+- The UI unit tests (`tests/unit/ui/test_app.py`) mock `st` entirely, so
+  the broken `st.page_link` call was never exercised.
+- The Playwright E2E tests (`tests/ui/test_e2e_flow.py`) drive a
+  **fixture** app (`_test_app.py`) that imports page modules and calls
+  `render()` directly — they never touch the real entry point.
+- A plain `curl http://localhost:<port>/` returns the static bootstrap
+  shell and does **not** run the script, so the error is invisible over
+  HTTP (verified empirically: HTTP body has no `KeyError`; the error only
+  appears once a WebSocket/browser connects and triggers the script run).
+
+**Fix (3 production/test files).**
+
+1. `src/pred17ator/app.py` — replaced the `st.page_link` sidebar loop
+   with the modern `st.Page` + `st.navigation(...).run()` API. The six
+   pages are registered explicitly via `st.Page`, which is the only
+   mechanism that works for pages outside the auto-discovered `pages/`
+   directory. The `{label: StreamlitPage}` map is published to
+   `st.session_state["_nav_pages"]` so individual pages can build
+   `st.page_link(page_object, ...)` affordances to siblings.
+
+   **Second bug caught by the new smoke test (path resolution):** the
+   bug-fix spec used paths like `"src/pred17ator/ui/pages/01_Home.py"`,
+   but Streamlit resolves `st.Page` paths **relative to the main
+   script's parent directory** (`src/pred17ator/`, per
+   `navigation/page.py:330 main_script_parent`), not the CWD. The
+   spec paths resolved to `src/pred17ator/src/pred17ator/ui/pages/...`
+   → `StreamlitAPIException: The file 01_Home.py could not be found`.
+   Corrected to `"ui/pages/01_Home.py"` (relative to the package dir).
+   This is a deviation from the bug-fix spec's literal paths, made
+   because the spec was technically incorrect; documented here per the
+   specification-drift protocol.
+
+2. `src/pred17ator/ui/pages/01_Home.py` — the empty-state "Start one"
+   CTA now reads the live `StreamlitPage` object for New Run from
+   `st.session_state["_nav_pages"]` and calls `st.page_link(page_obj,
+   ...)`. Falls back to the plain `st.info` empty-state message (which
+   still contains the "Start one" wording) when the nav map is absent
+   (e.g. the E2E fixture renders pages in isolation). The legacy
+   `_NEW_RUN_PAGE` file-path constant was removed.
+
+3. `tests/unit/ui/test_app.py` — `test_app_renders_navigation` now
+   asserts on `st.Page.call_args_list` (6 registrations, correct
+   titles) and `st.navigation.call_args_list` (one call, six page
+   objects) instead of the legacy `st.page_link` calls. Added
+   `test_app_publishes_nav_pages_to_session_state` and a **drift
+   contract test** `test_nav_pages_key_matches_home_page_constant`
+   (pins the duplicated `_nav_pages` literal shared between `app.py`
+   and `01_Home.py`, which cannot import each other without violating
+   the layered architecture).
+
+**New regression test — `tests/ui/test_app_smoke.py` (`@pytest.mark.ui`).**
+Launches the **real** `src/pred17ator/app.py` as a headless Streamlit
+subprocess and drives it with Playwright (a plain HTTP `GET /` is
+insufficient — the script only runs on a WebSocket connect, verified
+empirically). Asserts: (a) no `[data-testid='stException']` element,
+(b) the Home page "Active Runs" content renders — proving
+`st.navigation().run()` executed `01_Home.py` and its
+`if __name__ == "__main__"` guard fired.
+
+> **Spec deviation note.** The bug-fix spec's smoke-test template used
+> an HTTP-only body check (`assert "KeyError" not in body`). Empirical
+> testing proved this cannot catch the bug class (the script does not
+> run on HTTP). The implemented test uses Playwright to trigger the
+> script run, which is the only way to surface script-level exceptions.
+> This achieves the spec's stated goal ("the critical missing test that
+> would have caught this bug") and is documented here per the drift
+> protocol. `time.sleep` in `_wait_ready` is E2E-infrastructure
+> subprocess-readiness polling, exempt from Doc #9 §6.4 invariant 1
+> (inline comment at the call site, matching `tests/ui/conftest.py`).
+
+**Verified facts (empirical, Streamlit 1.57.0).**
+- `st.navigation().run()` executes page files with `__name__ ==
+  "__main__"`, so the existing `if __name__ == "__main__": render()`
+  guards in every page fire correctly — no restructure needed.
+- `st.session_state` set in the main script is visible inside the
+  page script run by `st.navigation().run()` (same session).
+- `st.page_link(StreamlitPage)` accepts a live Page object and renders.
+
+**Test results.**
+- `tests/unit/ui/test_app.py` — 5/5 pass (3 original behaviour + 2 new).
+- `tests/unit/ui/test_home_page.py` — 4/4 pass (the `_EMPTY_RUNS_MSG`
+  text "No active runs. Start one →" still satisfies the "Start one"
+  CTA assertion in both the unit and E2E tests).
+- `tests/ui/test_app_smoke.py` — 1/1 pass.
+- `tests/ui/ -m ui` — 7/7 pass (smoke + 6 Playwright E2E, no regressions).
+- Full default suite `uv run pytest` — **1924 passed** (was 1921; +2
+  unit tests, +1 smoke test), 0 regressions.
+- `ruff check`/`ruff format`/`mypy --strict` on changed files — clean.
+  (4 pre-existing mypy errors in `models/tools.py` and
+  `memory/chroma_store.py` are unrelated — confirmed present with the
+  fix stashed.)
+- `lint-imports` — Layered architecture KEPT (no new cross-layer import).
+
+**Files changed (4).**
+- `src/pred17ator/app.py` (modified, 120 lines)
+- `src/pred17ator/ui/pages/01_Home.py` (modified, 121 lines)
+- `tests/unit/ui/test_app.py` (modified, 129 lines)
+- `tests/ui/test_app_smoke.py` (new, 218 lines)
+
+**No documentation drift.** Doc #5 §18.2 ("Key Streamlit APIs") does
+not mandate `st.page_link`; it is silent on the navigation mechanism,
+so switching to `st.Page`/`st.navigation` is not a documentation drift.
+Optional follow-up (not done): add `st.Page`/`st.navigation` to the
+Doc #5 §18.2 API list for completeness.
+
+### Documentation drift corrections (2026-06-15)
+- Fixed 14 documentation references (1 CRITICAL, 1 HIGH, 6 MEDIUM, 6 LOW) identified by post-fix audit.
+- Updated stale line counts, page-link references, path formats, and docstring section numbers.
+- Added st.Page/st.navigation to Doc #5 §18.2 Key Streamlit APIs list.

@@ -1,1 +1,4 @@
-"""pred17ator UI pages — loaded by Streamlit page router (Doc #5 §7)."""
+"""pred17ator UI pages — explicitly registered via st.Page() in app.py.
+
+Doc #5 §7, §18.2; see implementation_summary.md TASK-026 §14.
+"""

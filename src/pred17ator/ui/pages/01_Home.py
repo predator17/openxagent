@@ -23,13 +23,21 @@ _log = structlog.get_logger(__name__)
 
 _ACTIVE_RUNS_KEY = "active_runs"
 _PENDING_REVIEWS_KEY = "pending_reviews"
-_NEW_RUN_PAGE = "src/pred17ator/ui/pages/02_New_Run.py"
+
+# session_state key + dict key under which ``app.py`` publishes the
+# ``{label: StreamlitPage}`` navigation map.  Mirrored from
+# ``pred17ator.app._NAV_PAGES_KEY`` and pinned by a contract test to
+# prevent silent drift (page files cannot import the entry module
+# without violating the layered architecture).
+_NAV_PAGES_KEY = "_nav_pages"
+_NEW_RUN_LABEL = "New Run"
 
 _ACTIVE_RUNS_HEADER = "Active Runs"
 _PENDING_REVIEWS_HEADER = "Pending Reviews"
 _EMPTY_RUNS_MSG = "No active runs. Start one →"
 _EMPTY_REVIEWS_MSG = "No pending reviews."
 _START_CTA = "Start one"
+_START_ICON = "✨"
 
 
 def _render_run_card(run: dict[str, Any]) -> None:
@@ -86,8 +94,19 @@ def render() -> None:
         for run in active_runs:
             _render_run_card(run)
     else:
-        st.info(_EMPTY_RUNS_MSG)
-        st.page_link(_NEW_RUN_PAGE, label=_START_CTA, icon="✨")
+        nav_pages = st.session_state.get(_NAV_PAGES_KEY, {})
+        new_run_page = nav_pages.get(_NEW_RUN_LABEL)
+        if new_run_page is not None:
+            # Production: app.py publishes the live StreamlitPage objects
+            # so st.page_link can target the registered New Run page
+            # (the file-path overload only works for auto-discovered
+            # pages/, which does not apply here).
+            st.page_link(new_run_page, label=_START_CTA, icon=_START_ICON)
+        else:
+            # Fallback (e.g. E2E fixture that renders the page in
+            # isolation): show the plain empty-state message, whose text
+            # still contains the "Start one" CTA wording.
+            st.info(_EMPTY_RUNS_MSG)
 
     # --- Pending Reviews ---
     st.subheader(_PENDING_REVIEWS_HEADER)

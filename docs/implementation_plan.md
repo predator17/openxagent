@@ -519,7 +519,7 @@ flowchart TD
 
 **Task ID:** TASK-026
 **Title:** Streamlit MVP UI (chat + dashboard)
-**Description:** **TDD.** Implement `ui/app.py` (Streamlit) per Doc #5: chat panel, draft preview, Critic score panel, Human-checkpoint approve/feedback controls, cost dashboard, agent-icon set for all 11 agents (Doc #5 §4.3).
+**Description:** **TDD.** Implement `src/pred17ator/app.py` (Streamlit) per Doc #5: chat panel, draft preview, Critic score panel, Human-checkpoint approve/feedback controls, cost dashboard, agent-icon set for all 11 agents (Doc #5 §4.3).
 **Source Documents:** Doc #5 §3–§7; PRD §Tech Stack; ADR-0015.
 **Acceptance Criteria:**
 - Red: Playwright tests cover (a) sending demand renders 3 topic proposals, (b) approve button progresses graph, (c) feedback box round-trips into `UserFeedback`, (d) all 11 agent icons present (missing-asset CI gate).
@@ -529,7 +529,7 @@ flowchart TD
 **Estimated Effort:** Large — 5 dev-days
 **Validation Steps:** `pytest tests/ui/ -q --headed=false`.
 **Risks / Notes:** UI is read-only on graph state; never mutates `iteration_count`.
-**Status:** Done (2026-06-15) — QA PASSED. 1921 tests (155 UI unit + 16 layout + 6 Playwright E2E). D1 drift resolved (src/pred17ator/ui/ for Python, frontend/ for static assets). All quality gates green. QA Round 2 fixes applied (2026-06-15): time.sleep exemption documented (Doc #9 §6.4), test_pages.py split into 7 per-page modules (≤500 lines each), test_organisms.py trimmed (531→499), shared mutable state fixed (deepcopy isolation). Pending QA Round 2 re-review.
+**Status:** Done (2026-06-15) — QA PASSED. 1921 tests (155 UI unit + 16 layout + 6 Playwright E2E). D1 drift resolved (src/pred17ator/ui/ for Python, frontend/ for static assets). All quality gates green. QA Round 2 fixes applied (2026-06-15): time.sleep exemption documented (Doc #9 §6.4), test_pages.py split into 7 per-page modules (≤500 lines each), test_organisms.py trimmed (531→499), shared mutable state fixed (deepcopy isolation). Pending QA Round 2 re-review. **Bug fix (2026-06-15):** app crashed on load with `KeyError: 'url_pathname'` because `st.page_link(<file path>)` only works for auto-discovered `pages/`; migrated to `st.Page` + `st.navigation().run()`, corrected page paths (relative to main-script parent, not CWD), and added `tests/ui/test_app_smoke.py` (Playwright-driven, catches script-run exceptions the mock-based unit tests and HTTP-only checks miss). Full suite now **1924 passed**. See implementation_summary.md TASK-026 §14.
 
 **Task ID:** TASK-027
 **Title:** Graph builder + Sqlite checkpointer
