@@ -16,13 +16,18 @@ repos:
       - id: check-merge-conflict
       - id: mixed-line-ending
 
-  # --- Lint + isort + format (ruff) ---
+  # --- Lint + isort (ruff) ---
+  # NOTE: ruff-format is intentionally omitted. It conflicts with the black
+  # hook below on `assert <long condition>, <message>` formatting (the two
+  # tools place the line break differently and ping-pong, so neither hook
+  # can ever pass on such code). black is the project's canonical formatter
+  # (Doc #6 §C: "black --target-version py313"); ruff is kept as the linter
+  # only. See TASK-027 commit notes for the reproduction.
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.15.12
     hooks:
       - id: ruff
         args: ["--fix", "--exit-non-zero-on-fix"]
-      - id: ruff-format
 
   # --- Format (black — final pass guarantor) ---
   - repo: https://github.com/psf/black-pre-commit-mirror
