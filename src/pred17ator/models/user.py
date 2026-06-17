@@ -61,6 +61,10 @@ class HumanCheckpointDecision(VersionedModel):
     timeout_tier: Literal[0, 1, 2, 3] = 0
     auto_paused: bool = False
     channel: Literal["telegram", "discord", "slack", "email", "ui"] = "ui"
+    # E-2 (TASK-027): HMAC token signing the resume payload for AC-08.5
+    # tamper-resistance. ``None`` (default) fails verification, so legacy
+    # callers that omit it are rejected.
+    hmac_token: str | None = None
 
     @model_validator(mode="after")
     def _consistency(self) -> HumanCheckpointDecision:

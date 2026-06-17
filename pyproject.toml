@@ -164,6 +164,10 @@ ignore_missing_imports = true
 module = ["structlog.*", "structlog", "langfuse.*", "langfuse", "sentence_transformers.*", "spacy.*", "jsonschema"]
 ignore_missing_imports = true
 
+[[tool.mypy.overrides]]
+module = ["pydantic_settings", "pydantic_settings.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 minversion           = "8.0"
 addopts              = "-ra --strict-markers --strict-config -p no:cacheprovider -p no:anyio"

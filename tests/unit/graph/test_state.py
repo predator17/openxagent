@@ -3,16 +3,21 @@
 References:
     - HLD §6.1 (GraphState verbatim from PRD)
     - HLD §4.3 (agent access matrix)
+    - Doc #7 §5 (GraphState frozen anchor — Annotated reducers)
     - BR-02 (single-writer guard for iteration_count, routing_decision)
     - BR-15 (append-only reducers for messages, critic_history, feedback_history)
+    - CT-graphstate-001 (byte-for-byte parity with Doc #7 §5)
 """
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
+import operator
+from typing import Annotated, get_args, get_type_hints
 from uuid import UUID, uuid4
 
 from langchain_core.messages import AIMessage, HumanMessage
+from langgraph.graph.message import add_messages
 import pytest
 
 from pred17ator.graph.reducers import REDUCERS
@@ -896,3 +901,101 @@ class TestIterationCounters:
         default = _default_iteration_count()
         for key in ("editor_critic", "researcher", "human_editor", "safety"):
             assert default[key] == 0
+
+
+class TestAnnotatedReducersMatchDoc7:
+    """CT-graphstate-001 — GraphState field annotations must carry the
+    reducer metadata declared in Doc #7 §5 (frozen anchor).
+
+    LangGraph's ``StateGraph`` reads ``Annotated[type, reducer]`` metadata
+    via ``get_type_hints(..., include_extras=True)`` to wire its channel
+    reducers. The separate ``REDUCERS`` dispatch table is kept for the
+    runtime ``merge_state`` helper, but the *annotations themselves* are
+    the byte-for-byte contract (Doc #7 §5).
+
+    Per Doc #7 §5 the reducer-bearing fields are:
+        * ``messages``            -> ``Annotated[..., add_messages]``
+        * ``critic_history``      -> ``Annotated[..., operator.add]``
+        * ``feedback_history``    -> ``Annotated[..., operator.add]``
+        * ``draft_history``       -> ``Annotated[..., operator.add]``
+    All other fields are bare (overwrite semantics, no Annotated metadata).
+    """
+
+    @staticmethod
+    def _extras() -> dict[str, object]:
+        """Return GraphState hints with Annotated metadata preserved."""
+        return get_type_hints(GraphState, include_extras=True)
+
+    def test_messages_carries_add_messages_reducer(self) -> None:
+        """messages must be Annotated with langgraph add_messages."""
+        hints = self._extras()
+        meta = get_args(hints["messages"])
+        assert len(meta) >= 2
+        assert meta[1] is add_messages
+
+    def test_critic_history_carries_operator_add(self) -> None:
+        """critic_history must be Annotated with operator.add."""
+        hints = self._extras()
+        meta = get_args(hints["critic_history"])
+        assert len(meta) >= 2
+        assert meta[1] is operator.add
+
+    def test_feedback_history_carries_operator_add(self) -> None:
+        """feedback_history must be Annotated with operator.add."""
+        hints = self._extras()
+        meta = get_args(hints["feedback_history"])
+        assert len(meta) >= 2
+        assert meta[1] is operator.add
+
+    def test_draft_history_carries_operator_add(self) -> None:
+        """draft_history must be Annotated with operator.add."""
+        hints = self._extras()
+        meta = get_args(hints["draft_history"])
+        assert len(meta) >= 2
+        assert meta[1] is operator.add
+
+    def test_overwrite_fields_are_not_annotated(self) -> None:
+        """Overwrite fields must be bare types (no Annotated metadata).
+
+        Doc #7 §5 declares these without Annotated; LangGraph applies
+        last-write-wins by default for unannotated fields.
+        """
+        import typing
+
+        hints = self._extras()
+        overwrite_fields = (
+            "user_demand",
+            "topic_proposal",
+            "research_brief",
+            "current_draft",
+            "visual_assets",
+            "safety_report",
+            "human_approved",
+            "published",
+            "routing_decision",
+            "iteration_count",
+        )
+        for field in overwrite_fields:
+            assert typing.get_origin(hints[field]) is not Annotated, (
+                f"{field} must not carry Annotated metadata "
+                f"(overwrite semantics); got {hints[field]!r}"
+            )
+
+    def test_reducer_metadata_matches_doc7_byte_for_byte(self) -> None:
+        """CT-graphstate-001 byte-for-byte: the four reducer-bearing
+        fields must resolve to the exact (type, reducer) pairs Doc #7 §5
+        declares. This is the contract-test body.
+        """
+        hints = self._extras()
+        expected: dict[str, object] = {
+            "messages": add_messages,
+            "critic_history": operator.add,
+            "feedback_history": operator.add,
+            "draft_history": operator.add,
+        }
+        for field, expected_reducer in expected.items():
+            meta = get_args(hints[field])
+            assert len(meta) >= 2, f"{field} must be Annotated; got bare {hints[field]!r}"
+            assert (
+                meta[1] is expected_reducer
+            ), f"{field} reducer is {meta[1]!r}, expected {expected_reducer!r}"

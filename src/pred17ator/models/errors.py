@@ -146,3 +146,41 @@ class InjectionBlockedError(SafetyBlockError):
 
 class InjectionGuardUnhealthyError(Pred17atorError):
     """Injection guard failed its health check — circuit-breaker open."""
+
+
+class PhaseNotImplementedError(Pred17atorError):
+    """Routing targeted a node outside the current implementation phase.
+
+    Raised by the Phase-1 graph builder's route function when the
+    Supervisor's ``RoutingDecision.next_node`` selects a node that
+    belongs to a later phase (visual/safety in Phase 2, analyst in
+    Phase 3) and is therefore not registered as a graph node. This
+    surfaces the misconfiguration loudly rather than letting the graph
+    dead-end or silently route to END.
+
+    References:
+        - PRD §Implementation Phases (Phase 1 node set)
+        - HLD §5.2 (analyst edges marked Phase 3)
+    """
+
+    def __init__(self, node: str) -> None:
+        """Initialise with the un-routable node name.
+
+        Builds an :class:`ErrorEnvelope` (per Pred17atorError contract)
+        and stores the offending node on ``self.node``.
+        """
+        from datetime import UTC, datetime  # noqa: PLC0415
+
+        envelope = ErrorEnvelope(
+            code="graph.phase_not_implemented",
+            message=(
+                f"Routing targeted node '{node}' which is not wired in "
+                f"this implementation phase (visual/safety are Phase 2, "
+                f"analyst is Phase 3)."
+            ),
+            severity="medium",
+            retryable=False,
+            occurred_at=datetime.now(UTC),
+        )
+        super().__init__(envelope)
+        self.node = node

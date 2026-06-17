@@ -132,7 +132,7 @@ class Editor:
             )
             return {
                 "current_draft": original_draft,
-                "draft_history": list(state.get("draft_history", [])),
+                "draft_history": [],
                 "messages": [],
             }
 
@@ -196,13 +196,12 @@ class Editor:
             sources_count=len(revised.sources),
             correlation_id=str(run_uuid),
         )
-        # Accumulate into existing draft_history (LangGraph overwrite
-        # semantics require the full list to be returned).
-        d_history = list(state.get("draft_history", []))
-        d_history.append(revised)
+        # Doc #7 §5: draft_history uses the operator.add (append) reducer.
+        # Return ONLY the new draft; LangGraph accumulates it onto the
+        # existing draft_history via the Annotated reducer.
         return {
             "current_draft": revised,
-            "draft_history": d_history,
+            "draft_history": [revised],
             "messages": [
                 AIMessage(content=revised.model_dump_json()),
             ],

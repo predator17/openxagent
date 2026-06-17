@@ -400,7 +400,7 @@ Mandatory pre-publish gate. The user receives a notification within < 30 s of re
 - **AC-08.2** No content reaches Publisher unless `approval == "approved"` (BR-01).
 - **AC-08.3** On 30-min timeout: re-notify; 60-min: re-notify with escalation tag; 120-min: auto-pause + persistent reminder.
 - **AC-08.4** Idempotency: re-running checkpoint never sends duplicate notifications for the same `idempotency_key` (BR-11).
-- **AC-08.5** Approval action is signed/authenticated (HMAC token in callback URL).
+- **AC-08.5** Approval action is signed/authenticated (HMAC token in callback URL). *(Implemented TASK-027: `verify_hmac_token()` constant-time verification in `tools/notifications.py`; `HumanCheckpointDecision.hmac_token` field; `human_checkpoint` rejects approval decisions with missing/tampered tokens.)*
 
 #### 12.4 Edge cases
 

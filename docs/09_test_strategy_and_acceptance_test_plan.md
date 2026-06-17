@@ -316,6 +316,13 @@ Locks the wire format defined in Doc #7. Any drift = CI hard fail.
 | CT-error-001 | `ErrorEnvelope` round-trips via JSON without information loss |
 | CT-jsonschema-001 | Exported JSON Schemas in `artifacts/schemas/v1.0/*.json` are byte-equal to committed snapshot |
 
+> **Implementation status (TASK-027, 2026-06-17).** `CT-graphstate-001`
+> → `tests/unit/graph/test_state.py::TestAnnotatedReducersMatchDoc7`;
+> `CT-graphstate-002`/`CT-graphstate-003` →
+> `tests/unit/graph/test_checkpointer.py::TestCheckpointRoundtripAllFields`
+> / `TestEphemeralStateNotPersisted` (real on-disk `SqliteSaver` via
+> `tmp_path`, not mocked). All three green.
+
 #### 8.3 Frozen-anchor mechanism
 For each PRD-verbatim model (Doc #7 §25 inventory), a test loads `artifacts/schemas/v1.0/<Model>.json` from disk and compares against `<Model>.model_json_schema()`. Any drift requires:
 1. Explicit MAJOR/MINOR bump per Doc #7 §24 policy.

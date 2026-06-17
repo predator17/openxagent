@@ -21,7 +21,7 @@ import structlog
 from pred17ator.config.loader import get_config
 from pred17ator.models.tools import make_idempotency_key
 from pred17ator.models.user import HumanCheckpointDecision, UserFeedback
-from pred17ator.tools.notifications import NotificationPayload
+from pred17ator.tools.notifications import NotificationPayload, verify_hmac_token
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -243,11 +243,39 @@ async def human_checkpoint(
         }
     )
 
+    # E-2 (TASK-027): AC-08.5 tamper-resistance. The resume decision must
+    # carry an HMAC token matching this interrupt's idempotency key. A
+    # missing/tampered token blocks approval (human_approved stays None).
+    # Non-approval decisions (feedback/revise) pass through regardless —
+    # HMAC gates publication, not feedback.
+    if decision.approved and not verify_hmac_token(idempotency_key, decision.hmac_token):
+        logger.warning(
+            "human_checkpoint_hmac_verification_failed",
+            idempotency_key=idempotency_key,
+        )
+        result: dict[str, Any] = {
+            "feedback_history": [],
+            "human_approved": None,
+        }
+        if draft_hash:
+            result["_last_notified_draft_hash"] = draft_hash
+        return result
+
     # EC-08a: stale approval rejection
     if last_hash and draft_hash != last_hash and decision.approved:
-        return {
+        result = {
             "feedback_history": [_make_stale_feedback(now)],
             "human_approved": None,
         }
+    else:
+        result = _process_decision(decision, now)
 
-    return _process_decision(decision, now)
+    # E-1 (TASK-027): persist the notified draft hash so the checkpointer
+    # carries it across interrupt cycles. Without this write-back the
+    # EC-08a stale-draft check above is a no-op (the key was read but
+    # never written — ghost-key bug, TASK-023 L-01). The SqliteSaver
+    # persists this in the checkpoint; the next interrupt cycle reads it
+    # back via state.get("_last_notified_draft_hash").
+    if draft_hash:
+        result["_last_notified_draft_hash"] = draft_hash
+    return result

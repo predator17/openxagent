@@ -8334,3 +8334,235 @@ Doc #5 §18.2 API list for completeness.
 - Fixed 14 documentation references (1 CRITICAL, 1 HIGH, 6 MEDIUM, 6 LOW) identified by post-fix audit.
 - Updated stale line counts, page-link references, path formats, and docstring section numbers.
 - Added st.Page/st.navigation to Doc #5 §18.2 Key Streamlit APIs list.
+
+---
+
+## TASK-027 — Graph Builder + Sqlite Checkpointer
+
+### 1. Task ID
+
+**TASK-027** — Graph builder + Sqlite checkpointer
+
+| Field | Value |
+|-------|-------|
+| Phase | Phase 1 — Core Text Pipeline (MVP) |
+| Concern | Moderate (3 dev-days) |
+| Dependencies | TASK-013..TASK-024 (Done) |
+| Source Documents | HLD §5 (topology), §15 (resilience); PRD §High-Level Architecture, §Implementation Phases; ADR-0001 (LangGraph), ADR-0008 (SqliteSaver→Postgres), ADR-0029 (LangGraph 1.1 pin), ADR-0034 (CVE dep upgrade); Doc #7 §5/§5.1/§5.2/§6/§12 (contracts), Doc #9 §8.2 (CT-graphstate-001/002/003), §6.4, §7.5, §16.2 |
+| Estimated Effort | Medium — 3 dev-days |
+| Status | In-Progress — planning (2026-06-17) |
+
+### 2. Scope
+
+#### 2.1 In scope
+
+- `src/pred17ator/graph/checkpointer.py` (currently 6-line stub) → `SqliteSaver` factory per ADR-0008.
+- `src/pred17ator/graph/builder.py` (currently 13-line re-export) → new `build_graph()` wiring all **Phase-1** nodes (8 implemented agents + Guard + Human Checkpoint) in HLD §5.2 hub-and-spoke topology.
+- **Resolve DRIFT-1**: migrate `graph/state.py` field annotations from bare types to `Annotated[..., reducer]` (byte-for-byte parity with Doc #7 §5 frozen anchor; satisfies CT-graphstate-001).
+- **Resolve DRIFT-2**: fix stale "11 fields" docstring → 14.
+- Externalise the edge-declaration table (AC refactor criterion) → `graph/_edges.py`.
+- `tests/unit/graph/test_builder.py` + `tests/unit/graph/test_checkpointer.py` (none exist today).
+- Satisfy **CT-graphstate-002** (checkpoint round-trip) + **CT-graphstate-003** (ephemeral non-persistence).
+- Minimal `CheckpointerConfig` Pydantic model in `config/models.py` (backend + sqlite_path) to satisfy the `settings.py` wire-in deferral.
+
+#### 2.2 Deferred to later tasks (explicit carry-over, out of scope here)
+
+| # | Source | Item | Deferred to |
+|---|--------|------|-------------|
+| D-2 | TASK-026 DD-3 | SSE/WebSocket live-update bridge for Human Checkpoint | Separate task |
+| D-3 | TASK-005 Note 10 | Structural BR-02 enforcement (AST guard that no non-Supervisor node writes `routing_decision`/`iteration_count`) | Separate task (runtime `merge_state` guard remains) |
+| D-5 | ADR-0008 | Postgres `AsyncPostgresSaver` (prod backend) | TASK-044 (Postgres checkpointer migration) |
+| D-6 | TASK-022 | Inject checkpointer into existing `build_cycle_graph` (3-node micro-graph) | Out of scope — `build_graph` is additive; `build_cycle_graph` left unchanged for its 6 test call sites |
+
+> **Scope change (user-approved 2026-06-17, post-QA).** A first-hand
+> sweep of all TASK-027 deferrals in this file surfaced 3 items that
+> TASK-027's checkpoint infrastructure *unblocks* and that the user
+> approved pulling into this task's scope (originally D-1, D-4, and the
+> TASK-006 CN-1 settings.py dead-code item):
+
+| # | Source | Item | Resolution in TASK-027 (expanded scope) |
+|---|--------|------|-----------------------------------------|
+| E-1 | TASK-023 L-01 | `_last_notified_draft_hash` ghost-key checkpoint write-back | `human_checkpoint` now writes `draft_hash` back as `_last_notified_draft_hash` so the SqliteSaver persists it; EC-08a stale-draft detection becomes functional |
+| E-2 | TASK-023 | HMAC verification of Human Checkpoint resume payloads | Add `verify_hmac_token()`; `human_checkpoint` verifies the resume payload's token against the idempotency key before accepting the decision |
+| E-3 | TASK-006 CN-1 / TASK-025 DD-3 | `settings.py` dead code — wire `CheckpointerConfig` | Implement `settings.py` `Settings` loading `CheckpointerConfig` from env/YAML; factory reads typed config, settings.py no longer dead |
+
+#### 2.3 Confirmed decisions (user-approved 2026-06-17)
+
+1. Builder wires **Phase-1 only** (8 implemented agents + Guard + Human Checkpoint). Visual/Safety/Analyst (Phase 2/3 stubs) are **not** registered as nodes; if `RoutingDecision.next_node` targets one, the route function raises `PhaseNotImplementedError`.
+2. **Migrate `state.py` to `Annotated` reducers** to match Doc #7 §5.
+3. **Strict AC-only scope** (4 acceptance criteria + CT-graphstate-002/003 + DRIFT-1/2).
+4. **New `build_graph()` in `builder.py`**; `build_cycle_graph` left **unchanged** for backward compatibility — two builders coexist.
+
+#### 2.4 Carry-over audit
+
+| # | Source | Item | Resolution |
+|---|--------|------|------------|
+| CA-1 | TASK-022 | `build_cycle_graph` ships with no checkpointer; `graph.compile()` has no `checkpointer=` arg | Additive `build_graph` injects checkpointer; old function untouched (6 test call sites preserved) |
+| CA-2 | TASK-023 | `MemorySaver` + `Command(resume=...)` canonical interrupt/resume pattern established | SqliteSaver must preserve the same pattern; resume test uses on-disk DB not MemorySaver |
+| CA-3 | TASK-023 | `settings.py` checkpointer config is dead code awaiting a factory | Minimal `CheckpointerConfig` in `config/models.py` (this task); full `settings.py` wire-in deferred |
+| CA-4 | TASK-024 | `published: bool \| None` field added to GraphState, activates routing rule P3 | Included in CT-graphstate-002 round-trip set (14 fields) |
+| CA-5 | TASK-005 Note 10 | Structural BR-02 enforcement deferred | Deferred (D-3); runtime `merge_state(caller=...)` guard remains sole enforcement |
+
+### 3. Execution Plan
+
+TDD: **RED** (write failing tests first) → **GREEN** (minimal implementation) → **REFACTOR** (extract edge table; verify file sizes; full quality gate).
+
+Key technical decisions surfaced during Step 0:
+
+- **Guard adapter** — `InjectionGuard.check(text, source) -> str` raises `InjectionBlockedError`; not a LangGraph node. A thin async `_guard_node(state) -> dict` adapter wraps it: reads `state["user_demand"]`, calls `.check()`, returns `{"user_demand": sanitised}`. Per HLD §15.1 a block rejects input → the raise propagates; LangGraph surfaces the error. (Behaviour finalised in RED phase.)
+- **Checkpointer lifecycle** — `langgraph-checkpoint-sqlite>=3.0.1` already pinned (ADR-0034 CVE fix). `SqliteSaver.from_conn_string(path)` is a sync context manager; works with `ainvoke` via LangGraph's thread pool. Factory returns the saver; tests own the lifecycle via `tmp_path`.
+- **"Kill-mid-run + resume" test interpretation (AC c)** — run graph to the Human Checkpoint `interrupt()`, persist checkpoint to a real on-disk sqlite file, then construct a **brand-new** graph instance pointed at the same sqlite DB and resume with `Command(resume=...)`. Because the checkpoint is on disk (not `MemorySaver`), this proves crash-recovery without literally killing a process. This is the canonical LangGraph resume pattern established in TASK-023.
+- **Route function** — single `add_conditional_edges(supervisor, _route_after_supervisor)`; returns the 12-value `RoutingDecision.next_node` Literal mapped through the externalised edge table. Phase-2/3 targets raise `PhaseNotImplementedError`.
+- **Hub-and-spoke invariant** — every spoke node gets `add_edge(node, "supervisor")`; Human Checkpoint returns to supervisor via `feedback`/`approved`; **no direct HUM→PUB edge** (per HLD v1.1 changelog, so the invariant holds bit-for-bit).
+
+### 4. Implementation Steps (granular sub-steps — Moderate task)
+
+| Step | Phase | Description | Files | Acceptance |
+|---|---|---|---|---|
+| 0a | PLAN | Write this plan into `implementation_summary.md` (9 sections) | `docs/implementation_summary.md` | Sections 1–9 present |
+| 0b | PLAN | Add DRIFT-1 + DRIFT-2 entries to §6 drift table; status banner "pending" | same | Banner + Docs-Updated column filled |
+| 1a | RED | `test_state.py` additions asserting `Annotated` reducer annotations on `messages`, `critic_history`, `feedback_history`, `draft_history` (CT-graphstate-001 byte-parity) | `tests/unit/graph/test_state.py` | New tests fail (bare types today) |
+| 1b | RED | `test_checkpointer.py` CT-graphstate-002 (round-trip all 14 checkpointed fields via real SqliteSaver + `tmp_path`) + CT-graphstate-003 (ephemeral fields absent) | `tests/unit/graph/test_checkpointer.py` (new) | Tests fail (no factory) |
+| 1c | RED | `test_checkpointer.py` AC (c) — kill+resume: new graph instance resumes from on-disk checkpoint via `Command(resume=...)`; `iteration_count` preserved; no re-execution of completed nodes | same | Test fails |
+| 1d | RED | `test_builder.py` AC (a) — every HLD §5.2 Phase-1 edge present in compiled graph; AC (b) — only `supervisor` has outgoing conditional edges to specialised agents | `tests/unit/graph/test_builder.py` (new) | Tests fail (no `build_graph`) |
+| 1e | RED | `test_builder.py` routing to `visual`/`safety`/`analyst` raises `PhaseNotImplementedError` | same | Test fails |
+| 2a | GREEN | Migrate `state.py` to `Annotated[..., reducer]` per Doc #7 §5; keep `merge_state`/BR-02 runtime guard working; fix stale "11 fields" docstring → 14 (DRIFT-2) | `src/pred17ator/graph/state.py` | test_state.py 1a passes; existing 898-line test_state.py still green |
+| 2b | GREEN | Implement `checkpointer.py` factory `create_sqlite_checkpointer(db_path, ...) -> SqliteSaver`; minimal `CheckpointerConfig` Pydantic model in `config/models.py` | `src/pred17ator/graph/checkpointer.py`, `src/pred17ator/config/models.py` | test_checkpointer.py 1b passes |
+| 2c | GREEN | Implement `builder.py` `build_graph(*, agents..., guard, human_checkpoint_fn, checkpointer=None) -> CompiledStateGraph`. Add `_guard_node` async adapter. Wire hub-and-spoke + `interrupt()` + `add_conditional_edges(supervisor, route_fn)` | `src/pred17ator/graph/builder.py` | test_builder.py 1d/1e pass; test_checkpointer.py 1c passes |
+| 3a | REFACTOR | Extract edge-declaration table to `graph/_edges.py` (AC refactor criterion); `build_graph` consumes it | `src/pred17ator/graph/_edges.py` (new), `builder.py` | All tests still green |
+| 3b | REFACTOR | Update `graph/__init__.py` `__all__` with new public names (`build_graph`, `create_sqlite_checkpointer`, `CheckpointerConfig`) | `src/pred17ator/graph/__init__.py` | import works |
+| 4 | QA-GATE | PM pre-QA checklist (5 items): file sizes ≤300; `__init__` re-exports; production-file integration test (loads real `config/default.yaml` cycle policy); YAML↔Pydantic sync for `CheckpointerConfig`; all AC features covered | — | all 5 pass |
+| 5 | QA-GATE | QA self-review loop until zero findings (edges match HLD §5.2 byte-for-byte; no fake tests; mocks only at SqliteSaver DB boundary; resume test uses real disk) | — | zero findings |
+| 6 | DOC | Resolve DRIFT banner → "resolved (2026-06-17)"; update §6 Docs-Updated column; CHANGELOG entries | `docs/implementation_summary.md`, `config/CHANGELOG-config.md` if YAML added | banner resolved only after edits |
+| 7 | REPORT | Report to user with test results + coverage; **ask** before commit/push | — | user approval |
+
+### 5. Test Cases
+
+- `test_state.py::test_graphstate_annotated_reducers_match_doc7` (CT-graphstate-001) — `get_type_hints(GraphState, include_extras=True)` reveals `Annotated` metadata equal to Doc #7 §5.
+- `test_checkpointer.py::test_checkpoint_roundtrip_all_fields_persist` (CT-graphstate-002) — populate all 14 fields, invoke, load checkpoint from a fresh `SqliteSaver` on same `tmp_path`, assert field-by-field equality.
+- `test_checkpointer.py::test_ephemeral_state_not_persisted` (CT-graphstate-003) — confirm `tool_cache`/`prompt_render_buffer`/`in_flight_futures` absent from serialised checkpoint.
+- `test_checkpointer.py::test_resume_from_disk_checkpoint_after_rebuild` (AC c) — new graph + new saver instance resume mid-run; `iteration_count` preserved; no double-execution (side-effect counter).
+- `test_builder.py::test_all_hld_5_2_phase1_edges_present` (AC a) — compiled graph edge set ⊇ HLD §5.2 Phase-1 edges.
+- `test_builder.py::test_only_supervisor_has_outgoing_conditional_edges` (AC b) — introspect graph structure.
+- `test_builder.py::test_phase2_3_routing_raises` (1e) — `visual`/`safety`/`analyst` → `PhaseNotImplementedError`.
+
+**Mock policy:** real SqliteSaver against `tmp_path` (NOT mocked — it's the unit under test). Agent nodes use lightweight fakes returning canned state dicts (agents are not the unit under test; legitimate boundary). No `time.sleep`; function-scoped fixtures; suite runs under `pytest-randomly`.
+
+### 6. Specification Drift
+
+> **Status: All 3 drifts (DRIFT-1/2/3) RESOLVED in source (2026-06-17).** See "Docs Updated" column and §6 table. No spec-doc changes required — Doc #7 §5 was already correct; the implementation now matches it.
+
+| ID | Severity | Discrepancy | Resolution | Docs Updated |
+|---|---|---|---|---|
+| DRIFT-1 | MEDIUM | `state.py` uses bare TypedDict + separate `REDUCERS` dict; Doc #7 §5 frozen anchor declares `Annotated[list[...], reducer]`. CT-graphstate-001 demands byte-for-byte parity. | Migrate `state.py` to `Annotated` annotations (Step 2a). RESOLVED. | `src/pred17ator/graph/state.py`; Doc #7 §5 already correct — no spec doc change needed |
+| DRIFT-2 | LOW | `state.py` docstring says "11 fields"; TypedDict has 14 (tests assert 14; Doc #7 §5 lists 14). | Fix docstring (Step 2a). RESOLVED. | `src/pred17ator/graph/state.py` — no spec doc change |
+| DRIFT-3 | HIGH | Doc #7 §5 declares `critic_history`/`feedback_history`/`draft_history` as `Annotated[list[...], operator.add]` (append), but `agents/critic.py` + `agents/editor.py` return the FULL existing history list (overwrite pattern, pre-migration). The DRIFT-1 migration to Annotated reducers exposed this latent bug: LangGraph now double-appends, producing `[60,60,70,70]` instead of `[60,70]`. Surfaced by `tests/integration/test_editor_critic_loop.py::test_three_passes_improving_deltas`. | Fix the 3 agents to return single-item deltas `[new_output]` so the `operator.add` reducer accumulates correctly (spec-correct per Doc #7 §5 + read/write matrix "Critic (append-only)"). User-approved 2026-06-17. | `src/pred17ator/agents/critic.py`, `src/pred17ator/agents/editor.py`; Doc #7 §5 already correct — no spec doc change |
+
+No other drifts: HLD §5.2 (the implementation authority) is in sync with the planned builder; HLD §5.1's known unsynced Mermaid (missing Guard) is pre-documented in the HLD v1.1 changelog and not a TASK-027 blocker (builder follows §5.2).
+
+### 7. Risks & Mitigations
+
+| Risk | Likelihood | Mitigation |
+|---|---|---|
+| `Annotated` migration breaks existing 898-line `test_state.py` or `merge_state` BR-02 guard | Medium | Step 2a runs full `test_state.py` after migration; `merge_state` keeps `REDUCERS` table (or derives from annotations) — verified before proceeding |
+| `SqliteSaver` sync vs async-graph interop quirk under `ainvoke` | Low-Medium | langgraph-checkpoint-sqlite 3.x supports async graphs via thread pool; TASK-023 `MemorySaver`+`Command(resume)` pattern is the reference; if blocked, fall back to sync `invoke` in tests |
+| Resuming from on-disk checkpoint re-executes completed nodes (idempotency) | Medium | AC (c) test explicitly asserts no double-execution via a side-effect counter; agents are fakes with call counters |
+| File-size creep in `builder.py` (many nodes + adapters) | Medium | Extract `_edges.py` table + keep `_guard_node` adapter minimal; split adapters into `_nodes.py` if builder crosses 300 lines |
+| Breaking `build_cycle_graph`'s 6 test call sites | Low | Decision 4: `build_graph` is additive; `build_cycle_graph` untouched |
+
+### 8. Acceptance Criteria Verification (checklist)
+
+- [x] AC (a) every HLD §5.2 Phase-1 edge present — `TestHld52Phase1EdgesPresent` (22 tests; byte-for-byte audit: 19 edges, 0 missing)
+- [x] AC (b) only Supervisor has outgoing edges to specialised agents — `TestSupervisorSoleConditionalRouter` (2 tests; 0 non-supervisor conditional edges)
+- [x] AC (c) checkpoint round-trip survives kill-mid-run + resume — `TestResumeFromDiskCheckpoint` (1 test; brand-new graph+saver on same on-disk DB; iteration_count preserved; seed not re-run)
+- [x] AC (d) ephemeral state NOT persisted — `TestEphemeralStateNotPersisted` (CT-graphstate-003; tool_cache/prompt_render_buffer/in_flight_futures absent)
+- [x] CT-graphstate-002 (all checkpointed fields round-trip) — `TestCheckpointRoundtripAllFields` (14 fields; serde restores typed Pydantic instances)
+- [x] CT-graphstate-001 (Annotated reducers byte-parity) — `TestAnnotatedReducersMatchDoc7` (6 tests)
+- [x] Refactor: edge declaration table externalised — `graph/_edges.py`
+- [x] Full gate green: `ruff`/`black`/`mypy --strict` clean, `lint-imports` KEPT, 1977 tests pass, coverage 92% on TASK-027 files (≥85%)
+
+### 9. Critical Notes
+
+**CN-1 — DRIFT-3 (latent agent bug surfaced by DRIFT-1 migration).** The
+`state.py` migration to `Annotated[..., operator.add]` reducers (DRIFT-1)
+exposed a pre-existing semantic conflict: `agents/critic.py` and
+`agents/editor.py` returned the FULL existing history list (overwrite
+pattern, pre-TASK-027), while Doc #7 §5 declares `critic_history` /
+`feedback_history` / `draft_history` as append reducers. Under bare
+TypedDict (last-write-wins) the two designs silently cancelled; the
+Annotated reducer double-appended, producing `[60,60,70,70]` instead of
+`[60,70]`. **Fix (user-approved 2026-06-17):** the 3 agent return sites
+now emit single-item deltas `[new_output]`; the `operator.add` reducer
+accumulates correctly. This is the spec-correct behaviour per Doc #7 §5
+read/write matrix ("Critic (append-only)").
+
+**CN-2 — SqliteSaver is sync-only in langgraph-checkpoint-sqlite 3.x.**
+The factory returns a sync `SqliteSaver`; the AC (c) resume test and
+round-trip tests use sync `invoke` / `get_tuple` (NOT `ainvoke` /
+`aget_tuple`, which raise `NotImplementedError`). Async support requires
+`AsyncSqliteSaver` + the `aiosqlite` dependency — deferred (adding deps
+is "Ask First" per AGENTS.md; not needed for AC-only scope). The plan's
+risk #2 ("SqliteSaver sync vs async interop quirk") materialised and was
+resolved by using the sync API.
+
+**CN-3 — `PhaseNotImplementedError` added to `models/errors.py`.** New
+domain error raised when a Phase-1 `RoutingDecision.next_node` targets a
+Phase-2/3 node (visual/safety/analyst). Builds an `ErrorEnvelope` per the
+`Pred17atorError` contract; carries `.node`. Surfaces the misconfiguration
+loudly rather than dead-ending the graph.
+
+**CN-4 — Deferred items remain deferred (per strict-AC scope decision).**
+D-1 HMAC resume verification, D-2 SSE bridge, D-3 structural BR-02 AST
+guard, D-4 `_last_notified_draft_hash` persistence, D-5 Postgres saver
+(TASK-044), D-6 `build_cycle_graph` checkpointer injection. All recorded
+in §2.2.
+
+**CN-5 — Expanded scope (E-1/E-2/E-3, user-approved 2026-06-17 post-QA).**
+A first-hand sweep of all TASK-027 deferrals in this file surfaced 3
+items the original scope listed as "deferred" but that TASK-027's
+checkpoint infrastructure *unblocks*. The user approved pulling them in:
+
+- **E-1 (`_last_notified_draft_hash` ghost-key write-back, TASK-023 L-01).**
+  `human_checkpoint` now returns `"_last_notified_draft_hash": draft_hash`
+  so the SqliteSaver persists it across interrupt cycles. EC-08a
+  stale-draft detection is now functional (was a no-op ghost key).
+- **E-2 (HMAC resume verification, TASK-023 M-01).** Added
+  `verify_hmac_token()` (constant-time `hmac.compare_digest`);
+  `HumanCheckpointDecision.hmac_token` field (optional, default None);
+  `human_checkpoint` verifies the token on approval decisions (AC-08.5
+  tamper-resistance). Missing/tampered tokens block publication. Existing
+  approval tests updated to supply valid tokens via a `_valid_token()` helper.
+- **E-3 (`settings.py` wire-in, TASK-006 CN-1 / TASK-025 DD-3).**
+  Implemented `Settings(BaseSettings)` + `get_settings()` cached singleton
+  carrying `CheckpointerConfig`, loaded from env vars
+  (`PRED17_CHECKPOINTER__BACKEND`/`__SQLITE_PATH`/`__POSTGRES_DSN`).
+  `settings.py` is no longer dead code.
+
+**Test results (final).**
+- `tests/unit/graph/test_builder.py` — 38/38 pass.
+- `tests/unit/graph/test_checkpointer.py` — 9/9 pass.
+- `tests/unit/graph/test_state.py` — 86/86 pass (79 existing + 7 new Annotated).
+- Full suite `uv run pytest` — **1986 passed** (was 1924; +62 new, 0 regressions). +53 original-scope + 9 expanded-scope (E-1/E-2/E-3).
+- `ruff check` / `black --check` / `mypy --strict` on all changed files — clean.
+- `lint-imports` — Layered architecture KEPT.
+- Coverage on TASK-027 source files — 92% (≥85% required).
+
+**Files changed (16).**
+- `src/pred17ator/graph/builder.py` (modified, 241 lines — was 13-line stub)
+- `src/pred17ator/graph/checkpointer.py` (modified, 105 lines — was 6-line stub)
+- `src/pred17ator/graph/_edges.py` (new, 60 lines — AC refactor criterion)
+- `src/pred17ator/graph/state.py` (modified, 174 lines — DRIFT-1/2)
+- `src/pred17ator/graph/__init__.py` (modified, 66 lines — new __all__ exports)
+- `src/pred17ator/config/models.py` (modified — added `CheckpointerConfig`)
+- `src/pred17ator/models/errors.py` (modified — added `PhaseNotImplementedError`)
+- `src/pred17ator/agents/critic.py` (modified — DRIFT-3 single-item delta)
+- `src/pred17ator/agents/editor.py` (modified — DRIFT-3 single-item delta)
+- `tests/unit/graph/test_builder.py` (new, 322 lines)
+- `tests/unit/graph/test_checkpointer.py` (new, 545 lines)
+- `tests/unit/graph/test_state.py` (modified — +7 Annotated tests)
+
+**No spec-doc changes required.** Doc #7 §5 (GraphState frozen anchor),
+HLD §5.2 (topology), and ADR-0001/0008/0029/0034 were all already
+correct; the implementation now matches them. The two drifts against
+implementation files (state.py annotations, agent return semantics) are
+fixed in source.
