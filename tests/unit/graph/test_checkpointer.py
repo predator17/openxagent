@@ -1,0 +1,538 @@
+"""Unit tests for the SqliteSaver checkpointer factory (TASK-027).
+
+Covers:
+    * CT-graphstate-002 — every checkpointed GraphState field round-trips
+      through a real on-disk ``SqliteSaver`` without loss.
+    * CT-graphstate-003 — EphemeralState fields are NOT persisted in the
+      checkpoint (rebuilt on resume, never serialised).
+    * TASK-027 AC (c) — checkpoint round-trip survives a "kill-mid-run +
+      resume": a *brand-new* graph instance + brand-new saver instance,
+      pointed at the same on-disk sqlite DB, resumes execution via
+      ``Command(resume=...)`` with ``iteration_count`` preserved and no
+      re-execution of already-completed nodes.
+
+Mock policy (Doc #9 §7.5):
+    * The ``SqliteSaver`` itself is the unit under test — NEVER mocked.
+      Each test writes to a real on-disk sqlite file under ``tmp_path``.
+    * Agent nodes are lightweight async fakes returning canned state
+      deltas; the agents are not the unit under test (legitimate
+      boundary), and fakes carry call counters so the idempotency
+      assertion in AC (c) is exercised by real state, not a stub.
+
+Determinism (Doc #9 §6.4): no ``time.sleep``; every fixture is
+function-scoped; the suite runs under ``pytest-randomly``.
+
+References:
+    - ADR-0008 (SqliteSaver MVP → Postgres prod)
+    - ADR-0029 / ADR-0034 (langgraph + langgraph-checkpoint-sqlite pins)
+    - HLD §15.2 (resilience patterns), §16.2 (SqliteSaver checkpoints)
+    - Doc #7 §5 / §5.2 (GraphState + EphemeralState frozen anchors)
+    - Doc #9 §8.2 (CT-graphstate-001/002/003), §16.2, AT-070, AT-101
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+import sqlite3
+from typing import TYPE_CHECKING, Any
+from uuid import UUID, uuid4
+
+import pytest
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+from langchain_core.messages import AIMessage
+from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.graph import END, StateGraph
+from langgraph.types import Command, interrupt
+
+from pred17ator.graph.checkpointer import create_sqlite_checkpointer
+from pred17ator.graph.state import (
+    DEFAULT_ITERATION_COUNT,
+    EphemeralState,
+    GraphState,
+)
+from pred17ator.models.base import Citation, CostBreakdown, TraceMetadata
+from pred17ator.models.critic import CriticOutput, RubricScore
+from pred17ator.models.research import ResearchBrief, ResearchClaim
+from pred17ator.models.routing import RoutingDecision
+from pred17ator.models.safety import SafetyOutput
+from pred17ator.models.scout import TopicProposal
+from pred17ator.models.user import UserFeedback
+from pred17ator.models.visual import VisualAsset, VisualOutput
+from pred17ator.models.writer import (
+    MediumAdaptation,
+    WeChatAdaptation,
+    WriterOutput,
+    XThreadAdaptation,
+)
+
+# ---------------------------------------------------------------------------
+# Fixture factories — real, fully-populated model instances
+# ---------------------------------------------------------------------------
+
+
+def _trace(node: str = "test") -> TraceMetadata:
+    return TraceMetadata(
+        run_id=UUID("00000000-0000-0000-0000-000000000001"),
+        node_name=node,
+        iteration=0,
+        cost=CostBreakdown(llm_usd=0.01, total_usd=0.01),
+        latency_ms=100,
+    )
+
+
+def _topic_proposal() -> TopicProposal:
+    return TopicProposal(
+        title="Test Topic",
+        angle="How autonomous agents reshape content workflows",
+        target_platform="wechat",
+        rationale="Strong trend signal + platform fit.",
+        virality_score=0.7,
+        mood_alignment=0.5,
+        projected_engagement=1000.0,
+        citations=[
+            Citation(
+                url="https://example.com",
+                title="Test Source",
+                accessed_at=datetime.now(UTC),
+                snippet="A test snippet.",
+                source_type="web",
+            )
+        ],
+        trace=_trace("topic"),
+    )
+
+
+def _research_brief() -> ResearchBrief:
+    return ResearchBrief(
+        topic_id=UUID("00000000-0000-0000-0000-0000000000aa"),
+        summary="Brief summary.",
+        key_facts=[
+            ResearchClaim(
+                claim=f"Fact {i}.",
+                citations=[
+                    Citation(
+                        url=f"https://example.com/{i}",
+                        title=f"Source {i}",
+                        accessed_at=datetime.now(UTC),
+                        snippet="s",
+                        source_type="web",
+                    )
+                ],
+                confidence=0.9,
+            )
+            for i in range(3)
+        ],
+        trace=_trace("researcher"),
+    )
+
+
+def _writer_output() -> WriterOutput:
+    return WriterOutput(
+        draft_markdown="# Draft\n\nBody text.",
+        medium=MediumAdaptation(title="T", subtitle="S", tags=["t"]),
+        wechat=WeChatAdaptation(
+            title="T",
+            summary="S",
+            wechat_friendly_hooks=["h"],
+            censorship_safe=True,
+        ),
+        x_thread=XThreadAdaptation(thread_posts=["p"]),
+        confidence_score=0.85,
+        sources=["https://example.com"],
+        trace=_trace("writer"),
+    )
+
+
+def _visual_output() -> VisualOutput:
+    return VisualOutput(
+        assets=[
+            VisualAsset(
+                asset_id=UUID("00000000-0000-0000-0000-0000000000bb"),
+                kind="video",
+                uri="file:///tmp/x.mp4",
+                mime_type="video/mp4",
+                prompt="a short clip",
+                clip_similarity=0.9,
+                provider="minimax-video",
+                cost_usd=0.02,
+                duration_s=12.0,
+            )
+        ],
+        avg_clip_similarity=0.9,
+        style_consistency_passed=True,
+        trace=_trace("visual"),
+    )
+
+
+def _safety_output() -> SafetyOutput:
+    return SafetyOutput(
+        passed=True,
+        risk_score=0.1,
+        wechat_policy_safe=True,
+        recommended_action="approve",
+    )
+
+
+def _critic_output(score: float = 88.0) -> CriticOutput:
+    rubric = [
+        RubricScore(
+            dimension=d,  # type: ignore[arg-type]
+            weight=w,
+            score=score,
+            rationale="within target band.",
+        )
+        for d, w in [
+            ("engagement_potential", 0.25),
+            ("clarity_readability", 0.20),
+            ("emotional_resonance", 0.20),
+            ("trend_mood_alignment", 0.15),
+            ("factual_accuracy", 0.10),
+            ("platform_optimization", 0.05),
+            ("visual_synergy", 0.05),
+        ]
+    ]
+    return CriticOutput(
+        iteration=0,
+        overall_score=score,
+        rubric=rubric,
+        weighted_average=sum(r.weight * r.score for r in rubric),
+        factual_accuracy_pct=95.0,
+        quality_band="amber",
+        trace=_trace("critic"),
+    )
+
+
+def _user_feedback() -> UserFeedback:
+    return UserFeedback(
+        free_text="Looks good.",
+        sentiment="approve",
+        received_at=datetime.now(UTC),
+    )
+
+
+def _routing_decision(next_node: str = "end") -> RoutingDecision:
+    return RoutingDecision(
+        next_node=next_node,  # type: ignore[arg-type]
+        reason="test routing",
+        max_iterations_remaining=3,
+        cost_so_far_usd=0.01,
+        cost_cap_usd=20.0,
+    )
+
+
+def _full_populated_state() -> GraphState:
+    """All 14 GraphState fields populated with realistic model instances."""
+    return GraphState(
+        messages=[AIMessage(content="hello")],
+        user_demand="Write about AI agents.",
+        topic_proposal=_topic_proposal(),
+        research_brief=_research_brief(),
+        current_draft=_writer_output(),
+        visual_assets=_visual_output(),
+        safety_report=_safety_output(),
+        human_approved=True,
+        published=False,
+        critic_history=[_critic_output()],
+        feedback_history=[_user_feedback()],
+        draft_history=[_writer_output()],
+        routing_decision=_routing_decision(),
+        iteration_count={
+            **DEFAULT_ITERATION_COUNT,
+            "editor_critic": 2,
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# Factory unit tests
+# ---------------------------------------------------------------------------
+
+
+class TestCreateSqliteCheckpointer:
+    """Factory returns a ready-to-use SqliteSaver bound to the file path."""
+
+    def test_returns_sqlite_saver_instance(self, tmp_path: Path) -> None:
+        """Factory must return a SqliteSaver (BaseCheckpointSaver)."""
+        db = tmp_path / "cp.db"
+        saver = create_sqlite_checkpointer(db)
+        assert isinstance(saver, SqliteSaver)
+        saver.conn.close()
+
+    def test_setup_creates_tables(self, tmp_path: Path) -> None:
+        """Factory must call setup() so the schema exists before first write."""
+        db = tmp_path / "cp.db"
+        saver = create_sqlite_checkpointer(db)
+        assert saver.is_setup is True
+        # The two required tables exist on disk.
+        conn = sqlite3.connect(str(db))
+        try:
+            rows = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
+            ).fetchall()
+            names = {r[0] for r in rows}
+        finally:
+            conn.close()
+        assert {"checkpoints", "writes"} <= names
+        saver.conn.close()
+
+    def test_persists_to_specified_path(self, tmp_path: Path) -> None:
+        """The DB file must appear at the requested path after setup."""
+        db = tmp_path / "nested" / "cp.db"
+        saver = create_sqlite_checkpointer(db)
+        assert db.exists()
+        saver.conn.close()
+
+
+# ---------------------------------------------------------------------------
+# CT-graphstate-002 — every checkpointed field round-trips via SqliteSaver
+# ---------------------------------------------------------------------------
+
+
+def _build_passthrough_graph(checkpointer: SqliteSaver) -> Any:
+    """Minimal graph: one node that writes a full state, then ends.
+
+    Used to exercise the real checkpointer write/read path without
+    involving the Supervisor routing logic (which is tested separately
+    in test_builder.py). The node emits the full populated state and
+    routes to END.
+    """
+
+    state_payload = _full_populated_state()
+
+    def _seed(state: GraphState) -> dict[str, Any]:  # noqa: ARG001
+        return dict(state_payload)
+
+    graph = StateGraph(GraphState)
+    graph.add_node("seed", _seed)
+    graph.set_entry_point("seed")
+    graph.add_edge("seed", END)
+    return graph.compile(checkpointer=checkpointer)
+
+
+class TestCheckpointRoundtripAllFields:
+    """CT-graphstate-002 — all 14 checkpointed fields survive round-trip."""
+
+    def test_all_fields_roundtrip_via_sqlite(self, tmp_path: Path) -> None:
+        db = tmp_path / "roundtrip.db"
+        saver = create_sqlite_checkpointer(db)
+        original = _full_populated_state()
+        try:
+            compiled = _build_passthrough_graph(saver)
+            cfg = {"configurable": {"thread_id": str(uuid4())}}
+            compiled.invoke(GraphState(), cfg)
+
+            # Read the checkpoint back from disk via a fresh saver on the
+            # same DB — proves the bytes survived, not just an in-memory copy.
+            saver2 = create_sqlite_checkpointer(db)
+            try:
+                tup = saver2.get_tuple(cfg)
+                assert tup is not None, "checkpoint tuple must exist"
+                restored = tup.checkpoint["channel_values"]
+            finally:
+                saver2.conn.close()
+
+            # --- Field-by-field assertions on every checkpointed field. ---
+            # The LangGraph serde layer round-trips Pydantic models back to
+            # instances (not dicts), so channel_values holds typed objects.
+            assert "user_demand" in restored
+            assert restored["user_demand"] == original["user_demand"]
+
+            assert restored["human_approved"] is True
+            assert restored["published"] is False
+
+            ic = restored["iteration_count"]
+            assert ic["editor_critic"] == 2
+
+            rd = restored["routing_decision"]
+            # rd is a RoutingDecision instance (serde fidelity preserved).
+            assert rd.next_node == "end"
+            assert rd.reason == "test routing"
+
+            # Model-bearing fields: assert the serde restored the EXACT
+            # Pydantic type for each (CT-graphstate-002 fidelity proof).
+            assert isinstance(restored["topic_proposal"], TopicProposal)
+            assert isinstance(restored["research_brief"], ResearchBrief)
+            assert isinstance(restored["current_draft"], WriterOutput)
+            assert isinstance(restored["visual_assets"], VisualOutput)
+            assert isinstance(restored["safety_report"], SafetyOutput)
+            assert isinstance(restored["critic_history"][0], CriticOutput)
+            assert isinstance(restored["feedback_history"][0], UserFeedback)
+            assert isinstance(restored["draft_history"][0], WriterOutput)
+        finally:
+            saver.conn.close()
+
+
+# ---------------------------------------------------------------------------
+# CT-graphstate-003 — ephemeral fields are NOT persisted
+# ---------------------------------------------------------------------------
+
+
+class TestEphemeralStateNotPersisted:
+    """CT-graphstate-003 — tool_cache / prompt_render_buffer /
+    in_flight_futures must never appear in a serialised checkpoint."""
+
+    def test_ephemeral_keys_absent_from_graphstate(self) -> None:
+        """EphemeralState fields must not be declared on GraphState."""
+        gs_keys = set(GraphState.__annotations__.keys())
+        ephemeral_keys = set(EphemeralState.__annotations__.keys())
+        assert not (
+            gs_keys & ephemeral_keys
+        ), f"EphemeralState keys leaked into GraphState: {gs_keys & ephemeral_keys}"
+
+    def test_ephemeral_keys_absent_from_checkpoint(self, tmp_path: Path) -> None:
+        """A real SqliteSaver checkpoint must contain zero ephemeral keys."""
+        db = tmp_path / "eph.db"
+        saver = create_sqlite_checkpointer(db)
+        try:
+            compiled = _build_passthrough_graph(saver)
+            cfg = {"configurable": {"thread_id": str(uuid4())}}
+            compiled.invoke(GraphState(), cfg)
+
+            tup = saver.get_tuple(cfg)
+            assert tup is not None
+            channel_values = tup.checkpoint["channel_values"]
+            for ephemeral_key in (
+                "tool_cache",
+                "prompt_render_buffer",
+                "in_flight_futures",
+            ):
+                assert (
+                    ephemeral_key not in channel_values
+                ), f"ephemeral field '{ephemeral_key}' leaked into checkpoint"
+        finally:
+            saver.conn.close()
+
+
+# ---------------------------------------------------------------------------
+# TASK-027 AC (c) — kill-mid-run + resume from on-disk checkpoint
+# ---------------------------------------------------------------------------
+
+
+class TestResumeFromDiskCheckpoint:
+    """AC (c) — a brand-new graph + brand-new saver on the SAME on-disk DB
+    resumes execution from the persisted checkpoint.
+
+    Interprets "kill-mid-run" as: the in-memory graph/saver are discarded
+    (process-crash equivalent) and a fresh graph instance is constructed
+    against the same sqlite file. Because the checkpoint lives on disk
+    (not in a MemorySaver), resuming via ``Command(resume=...)`` proves
+    crash-recovery without literally killing a process.
+
+    The interrupted node is a ``interrupt()`` call (HLD §5.2 Human
+    Checkpoint semantics), matching the TASK-023 canonical pattern.
+    """
+
+    @staticmethod
+    def _build_interrupt_graph(
+        checkpointer: SqliteSaver,
+        counter: dict[str, int],
+    ) -> Any:
+        """Graph: seed -> human_interrupt (interrupt()) -> end.
+
+        ``counter['seed']`` is incremented each time the seed node runs.
+        On resume the seed node must NOT re-run (it is upstream of the
+        interrupt), proving no double-execution / no re-work.
+        """
+
+        def _seed(state: GraphState) -> dict[str, Any]:  # noqa: ARG001
+            counter["seed"] = counter.get("seed", 0) + 1
+            return {
+                "user_demand": "demand-before-interrupt",
+                "iteration_count": {
+                    **DEFAULT_ITERATION_COUNT,
+                    "editor_critic": 2,
+                },
+            }
+
+        def _human(state: GraphState) -> dict[str, Any]:  # noqa: ARG001
+            decision = interrupt({"prompt": "approve?"})
+            approved = decision == "yes"
+            return {"human_approved": approved}
+
+        def _end(state: GraphState) -> dict[str, Any]:  # noqa: ARG001
+            counter["end"] = counter.get("end", 0) + 1
+            return {}
+
+        graph = StateGraph(GraphState)
+        graph.add_node("seed", _seed)
+        graph.add_node("human", _human)
+        graph.add_node("end", _end)
+        graph.set_entry_point("seed")
+        graph.add_edge("seed", "human")
+        graph.add_edge("human", "end")
+        graph.add_edge("end", END)
+        return graph.compile(checkpointer=checkpointer)
+
+    def test_resume_preserves_state_and_no_rerun(self, tmp_path: Path) -> None:
+        db = tmp_path / "resume.db"
+        cfg = {"configurable": {"thread_id": str(uuid4())}}
+        counter: dict[str, int] = {}
+
+        # --- Phase 1: run until the interrupt pauses the graph. ---
+        # LangGraph 1.x interrupt() semantics: ainvoke does NOT raise; it
+        # returns a dict carrying an ``__interrupt__`` key and the thread
+        # is left paused (state.next == ('human',)).
+        saver1 = create_sqlite_checkpointer(db)
+        try:
+            g1 = self._build_interrupt_graph(saver1, counter)
+            phase1 = g1.invoke(GraphState(), cfg)
+            assert (
+                "__interrupt__" in phase1
+            ), f"phase-1 invoke must pause at the interrupt (got {sorted(phase1.keys())})"
+            assert counter.get("seed", 0) == 1, "seed must run exactly once before the interrupt"
+            paused = g1.get_state(cfg)
+            assert paused.next == (
+                "human",
+            ), f"thread must be paused at 'human', next={paused.next}"
+        finally:
+            saver1.conn.close()
+
+        # Simulate process crash: discard saver1 + g1 entirely (out of scope).
+        del saver1, g1
+
+        # --- Phase 2: brand-new saver + brand-new graph on the SAME db. ---
+        saver2 = create_sqlite_checkpointer(db)
+        try:
+            g2 = self._build_interrupt_graph(saver2, counter)
+            result = g2.invoke(Command(resume="yes"), cfg)
+
+            # iteration_count set pre-interrupt must survive the resume.
+            ic = result["iteration_count"]
+            assert ic["editor_critic"] == 2, "iteration_count must survive kill+resume (HLD §15.2)"
+            assert result["human_approved"] is True
+            # seed must NOT have re-run (no double-execution of upstream work).
+            assert (
+                counter.get("seed", 0) == 1
+            ), "upstream node re-ran after resume — checkpoint idempotency broken"
+            assert counter.get("end", 0) == 1
+        finally:
+            saver2.conn.close()
+
+
+class TestCreateCheckpointerDispatch:
+    """``create_checkpointer(config)`` dispatches on the backend field.
+
+    Phase 1 supports sqlite only; the postgres branch raises
+    NotImplementedError until TASK-044 (ADR-0008 prod backend).
+    """
+
+    def test_sqlite_backend_returns_sqlite_saver(self, tmp_path: Path) -> None:
+        from pred17ator.config.models import CheckpointerConfig
+        from pred17ator.graph.checkpointer import create_checkpointer
+
+        cfg = CheckpointerConfig(backend="sqlite", sqlite_path=str(tmp_path / "dispatch.db"))
+        saver = create_checkpointer(cfg)
+        assert isinstance(saver, SqliteSaver)
+        saver.conn.close()
+
+    def test_postgres_backend_raises_not_implemented(self) -> None:
+        """Postgres is deferred to TASK-044 (ADR-0008); must raise clearly."""
+        from pred17ator.config.models import CheckpointerConfig
+        from pred17ator.graph.checkpointer import create_checkpointer
+
+        cfg = CheckpointerConfig(backend="postgres", postgres_dsn="postgresql://x")
+        with pytest.raises(NotImplementedError, match="TASK-044"):
+            create_checkpointer(cfg)

@@ -86,8 +86,7 @@ def generate_hmac_token(idempotency_key: str) -> str:
     """Generate an HMAC-SHA256 token for URL signing (AC-08.5).
 
     Creates a basic HMAC-SHA256 signature from the idempotency key
-    and a secret.  Full HMAC verification on the web callback handler
-    is deferred to TASK-027.
+    and a secret.
 
     Args:
         idempotency_key: The unique key to sign.
@@ -101,6 +100,33 @@ def generate_hmac_token(idempotency_key: str) -> str:
         idempotency_key.encode(),
         hashlib.sha256,
     ).hexdigest()
+
+
+def verify_hmac_token(idempotency_key: str, token: str | None) -> bool:
+    """Verify an HMAC-SHA256 token for a Human Checkpoint resume payload.
+
+    Implements AC-08.5 tamper-resistance: a resume decision must carry a
+    token that matches the one produced by :func:`generate_hmac_token` for
+    the same idempotency key. Uses ``hmac.compare_digest`` for
+    constant-time comparison (prevents timing attacks).
+
+    Args:
+        idempotency_key: The idempotency key the token was signed with.
+        token: The token supplied on the resume payload. ``None`` or
+            empty fails verification (missing-token tamper resistance).
+
+    Returns:
+        ``True`` iff the token is a valid signature of the idempotency
+        key under the current HMAC secret.
+
+    References:
+        - AC-08.5 (TASK-023 M-01 carry-over; verification implemented in
+          TASK-027 now that Command(resume=...) round-trips the checkpoint).
+    """
+    if not token:
+        return False
+    expected = generate_hmac_token(idempotency_key)
+    return hmac.compare_digest(expected, token)
 
 
 # Type aliases

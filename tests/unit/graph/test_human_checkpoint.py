@@ -135,6 +135,25 @@ def _base_state(**overrides: Any) -> GraphState:
     return state
 
 
+def _valid_token(state: GraphState | None = None) -> str:
+    """Compute the valid HMAC token for the given state's idempotency key.
+
+    Mirrors the derivation in human_checkpoint (line 221-225):
+    thread_id = user_demand[:50], iteration = sum(iteration_count values).
+    Used by existing tests that exercise approval to satisfy E-2 HMAC
+    verification without changing what they actually assert.
+    """
+    from pred17ator.graph.interrupts import make_idempotency_key
+    from pred17ator.tools.notifications import generate_hmac_token
+
+    s = state if state is not None else _base_state()
+    raw_demand = s.get("user_demand", "unknown") or "unknown"
+    ic = s.get("iteration_count", {})
+    iteration = sum(v for v in ic.values()) if ic else 0
+    key = make_idempotency_key(raw_demand[:50], "human", iteration)
+    return generate_hmac_token(key)
+
+
 def _mock_registry(ok: bool = True) -> MagicMock:
     """Create a mock ChannelRegistry."""
     from pred17ator.models.tools import ToolEnvelope
@@ -179,6 +198,7 @@ class TestHumanCheckpointNode:
             "pred17ator.graph.interrupts.interrupt",
             return_value=HumanCheckpointDecision(
                 approved=True,
+                hmac_token=_valid_token(),
                 channel="telegram",
             ),
         ):
@@ -205,6 +225,7 @@ class TestHumanCheckpointNode:
             "pred17ator.graph.interrupts.interrupt",
             return_value=HumanCheckpointDecision(
                 approved=True,
+                hmac_token=_valid_token(),
                 channel="telegram",
             ),
         ):
@@ -218,6 +239,53 @@ class TestHumanCheckpointNode:
         assert len(feedback) >= 1
         # The last entry should be an approval
         assert feedback[-1].sentiment == "approve"
+
+    @pytest.mark.asyncio
+    async def test_writes_last_notified_draft_hash_for_checkpoint(
+        self,
+    ) -> None:
+        """E-1 (TASK-027 expanded scope): human_checkpoint must write
+        ``_last_notified_draft_hash`` back into its return delta so the
+        checkpointer persists it. Without this, EC-08a stale-draft
+        detection is a no-op across interrupt cycles (the key is read
+        on line 214 but never written — a ghost-key bug).
+
+        Source: TASK-023 L-01 carry-over, now unblocked by TASK-027's
+        SqliteSaver checkpoint persistence.
+        """
+        from pred17ator.graph.interrupts import human_checkpoint
+
+        state = _base_state()
+        state["current_draft"] = _writer_output(markdown="# Fresh draft\n")
+        registry = _mock_registry()
+
+        with patch(
+            "pred17ator.graph.interrupts.interrupt",
+            return_value=HumanCheckpointDecision(
+                approved=True,
+                hmac_token=_valid_token(),
+                channel="telegram",
+            ),
+        ):
+            result = await human_checkpoint(
+                state,
+                channel_registry=registry,
+                now_fn=lambda: _T0,
+            )
+
+        # The draft hash computed from the current draft must be written
+        # back so the NEXT interrupt cycle can detect staleness.
+        assert "_last_notified_draft_hash" in result, (
+            "human_checkpoint must write _last_notified_draft_hash into its "
+            "return delta so the checkpointer persists it (EC-08a)"
+        )
+        written_hash = result["_last_notified_draft_hash"]
+        assert written_hash, "hash must be non-empty for a non-empty draft"
+        # It must equal the hash of the draft that was just notified.
+        from pred17ator.graph.interrupts import _compute_draft_hash
+
+        expected = _compute_draft_hash(state["current_draft"].draft_markdown)
+        assert written_hash == expected, f"wrote {written_hash!r} but expected {expected!r}"
 
     @pytest.mark.asyncio
     async def test_appends_feedback_on_revision(self) -> None:
@@ -363,6 +431,7 @@ class TestHumanCheckpointNode:
 
         decision = HumanCheckpointDecision(
             approved=True,
+            hmac_token=_valid_token(),
             channel="telegram",
         )
 
@@ -408,6 +477,7 @@ class TestHumanCheckpointNode:
             "pred17ator.graph.interrupts.interrupt",
             return_value=HumanCheckpointDecision(
                 approved=True,
+                hmac_token=_valid_token(),
                 channel="telegram",
             ),
         ):
@@ -449,6 +519,7 @@ class TestHumanCheckpointNode:
                     sentiment="revise",
                     received_at=_T0,
                 ),
+                hmac_token=_valid_token(),
                 channel="telegram",
             ),
         ):
@@ -499,3 +570,106 @@ class TestCriticTargetScale:
         # critic_target in the notification must be on the same 0-100 scale
         # as CriticOutput.overall_score
         assert payload.critic_target >= 1.0, f"got {payload.critic_target}"
+
+
+class TestHumanCheckpointHmacVerification:
+    """E-2 (TASK-027 expanded scope): the resume payload must carry an
+    HMAC token that ``human_checkpoint`` verifies against the
+    idempotency key before honouring the decision (AC-08.5).
+
+    Source: TASK-023 M-01 carry-over (generate_hmac_token existed but no
+    verification); unblocked by TASK-027's Command(resume=...) round-trip
+    through the persisted checkpoint.
+    """
+
+    @pytest.mark.asyncio
+    async def test_valid_hmac_token_accepted(self) -> None:
+        """A resume decision with a valid HMAC token is honoured."""
+        from pred17ator.graph.interrupts import human_checkpoint
+        from pred17ator.tools.notifications import generate_hmac_token
+
+        state = _base_state()
+        state["current_draft"] = _writer_output(markdown="# Draft\n")
+        registry = _mock_registry()
+
+        # The idempotency key is deterministic from state; compute the
+        # matching token the way a real callback handler would.
+        # We let human_checkpoint compute its own key, so we sign the
+        # same key here. To keep the test deterministic, set a fixed
+        # iteration_count so make_idempotency_key is stable.
+        from pred17ator.graph.interrupts import make_idempotency_key
+
+        raw_demand = state.get("user_demand", "unknown") or "unknown"
+        expected_key = make_idempotency_key(raw_demand[:50], "human", 0)
+        token = generate_hmac_token(expected_key)
+
+        with patch(
+            "pred17ator.graph.interrupts.interrupt",
+            return_value=HumanCheckpointDecision(
+                approved=True,
+                channel="telegram",
+                hmac_token=token,
+            ),
+        ):
+            result = await human_checkpoint(
+                state,
+                channel_registry=registry,
+                now_fn=lambda: _T0,
+            )
+
+        assert (
+            result.get("human_approved") is True
+        ), "valid HMAC token must allow the decision through"
+
+    @pytest.mark.asyncio
+    async def test_invalid_hmac_token_rejected(self) -> None:
+        """A resume decision with a tampered/invalid HMAC token is
+        rejected — human_approved must NOT be set True."""
+        from pred17ator.graph.interrupts import human_checkpoint
+
+        state = _base_state()
+        state["current_draft"] = _writer_output(markdown="# Draft\n")
+        registry = _mock_registry()
+
+        with patch(
+            "pred17ator.graph.interrupts.interrupt",
+            return_value=HumanCheckpointDecision(
+                approved=True,
+                channel="telegram",
+                hmac_token="tampered-token-not-valid",  # noqa: S106
+            ),
+        ):
+            result = await human_checkpoint(
+                state,
+                channel_registry=registry,
+                now_fn=lambda: _T0,
+            )
+
+        assert (
+            result.get("human_approved") is not True
+        ), "invalid HMAC token must block approval (AC-08.5 tamper-resistance)"
+
+    @pytest.mark.asyncio
+    async def test_missing_hmac_token_rejected(self) -> None:
+        """A resume decision with NO token is rejected (tamper resistance)."""
+        from pred17ator.graph.interrupts import human_checkpoint
+
+        state = _base_state()
+        state["current_draft"] = _writer_output(markdown="# Draft\n")
+        registry = _mock_registry()
+
+        with patch(
+            "pred17ator.graph.interrupts.interrupt",
+            return_value=HumanCheckpointDecision(
+                approved=True,
+                channel="telegram",
+                # hmac_token intentionally omitted
+            ),
+        ):
+            result = await human_checkpoint(
+                state,
+                channel_registry=registry,
+                now_fn=lambda: _T0,
+            )
+
+        assert result.get("human_approved") is not True, "missing HMAC token must block approval"

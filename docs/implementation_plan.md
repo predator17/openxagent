@@ -541,6 +541,8 @@ flowchart TD
 - Refactor: edge declaration table externalised.
 **Dependencies:** TASK-013..TASK-024
 **Estimated Effort:** Medium — 3 dev-days
+**Actual Effort:** ~1 session (2026-06-17)
+**Status:** Done — 1986 tests pass (was 1924; +62 new, 0 regressions); ruff/black/mypy --strict clean on all TASK-027 files; `lint-imports` KEPT; coverage 92% on graph source files. All 4 ACs + CT-graphstate-001/002/003 verified; 3 drifts resolved (DRIFT-1/2/3). Expanded scope (user-approved post-QA): E-1 `_last_notified_draft_hash` write-back, E-2 HMAC resume verification (AC-08.5), E-3 `settings.py` wire-in. Full details in `implementation_summary.md` §TASK-027. Commits: *(pending user instruction)*.
 **Validation Steps:** Resume-from-crash integration test green.
 **Risks / Notes:** LangGraph 1.1 API only (ADR-0029).
 

@@ -122,7 +122,7 @@ class Critic:
                 "critic_no_draft",
                 correlation_id=str(run_uuid),
             )
-            return self._error_result(run_uuid, state)
+            return self._error_result(run_uuid)
 
         # 2. Extract optional inputs
         previous_critic = self._extract_previous_critic(state)
@@ -148,7 +148,7 @@ class Critic:
                 "critic_p14_failure",
                 correlation_id=str(run_uuid),
             )
-            return self._error_result(run_uuid, state)
+            return self._error_result(run_uuid)
 
         # 5. Post-process: delta, quality band, failures, factual flags
         critic_output = compute_delta(critic_output, previous_critic)
@@ -172,12 +172,11 @@ class Critic:
             quality_band=critic_output.quality_band,
             correlation_id=str(run_uuid),
         )
-        # Accumulate into existing history (LangGraph overwrite semantics
-        # require the full list to be returned, not just the new entry).
-        history = list(state.get("critic_history", []))
-        history.append(critic_output)
+        # Doc #7 §5: critic_history uses the operator.add (append) reducer.
+        # Return ONLY the new entry; LangGraph accumulates it onto the
+        # existing history via the Annotated reducer.
         return {
-            "critic_history": history,
+            "critic_history": [critic_output],
             "messages": [
                 AIMessage(content=critic_output.model_dump_json()),
             ],
@@ -377,14 +376,12 @@ class Critic:
     @staticmethod
     def _error_result(
         run_uuid: UUID,
-        state: GraphState | None = None,
     ) -> dict[str, Any]:
-        """Return result dict on failure, preserving existing history."""
+        """Return result dict on failure (appends nothing; state unchanged)."""
         logger.debug(
             "critic_error_result",
             run_id=str(run_uuid),
         )
-        # Preserve existing critic_history on failure so that
-        # LangGraph overwrite semantics don't lose prior evaluations.
-        history = list((state or {}).get("critic_history", []))
-        return {"critic_history": history, "messages": []}
+        # On failure append nothing (operator.add reducer). Existing
+        # critic_history is preserved in state; we must not re-emit it.
+        return {"critic_history": [], "messages": []}

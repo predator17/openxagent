@@ -11,6 +11,8 @@ References:
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pred17ator.models.base import StrictModel
 
 # ---------------------------------------------------------------------------
@@ -296,6 +298,31 @@ class SafetyCnConfig(StrictModel):
     keyword_detection: SafetyCnKeywordConfig
     sentiment: SafetyCnSentimentConfig
     compliance: SafetyCnComplianceConfig
+
+
+# ---------------------------------------------------------------------------
+# checkpointer configuration (TASK-027, ADR-0008)
+# ---------------------------------------------------------------------------
+
+
+class CheckpointerConfig(StrictModel):
+    """Persistent checkpoint backend selection.
+
+    MVP uses the sqlite backend (``SqliteSaver``); production migrates to
+    Postgres (``AsyncPostgresSaver``, TASK-044). Both implement
+    ``BaseCheckpointSaver``, so the switch is config-only (ADR-0008).
+
+    References:
+        - ADR-0008 (SqliteSaver MVP -> Postgres prod)
+        - ADR-0029 / ADR-0034 (langgraph + langgraph-checkpoint-sqlite pins)
+        - HLD §16.2 (SqliteSaver checkpoints for resume tests)
+    """
+
+    backend: Literal["sqlite", "postgres"] = "sqlite"
+    sqlite_path: str = "checkpoints.sqlite"
+    # Postgres connection string; used only when backend == "postgres"
+    # (Phase 2 / TASK-044). Optional in Phase 1.
+    postgres_dsn: str | None = None
 
 
 # ---------------------------------------------------------------------------

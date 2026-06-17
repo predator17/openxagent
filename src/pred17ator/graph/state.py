@@ -3,18 +3,22 @@
 References:
     - PRD §Data Models — GraphState
     - HLD §6.1 (GraphState verbatim), §4.3 (allowed reads/writes)
+    - Doc #7 §5 (GraphState frozen anchor — Annotated reducers,
+      byte-for-byte parity asserted by CT-graphstate-001)
     - BR-02, BR-15
     - ATs: AT-094..AT-100
 """
 
 from __future__ import annotations
 
-from typing import Any, TypedDict
+import operator
+from typing import Annotated, Any, TypedDict
 
 # Runtime imports required for LangGraph StateGraph's get_type_hints().
 # These cannot be in TYPE_CHECKING because LangGraph resolves annotations
 # at runtime to build its channel schema.
 from langchain_core.messages import BaseMessage  # noqa: TC002
+from langgraph.graph.message import add_messages
 
 from pred17ator.graph.reducers import REDUCERS
 from pred17ator.models.base import _ITERATION_KEY_VALUES as _ITERATION_KEYS
@@ -44,20 +48,26 @@ _PROTECTED_FIELDS: frozenset[str] = frozenset(
 
 
 class GraphState(TypedDict, total=False):
-    """LangGraph checkpoint state — 11 fields per HLD §6.1.
+    """LangGraph checkpoint state — 14 fields per HLD §6.1 + Doc #7 §5.
 
     All fields are optional (``total=False``) because nodes populate
     incrementally; initial state is an empty dict.
 
-    Reducer rules:
-        * ``messages``, ``critic_history``, ``feedback_history`` -> append
-        * All other fields -> overwrite
+    Reducer rules (declared via ``Annotated[type, reducer]`` so LangGraph
+    reads them natively from the type hints — Doc #7 §5 frozen anchor;
+    CT-graphstate-001 asserts byte-for-byte parity):
+
+        * ``messages``            -> ``Annotated[..., add_messages]``
+        * ``critic_history``      -> ``Annotated[..., operator.add]``
+        * ``feedback_history``    -> ``Annotated[..., operator.add]``
+        * ``draft_history``       -> ``Annotated[..., operator.add]``
+        * All other fields -> overwrite (last-write-wins; bare types).
         * ``iteration_count``, ``routing_decision`` -> BR-02 single-writer
-          (Supervisor only)
+          (Supervisor only; enforced by ``merge_state`` at runtime).
     """
 
     # --- Group A: Conversation & user intent (checkpointed) ---
-    messages: list[BaseMessage]
+    messages: Annotated[list[BaseMessage], add_messages]
     user_demand: str | None
 
     # --- Group B: Current artefacts (checkpointed; overwrite per pass) ---
@@ -70,9 +80,9 @@ class GraphState(TypedDict, total=False):
     published: bool | None
 
     # --- Group C: Append-only histories (checkpointed; reducer = list concat) ---
-    critic_history: list[CriticOutput]
-    feedback_history: list[UserFeedback]
-    draft_history: list[WriterOutput]
+    critic_history: Annotated[list[CriticOutput], operator.add]
+    feedback_history: Annotated[list[UserFeedback], operator.add]
+    draft_history: Annotated[list[WriterOutput], operator.add]
 
     # --- Group D: Routing & cycle control (checkpointed) ---
     routing_decision: RoutingDecision | None

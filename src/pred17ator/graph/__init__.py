@@ -3,7 +3,18 @@
 Re-exports all public names from sub-modules per Doc #7 / HLD §6.1.
 """
 
-from .builder import build_cycle_graph
+from .builder import (
+    GUARD_NODE,
+    PHASE1_SPOKE_NODES,
+    PHASE2_3_NODES,
+    SUPERVISOR_NODE,
+    build_cycle_graph,
+    build_graph,
+)
+from .checkpointer import (
+    create_checkpointer,
+    create_sqlite_checkpointer,
+)
 from .cycle_bounds import (
     CYCLE_EXHAUSTION_BEHAVIORS,
     CYCLE_LIMITS,
@@ -30,8 +41,12 @@ __all__ = [
     "CYCLE_EXHAUSTION_BEHAVIORS",
     "CYCLE_LIMITS",
     "DEFAULT_ITERATION_COUNT",
+    "GUARD_NODE",
     "NODE_TO_COUNTER",
+    "PHASE1_SPOKE_NODES",
+    "PHASE2_3_NODES",
     "REDUCERS",
+    "SUPERVISOR_NODE",
     "CycleBoundsGuard",
     "CycleBudget",
     "EphemeralState",
@@ -40,7 +55,10 @@ __all__ = [
     "IterationCounters",
     "apply_cycle_policy",
     "build_cycle_graph",
+    "build_graph",
     "compute_critic_delta",
+    "create_checkpointer",
+    "create_sqlite_checkpointer",
     "derive_last_best_draft",
     "human_checkpoint",
     "load_cycle_policy",

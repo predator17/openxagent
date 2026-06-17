@@ -137,6 +137,19 @@ def _safety_output(passed: bool = True) -> SafetyOutput:
     )
 
 
+def _valid_token(state: GraphState | None = None) -> str:
+    """Valid HMAC token for the given state's idempotency key (E-2)."""
+    from pred17ator.graph.interrupts import make_idempotency_key
+    from pred17ator.tools.notifications import generate_hmac_token
+
+    s = state if state is not None else _base_state()
+    raw_demand = s.get("user_demand", "unknown") or "unknown"
+    ic = s.get("iteration_count", {})
+    iteration = sum(v for v in ic.values()) if ic else 0
+    key = make_idempotency_key(raw_demand[:50], "human", iteration)
+    return generate_hmac_token(key)
+
+
 def _base_state(**overrides: Any) -> GraphState:
     state: GraphState = {
         "messages": [],
@@ -266,6 +279,7 @@ class TestFullCheckpointFlow:
         registry = _mock_registry()
         decision = HumanCheckpointDecision(
             approved=True,
+            hmac_token=_valid_token(),
             channel="telegram",
         )
 
@@ -412,6 +426,7 @@ class TestFullCheckpointFlow:
         # permanently block the system.
         approval_decision = HumanCheckpointDecision(
             approved=True,
+            hmac_token=_valid_token(),
             channel="telegram",
         )
         # Simulate a fresh graph run with approval
@@ -460,6 +475,7 @@ class TestFullCheckpointFlow:
 
         decision = HumanCheckpointDecision(
             approved=True,
+            hmac_token=_valid_token(),
             channel="telegram",
         )
 
