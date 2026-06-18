@@ -571,6 +571,8 @@ flowchart TD
 - Refactor: calibration data versioned with semver.
 **Dependencies:** TASK-021
 **Estimated Effort:** Medium — 3 dev-days
+**Actual Effort:** ~1 session (2026-06-18)
+**Status:** Done — 2009 tests pass (+16 calibration, 0 regressions); ruff/black/mypy clean; lint-imports KEPT. DRIFT-1 (dimension-naming mismatch Doc #13 vs PRD) resolved per directive #1 (PRD = ground truth). All 3 ACs verified (rho computation + gate + report artifact). Synthetic 50-item golden dataset seeded. Full details in `implementation_summary.md` §TASK-029. Commits: *(pending — pre-authorized).*
 **Validation Steps:** Calibration job in CI nightly; threshold gate enforced.
 **Risks / Notes:** Golden dataset must not leak into Critic prompt context.
 
