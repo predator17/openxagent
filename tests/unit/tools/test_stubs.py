@@ -255,16 +255,20 @@ class TestClipSimilarityStub:
         stub = ClipSimilarityStub()
         assert stub.is_idempotent is True
 
-    def test_call_raises_not_implemented(self) -> None:
+    def test_call_returns_envelope(self) -> None:
+        """TASK-031: ClipSimilarityStub (now ClipSimilarityTool) returns a
+        ToolEnvelope instead of raising (the tool has a real impl with an
+        injectable scorer)."""
         stub = ClipSimilarityStub()
 
-        with pytest.raises(NotImplementedError, match=r"not yet implemented"):
-            asyncio.run(
-                stub(
-                    ClipSimilarityInput(
-                        candidate_uri="https://example.com/a.png",
-                        reference_uris=["https://example.com/b.png"],
-                    ),
-                    idempotency_key="t:s:0",
-                )
+        result = asyncio.run(
+            stub(
+                ClipSimilarityInput(
+                    candidate_uri="https://example.com/a.png",
+                    reference_uris=["https://example.com/b.png"],
+                ),
+                idempotency_key="t:s:0",
             )
+        )
+        assert result.ok is True
+        assert result.value is not None
