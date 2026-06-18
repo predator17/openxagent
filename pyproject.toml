@@ -115,6 +115,7 @@ ignore = [
 "src/pred17ator/tools/images/minimax_video.py" = ["PLC0415", "TRY300"]  # TASK-032
 "src/pred17ator/tools/publishing/wechat.py" = ["PLC0415"]  # TASK-035
 "src/pred17ator/tools/publishing/x.py" = ["PLC0415"]  # TASK-035
+"src/pred17ator/tools/idempotency.py" = ["ANN401", "D107", "N817", "PLC0415", "TRY003"]  # TASK-036
 
 [tool.ruff.lint.isort]
 known-first-party = ["pred17ator"]
