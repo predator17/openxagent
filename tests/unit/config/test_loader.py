@@ -57,9 +57,9 @@ def default_yaml(config_dir: Path) -> Path:
     data: dict[str, Any] = {
         "cycle_bounds": {
             "editor_critic": 3,
-            "visual_artist": 2,
-            "researcher": 5,
-            "writer_safety": 2,
+            "researcher": 2,
+            "human_editor": 5,
+            "safety": 2,
         },
         "thresholds": {
             "clip_min": 0.85,
@@ -479,9 +479,9 @@ class TestExtraKeyRejection:
         data: dict[str, Any] = {
             "cycle_bounds": {
                 "editor_critic": 3,
-                "visual_artist": 2,
-                "researcher": 5,
-                "writer_safety": 2,
+                "researcher": 2,
+                "human_editor": 5,
+                "safety": 2,
             },
             "thresholds": {
                 "clip_min": 0.85,

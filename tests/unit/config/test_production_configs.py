@@ -31,13 +31,13 @@ class TestProductionDefaultConfig:
         assert isinstance(config, DefaultConfig)
 
     def test_default_cycle_bounds(self) -> None:
-        """Cycle bounds have expected values."""
+        """Cycle bounds match Doc #7 §12.2 authoritative keys + limits."""
         config = get_config("default")
         assert isinstance(config, DefaultConfig)
         assert config.cycle_bounds.editor_critic == 3
-        assert config.cycle_bounds.visual_artist == 2
-        assert config.cycle_bounds.researcher == 5
-        assert config.cycle_bounds.writer_safety == 2
+        assert config.cycle_bounds.researcher == 2
+        assert config.cycle_bounds.human_editor == 5
+        assert config.cycle_bounds.safety == 2
 
     def test_default_thresholds(self) -> None:
         """Thresholds have expected values."""

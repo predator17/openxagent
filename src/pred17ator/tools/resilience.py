@@ -220,9 +220,20 @@ class Resilient:
         self._state = CircuitBreakerState()
 
     def _on_failure(self) -> None:
-        """Increment failure count; open circuit if threshold reached."""
+        """Increment failure count; open circuit if threshold reached.
+
+        In ``half_open`` a single failed probe re-opens the circuit
+        immediately (the probe is the only call allowed through, so its
+        failure means the dependency is still unhealthy — HLD §15.3).
+        Without this special case the breaker would remain ``half_open``
+        forever because ``failure_count`` was reset on the close→half_open
+        transition and can never reach ``failure_threshold`` inside the
+        single-probe half-open window.
+        """
         self._state.failure_count += 1
-        if self._state.failure_count >= self._cb_config.failure_threshold:
+        if self._state.state == "half_open" or (
+            self._state.failure_count >= self._cb_config.failure_threshold
+        ):
             self._state.state = "open"
             self._state.opened_at = time.monotonic()
             logger.warning(

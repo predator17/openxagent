@@ -1190,7 +1190,7 @@ Each config domain gets a typed `StrictModel` for validation at load time (R-CFG
 
 | Model | Fields | Source |
 |-------|--------|--------|
-| `CycleBoundsConfig` | `editor_critic: int`, `visual_artist: int`, `researcher: int`, `writer_safety: int` | Doc #6 §18.1; PRD cycle bounds |
+| `CycleBoundsConfig` | `editor_critic: int`, `researcher: int`, `human_editor: int`, `safety: int` | Doc #7 §12.2 (authoritative); PRD cycle bounds |
 | `ThresholdsConfig` | `clip_min: float`, `critic_spearman_min: float`, `safety_precision_min: float`, `safety_recall_min: float` | Doc #6 §18.1; PRD NFRs |
 | `CostConfig` | `per_run_cap_usd: float`, `warn_pct: float`, `expected_per_run_min_usd: float`, `expected_per_run_max_usd: float` | Doc #6 §18.1; BR-18 ($20 cap) |
 | `HumanCheckpointConfig` | `escalation_minutes: list[int]`, `channels: list[str]` | Doc #6 §18.1 |

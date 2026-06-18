@@ -254,7 +254,7 @@ class Supervisor:
                 state.get("safety_report") is not None
                 and getattr(
                     state.get("safety_report"),
-                    "action",
+                    "recommended_action",
                     None,
                 )
                 == "approve"
@@ -270,9 +270,10 @@ class Supervisor:
                     and len(state.get("feedback_history", [])) > 0
                     and getattr(
                         state["feedback_history"][-1],
-                        "approved",
-                        False,
+                        "sentiment",
+                        None,
                     )
+                    == "approve"
                 )
             ),
             # TASK-024: derived from published field in GraphState

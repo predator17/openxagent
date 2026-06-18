@@ -63,6 +63,7 @@ ERROR_CODES: frozenset[str] = frozenset(
         "contract.version_mismatch",
         "contract.field_missing",
         "contract.validation_failed",
+        "graph.phase_not_implemented",
     }
 )
 
