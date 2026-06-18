@@ -16,6 +16,7 @@ from pred17ator.agents.critic import Critic
 from pred17ator.agents.editor import Editor
 from pred17ator.agents.publisher import Publisher
 from pred17ator.agents.researcher import Researcher
+from pred17ator.agents.safety import SafetyAgent
 from pred17ator.agents.scout import Scout
 from pred17ator.agents.supervisor import Supervisor
 from pred17ator.agents.topic_selector import TopicSelector
@@ -27,6 +28,7 @@ __all__ = [
     "Editor",
     "Publisher",
     "Researcher",
+    "SafetyAgent",
     "Scout",
     "Supervisor",
     "TopicSelector",
