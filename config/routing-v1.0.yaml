@@ -31,10 +31,15 @@ rules:
     priority: 7
     description: "Draft not yet evaluated or below quality threshold -> critic"
 
-  - condition: "safety_approved == false and safety_checked == false"
+  - condition: "safety_approved == false and safety_checked == false and human_approved == false"
     next_node: "safety"
     priority: 6
-    description: "Content not yet safety-checked"
+    description: "Content not yet safety-checked (Phase 2; only before human approval)"
+
+  - condition: "has_draft and critic_has_run and not safety_checked and not human_approved and (critic_score >= critic_spearman_min or editor_iterations >= editor_critic_limit)"
+    next_node: "human"
+    priority: 65
+    description: "Phase 1: no Safety Agent — route Critic to Human when quality met or cycle exhausted (HLD 5.3). Phase 2 safety_report supersedes."
 
   - condition: "safety_approved == true and human_approved == false"
     next_node: "human"
@@ -47,19 +52,29 @@ rules:
     description: "Human approved, ready to publish"
 
   - condition: "published == true"
+    next_node: "end"
+    priority: 35
+    description: "Phase 1: published — terminate (no Performance Analyst until Phase 3)"
+
+  - condition: "has_draft == true and human_approved == false and last_feedback_revise == true and human_editor_iterations < human_editor_limit"
+    next_node: "editor"
+    priority: 45
+    description: "Human requested revision — re-enter Editor (HLD §5.3 feedback path)"
+
+  - condition: "published == true"
     next_node: "analyst"
     priority: 3
-    description: "Published, run performance analysis"
+    description: "Published, run performance analysis (Phase 3; superseded by P35 in Phase 1)"
 
-  - condition: "has_draft == false and research_complete == false"
+  - condition: "has_draft == false and research_complete == false and topic_selected == true"
     next_node: "researcher"
     priority: 2
-    description: "Need research before writing"
+    description: "Topic selected, need research before writing"
 
-  - condition: "topic_selected == false"
+  - condition: "topic_selected == false and trends_scanned == true"
     next_node: "topic"
     priority: 1
-    description: "No topic selected yet"
+    description: "Trends scanned, no topic selected yet"
 
   - condition: "trends_scanned == false"
     next_node: "scout"

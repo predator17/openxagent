@@ -235,6 +235,7 @@ class Supervisor:
             dict(DEFAULT_ITERATION_COUNT),
         )
         critic_history = state.get("critic_history", [])
+        feedback_history = state.get("feedback_history", [])
 
         # Derive last_node from the previous routing decision.
         prev_rd = state.get("routing_decision")
@@ -263,12 +264,15 @@ class Supervisor:
                 state.get("safety_report") is not None or state.get("current_draft") is None
             ),
             "human_approved": (
-                state.get("feedback_history") is not None
-                and len(state.get("feedback_history", [])) > 0
-                and getattr(
-                    state["feedback_history"][-1],
-                    "approved",
-                    False,
+                state.get("human_approved") is True
+                or (
+                    state.get("feedback_history") is not None
+                    and len(state.get("feedback_history", [])) > 0
+                    and getattr(
+                        state["feedback_history"][-1],
+                        "approved",
+                        False,
+                    )
                 )
             ),
             # TASK-024: derived from published field in GraphState
@@ -284,6 +288,14 @@ class Supervisor:
             "last_node": last_node,
             "delta_critic_pct": delta_critic_pct,
             "critic_has_run": critic_has_run,
+            # Feedback-revision path (HLD §5.3): detect a "revise" feedback
+            # and route back to the Editor.
+            "last_feedback_revise": (
+                bool(feedback_history)
+                and getattr(feedback_history[-1], "sentiment", None) == "revise"
+            ),
+            "human_editor_iterations": ic.get("human_editor", 0),
+            "human_editor_limit": CYCLE_LIMITS["human_editor"],
         }
 
     # ------------------------------------------------------------------

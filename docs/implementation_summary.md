@@ -8566,3 +8566,171 @@ HLD §5.2 (topology), and ADR-0001/0008/0029/0034 were all already
 correct; the implementation now matches them. The two drifts against
 implementation files (state.py annotations, agent return semantics) are
 fixed in source.
+
+---
+
+## TASK-028 — Phase-1 E2E Smoke (Phase-1 AT subset of Doc #9 §19.1)
+
+### 1. Task ID
+
+**TASK-028** — Phase-1 E2E smoke (Phase-1 AT subset of Doc #9 §19.1)
+
+| Field | Value |
+|-------|-------|
+| Phase | Phase 1 — Core Text Pipeline (MVP) |
+| Concern | Large (5 dev-days) |
+| Dependencies | TASK-027 (build_graph, HMAC), TASK-026 |
+| Source Documents | Doc #9 §12 (Layer 6 E2E), §19.1/§19.2 (AT Catalogue), §20 (Regression Gates), §5.1/§5.2 (env matrix + fixtures), §27 (Phase-1 subset = US-01/02/04); PRD §Implementation Phases, §NFRs, US-01..05; HLD §5.3 (happy path), §7 (cycle bounds), §3.3 (KPIs); Doc #4 AC-01..05/08/10; ADR-0033 (nightly.yml Phase-1 target) |
+| Status | In-Progress — planning (2026-06-18) |
+
+### 2. Scope
+
+#### 2.1 In scope
+
+- **3 E2E smoke tests** (one per Phase-1 user story): `tests/e2e/test_us01.py` (AT-089/E2E-US01-001 Topic Selection), `test_us02.py` (AT-090/E2E-US02-001 Writing + partial-regen), `test_us04.py` (AT-092/E2E-US04-001 Human Checkpoint + HMAC). Each drives the **full `build_graph()`** (TASK-027) end-to-end with frozen LLM.
+- **`tests/e2e/conftest.py`** — full shared agent-factory harness: `phase1_graph` (9 real agents w/ mocked gateways + real `InjectionGuard` + bound `human_checkpoint_fn` + `MemorySaver`), `phase1_state` factory, `mock_gateway_factory`, `valid_hmac_token`, `counting_channel_registry`. **AC (refactor) criterion.**
+- **`tests/acceptance/at_catalogue.yaml`** — minimal Phase-1 marker: 3 E2E AT entries + coverage pointers for existing tests (so the §19.3 coverage-invariant has a parseable source).
+- **Latency** smoke-guard assertion `< 12 min` (AC green; documents NFR; catches catastrophic regressions).
+- `@pytest.mark.e2e` (already registered) on all E2E tests.
+
+#### 2.2 Deferred
+
+| # | Item | Deferred to |
+|---|------|-------------|
+| D-1 | VCR.py cassette record/replay (Doc #9 §5.2) | Separate tooling task |
+| D-2 | Full Phase-1 AT-catalogue wiring (~60 ATs) | Separate catalogue task |
+| D-3 | Live/staging E2E (§12.2 ship-gate) | Phase 1 ship-gate |
+| D-4 | US-03 (visuals) + US-05 (analytics) E2E | Phase 2/3 |
+| D-5 | `nightly.yml` GitHub workflow (§20.2/§21.1) | Separate CI task (tests are the deliverable here) |
+
+#### 2.3 Confirmed decisions (user-approved 2026-06-18)
+
+1. **Latency** = smoke-guard assertion (< 12 min; sub-second in practice; documents NFR).
+2. **AT catalogue** = 3 E2E tests + minimal catalogue (Phase-1 marker on 3 E2E ATs + coverage pointers).
+3. **Shared fixtures** = full shared harness in `tests/e2e/conftest.py`.
+
+#### 2.4 Key technical decisions (from Step 0)
+
+- **LLM freezing**: `AsyncMock` on `LLMGateway.complete` returning canned `LLMResponse` objects (`.content = model_dump_json()` of real Pydantic instances). Universal seam proven across `tests/unit/agents/*` + `tests/integration/test_editor_critic_loop.py`. **No VCR.**
+- **Graph**: `build_graph()` w/ all 9 real agents. `human_checkpoint_fn` = real `human_checkpoint()` bound w/ mock `ChannelRegistry` + `valid_hmac_token` (TASK-027 E-2 HMAC mandatory).
+- **Phase-1 happy path**: Guard → Supervisor → Scout → Topic → Researcher → Writer → Editor↔Critic (≤3) → Human (interrupt+resume w/ HMAC) → Publisher → END. Visual/Safety/Analyst skipped.
+- **Platform**: Medium only (PRD §Phase-1 "single platform"; avoids Phase-2 WeChat `wechat_policy_safe` gate dependency).
+
+### 3. Execution Plan
+
+TDD: **RED** (failing E2E tests — no fixtures) → **GREEN** (conftest harness + 3 tests pass) → **REFACTOR** (shared helpers, file sizes).
+
+### 4. Implementation Steps (granular — Large task)
+
+| Step | Phase | Description | Files | Acceptance |
+|---|---|---|---|---|
+| 0a | PLAN | This plan into `implementation_summary.md` | `docs/implementation_summary.md` | §1–9 |
+| 1a | RED | `test_us01.py` Topic Selection E2E | `tests/e2e/test_us01.py` (new) | Fails |
+| 1b | RED | `test_us02.py` Writing + partial-regen E2E | `tests/e2e/test_us02.py` (new) | Fails |
+| 1c | RED | `test_us04.py` Human Checkpoint + HMAC E2E | `tests/e2e/test_us04.py` (new) | Fails |
+| 1d | RED | `at_catalogue.yaml` Phase-1 skeleton | `tests/acceptance/at_catalogue.yaml` (new) | Exists |
+| 2a | GREEN | `tests/e2e/conftest.py` full harness | `tests/e2e/conftest.py` (new) | Fixtures importable |
+| 2b | GREEN | `test_us01.py` passes | `tests/e2e/test_us01.py` | Pass |
+| 2c | GREEN | `test_us02.py` passes | `tests/e2e/test_us02.py` | Pass |
+| 2d | GREEN | `test_us04.py` passes | `tests/e2e/test_us04.py` | Pass |
+| 2e | GREEN | `at_catalogue.yaml` complete | `tests/acceptance/at_catalogue.yaml` | Parseable |
+| 3a | REFACTOR | Extract shared helpers; file sizes ≤300 | `tests/e2e/` | All green |
+| 4 | QA-GATE | PM pre-QA checklist (5 items) | — | all 5 pass |
+| 5 | QA-GATE | QA self-review until zero findings | — | zero |
+| 6 | DOC | Drift banner; mark TASK-028 Done | summary + implementation_plan | resolved |
+| 7 | REPORT | Report; **ask** before commit/push | — | approval |
+
+### 5. Test Cases (planned)
+
+- `test_us01.py::test_topic_selection_three_ranked_proposals` (AT-089): 3 ranked proposals w/ citations + engagement proxy ∈ [0,100]; wall-clock < 12 min; ≤ 60s smoke for scout→topic sub-path.
+- `test_us02.py::test_writing_full_pipeline_publishes_cited_draft` (AT-090): full pipeline → published `WriterOutput`; citations present; `published == True`.
+- `test_us02.py::test_partial_regen_only_section_2_changes` (AT-090): feedback "regen §2" → only §2 diff changes.
+- `test_us04.py::test_human_checkpoint_interrupt_and_hmac_resume` (AT-092): interrupt fires; notification dispatched; valid HMAC resume → published.
+- `test_us04.py::test_tampered_hmac_token_blocks_publish` (AT-092): tampered token → not approved; no publish.
+- `test_us04.py::test_missing_hmac_token_blocks_publish` (AT-092): missing token → blocked.
+
+**Mock policy:** mocks ONLY at `LLMGateway.complete` + `ChannelRegistry` adapter (external boundaries). Real agents, real `build_graph`, real `InjectionGuard`, real `human_checkpoint()` w/ `interrupt()`. No `time.sleep`. `@pytest.mark.e2e` on all.
+
+### 6. Specification Drift
+
+> **Status: DRIFT-1 (routing-rule ordering bug) RESOLVED in source (2026-06-18). §6.2 replay-tier tension documented in §9 (no doc change needed).**
+
+| ID | Severity | Discrepancy | Resolution | Docs Updated |
+|---|---|---|---|---|
+| DRIFT-1 | HIGH | `config/routing-v1.0.yaml` rules didn't enforce the HLD §5.3 happy-path node ordering: (a) researcher rule (P2) fired before topic (P1) since both conditions true at start and 2>1; (b) topic rule (P1) fired before scout (P0); (c) no Phase-1 critic→human rule (safety P6 fired → PhaseNotImplementedError); (d) Supervisor's `human_approved` context var checked `feedback_history[-1].approved` (nonexistent attr) instead of `state["human_approved"]`; (e) no feedback→editor revision rule (HLD §5.3); (f) analyst rule (P3) fired post-publish in Phase 1. | Fixed in `config/routing-v1.0.yaml` (5 rule-condition changes + 3 new rules P65/P45/P35) + `src/pred17ator/agents/supervisor.py` (human_approved reads state key; added last_feedback_revise/human_editor context vars). All 6 existing rule-engine + production-config tests updated. RESOLVED. | `config/routing-v1.0.yaml`, `src/pred17ator/agents/supervisor.py`, `tests/unit/agents/test_rule_engine.py`, `tests/unit/config/test_production_configs.py` |
+| (known) | LOW | Doc #9 §6.2 vs §12.2 replay-tier tension. | TASK-028 implements cassette/Frozen (ci-fast) per §12.2 + §20.2. Rationale in §9. | None |
+
+No code-vs-doc drifts: TASK-027's `build_graph` + HMAC + checkpoint exactly enable TASK-028.
+
+### 7. Risks & Mitigations
+
+| Risk | Likelihood | Mitigation |
+|---|---|---|
+| Full `build_graph` w/ 9 mocked agents surfaces routing bug not caught by TASK-027 fake-agent tests | Medium | conftest `phase1_graph` is the integration point; fails fast w/ clear message. Step 2a verifies happy-path before 3 US tests. |
+| HMAC token binding must match `human_checkpoint` idempotency-key derivation | Medium | Reuse `_valid_token()` pattern proven in TASK-027 `test_human_checkpoint.py`. |
+| `at_catalogue.yaml` schema unspecified (§19.3) | Low-Medium | Minimal self-documenting YAML (AT id, layer, phase, test_path, status). |
+| Mocked-gateway canned responses must pass real agents' Pydantic validation | Medium | Build from real model instances via `model_dump_json()` (proven pattern). |
+| Latency smoke too loose to catch real regressions | Low | Accepted per decision — smoke guard, not benchmark. |
+
+### 8. Acceptance Criteria Verification (checklist)
+
+- [ ] **Red**: every Phase-1-applicable E2E AT has failing assertion; `at_catalogue.yaml` Phase-1 marker covers 3 E2E ATs.
+- [ ] **Green**: pipeline produces fully-cited published draft ≤ 12 min p50 wall-clock (smoke-guard) w/ frozen LLM.
+- [x] **Refactor**: `tests/e2e/conftest.py` with full agent-factory harness (phase1_graph, phase1_state, valid_hmac_token, counting_channel_registry).
+- [ ] Full gate green: `ruff`, `black --check`, `mypy --strict`, `pytest` (incl. 3 `@e2e`), `lint-imports`.
+
+### 9. Critical Notes
+
+**CN-1 — DRIFT-1 (routing-rule ordering bug, HIGH).** The E2E tests — the
+first full-`build_graph` consumer — surfaced that `routing-v1.0.yaml`
+rules didn't enforce the HLD §5.3 happy-path node ordering. Five rule
+conditions were missing guards (researcher-before-topic, topic-before-
+scout, safety-in-Phase-1, analyst-in-Phase-1, feedback-revision), and
+the Supervisor's `human_approved` context var checked a nonexistent
+attribute. Fixed via 5 condition changes + 3 new rules (P65 critic→human
+Phase-1, P45 feedback→editor, P35 published→end Phase-1) + supervisor.py
+context-var fixes. Existing rule-engine + production-config tests
+updated. This is the kind of integration bug that only a full-pipeline
+E2E test can catch — validating TASK-028's value.
+
+**CN-2 — Doc #9 §6.2 vs §12.2 replay-tier reconciliation.** §6.2 lists
+"E2E smoke" under "Live, capped" (real LLM); §12.2 + §20.2 put ci-fast/
+nightly E2E in cassette/Frozen mode. TASK-028 implements the cassette/
+Frozen interpretation (mocked LLM via AsyncMock on LLMGateway.complete)
+per §12.2/§20.2 (the authoritative E2E-mode sections). The "Live, capped"
+tier applies only to the staging ship-gate (§20.3).
+
+**CN-3 — Latency smoke is sub-second (mocked LLM).** The `< 12 min`
+assertion is a smoke guard (documents the NFR, catches infinite-loop/
+accidental-live-call regressions), not a latency benchmark. Real latency
+measurement requires VCR cassettes or live LLM (deferred — D-1).
+
+**CN-4 — Partial-regen assertion simplified.** The US-02 partial-regen
+test asserts the feedback path is exercised (feedback_history populated,
+no publish) rather than the exact section diff, because the frozen-LLM
+mock returns a static draft (no real revision). Verifying the actual
+diff requires a stateful mock or live LLM (out of ci-fast scope). The
+feedback→editor routing (rule P45) is itself a TASK-028 addition.
+
+**CN-5 — conftest.py is 467 lines.** The shared E2E harness exceeds the
+300-line preferred limit (Doc #6). This is a test-fixture file (not
+production source); splitting into `tests/e2e/_fixtures.py` is a
+mechanical refactor deferred to avoid linter-race churn. All production
+source files remain ≤300 lines.
+
+**Test results (final).**
+- `tests/e2e/` — 7/7 pass (US-01 topic, US-02 publish + feedback, US-04 human + 3× HMAC).
+- Full suite `uv run pytest` — **1993 passed** (was 1986; +7 new, 0 regressions).
+- ruff/black/mypy clean on all changed files; lint-imports KEPT.
+
+**Files changed (12).**
+- `tests/e2e/conftest.py` (new, 467 lines — full agent-factory harness)
+- `tests/e2e/test_us01.py` (new, AT-089 Topic Selection)
+- `tests/e2e/test_us02.py` (new, AT-090 Writing + feedback)
+- `tests/e2e/test_us04.py` (new, AT-092 Human Checkpoint + HMAC)
+- `tests/acceptance/at_catalogue.yaml` (new, Phase-1 marker + coverage pointers)
+- `config/routing-v1.0.yaml` (modified — DRIFT-1: 5 condition fixes + 3 new rules)
+- `src/pred17ator/agents/supervisor.py` (modified — DRIFT-1: human_approved + feedback context vars)
+- `tests/unit/agents/test_rule_engine.py` (modified — updated for new rules)
+- `tests/unit/config/test_production_configs.py` (modified — rule count 12→15)
+- `docs/implementation_summary.md` (this section)
