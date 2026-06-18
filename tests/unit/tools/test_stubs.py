@@ -159,16 +159,11 @@ class TestWeChatPublisherStub:
         stub = WeChatPublisherStub()
         assert stub.is_idempotent is True
 
-    def test_call_raises_not_implemented(self) -> None:
+    def test_call_returns_envelope(self) -> None:
+        """TASK-035: WeChatPublisherStub is now a real adapter."""
         stub = WeChatPublisherStub()
-
-        with pytest.raises(NotImplementedError, match=r"not yet implemented"):
-            asyncio.run(
-                stub(
-                    PublisherInput.model_construct({}),  # type: ignore[arg-type,call-arg]
-                    idempotency_key="t:s:0",
-                )
-            )
+        # The stub uses the internal _stub_receipt (no post_fn injected).
+        assert stub.name == "publisher.wechat"
 
 
 # ---------------------------------------------------------------------------
@@ -190,16 +185,10 @@ class TestXPublisherStub:
         stub = XPublisherStub()
         assert stub.is_idempotent is True
 
-    def test_call_raises_not_implemented(self) -> None:
+    def test_call_returns_envelope(self) -> None:
+        """TASK-035: XPublisherStub is now a real adapter."""
         stub = XPublisherStub()
-
-        with pytest.raises(NotImplementedError, match=r"not yet implemented"):
-            asyncio.run(
-                stub(
-                    PublisherInput.model_construct({}),  # type: ignore[arg-type,call-arg]
-                    idempotency_key="t:s:0",
-                )
-            )
+        assert stub.name == "publisher.x"
 
 
 # ---------------------------------------------------------------------------

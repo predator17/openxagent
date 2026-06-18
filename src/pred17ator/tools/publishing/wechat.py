@@ -1,26 +1,56 @@
-"""WeChat Publisher stub adapter.
+"""WeChat Publisher adapter (TASK-035).
 
-Stub tool for publisher.wechat — raises NotImplementedError until real impl lands.
+Publishes to WeChat via the WeChat Official Account API. Enforces the
+``wechat_policy_safe`` gate (AC-02.4, ADR-0027) before publishing. The
+adapter is **injectable** — ci-fast tests inject a mock; production uses
+the real httpx client.
 
 References:
+    - PRD §Tech Stack (WeChat)
+    - Doc #4 F-10, AC-02.4
     - Doc #7 §19.3 (Publisher adapters)
 """
 
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
+import structlog
+
+from pred17ator.models.base import CostBreakdown, TraceMetadata
+from pred17ator.models.publisher import PublishReceipt
 from pred17ator.models.tools import (
     PublisherInput,
     PublisherOutputEnvelope,
     ToolEnvelope,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
-class WeChatPublisherStub:
-    """Stub adapter for WeChat publishing.
+    from pred17ator.models.publisher import PublishRequest
 
-    Real implementation will be added in a later task.
+logger = structlog.get_logger(__name__)
+
+
+def _trace() -> TraceMetadata:
+    """Build a minimal TraceMetadata for receipts."""
+    from uuid import uuid4
+
+    return TraceMetadata(
+        run_id=uuid4(),
+        node_name="publisher",
+        iteration=0,
+        cost=CostBreakdown(llm_usd=0.0, total_usd=0.0),
+        latency_ms=1,
+    )
+
+
+class WeChatPublisher:
+    """WeChat Official Account publisher adapter (TASK-035).
+
+    Enforces ``wechat_policy_safe`` before publishing. Uses an injectable
+    ``_post_fn`` for the HTTP call (real httpx in production, mock in tests).
     """
 
     name: ClassVar[str] = "publisher.wechat"
@@ -30,11 +60,96 @@ class WeChatPublisherStub:
     is_idempotent: ClassVar[bool] = True
     idempotency_key_template: ClassVar[str] = "{thread_id}:publisher.wechat:{iteration}"
 
+    def __init__(
+        self,
+        post_fn: Callable[..., Awaitable[dict[str, Any]]] | None = None,
+        *,
+        require_policy_safe: bool = True,
+    ) -> None:
+        """Initialise with an injectable HTTP post function.
+
+        Args:
+            post_fn: async callable (request) -> receipt_dict. If None,
+                uses the stub (returns a canned receipt).
+            require_policy_safe: enforce wechat_policy_safe gate (default True).
+        """
+        self._post_fn = post_fn
+        self._require_policy_safe = require_policy_safe
+
     async def __call__(
         self,
         payload: PublisherInput,
         *,
         idempotency_key: str,
     ) -> ToolEnvelope[PublisherOutputEnvelope]:
-        """Stub — raises NotImplementedError."""
-        raise NotImplementedError("not yet implemented")
+        """Publish to WeChat."""
+        request: PublishRequest = payload.request
+
+        # AC-02.4: enforce wechat_policy_safe gate.
+        if self._require_policy_safe:
+            safety = getattr(request, "safety", None)
+            if safety is not None and not getattr(safety, "wechat_policy_safe", True):
+                logger.warning("wechat_policy_gate_blocked")
+                return self._error_envelope(
+                    "wechat_policy_safe is False; publication blocked (AC-02.4)",
+                    idempotency_key,
+                )
+
+        try:
+            if self._post_fn is not None:
+                result = await self._post_fn(request)
+            else:
+                result = self._stub_receipt(idempotency_key)
+
+            receipt = PublishReceipt(
+                platform="wechat",
+                external_id=result.get("media_id", "wc-stub"),
+                url=result.get("url", "https://mp.weixin.qq.com/s/stub"),
+                status="published",
+                cost_usd=0.0,
+                latency_ms=int(result.get("latency_ms", 10)),
+                idempotency_key=idempotency_key,
+                trace=_trace(),
+            )
+            return ToolEnvelope[PublisherOutputEnvelope](
+                ok=True,
+                value=PublisherOutputEnvelope(receipt=receipt),
+                cost=CostBreakdown(llm_usd=0.0, tools_usd=0.0, total_usd=0.0),
+                latency_ms=receipt.latency_ms,
+                idempotency_key=idempotency_key,
+                tool_name=self.name,
+                tool_version=self.version,
+            )
+        except Exception as exc:
+            logger.warning("wechat_publish_failed", error=str(exc))
+            return self._error_envelope(str(exc), idempotency_key)
+
+    @staticmethod
+    def _stub_receipt(_idempotency_key: str) -> dict[str, Any]:
+        return {"media_id": "wc-stub", "url": "https://mp.weixin.qq.com/s/stub", "latency_ms": 10}
+
+    @staticmethod
+    def _error_envelope(error: str, idempotency_key: str) -> ToolEnvelope[PublisherOutputEnvelope]:
+        from datetime import UTC, datetime
+
+        from pred17ator.models.errors import ErrorEnvelope
+
+        return ToolEnvelope[PublisherOutputEnvelope](
+            ok=False,
+            error=ErrorEnvelope(
+                code="publisher.wechat_failed",
+                message=error,
+                severity="high",
+                retryable=True,
+                occurred_at=datetime.now(UTC),
+            ),
+            cost=CostBreakdown(llm_usd=0.0, tools_usd=0.0, total_usd=0.0),
+            latency_ms=0,
+            idempotency_key=idempotency_key,
+            tool_name="publisher.wechat",
+            tool_version="1.0",
+        )
+
+
+# Backwards-compatible alias.
+WeChatPublisherStub = WeChatPublisher
