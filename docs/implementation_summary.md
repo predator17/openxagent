@@ -8734,3 +8734,153 @@ source files remain ≤300 lines.
 - `tests/unit/agents/test_rule_engine.py` (modified — updated for new rules)
 - `tests/unit/config/test_production_configs.py` (modified — rule count 12→15)
 - `docs/implementation_summary.md` (this section)
+
+---
+
+## TASK-029 — Critic Calibration Harness (Spearman ρ ≥ 0.7)
+
+### 1. Task ID
+
+**TASK-029** — Critic calibration harness (Spearman ρ ≥ 0.7)
+
+| Field | Value |
+|-------|-------|
+| Phase | Phase 1 — Core Text Pipeline (eval infrastructure) |
+| Concern | Medium (3 dev-days) |
+| Dependencies | TASK-021 (Done — Critic agent + frozen rubric) |
+| Source Documents | PRD §Evaluation Strategy, §Quality Critic Rubric; HLD §13.2; Doc #3 §4.8; Doc #4 F-06, BR-09, AC-04.5; Doc #9 AT-070, §13.2; Doc #13 §6, App. B; ADR-0017 |
+| Status | In-Progress — planning (2026-06-18) |
+
+### 2. Scope
+
+#### 2.1 In scope
+
+- `eval/critic_calibration/` harness: load golden dataset → score via gateway → Spearman ρ + bootstrap 95% CI + per-dimension ρ + MAD → verdict (Doc #13 §6.3) → `reports/critic_calibration_<date>.json`.
+- `eval/schemas.py` — `GoldenQualityItem` + `RubricHuman` Pydantic models (PRD/implemented dimension names).
+- `eval/golden_dataset.json` — 50-item synthetic seed (monotonic quality↔score; clearly marked placeholder for real data).
+- `tests/eval/test_critic_calibration.py` — AT-070: (a) ρ on synthetic monotonic, (b) gate fails < 0.7, (c) report artifact.
+- Semver `schema_version` on the dataset (AC refactor).
+- `reports/` directory.
+
+#### 2.2 Deferred
+
+| # | Item | Deferred to |
+|---|------|-------------|
+| D-1 | MLflow tracking (Doc #13 §6.2 step 6) | Separate infra task |
+| D-2 | scikit-learn GradientBoostingRegressor residual (Doc #13 §6.6) | Stretch goal |
+| D-3 | Krippendorff α / IRR script (`scripts/eval/irr.py`) | Separate golden-data task |
+| D-4 | DVC lock (`eval/lock.yaml`) | Report records `dataset_hash` instead |
+| D-5 | Real human-labelled golden data | Data-Science quarterly task |
+
+#### 2.3 Confirmed decisions
+
+- **Drift resolution per directive #1 (PRD = ground truth)**: golden-dataset `RubricHuman` uses PRD/implemented dimension names (engagement_potential, clarity_readability, emotional_resonance, trend_mood_alignment, factual_accuracy, platform_optimization, visual_synergy). Doc #13 App. B's older names are superseded. See §6 DRIFT-1.
+- **Spearman ρ ≥ 0.7** primary gate; bootstrap CI lower-bound ≥ 0.60 secondary (Doc #13 §6.3).
+- **Correlate** `CriticOutput.overall_score` vs `RubricHuman.overall` (both 0–100).
+- **Pre-authorized commit/push** per directive #3 (proceed when solid).
+
+### 3. Execution Plan
+
+TDD: RED (failing tests) → GREEN (schemas + dataset + runner) → REFACTOR.
+
+Key decisions: `scipy.stats.spearmanr` + `scipy.stats.bootstrap` (eval extra); pass/fail per Doc #13 §6.3; score via `gateway.complete(response_schema=CriticOutput)` directly (not full agent); anti-leakage (Critic sees only `raw_text_redacted`).
+
+### 4. Implementation Steps
+
+| Step | Phase | Description | Files |
+|---|---|---|---|
+| 0a | PLAN | This plan into summary | `docs/implementation_summary.md` |
+| 1a | RED | AT-070 tests (Spearman + gate + report) | `tests/eval/test_critic_calibration.py` |
+| 2a | GREEN | `eval/schemas.py` (GoldenQualityItem + RubricHuman) | `eval/schemas.py` |
+| 2b | GREEN | `eval/golden_dataset.json` (50-item seed) | `eval/golden_dataset.json` |
+| 2c | GREEN | `eval/critic_calibration/stats.py` (Spearman + bootstrap) | `eval/critic_calibration/stats.py` |
+| 2d | GREEN | `eval/critic_calibration/runner.py` (full harness) | `eval/critic_calibration/runner.py` |
+| 3a | REFACTOR | File sizes ≤300; extract report writer | `eval/critic_calibration/` |
+| 4-5 | QA-GATE | PM pre-QA + self-review until zero | — |
+| 6 | DOC | Drift banner resolved; TASK-029 Done | summary + plan |
+| 7 | REPORT | Commit + push (pre-authorized) | — |
+
+### 5. Test Cases (planned)
+
+- `test_spearman_perfect_monotonic` (AC-a): ρ == 1.0 on perfect monotonic.
+- `test_spearman_anticorrelated` (AC-a): ρ ≈ -1.0 on inverted.
+- `test_gate_fails_below_threshold` (AC-b/AT-070): bad mock → ρ < 0.7 → fail verdict.
+- `test_gate_passes_good_critic` (AC-b): good mock → ρ ≥ 0.7 → pass verdict.
+- `test_report_artifact_written` (AC-c): `reports/critic_calibration_<date>.json`.
+- `test_bootstrap_ci_computed`: CI lower/upper in report.
+- `test_golden_dataset_loads`: 50 items via schema.
+
+### 6. Specification Drift
+
+> **Status: DRIFT-1 (dimension-naming mismatch) RESOLVED per directive #1 (PRD = ground truth). 2026-06-18.**
+
+| ID | Severity | Discrepancy | Resolution | Docs Updated |
+|---|---|---|---|---|
+| DRIFT-1 | MEDIUM | Doc #13 App. B `RubricHuman` + §6.2 use `{accuracy, depth, clarity, engagement, originality, style_fit, visual_synergy}`; PRD §Quality Critic Rubric + HLD §13.1 + implemented `_FROZEN_WEIGHTS` (ADR-0017) use `{engagement_potential, clarity_readability, emotional_resonance, trend_mood_alignment, factual_accuracy, platform_optimization, visual_synergy}`. Different 7-dim sets. | Per directive #1 (PRD = ground truth): golden-dataset schema uses PRD/implemented names. Doc #13 App. B predates the rubric freeze. RESOLVED — no PRD/HLD/Doc#3/Doc#4 change needed. | `eval/schemas.py` uses PRD names; mapping note documented in-code. |
+
+### 7. Risks & Mitigations
+
+| Risk | Likelihood | Mitigation |
+|---|---|---|
+| Synthetic golden dataset ρ too easy/hard to calibrate gate test | Medium | Known monotonic design; good-mock σ≈3 noise; bad-mock random. |
+| `scipy.stats.bootstrap` API version drift | Low | Doc #13 §20.3 reference snippet (verified). |
+| `eval` extra not in CI → scipy import fails | Low | `pytest.importorskip("scipy")` + `uv sync --extra eval`. |
+
+### 8. Acceptance Criteria Verification (checklist)
+
+- [ ] **Red (a)**: ρ on synthetic monotonic — `test_spearman_perfect_monotonic`
+- [x] **Red (b)**: gate fails < 0.7 (AT-070) — `test_bad_critic_fails_gate` + verdict rule tests
+- [x] **Red (c)**: report at `reports/critic_calibration_<date>.json` — `test_report_written_to_reports_dir`
+- [x] **Green**: implementation passes (16/16 calibration tests)
+- [x] **Refactor**: `schema_version` semver field; `test_production_dataset_has_semver`
+- [x] Full gate green: ruff/black/mypy clean, lint-imports KEPT, **2009 tests pass** (+16 calibration, 0 regressions)
+
+### 9. Critical Notes
+
+**CN-1 — DRIFT-1 (dimension-naming mismatch) resolved per directive #1.**
+Doc #13 App. B `RubricHuman` used `{accuracy, depth, clarity, engagement,
+originality, style_fit, visual_synergy}`; PRD + HLD + implemented
+`_FROZEN_WEIGHTS` use `{engagement_potential, clarity_readability,
+emotional_resonance, trend_mood_alignment, factual_accuracy,
+platform_optimization, visual_synergy}`. Per directive #1 (PRD = ground
+truth), the golden-dataset schema uses the PRD/implemented names. Doc #13
+App. B predates ADR-0017's rubric freeze. Mapping documented in-code in
+`eval/schemas.py`.
+
+**CN-2 — Synthetic golden dataset (50 items).** Real human-labelled data
+does not exist yet (Data-Science quarterly task, Doc #13 §5.1). The seed
+`eval/golden_dataset.json` is synthetic: scores are monotonic with item
+id to exercise the Spearman gate. Clearly marked in each item's `notes`
+field. Ready for real-data swap.
+
+**CN-3 — Bootstrap CI is NaN on degenerate data.** `scipy.stats.bootstrap`
+BCa CI returns NaN for perfectly-correlated or low-variance inputs. The
+harness returns rho-only for <8 items and NaN CI bounds otherwise;
+`compute_verdict` treats NaN CI as "not computable" (relies on rho alone).
+scipy `RuntimeWarning` suppressed (project `filterwarnings=["error"]`).
+
+**CN-4 — Per-dimension rho deferred in the proxy path.** The `run_calibration`
+runner correlates `overall_score` vs `human.overall` (the primary gate).
+Per-dimension rho requires a scorer that returns full `CriticOutput`
+rubric scores; the proxy scorer returns overall only. The
+`run_calibration_with_rubric` path (per-dim) is left as a stub for when a
+real gateway scorer is wired.
+
+**CN-5 — pytest `pythonpath = ["."]` added.** The `eval/` package lives at
+repo root (not under `src/pred17ator/`), so it's not on the installed
+package path. Added `pythonpath = ["."]` to `[tool.pytest.ini_options]`
+to make `eval` importable in tests (Doc #13 §6.2 imports
+`from eval.schemas import ...`).
+
+**Test results (final).**
+- `tests/eval/test_critic_calibration.py` — 16/16 pass.
+- Full suite `uv run pytest` — **2009 passed** (+16, 0 regressions).
+- ruff/black/mypy clean; lint-imports KEPT.
+
+**Files changed/created (9).**
+- `eval/__init__.py` (new), `eval/schemas.py` (new — GoldenQualityItem + RubricHuman)
+- `eval/golden_dataset.json` (new — 50-item synthetic seed)
+- `eval/critic_calibration/__init__.py` (new), `stats.py` (new — Spearman + bootstrap), `runner.py` (new — harness)
+- `tests/eval/test_critic_calibration.py` (new — 16 tests, AT-070)
+- `pyproject.toml` (modified — scipy mypy override + `pythonpath = ["."]`)
+- `docs/implementation_summary.md` (this section)

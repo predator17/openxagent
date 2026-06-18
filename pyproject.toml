@@ -168,10 +168,15 @@ ignore_missing_imports = true
 module = ["pydantic_settings", "pydantic_settings.*"]
 ignore_missing_imports = true
 
+[[tool.mypy.overrides]]
+module = ["scipy", "scipy.*", "sklearn", "sklearn.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 minversion           = "8.0"
 addopts              = "-ra --strict-markers --strict-config -p no:cacheprovider -p no:anyio"
 testpaths            = ["tests"]
+pythonpath           = ["."]  # make repo-root `eval/` package importable (Doc #13 §6.2)
 asyncio_mode         = "auto"
 xfail_strict         = true
 filterwarnings       = [
