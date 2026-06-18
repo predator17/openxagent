@@ -55,7 +55,7 @@ class TestRuleEngineLoading:
     def test_load_production_config(self, engine: _RuleEngine) -> None:
         """Engine loads without errors from production config."""
         assert engine.rules is not None
-        assert len(engine.rules) == 12
+        assert len(engine.rules) == 15
 
     def test_default_node_loaded(self, engine: _RuleEngine) -> None:
         """Default node is parsed from the YAML."""
@@ -109,6 +109,9 @@ class TestRuleEngineEvaluation:
                 "last_node": "",
                 "delta_critic_pct": float("inf"),
                 "critic_has_run": False,
+                "last_feedback_revise": False,
+                "human_editor_iterations": 0,
+                "human_editor_limit": 5,
             },
             "writer",
         ),
@@ -119,7 +122,7 @@ class TestRuleEngineEvaluation:
                 "has_draft": True,
                 "research_complete": True,
                 "safety_approved": False,
-                "safety_checked": False,
+                "safety_checked": True,
                 "human_approved": False,
                 "published": False,
                 "topic_selected": True,
@@ -131,6 +134,9 @@ class TestRuleEngineEvaluation:
                 "last_node": "critic",
                 "delta_critic_pct": 10.0,
                 "critic_has_run": True,
+                "last_feedback_revise": False,
+                "human_editor_iterations": 0,
+                "human_editor_limit": 5,
             },
             "editor",
         ),
@@ -153,6 +159,9 @@ class TestRuleEngineEvaluation:
                 "last_node": "critic",
                 "delta_critic_pct": 10.0,
                 "critic_has_run": True,
+                "last_feedback_revise": False,
+                "human_editor_iterations": 0,
+                "human_editor_limit": 5,
             },
             "human",
         ),
@@ -175,12 +184,15 @@ class TestRuleEngineEvaluation:
                 "last_node": "",
                 "delta_critic_pct": float("inf"),
                 "critic_has_run": False,
+                "last_feedback_revise": False,
+                "human_editor_iterations": 0,
+                "human_editor_limit": 5,
             },
             "critic",
         ),
         # P6: safety_approved == false and safety_checked == false -> safety
         (
-            "Content not yet safety-checked -> safety",
+            "Content not yet safety-checked but P65 (Phase-1 critic->human) preempts P6 -> human",
             {
                 "has_draft": True,
                 "research_complete": True,
@@ -197,8 +209,11 @@ class TestRuleEngineEvaluation:
                 "last_node": "critic",
                 "delta_critic_pct": 10.0,
                 "critic_has_run": True,
+                "last_feedback_revise": False,
+                "human_editor_iterations": 0,
+                "human_editor_limit": 5,
             },
-            "safety",
+            "human",
         ),
         # P5: safety_approved == true and human_approved == false -> human
         (
@@ -219,6 +234,9 @@ class TestRuleEngineEvaluation:
                 "last_node": "critic",
                 "delta_critic_pct": 10.0,
                 "critic_has_run": True,
+                "last_feedback_revise": False,
+                "human_editor_iterations": 0,
+                "human_editor_limit": 5,
             },
             "human",
         ),
@@ -241,12 +259,15 @@ class TestRuleEngineEvaluation:
                 "last_node": "critic",
                 "delta_critic_pct": 10.0,
                 "critic_has_run": True,
+                "last_feedback_revise": False,
+                "human_editor_iterations": 0,
+                "human_editor_limit": 5,
             },
             "publisher",
         ),
         # P3: published == true -> analyst
         (
-            "Published, run performance analysis -> analyst",
+            "Published -> end (Phase 1 terminate; P35 preempts P3 analyst)",
             {
                 "has_draft": True,
                 "research_complete": True,
@@ -263,12 +284,15 @@ class TestRuleEngineEvaluation:
                 "last_node": "critic",
                 "delta_critic_pct": 10.0,
                 "critic_has_run": True,
+                "last_feedback_revise": False,
+                "human_editor_iterations": 0,
+                "human_editor_limit": 5,
             },
-            "analyst",
+            "end",
         ),
         # P2: has_draft == false and research_complete == false -> researcher
         (
-            "Need research before writing -> researcher",
+            "Topic selected, need research before writing -> researcher",
             {
                 "has_draft": False,
                 "research_complete": False,
@@ -285,12 +309,15 @@ class TestRuleEngineEvaluation:
                 "last_node": "",
                 "delta_critic_pct": float("inf"),
                 "critic_has_run": False,
+                "last_feedback_revise": False,
+                "human_editor_iterations": 0,
+                "human_editor_limit": 5,
             },
             "researcher",
         ),
         # P1: topic_selected == false -> topic
         (
-            "No topic selected yet -> topic",
+            "Trends scanned, no topic selected yet -> topic",
             {
                 "has_draft": True,
                 "research_complete": True,
@@ -307,6 +334,9 @@ class TestRuleEngineEvaluation:
                 "last_node": "critic",
                 "delta_critic_pct": 10.0,
                 "critic_has_run": True,
+                "last_feedback_revise": False,
+                "human_editor_iterations": 0,
+                "human_editor_limit": 5,
             },
             "topic",
         ),
@@ -329,6 +359,9 @@ class TestRuleEngineEvaluation:
                 "last_node": "critic",
                 "delta_critic_pct": 10.0,
                 "critic_has_run": True,
+                "last_feedback_revise": False,
+                "human_editor_iterations": 0,
+                "human_editor_limit": 5,
             },
             "scout",
         ),
@@ -362,7 +395,7 @@ class TestRuleEngineEvaluation:
             "has_draft": True,
             "research_complete": True,
             "safety_approved": False,
-            "safety_checked": False,
+            "safety_checked": True,
             "human_approved": False,
             "published": False,
             "topic_selected": True,
@@ -374,10 +407,13 @@ class TestRuleEngineEvaluation:
             "last_node": "critic",
             "delta_critic_pct": 10.0,
             "critic_has_run": True,
+            "last_feedback_revise": False,
+            "human_editor_iterations": 0,
+            "human_editor_limit": 5,
         }
         result = engine.evaluate(state)
         assert result is not None
-        assert result.next_node == "editor"  # P9 beats P7
+        assert result.next_node == "editor"  # P9 beats P7 (safety_checked=True so P65 no preempt)
 
     def test_rule_match_contains_rule_id(
         self,

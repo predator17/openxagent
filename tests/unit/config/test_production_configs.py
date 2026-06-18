@@ -84,7 +84,7 @@ class TestProductionRoutingConfig:
         """Routing config has 12 rules (TASK-022 cycle-aware rules)."""
         config = get_config("routing")
         assert isinstance(config, RoutingConfig)
-        assert len(config.rules) == 12
+        assert len(config.rules) == 15
 
     def test_routing_default_node(self) -> None:
         """Default node is scout."""
@@ -112,7 +112,7 @@ class TestProductionRoutingConfig:
         """Requesting version='1.0' returns same config."""
         config = get_config("routing", version="1.0")
         assert isinstance(config, RoutingConfig)
-        assert len(config.rules) == 12
+        assert len(config.rules) == 15
 
 
 class TestProductionThresholdsConfig:

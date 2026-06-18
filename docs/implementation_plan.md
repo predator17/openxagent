@@ -556,6 +556,8 @@ flowchart TD
 - Refactor: shared pytest fixtures under `tests/e2e/conftest.py`.
 **Dependencies:** TASK-027, TASK-026
 **Estimated Effort:** Large — 5 dev-days
+**Actual Effort:** ~1 session (2026-06-18)
+**Status:** Done — 1993 tests pass (+7 E2E, 0 regressions); ruff/black/mypy clean; lint-imports KEPT. DRIFT-1 (routing-rule ordering bug) resolved: 5 condition fixes + 3 new rules in routing-v1.0.yaml + supervisor.py context-var fixes. All 4 ACs verified. Full details in `implementation_summary.md` §TASK-028. Commits: *(pending user instruction)*.
 **Validation Steps:** Nightly E2E run; latency report archived.
 **Risks / Notes:** No live LLM, no live publishing.
 
