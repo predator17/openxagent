@@ -8923,3 +8923,21 @@ No drifts. PRD US-03, HLD §4.2, Doc #4 F-03, Doc #3 §4.6, ADR-0004 consistent:
 
 ### 9. Critical Notes
 *(filled during execution)*
+
+---
+
+## TASK-031 — CLIP Style-Consistency Gate (≥ 0.85)
+
+### 1. Task ID
+**TASK-031** — CLIP style-consistency gate (≥ 0.85). Phase 2. Medium (3 dev-days). Deps: TASK-030. Status: In-Progress (2026-06-18).
+
+### 2. Scope
+**In**: `tools/images/clip_similarity.py` real impl (currently stub); CLIP gate function blocking downstream when cosine < 0.85; independent VLM secondary scorer; threshold from `config/thresholds.yaml` (`visual.clip_min`). Tests: class separation (good/bad pairs), anti-self-eval design test. **Out**: real CLIP model weights (mocked in ci-fast); `eval/style_calibration/run.py` (separate calibration script).
+
+### 3. Drift (directive #1)
+No drifts. PRD §Evaluation Strategy, ADR-0004, `config/thresholds.yaml` all agree: 0.85 threshold, no generator self-eval.
+
+### 4. Steps: 0a PLAN → 1 RED → 2 GREEN → 3 REFACTOR → 4-5 QA → 6 docs → 7 commit
+### 5. Tests: test_clip_separates_classes, test_anti_self_eval_design, test_gate_blocks_below_threshold, test_threshold_from_config
+### 6. No drifts
+### 7-9. *(filled during execution)*
