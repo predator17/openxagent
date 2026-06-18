@@ -997,15 +997,15 @@ class TestFrozenChainOrder:
         assert models_config.defaults.fallback_chain == expected
 
     def test_writer_chain_order(self, models_config: ModelsConfig) -> None:
-        """Writer chain order should be frozen per ADR-0009."""
+        """Writer chain order should be frozen per ADR-0009 (TASK-039 full chain)."""
         writer = models_config.agents["writer"]
-        expected = [CLAUDE_OPUS, GROK4, GLM4, DEEPSEEK]
+        expected = [GROK4, CLAUDE_OPUS, GLM4, "minimax/abab7-chat", DEEPSEEK]
         assert writer.fallback_chain == expected
 
     def test_researcher_chain_order(self, models_config: ModelsConfig) -> None:
-        """Researcher chain order should be frozen per ADR-0009."""
+        """Researcher chain order should be frozen per ADR-0009 (TASK-039 full chain)."""
         researcher = models_config.agents["researcher"]
-        expected = [CLAUDE_OPUS, GROK4, GLM4, DEEPSEEK]
+        expected = [GROK4, CLAUDE_OPUS, GLM4, "minimax/abab7-chat", DEEPSEEK]
         assert researcher.fallback_chain == expected
 
 

@@ -1,3 +1,4 @@
+# yamllint disable rule:indentation
 ---
 # config/models.yaml
 # Model routing: primary model, temperature, fallback chain per agent.
@@ -24,9 +25,11 @@ agents:
     max_tokens: 2048
     timeout_seconds: 30       # PRD NFRs - p95 200ms decision budget
     fallback_chain:
-      - "anthropic/claude-opus-4-7"
-      - "x-ai/grok-4"
-      - "deepseek/deepseek-chat"
+    - "anthropic/claude-opus-4-7"
+    - "x-ai/grok-4"
+    - "zhipu/glm-4-plus"
+    - "minimax/abab7-chat"
+    - "deepseek/deepseek-chat"
 
   scout:
     model: "x-ai/grok-4"
@@ -34,9 +37,11 @@ agents:
     max_tokens: 4096
     timeout_seconds: 60
     fallback_chain:
-      - "x-ai/grok-4"
-      - "anthropic/claude-opus-4-7"
-      - "deepseek/deepseek-chat"
+    - "x-ai/grok-4"
+    - "anthropic/claude-opus-4-7"
+    - "zhipu/glm-4-plus"
+    - "minimax/abab7-chat"
+    - "deepseek/deepseek-chat"
 
   topic_selector:
     model: "deepseek/deepseek-chat"
@@ -44,9 +49,11 @@ agents:
     max_tokens: 2048
     timeout_seconds: 30
     fallback_chain:
-      - "deepseek/deepseek-chat"
-      - "x-ai/grok-4"
-      - "anthropic/claude-opus-4-7"
+    - "x-ai/grok-4"
+    - "anthropic/claude-opus-4-7"
+    - "zhipu/glm-4-plus"
+    - "minimax/abab7-chat"
+    - "deepseek/deepseek-chat"
 
   researcher:
     model: "anthropic/claude-opus-4-7"
@@ -54,10 +61,11 @@ agents:
     max_tokens: 8192
     timeout_seconds: 120
     fallback_chain:
-      - "anthropic/claude-opus-4-7"
-      - "x-ai/grok-4"
-      - "zhipu/glm-4-plus"
-      - "deepseek/deepseek-chat"
+    - "x-ai/grok-4"
+    - "anthropic/claude-opus-4-7"
+    - "zhipu/glm-4-plus"
+    - "minimax/abab7-chat"
+    - "deepseek/deepseek-chat"
 
   writer:
     model: "anthropic/claude-opus-4-7"
@@ -65,10 +73,11 @@ agents:
     max_tokens: 8192
     timeout_seconds: 180
     fallback_chain:
-      - "anthropic/claude-opus-4-7"
-      - "x-ai/grok-4"
-      - "zhipu/glm-4-plus"
-      - "deepseek/deepseek-chat"
+    - "x-ai/grok-4"
+    - "anthropic/claude-opus-4-7"
+    - "zhipu/glm-4-plus"
+    - "minimax/abab7-chat"
+    - "deepseek/deepseek-chat"
 
   visual_artist:
     model: "x-ai/grok-4"
@@ -76,9 +85,11 @@ agents:
     max_tokens: 4096
     timeout_seconds: 120
     fallback_chain:
-      - "x-ai/grok-4"
-      - "anthropic/claude-opus-4-7"
-      - "deepseek/deepseek-chat"
+    - "x-ai/grok-4"
+    - "anthropic/claude-opus-4-7"
+    - "zhipu/glm-4-plus"
+    - "minimax/abab7-chat"
+    - "deepseek/deepseek-chat"
 
   editor:
     model: "anthropic/claude-opus-4-7"
@@ -86,9 +97,11 @@ agents:
     max_tokens: 8192
     timeout_seconds: 120
     fallback_chain:
-      - "anthropic/claude-opus-4-7"
-      - "x-ai/grok-4"
-      - "deepseek/deepseek-chat"
+    - "x-ai/grok-4"
+    - "anthropic/claude-opus-4-7"
+    - "zhipu/glm-4-plus"
+    - "minimax/abab7-chat"
+    - "deepseek/deepseek-chat"
 
   critic:
     model: "anthropic/claude-opus-4-7"
@@ -96,9 +109,11 @@ agents:
     max_tokens: 4096
     timeout_seconds: 60
     fallback_chain:
-      - "anthropic/claude-opus-4-7"
-      - "x-ai/grok-4"
-      - "deepseek/deepseek-chat"
+    - "anthropic/claude-opus-4-7"
+    - "x-ai/grok-4"
+    - "zhipu/glm-4-plus"
+    - "minimax/abab7-chat"
+    - "deepseek/deepseek-chat"
 
   safety:
     model: "anthropic/claude-opus-4-7"
@@ -106,9 +121,11 @@ agents:
     max_tokens: 4096
     timeout_seconds: 60
     fallback_chain:
-      - "anthropic/claude-opus-4-7"
-      - "x-ai/grok-4"
-      - "deepseek/deepseek-chat"
+    - "anthropic/claude-opus-4-7"
+    - "x-ai/grok-4"
+    - "zhipu/glm-4-plus"
+    - "minimax/abab7-chat"
+    - "deepseek/deepseek-chat"
 
   publisher:
     model: "x-ai/grok-4"
@@ -116,9 +133,11 @@ agents:
     max_tokens: 2048
     timeout_seconds: 60
     fallback_chain:
-      - "x-ai/grok-4"
-      - "anthropic/claude-opus-4-7"
-      - "deepseek/deepseek-chat"
+    - "x-ai/grok-4"
+    - "anthropic/claude-opus-4-7"
+    - "zhipu/glm-4-plus"
+    - "minimax/abab7-chat"
+    - "deepseek/deepseek-chat"
 
   analyst:
     model: "x-ai/grok-4"
@@ -126,9 +145,11 @@ agents:
     max_tokens: 4096
     timeout_seconds: 120
     fallback_chain:
-      - "x-ai/grok-4"
-      - "anthropic/claude-opus-4-7"
-      - "deepseek/deepseek-chat"
+    - "x-ai/grok-4"
+    - "anthropic/claude-opus-4-7"
+    - "zhipu/glm-4-plus"
+    - "minimax/abab7-chat"
+    - "deepseek/deepseek-chat"
 
   memory_pii:
     model: "x-ai/grok-4.3"
