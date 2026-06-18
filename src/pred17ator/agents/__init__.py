@@ -9,6 +9,7 @@ Public API:
     Editor -- section-targeted edits from Critic/User feedback (P-08/P-08b).
     Writer -- platform-adapted drafts (Medium/WeChat/X, P-09).
     Publisher -- platform adapters with rollback (P-24, Phase 1 Medium).
+VisualArtist -- Grok Imagine reference-image binding (P-13, Phase 2).
 """
 
 from pred17ator.agents.critic import Critic
@@ -18,6 +19,7 @@ from pred17ator.agents.researcher import Researcher
 from pred17ator.agents.scout import Scout
 from pred17ator.agents.supervisor import Supervisor
 from pred17ator.agents.topic_selector import TopicSelector
+from pred17ator.agents.visual_artist import VisualArtist
 from pred17ator.agents.writer import Writer
 
 __all__ = [
@@ -28,5 +30,6 @@ __all__ = [
     "Scout",
     "Supervisor",
     "TopicSelector",
+    "VisualArtist",
     "Writer",
 ]

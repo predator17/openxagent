@@ -8884,3 +8884,42 @@ to make `eval` importable in tests (Doc #13 §6.2 imports
 - `tests/eval/test_critic_calibration.py` (new — 16 tests, AT-070)
 - `pyproject.toml` (modified — scipy mypy override + `pythonpath = ["."]`)
 - `docs/implementation_summary.md` (this section)
+
+---
+
+## TASK-030 — Visual Artist Agent + Grok Imagine Reference-Image Binding
+
+### 1. Task ID
+**TASK-030** — Visual Artist agent + Grok Imagine reference-image binding. Phase 2. Medium-Large (5 dev-days). Deps: TASK-009, TASK-011. Status: In-Progress (2026-06-18).
+
+### 2. Scope
+**In**: `agents/visual_artist.py` VisualArtist class (stub → full impl); P-13/P-13b/P-29 prompt YAMLs + lockfile + registry binding; `test_visual_artist.py` (AC a/b/c/d). **Out**: real Grok Imagine HTTP (stubs raise NotImplementedError); CLIP gate integration (TASK-031); MiniMax fallback (TASK-032); graph wiring (TASK-040).
+
+### 3. Ground-truth drift (directive #1)
+No drifts. PRD US-03, HLD §4.2, Doc #4 F-03, Doc #3 §4.6, ADR-0004 consistent: CLIP ≥ 0.85; provider binding in schema; VisualOutput fully defined.
+
+### 4. Steps
+0a PLAN → 1 RED (test) → 2 GREEN (agent + prompts) → 3 REFACTOR → 4-5 QA → 6 docs → 7 commit/push.
+
+### 5. Test cases
+- test_reference_images_passed_to_grok (AC-a)
+- test_visual_output_populated (AC-b)
+- test_face_guard_refuses (AC-c, EC-03a)
+- test_replay_deterministic (AC-d)
+
+### 6. Drift
+> Status: no drifts. All ground-truth docs consistent.
+
+### 7. Risks
+| Stubs raise NotImplementedError | Medium | Agent handles gracefully (try/except → error_result) |
+| Prompt lockfile fail-closed | Medium | Must add P-13/P-13b/P-29 pins |
+
+### 8. ACs
+- [ ] (a) reference images passed to grok_imagine
+- [ ] (b) VisualOutput populated
+- [ ] (c) face-of-real-person guard (EC-03a)
+- [ ] (d) replay deterministic
+- [ ] Refactor: provider Protocol (exists)
+
+### 9. Critical Notes
+*(filled during execution)*
