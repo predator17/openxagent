@@ -1,0 +1,22 @@
+# config/resilience-v1.0.yaml
+# Resilience thresholds for retry + circuit-breaker (HLD §15, TASK-038).
+# Source: PRD §Error Handling; HLD §15.1/§15.2.
+
+version: "1.0"
+
+# Retry policy: exponential backoff on failure.
+retry:
+  max_attempts: 3
+  initial_delay_ms: 1000
+  backoff_multiplier: 2.0
+  max_delay_ms: 30000
+  retryable_exceptions:
+    - "ConnectionError"
+    - "TimeoutError"
+    - "RateLimitError"
+
+# Circuit breaker: opens after N consecutive failures, half-open after cooldown.
+circuit_breaker:
+  failure_threshold: 5
+  recovery_timeout_ms: 60000
+  half_open_max_calls: 1

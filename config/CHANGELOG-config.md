@@ -152,3 +152,8 @@ entry here and a semver-bumped filename (for versioned configs).
 ### Added
 - `ModelRoutingEntry.fallback_chain` -- optional per-agent fallback chain
   list in `config/models.py`. Defaults to empty (uses global default chain).
+
+## [resilience-v1.0] - 2026-06-18
+
+### Added
+- `resilience-v1.0.yaml` -- retry + circuit-breaker thresholds (HLD §15, TASK-038). Contains `retry` block (max_attempts=3, exponential backoff) and `circuit_breaker` block (failure_threshold=5, recovery_timeout_ms=60000).

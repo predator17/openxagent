@@ -8941,3 +8941,18 @@ No drifts. PRD §Evaluation Strategy, ADR-0004, `config/thresholds.yaml` all agr
 ### 5. Tests: test_clip_separates_classes, test_anti_self_eval_design, test_gate_blocks_below_threshold, test_threshold_from_config
 ### 6. No drifts
 ### 7-9. *(filled during execution)*
+
+---
+
+## TASK-038 — Resilience Layer (retries + circuit breakers)
+
+### 1. Task ID
+**TASK-038** — Resilience layer. Phase 2. Medium (3 dev-days). Deps: TASK-027. Status: In-Progress (2026-06-18).
+
+### 2. Scope
+**In**: `tools/resilience.py` — `Resilient` decorator wrapping node callables with retry + circuit-breaker per HLD §15.1/§15.2; `config/resilience-v1.0.yaml` thresholds; tests injecting failures. **Out**: LangGraph-level retry config (separate); Fallback chain orchestration (TASK-039).
+
+### 3. Drift: no drifts (HLD §15 consistent with PRD §Error Handling)
+### 4. Steps: 0a PLAN → 1 RED → 2 GREEN → 3 REFACTOR → 4-7 QA+commit
+### 5. Tests: test_retry_then_succeed, test_circuit_break_opens, test_supervisor_notified, test_no_silent_failure
+### 6-9. *(filled during execution)*
