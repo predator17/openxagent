@@ -110,8 +110,9 @@ ignore = [
 "src/pred17ator/agents/supervisor.py" = ["PLC0415"]
 "src/pred17ator/agents/_llm_fallback.py" = ["PLC0415", "ANN401"]
 "src/pred17ator/graph/cycle_bounds.py" = ["PLR2004"]
-"src/pred17ator/ui/state_binding.py" = ["ANN401", "PLR2004"]
-"src/pred17ator/tools/resilience.py" = ["ANN401", "TRY300"]  # TASK-038  # TASK-026: generic _get_attr helper uses Any; cycle-guard thresholds are UI constants
+"src/pred17ator/ui/state_binding.py" = ["ANN401", "PLR2004"]  # TASK-026: generic _get_attr helper uses Any; cycle-guard thresholds are UI constants
+"src/pred17ator/tools/resilience.py" = ["ANN401", "TRY300"]  # TASK-038
+"src/pred17ator/tools/images/minimax_video.py" = ["PLC0415", "TRY300"]  # TASK-032
 
 [tool.ruff.lint.isort]
 known-first-party = ["pred17ator"]
