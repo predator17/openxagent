@@ -289,4 +289,35 @@ All fixes are git-reversible (patch at `docs/review_artifacts/0001-audit-integri
 
 ---
 
-*End of review log. This file is the complete, standalone, reproducible record of the 2026-06-19 integrity audit of TASK-001..040.*
+## Addendum — Recommended Fixes Implemented (2026-06-19, same session)
+
+Following the audit, the user requested the 9 tracked recommendations be implemented one-by-one (non-breaking, tests kept green). All were delivered across two commits on branch `audit/task1-40-integrity-fixes`:
+
+- `99864d1` — P2-3/4/7/8/10/11
+- `69d87be` — P2-12/13/14 + P1-6
+
+| ID | Status | Implementation |
+|----|--------|----------------|
+| **P2-3** | ✅ implemented | `allow_stub: bool = True` flag on `WeChatPublisher` / `XPublisher`. CI default (`True`) preserves the test-double; production wiring (`allow_stub=False`, or a real `post_fn`) fails closed instead of fabricating a `status="published"` receipt (BR-01/AT-104). |
+| **P2-4** | ✅ implemented | `thread_id` constructor param on `Publisher`; the publish idempotency key is now `f"{thread_id}:publisher.medium:{iteration}"` (per-thread/per-iteration) instead of the constant `default-thread:1` collision (BR-11/AT-105). `default-thread` remains the CI fallback when unwired. |
+| **P2-7** | ✅ implemented | `VisualArtist._clip_self_check` now routes through `StyleConsistencyGate` (CLIP + independent VLM secondary scorer + anti-self-eval); `_generate_assets` resolves the `minimax.video` tool and `_generate_single_asset` does primary-Grok-then-MiniMax-fallback with a real `fallback_used` signal (TASK-032/AC-03.3). |
+| **P2-8** | ✅ implemented | `PRED17_PUBLISHER_DRAFTS_DIR` setting + `Publisher(drafts_dir=...)` forwarded into the Medium adapter, so the FR-10.4 rollback-to-drafts safety net activates in production (CI default empty = disabled). |
+| **P2-10** | ✅ implemented | `require_safety: bool = False` flag on `Publisher`; when True the synthetic `SafetyOutput` approval is refused and the publish fails closed (ADR-0027). Default False preserves the Phase-1 path. |
+| **P2-11** | ✅ implemented | `_get_critic_target()` returns the routing quality floor (88, `_DEFAULT_CRITIC_QUALITY_MIN`) instead of the Spearman ρ floor scaled (70) — notification denominator now matches the metric the Supervisor actually routes on. |
+| **P2-12** | ✅ implemented | `EmailAdapter` STARTTLS is now conditional: skipped on SMTPS port 465 (implicit TLS) and via explicit `use_starttls=False` (`_SMTPS_PORT` constant). |
+| **P2-13** | ✅ implemented | MiniMax fallback idempotency key uses the canonical `minimax.video` stage namespace (`{thread}:minimax.video:{iteration}`) instead of the non-canonical `:minimax` suffix (BR-11). |
+| **P2-14** | ✅ implemented | `_get_hmac_secret()` emits a loud `hmac_dev_secret_used_in_non_dev` ERROR log when the public dev fallback is used outside `dev/test/ci` (AC-08.5 resume-token forgery hardening). |
+| **P1-6** | ✅ implemented | `phase3_enabled` state var on the Supervisor; the `published -> analyst` routing rule (priority 3) is gated on `phase3_enabled == true` so it can never mask the Phase-1/2 `published -> end` termination. |
+| **P1-7** | ✅ reclassified | Anti-self-eval default collision is **intentional** (a safety property, FR-06.6): when writer==critic model the critic falls back to a different model by design. `test_critic.py::TestCriticAntiSelfEval` confirms the guard works. Changing the config would *reduce* safety, so no change was made — documented as correct behaviour. |
+
+**Test impact:** 2105 → **2120 passed** (+15 new behavioural tests covering each fix; 0 regressions). mypy --strict + ruff clean on all changed files; all 14 pre-commit hooks green.
+
+**New env vars (documented in `.env.example`):** `PRED17_PUBLISHER_DRAFTS_DIR`, `PRED17_ENV`.
+
+**Config CHANGELOG** (`config/CHANGELOG-config.md`) updated per BR-19 for the `default.yaml` cycle-key realignment and the `routing-v1.0.yaml` phase3 gate.
+
+All changes remain git-reversible (per-commit `git revert <sha>` or `git apply -R` on the diff).
+
+---
+
+*End of review log. This file is the complete, standalone, reproducible record of the 2026-06-19 integrity audit of TASK-001..040, including the subsequent implementation of all tracked recommendations.*

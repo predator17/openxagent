@@ -8,6 +8,24 @@ entry here and a semver-bumped filename (for versioned configs).
 
 ---
 
+## [default] - 2026-06-19 (integrity audit)
+
+### Changed
+- `default.yaml` `cycle_bounds` -- keys realigned to the authoritative Doc #7
+  §12.2 frozen set (`editor_critic: 3`, `researcher: 2`, `human_editor: 5`,
+  `safety: 2`). Removed the drifted `visual_artist` / `writer_safety` keys
+  (which never existed in the runtime `IterationKey` Literal) and the
+  contract-violating `researcher: 5` (limit is 2). `config/models.py`
+  `CycleBoundsConfig` updated to match.
+
+## [routing-v1.0] - 2026-06-19 (integrity audit)
+
+### Changed
+- `routing-v1.0.yaml` -- the `published -> analyst` rule (priority 3) is now
+  gated on `phase3_enabled == true` so it can never mask the Phase-1/2
+  `published -> end` termination rule. The Supervisor exposes a new
+  `phase3_enabled` state var (defaults False).
+
 ## [default] - 2026-05-17
 
 ### Added
