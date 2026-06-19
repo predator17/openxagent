@@ -175,3 +175,8 @@ entry here and a semver-bumped filename (for versioned configs).
 
 ### Added
 - `resilience-v1.0.yaml` -- retry + circuit-breaker thresholds (HLD §15, TASK-038). Contains `retry` block (max_attempts=3, exponential backoff) and `circuit_breaker` block (failure_threshold=5, recovery_timeout_ms=60000).
+
+## [perf-budgets-v1.0] - 2026-06-19
+
+### Added
+- `perf-budgets-v1.0.yaml` -- NFR performance budgets for TASK-046 (full cycle p50 ≤ 45min, no-video ≤ 12min, Supervisor decision p95 ≤ 200ms, 5 concurrent sessions, 20 pieces/day).
