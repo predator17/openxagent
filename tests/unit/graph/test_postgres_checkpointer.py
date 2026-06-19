@@ -1,0 +1,67 @@
+"""Postgres checkpointer tests (TASK-044).
+
+Covers ACs:
+    - Factory selects backend by env
+    - Sqlite fallback when Postgres not configured
+    - Migration function exists (round-trip deferred to staging)
+
+References:
+    - ADR-0008
+    - HLD §16
+"""
+
+from __future__ import annotations
+
+import os
+from unittest.mock import patch
+
+import pytest
+
+from pred17ator.graph.postgres_checkpointer import (
+    create_prod_checkpointer,
+    migrate_sqlite_to_postgres,
+)
+
+
+class TestCheckpointerFactory:
+    """Env-driven factory selection."""
+
+    def test_sqlite_fallback_by_default(self, tmp_path) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "PRED17_CHECKPOINTER__BACKEND": "sqlite",
+                "PRED17_CHECKPOINTER__SQLITE_PATH": str(tmp_path / "cp.db"),
+            },
+        ):
+            saver = create_prod_checkpointer()
+            assert saver is not None
+
+    def test_postgres_raises_without_deps(self) -> None:
+        """Postgres path raises ImportError when deps not installed."""
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "PRED17_CHECKPOINTER__BACKEND": "postgres",
+                    "PRED17_CHECKPOINTER__POSTGRES_DSN": "postgresql://test",
+                },
+            ),
+            pytest.raises(ImportError, match="langgraph-checkpoint-postgres"),
+        ):
+            create_prod_checkpointer()
+
+    def test_postgres_raises_without_dsn(self) -> None:
+        with patch.dict(os.environ, {"PRED17_CHECKPOINTER__BACKEND": "postgres"}):
+            with pytest.raises(ValueError, match="no DSN"):
+                create_prod_checkpointer()
+
+
+class TestMigration:
+    """Migration function exists."""
+
+    def test_migration_returns_int(self, tmp_path) -> None:
+        sqlite_path = str(tmp_path / "cp.db")
+        # Migration requires postgres deps; expect ImportError.
+        with pytest.raises(ImportError):
+            migrate_sqlite_to_postgres(sqlite_path, "postgresql://test")

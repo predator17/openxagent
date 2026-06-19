@@ -99,7 +99,7 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**"    = ["S101", "D", "ANN", "PLR2004", "PLC0415", "PLW0108", "ARG002", "TRY003"]
+"tests/**"    = ["S101", "D", "ANN", "PLR2004", "PLC0415", "PLW0108", "ARG002", "TRY003", "TID251", "SIM117"]
 "scripts/**"  = ["T201", "D"]
 "src/pred17ator/ui/**" = ["T201"]
 "src/pred17ator/ui/pages/**" = ["N999"]  # Streamlit multipage: digit-prefixed filenames
@@ -118,6 +118,7 @@ ignore = [
 "src/pred17ator/tools/idempotency.py" = ["ANN401", "D107", "N817", "PLC0415", "TRY003"]  # TASK-036
 "src/pred17ator/agents/analyst.py" = ["PLC0415", "ARG002"]  # TASK-041
 "src/pred17ator/memory/writeback.py" = ["PLC0415"]  # TASK-042
+"src/pred17ator/graph/postgres_checkpointer.py" = ["TID251", "TRY003", "PLC0415", "TRY300"]  # TASK-044
 
 [tool.ruff.lint.isort]
 known-first-party = ["pred17ator"]
@@ -176,7 +177,7 @@ module = ["pydantic_settings", "pydantic_settings.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = ["scipy", "scipy.*", "sklearn", "sklearn.*"]
+module = ["scipy", "scipy.*", "sklearn", "sklearn.*", "psycopg", "psycopg.*", "langgraph.checkpoint.postgres"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
