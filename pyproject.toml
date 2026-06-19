@@ -116,6 +116,7 @@ ignore = [
 "src/pred17ator/tools/publishing/wechat.py" = ["PLC0415"]  # TASK-035
 "src/pred17ator/tools/publishing/x.py" = ["PLC0415"]  # TASK-035
 "src/pred17ator/tools/idempotency.py" = ["ANN401", "D107", "N817", "PLC0415", "TRY003"]  # TASK-036
+"src/pred17ator/agents/analyst.py" = ["PLC0415", "ARG002"]  # TASK-041
 
 [tool.ruff.lint.isort]
 known-first-party = ["pred17ator"]
@@ -246,6 +247,7 @@ ignore_imports = [
   # Visual Artist consumes GraphState (Phase 2, TASK-030)
   "pred17ator.agents.visual_artist -> pred17ator.graph.state",
   "pred17ator.agents.safety -> pred17ator.graph.state",
+  "pred17ator.agents.analyst -> pred17ator.graph.state",
   # Supervisor LLM fallback module uses PromptLoader + LLMRequest for P-04 (Doc #8 §13.2)
   "pred17ator.agents._llm_fallback -> pred17ator.graph.state",
   "pred17ator.agents._llm_fallback -> pred17ator.llm._gateway_types",

@@ -12,6 +12,7 @@ Public API:
 VisualArtist -- Grok Imagine reference-image binding (P-13, Phase 2).
 """
 
+from pred17ator.agents.analyst import PerformanceAnalyst
 from pred17ator.agents.critic import Critic
 from pred17ator.agents.editor import Editor
 from pred17ator.agents.publisher import Publisher
@@ -26,6 +27,7 @@ from pred17ator.agents.writer import Writer
 __all__ = [
     "Critic",
     "Editor",
+    "PerformanceAnalyst",
     "Publisher",
     "Researcher",
     "SafetyAgent",
