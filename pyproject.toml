@@ -119,6 +119,7 @@ ignore = [
 "src/pred17ator/agents/analyst.py" = ["PLC0415", "ARG002"]  # TASK-041
 "src/pred17ator/memory/writeback.py" = ["PLC0415"]  # TASK-042
 "src/pred17ator/graph/postgres_checkpointer.py" = ["TID251", "TRY003", "PLC0415", "TRY300"]  # TASK-044
+"src/pred17ator/safety/cn_toxicity_classifier.py" = ["PLC0415", "TID251", "TRY300", "PLR2004", "S101"]  # TASK-051
 
 [tool.ruff.lint.isort]
 known-first-party = ["pred17ator"]
@@ -177,7 +178,7 @@ module = ["pydantic_settings", "pydantic_settings.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = ["scipy", "scipy.*", "sklearn", "sklearn.*", "psycopg", "psycopg.*", "langgraph.checkpoint.postgres"]
+module = ["scipy", "scipy.*", "sklearn", "sklearn.*", "psycopg", "psycopg.*", "langgraph.checkpoint.postgres", "transformers", "transformers.*", "torch", "torch.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
