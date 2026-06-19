@@ -112,8 +112,17 @@ class VisualFallbackOrchestrator:
         # Fallback to MiniMax.
         logger.info("visual_fallback_to_minimax")
         try:
+            # P2-13: rewrite the inbound Grok key to the canonical minimax.video
+            # stage namespace instead of appending a non-canonical ``:minimax``
+            # suffix (BR-11 / Doc #3 §19 key format is thread:stage:iteration).
+            base_key = idempotency_key.removesuffix(":grok.imagine")
+            minimax_key = (
+                base_key.replace(":grok.imagine:", ":minimax.video:")
+                if ":grok.imagine:" in base_key
+                else f"{base_key}:minimax.video"
+            )
             envelope = await self._fallback(  # type: ignore[operator]
-                payload, idempotency_key=f"{idempotency_key}:minimax"
+                payload, idempotency_key=minimax_key
             )
             if envelope.ok and envelope.value is not None:
                 # Tag the asset with the fallback provider.

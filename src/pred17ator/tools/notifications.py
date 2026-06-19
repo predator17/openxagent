@@ -72,14 +72,32 @@ def set_prompt_loader(loader: PromptLoader | None) -> None:
 _HMAC_SECRET_ENV = "PRED17_HMAC_SECRET"  # noqa: S105  # pragma: allowlist secret
 _HMAC_DEV_SECRET = "dev-only-hmac-secret-change-in-prod"  # noqa: S105  # pragma: allowlist secret
 
+# SMTPS implicit-TLS port (P2-12): STARTTLS must be skipped on this port.
+_SMTPS_PORT = 465
+
 
 def _get_hmac_secret() -> str:
     """Return the HMAC secret from the environment.
 
     Falls back to a dev-only default. Production deployments must
-    set ``PRED17_HMAC_SECRET``.
+    set ``PRED17_HMAC_SECRET``. A loud warning is emitted whenever the
+    insecure dev fallback is used outside an explicit dev/test environment
+    (the dev secret is publicly known, so silent use would let an attacker
+    forge Human-Checkpoint resume tokens -- AC-08.5).
     """
-    return os.environ.get(_HMAC_SECRET_ENV, _HMAC_DEV_SECRET)  # noqa: TID251
+    secret = os.environ.get(_HMAC_SECRET_ENV)  # noqa: TID251
+    if secret:
+        return secret
+    env = os.environ.get("PRED17_ENV", "").lower()  # noqa: TID251
+    if env not in ("dev", "test", "ci", ""):
+        logger.error(
+            "hmac_dev_secret_used_in_non_dev",
+            env=env,
+            advice="Set PRED17_HMAC_SECRET; the dev fallback is insecure.",
+        )
+    else:
+        logger.warning("hmac_dev_secret_fallback_active")
+    return _HMAC_DEV_SECRET
 
 
 def generate_hmac_token(idempotency_key: str) -> str:
@@ -439,14 +457,31 @@ class EmailAdapter:
         smtp_password: str,
         email_from: str,
         email_to: str,
+        *,
+        use_starttls: bool | None = None,
     ) -> None:
-        """Initialise with SMTP credentials."""
+        """Initialise with SMTP credentials.
+
+        Args:
+            smtp_host: SMTP server hostname.
+            smtp_port: SMTP server port.
+            smtp_user: SMTP auth username.
+            smtp_password: SMTP auth password.
+            email_from: From address.
+            email_to: To address.
+            use_starttls: whether to issue STARTTLS. When ``None`` (default),
+                STARTTLS is issued for all ports except 465 (implicit TLS /
+                SMTPS), where it must be skipped or the server rejects it.
+        """
         self._smtp_host = smtp_host
         self._smtp_port = smtp_port
         self._smtp_user = smtp_user
         self._smtp_password = smtp_password
         self._email_from = email_from
         self._email_to = email_to
+        # P2-12: port 465 (SMTPS) wraps the connection in TLS already, so
+        # starttls() would fail; only STARTTLS on opportunistic-TLS ports.
+        self._use_starttls = smtp_port != _SMTPS_PORT if use_starttls is None else use_starttls
 
     async def send(
         self,
@@ -463,7 +498,8 @@ class EmailAdapter:
         start = datetime.now(UTC)
         try:
             with smtplib.SMTP(self._smtp_host, self._smtp_port) as smtp:
-                smtp.starttls()
+                if self._use_starttls:
+                    smtp.starttls()
                 if self._smtp_user and self._smtp_password:
                     smtp.login(self._smtp_user, self._smtp_password)
                 smtp.send_message(msg)

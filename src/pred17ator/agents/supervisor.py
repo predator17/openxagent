@@ -297,6 +297,11 @@ class Supervisor:
             ),
             "human_editor_iterations": ic.get("human_editor", 0),
             "human_editor_limit": CYCLE_LIMITS["human_editor"],
+            # P1-6: Phase-3 gate. The analyst node is not wired until Phase 3,
+            # so the published -> analyst routing rule (priority 3) must only
+            # match when Phase 3 is explicitly enabled; otherwise the higher-
+            # priority published -> end rule terminates the run.
+            "phase3_enabled": bool(state.get("phase3_enabled") is True),
         }
 
     # ------------------------------------------------------------------

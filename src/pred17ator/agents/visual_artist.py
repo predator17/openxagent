@@ -365,8 +365,12 @@ class VisualArtist:
         # Fallback: MiniMax (TASK-032) when primary failed and a tool exists.
         if (envelope is None or not envelope.ok) and fallback_tool is not None:
             try:
+                # P2-13: use the canonical minimax.video stage key (not a
+                # ``:minimax`` suffix on the Grok key) so the MiniMax side-
+                # effect is deduped in its own namespace (BR-11).
+                minimax_idem = f"{run_uuid}:minimax.video:{index}"
                 fb_envelope: ToolEnvelope[GrokImagineOutput] = await fallback_tool(
-                    gen_input, idempotency_key=f"{idem_key}:minimax"
+                    gen_input, idempotency_key=minimax_idem
                 )
                 envelope = fb_envelope
                 if fb_envelope.ok and fb_envelope.value is not None:

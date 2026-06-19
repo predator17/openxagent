@@ -61,10 +61,10 @@ rules:
     priority: 45
     description: "Human requested revision — re-enter Editor (HLD §5.3 feedback path)"
 
-  - condition: "published == true"
+  - condition: "published == true and phase3_enabled == true"
     next_node: "analyst"
     priority: 3
-    description: "Published, run performance analysis (Phase 3; superseded by P35 in Phase 1)"
+    description: "Published + Phase 3 enabled -> run performance analysis (gated by phase3_enabled so the higher-priority P35 end rule wins in Phase 1/2)"
 
   - condition: "has_draft == false and research_complete == false and topic_selected == true"
     next_node: "researcher"

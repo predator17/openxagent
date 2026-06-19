@@ -18,7 +18,7 @@ import pytest
 from pred17ator.models.base import CostBreakdown
 from pred17ator.models.errors import ErrorEnvelope
 from pred17ator.models.tools import ToolEnvelope
-from pred17ator.tools.notifications import NotificationReceipt
+from pred17ator.tools.notifications import NotificationPayload, NotificationReceipt
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -52,6 +52,24 @@ def _envelope(ok: bool, **kw: Any) -> ToolEnvelope:  # type: ignore[type-arg]
         )
     defaults.update(kw)
     return ToolEnvelope(**defaults)
+
+
+@pytest.fixture
+def payload() -> NotificationPayload:
+    """A valid NotificationPayload for adapter tests."""
+    return NotificationPayload(
+        thread_id="t1",
+        draft_summary="Test draft",
+        critic_score=80.0,
+        critic_target=80.0,
+        safety_verdict="passed",
+        platform="medium",
+        iteration_count="{}",
+        approve_url="https://a.com",
+        reject_url="https://r.com",
+        feedback_url="https://f.com",
+        draft_hash="sha256:abc",
+    )
 
 
 # ===================================================================
@@ -181,7 +199,7 @@ class TestNotifierProtocol:
 
     def test_notifier_protocol_is_runtime_checkable(self) -> None:
         """Test 3: A class implementing send() satisfies the Protocol."""
-        from pred17ator.tools.notifications import NotificationPayload, Notifier
+        from pred17ator.tools.notifications import Notifier
 
         class FakeNotifier:
             adapter_name: str = "fake"
@@ -398,6 +416,78 @@ class TestEmailAdapter:
         assert msg["To"] == "to@test.com"
         assert "Content Review" in str(msg["Subject"])
 
+    @pytest.mark.asyncio
+    async def test_port_465_skips_starttls(self, payload: NotificationPayload) -> None:
+        """P2-12: SMTPS port 465 (implicit TLS) must NOT issue STARTTLS."""
+        from pred17ator.tools.notifications import EmailAdapter
+
+        with patch("pred17ator.tools.notifications.smtplib.SMTP") as mock_smtp_cls:
+            mock_smtp = MagicMock()
+            mock_smtp.__enter__ = MagicMock(return_value=mock_smtp)
+            mock_smtp.__exit__ = MagicMock(return_value=False)
+            mock_smtp_cls.return_value = mock_smtp
+
+            adapter = EmailAdapter(
+                smtp_host="smtp.test.com",
+                smtp_port=465,
+                smtp_user="user@test.com",
+                smtp_password="pass",  # noqa: S106  # pragma: allowlist secret
+                email_from="from@test.com",
+                email_to="to@test.com",
+            )
+            await adapter.send(payload)
+
+        # starttls must NOT be called on the implicit-TLS port.
+        mock_smtp.starttls.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_use_starttls_false_skips_starttls(self, payload: NotificationPayload) -> None:
+        """P2-12: explicit use_starttls=False disables STARTTLS on any port."""
+        from pred17ator.tools.notifications import EmailAdapter
+
+        with patch("pred17ator.tools.notifications.smtplib.SMTP") as mock_smtp_cls:
+            mock_smtp = MagicMock()
+            mock_smtp.__enter__ = MagicMock(return_value=mock_smtp)
+            mock_smtp.__exit__ = MagicMock(return_value=False)
+            mock_smtp_cls.return_value = mock_smtp
+
+            adapter = EmailAdapter(
+                smtp_host="smtp.test.com",
+                smtp_port=2525,
+                smtp_user="u",
+                smtp_password="p",  # noqa: S106
+                email_from="from@test.com",
+                email_to="to@test.com",
+                use_starttls=False,
+            )
+            await adapter.send(payload)
+
+        mock_smtp.starttls.assert_not_called()
+
+
+class TestHmacSecretFallback:
+    """P2-14: the dev HMAC fallback must be loud outside dev/test/ci."""
+
+    def test_dev_fallback_warns_in_dev(self, monkeypatch) -> None:
+        from pred17ator.tools.notifications import _get_hmac_secret
+
+        monkeypatch.delenv("PRED17_HMAC_SECRET", raising=False)
+        monkeypatch.setenv("PRED17_ENV", "dev")
+        # Must not raise; returns the dev secret.
+        assert _get_hmac_secret()
+
+    def test_dev_fallback_loud_in_production(self, monkeypatch, capsys) -> None:
+        """Using the dev secret in a non-dev env emits an error log (AC-08.5)."""
+        from pred17ator.tools.notifications import _get_hmac_secret
+
+        monkeypatch.delenv("PRED17_HMAC_SECRET", raising=False)
+        monkeypatch.setenv("PRED17_ENV", "production")
+        _get_hmac_secret()
+        # structlog renders to stderr/stdout; assert the loud event fired.
+        captured = capsys.readouterr()
+        combined = captured.out + captured.err
+        assert "hmac_dev_secret_used_in_non_dev" in combined
+
 
 # ===================================================================
 # Test 8-10: ChannelRegistry
@@ -409,7 +499,6 @@ class TestChannelRegistry:
 
     def _make_mock_adapter(self, name: str, ok: bool = True) -> Any:
         """Create a mock adapter (consolidated, used by all subclasses)."""
-        from pred17ator.tools.notifications import NotificationPayload
 
         class MockAdapter:
             adapter_name: str = name
