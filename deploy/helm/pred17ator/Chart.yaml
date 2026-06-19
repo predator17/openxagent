@@ -1,0 +1,12 @@
+apiVersion: v2
+name: pred17ator
+description: Self-hosted multi-agent content-creation system
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
+keywords:
+  - langgraph
+  - multi-agent
+  - content-creation
+sources:
+  - https://github.com/predator17/pred17ator
