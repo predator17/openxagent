@@ -191,7 +191,7 @@ class TestPromptFile:
             "mode": "json",
             "language": "en",
             "model_route": "test_route",
-            "fallback_chain": ["grok-4"],
+            "fallback_chain": ["grok-4.3"],
             "variables": [
                 {"name": "query", "type": "str", "required": True},
             ],

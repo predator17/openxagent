@@ -287,7 +287,7 @@ def _mock_gateway_critic(
     gw = AsyncMock()
     gw.complete.return_value = MagicMock(
         content=output.model_dump(),
-        model_used="anthropic/claude-opus-4-7",
+        model_used="anthropic/claude-fable-5",
         cost=CostBreakdown(llm_usd=0.20, total_usd=0.20),
         finish_reason="stop",
         fallback_chain_used=[],
@@ -302,7 +302,7 @@ def _mock_gateway_critic_json(
     gw = AsyncMock()
     gw.complete.return_value = MagicMock(
         content=output.model_dump_json(),
-        model_used="anthropic/claude-opus-4-7",
+        model_used="anthropic/claude-fable-5",
         cost=CostBreakdown(llm_usd=0.20, total_usd=0.20),
         finish_reason="stop",
         fallback_chain_used=[],
@@ -322,7 +322,7 @@ def _mock_gateway_invalid_json() -> AsyncMock:
     gw = AsyncMock()
     gw.complete.return_value = MagicMock(
         content="not valid json {{",
-        model_used="anthropic/claude-opus-4-7",
+        model_used="anthropic/claude-fable-5",
         cost=CostBreakdown(llm_usd=0.20, total_usd=0.20),
         finish_reason="stop",
         fallback_chain_used=[],
@@ -335,7 +335,7 @@ def _mock_gateway_empty() -> AsyncMock:
     gw = AsyncMock()
     gw.complete.return_value = MagicMock(
         content="",
-        model_used="anthropic/claude-opus-4-7",
+        model_used="anthropic/claude-fable-5",
         cost=CostBreakdown(llm_usd=0.20, total_usd=0.20),
         finish_reason="stop",
         fallback_chain_used=[],
@@ -348,7 +348,7 @@ def _mock_gateway_text(text: str) -> AsyncMock:
     gw = AsyncMock()
     gw.complete.return_value = MagicMock(
         content=text,
-        model_used="x-ai/grok-4",
+        model_used="x-ai/grok-4.3",
         cost=CostBreakdown(llm_usd=0.05, total_usd=0.05),
         finish_reason="stop",
         fallback_chain_used=[],
@@ -375,13 +375,13 @@ def _mock_loader() -> MagicMock:
 
 
 def _models_config(
-    writer_model: str = "anthropic/claude-opus-4-7",
-    critic_model: str = "anthropic/claude-opus-4-7",
+    writer_model: str = "anthropic/claude-fable-5",
+    critic_model: str = "anthropic/claude-fable-5",
 ) -> ModelsConfig:
     """Build a ModelsConfig with specified writer/critic models."""
     return ModelsConfig(
         defaults=ModelRoutingEntry(
-            model="x-ai/grok-4",
+            model="x-ai/grok-4.3",
             temperature=0.7,
             max_tokens=4096,
             timeout_seconds=120,
@@ -394,7 +394,7 @@ def _models_config(
                 timeout_seconds=180,
                 fallback_chain=[
                     writer_model,
-                    "x-ai/grok-4",
+                    "x-ai/grok-4.3",
                 ],
             ),
             "critic": ModelRoutingEntry(
@@ -404,8 +404,8 @@ def _models_config(
                 timeout_seconds=60,
                 fallback_chain=[
                     critic_model,
-                    "x-ai/grok-4",
-                    "deepseek/deepseek-chat",
+                    "x-ai/grok-4.3",
+                    "deepseek/deepseek-v4-pro",
                 ],
             ),
         },
@@ -1072,8 +1072,8 @@ class TestCriticAntiSelfEval:
         critic = _critic(
             gateway=gw,
             models_config=_models_config(
-                writer_model="anthropic/claude-opus-4-7",
-                critic_model="anthropic/claude-opus-4-7",
+                writer_model="anthropic/claude-fable-5",
+                critic_model="anthropic/claude-fable-5",
             ),
         )
         state = _state()
@@ -1082,7 +1082,7 @@ class TestCriticAntiSelfEval:
         gw.complete.assert_called()
         req_arg = gw.complete.call_args[0][0]
         # Should use fallback model since writer == critic
-        assert req_arg.model_id != "anthropic/claude-opus-4-7"
+        assert req_arg.model_id != "anthropic/claude-fable-5"
         # Critic should still produce valid output
         assert result["critic_history"][-1] is not None
 
@@ -1102,8 +1102,8 @@ class TestCriticAntiSelfEval:
         critic = _critic(
             gateway=gw,
             models_config=_models_config(
-                writer_model="anthropic/claude-opus-4-7",
-                critic_model="x-ai/grok-4",
+                writer_model="anthropic/claude-fable-5",
+                critic_model="x-ai/grok-4.3",
             ),
         )
         state = _state()
@@ -1111,7 +1111,7 @@ class TestCriticAntiSelfEval:
         gw.complete.assert_called()
         req_arg = gw.complete.call_args[0][0]
         # Should use critic model as-is since writer != critic
-        assert req_arg.model_id == "x-ai/grok-4"
+        assert req_arg.model_id == "x-ai/grok-4.3"
 
 
 # ---------------------------------------------------------------------------
@@ -1202,15 +1202,15 @@ class TestCriticConfig:
         )
         gw = _mock_gateway_critic(output=output)
         models = _models_config(
-            writer_model="x-ai/grok-4",
-            critic_model="anthropic/claude-opus-4-7",
+            writer_model="x-ai/grok-4.3",
+            critic_model="anthropic/claude-fable-5",
         )
         critic = _critic(gateway=gw, models_config=models)
         state = _state()
         await critic(state)
         gw.complete.assert_called()
         req_arg = gw.complete.call_args[0][0]
-        assert req_arg.model_id == "anthropic/claude-opus-4-7"
+        assert req_arg.model_id == "anthropic/claude-fable-5"
         # P-14 overrides temperature to 0.0
         assert req_arg.temperature == 0.0
 
@@ -1303,7 +1303,7 @@ class TestCriticAsyncConfig:
         import pred17ator.agents.critic as mod
 
         cfg = mod._DEFAULT_AGENT_CONFIG
-        assert cfg.model == "anthropic/claude-opus-4-7"
+        assert cfg.model == "anthropic/claude-fable-5"
         assert cfg.temperature == 0.2
         assert cfg.max_tokens == 4096
         assert cfg.timeout_seconds == 60

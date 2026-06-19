@@ -235,7 +235,7 @@ def _mock_gateway(output: WriterOutput | None = None) -> AsyncMock:
     gw = AsyncMock()
     gw.complete.return_value = MagicMock(
         content=output.model_dump(),
-        model_used="anthropic/claude-opus-4-7",
+        model_used="anthropic/claude-fable-5",
         cost=CostBreakdown(llm_usd=0.18, total_usd=0.18),
         finish_reason="stop",
         fallback_chain_used=[],
@@ -248,7 +248,7 @@ def _mock_gateway_json(output: WriterOutput) -> AsyncMock:
     gw = AsyncMock()
     gw.complete.return_value = MagicMock(
         content=output.model_dump_json(),
-        model_used="anthropic/claude-opus-4-7",
+        model_used="anthropic/claude-fable-5",
         cost=CostBreakdown(llm_usd=0.18, total_usd=0.18),
         finish_reason="stop",
         fallback_chain_used=[],
@@ -887,14 +887,14 @@ class TestEditorAsyncConfig:
         """Temperature and model read from ModelsConfig."""
         models = ModelsConfig(
             defaults=ModelRoutingEntry(
-                model="x-ai/grok-4",
+                model="x-ai/grok-4.3",
                 temperature=0.5,
                 max_tokens=4096,
                 timeout_seconds=120,
             ),
             agents={
                 "editor": ModelRoutingEntry(
-                    model="anthropic/claude-opus-4-7",
+                    model="anthropic/claude-fable-5",
                     temperature=0.5,
                     max_tokens=8192,
                     timeout_seconds=120,
@@ -908,7 +908,7 @@ class TestEditorAsyncConfig:
         await editor(state)
         gw.complete.assert_called()
         req_arg = gw.complete.call_args[0][0]
-        assert req_arg.model_id == "anthropic/claude-opus-4-7"
+        assert req_arg.model_id == "anthropic/claude-fable-5"
         assert req_arg.temperature == 0.5
         assert req_arg.max_tokens == 8192
 
@@ -919,7 +919,7 @@ class TestEditorAsyncConfig:
         import pred17ator.agents.editor as mod
 
         cfg = mod._DEFAULT_AGENT_CONFIG
-        assert cfg.model == "anthropic/claude-opus-4-7"
+        assert cfg.model == "anthropic/claude-fable-5"
         assert cfg.temperature == 0.5
         assert cfg.max_tokens == 8192
         assert cfg.timeout_seconds == 120
@@ -1022,7 +1022,7 @@ class TestEditorEdgeCases:
         gw = AsyncMock()
         gw.complete.return_value = MagicMock(
             content=[original.model_dump()],  # list, not dict or str
-            model_used="anthropic/claude-opus-4-7",
+            model_used="anthropic/claude-fable-5",
             cost=CostBreakdown(llm_usd=0.18, total_usd=0.18),
             finish_reason="stop",
             fallback_chain_used=[],

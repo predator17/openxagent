@@ -44,7 +44,7 @@ _RISK_REVISE_THRESHOLD = 0.3
 _MAX_RE_RUNS = 2
 
 _DEFAULT_AGENT_CONFIG = ModelRoutingEntry(
-    model="anthropic/claude-opus-4-7",
+    model="anthropic/claude-fable-5",
     temperature=0.0,
     max_tokens=2048,
     timeout_seconds=60,

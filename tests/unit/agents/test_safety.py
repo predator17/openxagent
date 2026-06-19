@@ -51,7 +51,7 @@ def _mock_gateway(response_content: dict[str, Any]) -> AsyncMock:
     gw = AsyncMock()
     resp = MagicMock()
     resp.content = response_content
-    resp.model_used = "anthropic/claude-opus-4-7"
+    resp.model_used = "anthropic/claude-fable-5"
     resp.cost = CostBreakdown(llm_usd=0.10, total_usd=0.10)
     resp.finish_reason = "stop"
     resp.fallback_chain_used = []

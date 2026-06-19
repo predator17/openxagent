@@ -185,3 +185,10 @@ entry here and a semver-bumped filename (for versioned configs).
 
 ### Added
 - `visual-providers.yaml` -- ADR-0035 available diffusion model providers (Google Imagen 3, Grok Imagine, Flux, MiniMax Video). User-selectable via Streamlit UI.
+
+## [models-v2.0] - 2026-06-20
+
+### Changed
+- All agents switched to `anthropic/claude-fable-5` (user preference, ADR-0035).
+- Fallback chain updated: Fable 5 → `x-ai/grok-4.3` → `z-ai/glm-5.2` → `deepseek/deepseek-v4-pro`.
+- Model IDs verified against OpenRouter API.

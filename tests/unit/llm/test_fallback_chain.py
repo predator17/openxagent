@@ -18,11 +18,11 @@ from pred17ator.llm._fallback import FallbackChain, FallbackConfig
 
 # ADR-0009 chain order (frozen).
 _ADR0009_CHAIN = [
-    "x-ai/grok-4",
-    "anthropic/claude-opus-4-7",
-    "zhipu/glm-4-plus",
+    "x-ai/grok-4.3",
+    "anthropic/claude-fable-5",
+    "z-ai/glm-5.2",
     "minimax/abab6.5-chat",
-    "deepseek/deepseek-chat",
+    "deepseek/deepseek-v4-pro",
 ]
 _HIGH_STAKES_AGENTS = ("supervisor", "critic", "safety")
 
@@ -38,16 +38,16 @@ class TestFallbackChainOrder:
 
         async def call_fn(model_id: str) -> str:
             tried.append(model_id)
-            if "zhipu" in model_id:
+            if "z-ai" in model_id:
                 return "success"
             raise TimeoutError(f"{model_id} down")
 
         chain = FallbackChain(FallbackConfig(max_retries=5))
         result, _models = asyncio.run(chain.execute(_ADR0009_CHAIN, call_fn))
         assert result == "success"
-        assert "x-ai/grok-4" in tried
-        assert "anthropic/claude-opus-4-7" in tried
-        assert "zhipu/glm-4-plus" in tried
+        assert "x-ai/grok-4.3" in tried
+        assert "anthropic/claude-fable-5" in tried
+        assert "z-ai/glm-5.2" in tried
 
     def test_all_models_fail_raises(self) -> None:
         import asyncio
@@ -91,7 +91,7 @@ class TestModelsYamlChains:
         """ADR-0010: supervisor/critic/safety pin Claude Opus first."""
         config = get_config("models")
         entry = config.agents[agent_name]
-        assert entry.fallback_chain[0] == "anthropic/claude-opus-4-7", (
+        assert entry.fallback_chain[0] == "anthropic/claude-fable-5", (
             f"high-stakes agent '{agent_name}' should prefer Claude Opus; "
             f"got {entry.fallback_chain[0]}"
         )

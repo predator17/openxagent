@@ -78,8 +78,8 @@ def default_yaml(config_dir: Path) -> Path:
             "channels": ["telegram", "discord", "slack", "email"],
         },
         "llm_fallback_chain": [
-            "grok-4",
-            "claude-opus",
+            "anthropic/claude-fable-5",
+            "claude-fable",
             "zhipu-glm",
             "minimax",
             "deepseek",
@@ -390,7 +390,7 @@ class TestLoadNonVersionedConfig:
         config = loader.get_config("default")
         assert isinstance(config, DefaultConfig)
         assert len(config.llm_fallback_chain) == 5
-        assert config.llm_fallback_chain[0] == "grok-4"
+        assert config.llm_fallback_chain[0] == "anthropic/claude-fable-5"
 
     def test_load_default_human_checkpoint(
         self,
@@ -499,7 +499,7 @@ class TestExtraKeyRejection:
                 "escalation_minutes": [30, 60, 120],
                 "channels": ["telegram"],
             },
-            "llm_fallback_chain": ["grok-4"],
+            "llm_fallback_chain": ["anthropic/claude-fable-5"],
             "unknown_section": {"foo": "bar"},
         }
         p = config_dir / "default.yaml"
@@ -578,7 +578,7 @@ class TestMissingRequiredKeys:
                 "escalation_minutes": [30],
                 "channels": ["email"],
             },
-            "llm_fallback_chain": ["grok-4"],
+            "llm_fallback_chain": ["anthropic/claude-fable-5"],
         }
         p = config_dir / "default.yaml"
         p.write_text(yaml.dump(data), encoding="utf-8")

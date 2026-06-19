@@ -93,7 +93,7 @@ def _mock_gateway(
     gw.complete.side_effect = [
         MagicMock(
             content=p.model_dump_json(),
-            model_used="deepseek/deepseek-chat",
+            model_used="deepseek/deepseek-v4-pro",
             cost=CostBreakdown(llm_usd=0.01, total_usd=0.01),
             finish_reason="stop",
             fallback_chain_used=[],

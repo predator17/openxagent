@@ -44,8 +44,8 @@ def render_review_panel(
     safety_status: dict[str, Any],
     cost_summary: dict[str, Any],
     on_approve: Callable[..., Any] | None = None,
-    on_revise: Callable[..., Any] | None = None,
-    on_reject: Callable[..., Any] | None = None,
+    on_revise: Callable[..., Any] | None = None,  # noqa: ARG001
+    on_reject: Callable[..., Any] | None = None,  # noqa: ARG001
 ) -> None:
     """Render the human-review panel with critic, safety, cost, actions.
 
@@ -105,9 +105,23 @@ def render_review_panel(
 
     # --- §4 Action footer ---
     safety_blocked = safety_action == _BLOCK_ACTION
-    st.button("Approve", on_click=on_approve, disabled=safety_blocked)
-    st.button("Revise", on_click=on_revise)
-    st.button("Reject", on_click=on_reject)
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        if st.button(
+            "✅ Approve", on_click=on_approve, disabled=safety_blocked, use_container_width=True
+        ):
+            st.session_state["human_approved"] = True
+            st.toast("Approved! Go to Publish page.")
+    with col2:
+        if st.button("📝 Revise", use_container_width=True):
+            st.session_state["review_action"] = "revise"
+            st.session_state["human_approved"] = False
+            st.toast("Marked for revision. Use the feedback box below.")
+    with col3:
+        if st.button("❌ Reject", use_container_width=True):
+            st.session_state["review_action"] = "reject"
+            st.session_state["human_approved"] = False
+            st.toast("Run rejected.")
 
 
 def _render_critic_section(

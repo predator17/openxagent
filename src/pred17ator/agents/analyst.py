@@ -35,7 +35,7 @@ logger = structlog.get_logger(__name__)
 _BASELINE_MULTIPLIER = 1.5  # PRD §Success Metrics: engagement lift target
 
 _DEFAULT_AGENT_CONFIG = ModelRoutingEntry(
-    model="x-ai/grok-4",
+    model="anthropic/claude-fable-5",
     temperature=0.3,
     max_tokens=4096,
     timeout_seconds=60,

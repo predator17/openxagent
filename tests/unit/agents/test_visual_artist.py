@@ -20,7 +20,8 @@ from __future__ import annotations
 
 import os
 
-os.environ.setdefault("PRED17_VISUAL_PROVIDER", "grok.imagine")
+os.environ.pop("PRED17_VISUAL_PROVIDER", None)
+os.environ["PRED17_VISUAL_PROVIDER"] = "grok.imagine"
 
 from types import SimpleNamespace
 from typing import Any
@@ -97,7 +98,7 @@ def _mock_gateway(prompts: list[str] | None = None) -> AsyncMock:
     prompts = prompts or ["prompt 1", "prompt 2", "prompt 3"]
     resp = MagicMock()
     resp.content = prompts
-    resp.model_used = "x-ai/grok-4"
+    resp.model_used = "x-ai/grok-4.3"
     resp.cost = CostBreakdown(llm_usd=0.04, total_usd=0.04)
     resp.finish_reason = "stop"
     resp.fallback_chain_used = []
@@ -181,7 +182,8 @@ def _state(
     }
 
 
-os.environ.setdefault("PRED17_VISUAL_PROVIDER", "grok.imagine")
+os.environ.pop("PRED17_VISUAL_PROVIDER", None)
+os.environ["PRED17_VISUAL_PROVIDER"] = "grok.imagine"
 
 
 def _make_artist(

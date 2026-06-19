@@ -120,6 +120,9 @@ ignore = [
 "src/pred17ator/memory/writeback.py" = ["PLC0415"]  # TASK-042
 "src/pred17ator/graph/postgres_checkpointer.py" = ["TID251", "TRY003", "PLC0415", "TRY300"]  # TASK-044
 "src/pred17ator/safety/cn_toxicity_classifier.py" = ["PLC0415", "TID251", "TRY300", "PLR2004", "S101"]  # TASK-051
+"src/pred17ator/ui/app.py" = ["TID251", "E501"]  # UI entry point
+"src/pred17ator/ui/pages/*.py" = ["TID251", "PLC0415", "TCH001", "TCH002", "TCH003", "RUF005", "RUF012", "UP046", "SIM117", "S110", "FBT001", "FBT002", "ANN401", "TRY300", "PERF401", "RET504", "PLR0913", "PLR0915", "C901", "PLR0912", "PLW0603", "ASYNC240", "E501"]  # UI pages
+"src/pred17ator/ui/components/*.py" = ["TID251"]  # UI components
 
 [tool.ruff.lint.isort]
 known-first-party = ["pred17ator"]
@@ -178,7 +181,7 @@ module = ["pydantic_settings", "pydantic_settings.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = ["scipy", "scipy.*", "sklearn", "sklearn.*", "psycopg", "psycopg.*", "langgraph.checkpoint.postgres", "transformers", "transformers.*", "torch", "torch.*"]
+module = ["scipy", "scipy.*", "sklearn", "sklearn.*", "psycopg", "psycopg.*", "langgraph.checkpoint.postgres", "transformers", "transformers.*", "torch", "torch.*", "streamlit", "streamlit.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

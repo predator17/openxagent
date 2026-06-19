@@ -60,7 +60,10 @@ class TestReviewPage:
     ) -> None:
         """Page shows draft content from session_state."""
         with patch("streamlit.session_state", new=copy.deepcopy(_REVIEW_STATE)):
-            mock_columns.return_value = [MagicMock(), MagicMock()]
+            mock_columns.side_effect = lambda *a, **kw: [
+                MagicMock()
+                for _ in range((a[0] if a and isinstance(a[0], int) else len(a[0])) if a else 2)
+            ]
             mock_tabs.return_value = [MagicMock() for _ in range(3)]
             page = _load_page("04_Review.py")
             page.render()
@@ -84,7 +87,10 @@ class TestReviewPage:
     ) -> None:
         """Page calls render_review_panel with critic+safety+cost data."""
         with patch("streamlit.session_state", new=copy.deepcopy(_REVIEW_STATE)):
-            mock_columns.return_value = [MagicMock(), MagicMock()]
+            mock_columns.side_effect = lambda *a, **kw: [
+                MagicMock()
+                for _ in range((a[0] if a and isinstance(a[0], int) else len(a[0])) if a else 2)
+            ]
             mock_tabs.return_value = [MagicMock() for _ in range(3)]
             page = _load_page("04_Review.py")
             page.render()
@@ -115,12 +121,15 @@ class TestReviewPage:
     ) -> None:
         """Page renders Approve button via review_panel."""
         with patch("streamlit.session_state", new=copy.deepcopy(_REVIEW_STATE)):
-            mock_columns.return_value = [MagicMock(), MagicMock()]
+            mock_columns.side_effect = lambda *a, **kw: [
+                MagicMock()
+                for _ in range((a[0] if a and isinstance(a[0], int) else len(a[0])) if a else 2)
+            ]
             mock_tabs.return_value = [MagicMock() for _ in range(3)]
             page = _load_page("04_Review.py")
             page.render()
         labels = [str(c.args[0]) if c.args else "" for c in mock_button.call_args_list]
-        assert "Approve" in labels
+        assert "✅ Approve" in labels
 
     @patch("streamlit.text_area")
     @patch("streamlit.button", return_value=False)
@@ -137,12 +146,15 @@ class TestReviewPage:
     ) -> None:
         """Page renders Revise button via review_panel."""
         with patch("streamlit.session_state", new=copy.deepcopy(_REVIEW_STATE)):
-            mock_columns.return_value = [MagicMock(), MagicMock()]
+            mock_columns.side_effect = lambda *a, **kw: [
+                MagicMock()
+                for _ in range((a[0] if a and isinstance(a[0], int) else len(a[0])) if a else 2)
+            ]
             mock_tabs.return_value = [MagicMock() for _ in range(3)]
             page = _load_page("04_Review.py")
             page.render()
         labels = [str(c.args[0]) if c.args else "" for c in mock_button.call_args_list]
-        assert "Revise" in labels
+        assert "📝 Revise" in labels
 
     @patch("streamlit.text_area")
     @patch("streamlit.button", return_value=False)
@@ -159,12 +171,15 @@ class TestReviewPage:
     ) -> None:
         """Page renders Reject button via review_panel."""
         with patch("streamlit.session_state", new=copy.deepcopy(_REVIEW_STATE)):
-            mock_columns.return_value = [MagicMock(), MagicMock()]
+            mock_columns.side_effect = lambda *a, **kw: [
+                MagicMock()
+                for _ in range((a[0] if a and isinstance(a[0], int) else len(a[0])) if a else 2)
+            ]
             mock_tabs.return_value = [MagicMock() for _ in range(3)]
             page = _load_page("04_Review.py")
             page.render()
         labels = [str(c.args[0]) if c.args else "" for c in mock_button.call_args_list]
-        assert "Reject" in labels
+        assert "❌ Reject" in labels
 
     @patch("streamlit.text_area")
     @patch("streamlit.button", return_value=False)
@@ -181,7 +196,10 @@ class TestReviewPage:
     ) -> None:
         """Page renders st.text_area for feedback input (AC-c)."""
         with patch("streamlit.session_state", new=copy.deepcopy(_REVIEW_STATE)):
-            mock_columns.return_value = [MagicMock(), MagicMock()]
+            mock_columns.side_effect = lambda *a, **kw: [
+                MagicMock()
+                for _ in range((a[0] if a and isinstance(a[0], int) else len(a[0])) if a else 2)
+            ]
             mock_tabs.return_value = [MagicMock() for _ in range(3)]
             page = _load_page("04_Review.py")
             page.render()
@@ -202,7 +220,14 @@ class TestReviewPage:
             patch("streamlit.columns") as mock_cols,
             patch("streamlit.markdown"),
         ):
-            mock_cols.return_value = [MagicMock(), MagicMock()]
+            mock_cols.side_effect = lambda *a, **kw: [
+                MagicMock()
+                for _ in range(
+                    len(a[0])
+                    if a and isinstance(a[0], list)
+                    else (a[0] if a and isinstance(a[0], int) else 2)
+                )
+            ]
             mock_tabs.return_value = [MagicMock() for _ in range(3)]
             page = _load_page("04_Review.py")
             page.render()
@@ -227,7 +252,10 @@ class TestReviewPage:
     ) -> None:
         """Page uses st.tabs for Medium/WeChat/X draft previews."""
         with patch("streamlit.session_state", new=copy.deepcopy(_REVIEW_STATE)):
-            mock_columns.return_value = [MagicMock(), MagicMock()]
+            mock_columns.side_effect = lambda *a, **kw: [
+                MagicMock()
+                for _ in range((a[0] if a and isinstance(a[0], int) else len(a[0])) if a else 2)
+            ]
             mock_tabs.return_value = [MagicMock() for _ in range(3)]
             page = _load_page("04_Review.py")
             page.render()

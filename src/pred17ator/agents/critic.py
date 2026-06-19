@@ -61,7 +61,7 @@ _P14_PROMPT_ID = "P-14.critic.rubric_eval"
 
 # Default config used when no ModelsConfig is provided.
 _DEFAULT_AGENT_CONFIG = ModelRoutingEntry(
-    model="anthropic/claude-opus-4-7",
+    model="anthropic/claude-fable-5",
     temperature=0.2,
     max_tokens=4096,
     timeout_seconds=60,

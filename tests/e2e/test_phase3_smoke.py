@@ -31,7 +31,7 @@ class TestPhase3ClosedLoop:
         gw = AsyncMock()
         resp = MagicMock()
         resp.content = "insight"
-        resp.model_used = "grok-4"
+        resp.model_used = "grok-4.3"
         resp.cost = MagicMock(llm_usd=0.05, total_usd=0.05)
         resp.finish_reason = "stop"
         resp.fallback_chain_used = []

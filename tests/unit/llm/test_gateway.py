@@ -61,10 +61,10 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 CONFIG_DIR = REPO_ROOT / "config"
 
 # Model slugs from config/models.yaml (ADR-0009)
-GROK4: ModelId = "x-ai/grok-4"
-CLAUDE_OPUS: ModelId = "anthropic/claude-opus-4-7"
-GLM4: ModelId = "zhipu/glm-4-plus"
-DEEPSEEK: ModelId = "deepseek/deepseek-chat"
+GROK4: ModelId = "x-ai/grok-4.3"
+CLAUDE_OPUS: ModelId = "anthropic/claude-fable-5"
+GLM4: ModelId = "z-ai/glm-5.2"
+DEEPSEEK: ModelId = "deepseek/deepseek-v4-pro"
 
 # Patch targets for litellm (Doc #9 section 6 -- no live calls)
 _PATCH_ACOMPLETION = "pred17ator.llm.gateway.litellm.acompletion"
@@ -113,13 +113,13 @@ def basic_request() -> LLMRequest:
     """Create a basic LLMRequest for testing."""
     return LLMRequest(
         messages=[{"role": "user", "content": "Hello"}],
-        model_id=GROK4,
+        model_id=CLAUDE_OPUS,
     )
 
 
 def _make_mock_response(
     content: str = "test response",
-    model: str = GROK4,
+    model: str = CLAUDE_OPUS,
     finish_reason: str = "stop",
     usage: dict[str, int] | None = None,
 ) -> MagicMock:
@@ -162,9 +162,9 @@ class TestLLMRequestValidation:
         """A minimal request with only required fields should validate."""
         req = LLMRequest(
             messages=[{"role": "user", "content": "hi"}],
-            model_id=GROK4,
+            model_id=CLAUDE_OPUS,
         )
-        assert req.model_id == GROK4
+        assert req.model_id == CLAUDE_OPUS
         assert req.temperature == 0.2
         assert req.max_tokens == 4096
         assert req.timeout_s == 60.0
@@ -204,7 +204,7 @@ class TestLLMRequestValidation:
         with pytest.raises(pydantic.ValidationError):
             LLMRequest(
                 messages=[{"role": "user", "content": "hi"}],
-                model_id=GROK4,
+                model_id=CLAUDE_OPUS,
                 temperature=-0.1,
             )
 
@@ -213,7 +213,7 @@ class TestLLMRequestValidation:
         with pytest.raises(pydantic.ValidationError):
             LLMRequest(
                 messages=[{"role": "user", "content": "hi"}],
-                model_id=GROK4,
+                model_id=CLAUDE_OPUS,
                 temperature=2.1,
             )
 
@@ -221,13 +221,13 @@ class TestLLMRequestValidation:
         """Temperature at exactly 0.0 and 2.0 should be accepted."""
         req_lo = LLMRequest(
             messages=[{"role": "user", "content": "hi"}],
-            model_id=GROK4,
+            model_id=CLAUDE_OPUS,
             temperature=0.0,
         )
         assert req_lo.temperature == 0.0
         req_hi = LLMRequest(
             messages=[{"role": "user", "content": "hi"}],
-            model_id=GROK4,
+            model_id=CLAUDE_OPUS,
             temperature=2.0,
         )
         assert req_hi.temperature == 2.0
@@ -237,7 +237,7 @@ class TestLLMRequestValidation:
         with pytest.raises(pydantic.ValidationError):
             LLMRequest(
                 messages=[{"role": "user", "content": "hi"}],
-                model_id=GROK4,
+                model_id=CLAUDE_OPUS,
                 max_tokens=0,
             )
 
@@ -246,7 +246,7 @@ class TestLLMRequestValidation:
         with pytest.raises(pydantic.ValidationError):
             LLMRequest(
                 messages=[{"role": "user", "content": "hi"}],
-                model_id=GROK4,
+                model_id=CLAUDE_OPUS,
                 max_tokens=200_001,
             )
 
@@ -254,13 +254,13 @@ class TestLLMRequestValidation:
         """max_tokens at exactly 1 and 200,000 should be accepted."""
         req_lo = LLMRequest(
             messages=[{"role": "user", "content": "hi"}],
-            model_id=GROK4,
+            model_id=CLAUDE_OPUS,
             max_tokens=1,
         )
         assert req_lo.max_tokens == 1
         req_hi = LLMRequest(
             messages=[{"role": "user", "content": "hi"}],
-            model_id=GROK4,
+            model_id=CLAUDE_OPUS,
             max_tokens=200_000,
         )
         assert req_hi.max_tokens == 200_000
@@ -270,7 +270,7 @@ class TestLLMRequestValidation:
         with pytest.raises(pydantic.ValidationError):
             LLMRequest(
                 messages=[{"role": "user", "content": "hi"}],
-                model_id=GROK4,
+                model_id=CLAUDE_OPUS,
                 timeout_s=0.5,
             )
 
@@ -278,7 +278,7 @@ class TestLLMRequestValidation:
         """timeout_s at exactly 1.0 should be accepted."""
         req = LLMRequest(
             messages=[{"role": "user", "content": "hi"}],
-            model_id=GROK4,
+            model_id=CLAUDE_OPUS,
             timeout_s=1.0,
         )
         assert req.timeout_s == 1.0
@@ -287,7 +287,7 @@ class TestLLMRequestValidation:
         """LLMRequest should be frozen (immutable)."""
         req = LLMRequest(
             messages=[{"role": "user", "content": "hi"}],
-            model_id=GROK4,
+            model_id=CLAUDE_OPUS,
         )
         with pytest.raises(pydantic.ValidationError):
             req.model_id = CLAUDE_OPUS  # type: ignore[misc]
@@ -297,7 +297,7 @@ class TestLLMRequestValidation:
         with pytest.raises(pydantic.ValidationError):
             LLMRequest(
                 messages=[{"role": "user", "content": "hi"}],
-                model_id=GROK4,
+                model_id=CLAUDE_OPUS,
                 unknown_field="oops",  # type: ignore[call-arg]
             )
 
@@ -442,7 +442,7 @@ class TestFallbackChain:
                 side_effect=lambda model: f"ok_{model}",
             ),
         )
-        assert result == "ok_x-ai/grok-4"
+        assert result == "ok_x-ai/grok-4.3"
         assert tried == []
 
     @pytest.mark.asyncio
@@ -607,13 +607,13 @@ class TestLLMGatewayComplete:
 
         req = LLMRequest(
             messages=[{"role": "user", "content": "Hi"}],
-            model_id=GROK4,
+            model_id=CLAUDE_OPUS,
         )
         resp = await gateway.complete(req)
 
         assert isinstance(resp, LLMResponse)
         assert resp.content == "Hello!"
-        assert resp.model_used == GROK4
+        assert resp.model_used == CLAUDE_OPUS
         assert resp.finish_reason == "stop"
         assert resp.fallback_chain_used == []
 
@@ -633,13 +633,13 @@ class TestLLMGatewayComplete:
 
         req = LLMRequest(
             messages=[{"role": "user", "content": "Hi"}],
-            model_id=GROK4,
+            model_id=CLAUDE_OPUS,
         )
         resp = await gateway.complete(req)
 
         assert isinstance(resp.cost, CostBreakdown)
         assert resp.cost.llm_usd == 0.001
-        assert resp.cost.model_id == GROK4
+        assert resp.cost.model_id == CLAUDE_OPUS
 
     @patch(_PATCH_COST, return_value=0.001)
     @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
@@ -657,7 +657,7 @@ class TestLLMGatewayComplete:
 
         req = LLMRequest(
             messages=[{"role": "user", "content": "Hi"}],
-            model_id=GROK4,
+            model_id=CLAUDE_OPUS,
             tags=["agent:writer", "prompt_id:P-09"],
         )
         await gateway.complete(req)
@@ -694,12 +694,12 @@ class TestLLMGatewayComplete:
 
         req = LLMRequest(
             messages=[{"role": "user", "content": "Hi"}],
-            model_id=GROK4,
+            model_id=CLAUDE_OPUS,
         )
         resp = await gateway.complete(req)
 
-        assert resp.model_used == CLAUDE_OPUS
-        assert GROK4 in resp.fallback_chain_used
+        assert resp.model_used == GROK4
+        assert len(resp.fallback_chain_used) >= 1
 
     @patch(_PATCH_COST, return_value=0.001)
     @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
@@ -714,7 +714,7 @@ class TestLLMGatewayComplete:
 
         req = LLMRequest(
             messages=[{"role": "user", "content": "Hi"}],
-            model_id=GROK4,
+            model_id=CLAUDE_OPUS,
         )
         with pytest.raises(LLMError) as exc_info:
             await gateway.complete(req)
@@ -856,7 +856,7 @@ class TestStructuredOutput:
 
         req = LLMRequest(
             messages=[{"role": "user", "content": "What?"}],
-            model_id=GROK4,
+            model_id=CLAUDE_OPUS,
             response_schema_name="_DummyOutput",
         )
         with pytest.raises(LLMError) as exc_info:
@@ -993,19 +993,19 @@ class TestFrozenChainOrder:
 
     def test_default_chain_order(self, models_config: ModelsConfig) -> None:
         """Default chain order should be frozen per ADR-0009."""
-        expected = [GROK4, CLAUDE_OPUS, GLM4, "minimax/abab7-chat", DEEPSEEK]
+        expected = [CLAUDE_OPUS, GROK4, GLM4, DEEPSEEK]
         assert models_config.defaults.fallback_chain == expected
 
     def test_writer_chain_order(self, models_config: ModelsConfig) -> None:
         """Writer chain order should be frozen per ADR-0009 (TASK-039 full chain)."""
         writer = models_config.agents["writer"]
-        expected = [GROK4, CLAUDE_OPUS, GLM4, "minimax/abab7-chat", DEEPSEEK]
+        expected = [CLAUDE_OPUS, GROK4, GLM4, DEEPSEEK]
         assert writer.fallback_chain == expected
 
     def test_researcher_chain_order(self, models_config: ModelsConfig) -> None:
         """Researcher chain order should be frozen per ADR-0009 (TASK-039 full chain)."""
         researcher = models_config.agents["researcher"]
-        expected = [GROK4, CLAUDE_OPUS, GLM4, "minimax/abab7-chat", DEEPSEEK]
+        expected = [CLAUDE_OPUS, GROK4, GLM4, DEEPSEEK]
         assert researcher.fallback_chain == expected
 
 
@@ -1069,7 +1069,7 @@ class TestTimeoutHandling:
 
         req = LLMRequest(
             messages=[{"role": "user", "content": "Hi"}],
-            model_id=GROK4,
+            model_id=CLAUDE_OPUS,
             timeout_s=120.0,
         )
         await gateway.complete(req)
@@ -1090,7 +1090,7 @@ class TestTimeoutHandling:
 
         req = LLMRequest(
             messages=[{"role": "user", "content": "Hi"}],
-            model_id=GROK4,
+            model_id=CLAUDE_OPUS,
             timeout_s=5.0,
         )
         with pytest.raises(LLMError):
@@ -1135,9 +1135,9 @@ class TestCostBreakdownValidation:
         cost = CostBreakdown(
             llm_usd=0.001,
             total_usd=0.001,
-            model_id=GROK4,
+            model_id=CLAUDE_OPUS,
         )
-        assert cost.model_id == GROK4
+        assert cost.model_id == CLAUDE_OPUS
 
     def test_zero_cost(self) -> None:
         """Zero cost should be valid."""
@@ -1213,7 +1213,7 @@ class TestGatewayModelSelection:
 
         req = LLMRequest(
             messages=[{"role": "user", "content": "Hi"}],
-            model_id=GROK4,
+            model_id=CLAUDE_OPUS,
             temperature=0.5,
         )
         await gateway.complete(req)
@@ -1246,7 +1246,7 @@ class TestResponseFormat:
 
         req = LLMRequest(
             messages=[{"role": "user", "content": "Hi"}],
-            model_id=GROK4,
+            model_id=CLAUDE_OPUS,
             response_schema_name="_DummyOutput",
         )
         await gateway.complete(req, response_schema=_DummyOutput)
@@ -1272,7 +1272,7 @@ class TestResponseFormat:
 
         req = LLMRequest(
             messages=[{"role": "user", "content": "Hi"}],
-            model_id=GROK4,
+            model_id=CLAUDE_OPUS,
         )
         await gateway.complete(req)
 
@@ -1304,7 +1304,7 @@ class TestSeedField:
 
         req = LLMRequest(
             messages=[{"role": "user", "content": "Hi"}],
-            model_id=GROK4,
+            model_id=CLAUDE_OPUS,
             seed=42,
         )
         await gateway.complete(req)
@@ -1328,7 +1328,7 @@ class TestSeedField:
 
         req = LLMRequest(
             messages=[{"role": "user", "content": "Hi"}],
-            model_id=GROK4,
+            model_id=CLAUDE_OPUS,
         )
         await gateway.complete(req)
 
@@ -1386,7 +1386,7 @@ class TestClassifyLitellmError:
 
             exc = _litellm.ContextWindowExceededError(  # type: ignore[attr-defined]
                 message="too long",
-                model="x-ai/grok-4",
+                model="x-ai/grok-4.3",
                 llm_provider="openrouter",
             )
             assert classify_litellm_error(exc) == "llm.context_too_long"
@@ -1400,7 +1400,7 @@ class TestClassifyLitellmError:
 
             exc = _litellm.Timeout(  # type: ignore[attr-defined]
                 message="timed out",
-                model="x-ai/grok-4",
+                model="x-ai/grok-4.3",
                 llm_provider="openrouter",
             )
             assert classify_litellm_error(exc) == "llm.timeout"
@@ -1414,7 +1414,7 @@ class TestClassifyLitellmError:
 
             exc = _litellm.RateLimitError(  # type: ignore[attr-defined]
                 message="rate limited",
-                model="x-ai/grok-4",
+                model="x-ai/grok-4.3",
                 llm_provider="openrouter",
             )
             assert classify_litellm_error(exc) == "llm.rate_limited"

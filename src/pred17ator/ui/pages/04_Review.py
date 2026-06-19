@@ -62,7 +62,7 @@ def render() -> None:
     ``st.session_state``.  Delegates the review panel to
     :func:`render_review_panel` and renders a feedback composer.
     """
-    import streamlit as st  # noqa: PLC0415 (lazy import per KD-10)
+    import streamlit as st
 
     # cast: SessionStateProxy behaves as a dict at runtime and in tests.
     state = cast("dict[str, Any]", st.session_state)
@@ -112,20 +112,23 @@ def render() -> None:
 
         # --- Feedback box (AC-c) ---
         feedback_text: str = st.text_area(_FEEDBACK_LABEL)
-        if st.button(_SUBMIT_LABEL):
+        if st.button(_SUBMIT_LABEL, type="primary"):
             st.session_state[_FEEDBACK_KEY] = {
                 "free_text": feedback_text,
-                "sentiment": None,
+                "sentiment": "revise" if feedback_text.strip() else "approve",
                 "section_targets": [],
             }
+            st.session_state["review_action"] = "revise"
+            st.session_state["human_approved"] = False
             _log.info(
                 "feedback_stored",
                 length=len(feedback_text),
             )
+            st.toast("Feedback recorded. Re-run with revision from New Run page.")
 
 
 def _render_draft_tabs(
-    tabs: Any,  # noqa: ANN401 (Streamlit tab type not importable)
+    tabs: Any,
     previews: list[dict[str, Any]],
 ) -> None:
     """Populate the three platform draft-preview tabs.
@@ -138,7 +141,7 @@ def _render_draft_tabs(
     References:
         Doc #5 S-06 (platform-specific draft previews).
     """
-    import streamlit as st  # noqa: PLC0415 (lazy import per KD-10)
+    import streamlit as st
 
     tab_map = dict(zip(_PLATFORM_TABS, tabs, strict=False))
     preview_map = {p["platform"]: p for p in previews if "platform" in p}

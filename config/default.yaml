@@ -36,8 +36,8 @@ human_checkpoint:         # PRD High-Level Architecture; Doc #4 F-08
   notification_sla_seconds: 30            # BR-13
 
 llm_fallback_chain:       # PRD Tech Stack; Doc 4 FR-07
-  - grok-4
-  - claude-opus
-  - zhipu-glm
+  - anthropic/claude-fable-5
+  - x-ai/grok-4.3
+  - z-ai/glm-5.2
   - minimax
-  - deepseek
+  - deepseek/deepseek-v4-pro

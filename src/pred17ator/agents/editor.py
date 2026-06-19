@@ -64,7 +64,7 @@ _P08B_PROMPT_ID = "P-08b.editor.apply_feedback"
 
 # Default config used when no ModelsConfig is provided.
 _DEFAULT_AGENT_CONFIG = ModelRoutingEntry(
-    model="anthropic/claude-opus-4-7",
+    model="anthropic/claude-fable-5",
     temperature=0.5,
     max_tokens=8192,
     timeout_seconds=120,

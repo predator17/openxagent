@@ -110,17 +110,17 @@ class TestAntiSelfEval:
     def test_same_model_raises(self) -> None:
         """Generator model == scorer model raises ValueError."""
         with pytest.raises(ValueError, match="self-evaluation prohibited"):
-            assert_no_generator_self_eval("grok-4", "grok-4")
+            assert_no_generator_self_eval("grok-4.3", "grok-4.3")
 
     def test_different_models_pass(self) -> None:
         """Different generator + scorer models are allowed."""
-        assert_no_generator_self_eval("grok-4", "llava-1.5")  # no raise
-        assert_no_generator_self_eval("grok-4", "clip-vit-base")  # no raise
+        assert_no_generator_self_eval("grok-4.3", "llava-1.5")  # no raise
+        assert_no_generator_self_eval("grok-4.3", "clip-vit-base")  # no raise
 
     def test_case_insensitive(self) -> None:
         """Model comparison is case-insensitive."""
         with pytest.raises(ValueError):
-            assert_no_generator_self_eval("Grok-4", "grok-4")
+            assert_no_generator_self_eval("GROK-4.3", "grok-4.3")
 
 
 # ---------------------------------------------------------------------------

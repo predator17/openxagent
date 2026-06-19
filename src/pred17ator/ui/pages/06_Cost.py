@@ -40,7 +40,7 @@ def render() -> None:
     visual to :func:`render_cost_meter`, renders a per-agent breakdown,
     shows the cap explicitly, and emits a warning at ≥ 80 %.
     """
-    import streamlit as st  # noqa: PLC0415 (lazy import per KD-10)
+    import streamlit as st
 
     cost: dict[str, Any] = st.session_state.get(_COST_SUMMARY_KEY, {})
     total = float(cost.get("total_usd", 0.0))

@@ -55,7 +55,7 @@ _CLIP_THRESHOLD = 0.85
 _DEFAULT_IMAGE_COUNT = 3
 
 _DEFAULT_AGENT_CONFIG = ModelRoutingEntry(
-    model="x-ai/grok-4",
+    model="anthropic/claude-fable-5",
     temperature=0.8,
     max_tokens=4096,
     timeout_seconds=120,

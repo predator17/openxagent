@@ -848,7 +848,7 @@ class TestModelsConfigWiring:
             ),
             agents={
                 "supervisor": ModelRoutingEntry(
-                    model="anthropic/claude-opus-4-7",
+                    model="anthropic/claude-fable-5",
                     temperature=0.1,
                     max_tokens=2048,
                     timeout_seconds=60,
@@ -861,7 +861,7 @@ class TestModelsConfigWiring:
             gateway=None,
             models_config=models_config,
         )
-        assert sup._llm_fallback_model == "anthropic/claude-opus-4-7"
+        assert sup._llm_fallback_model == "anthropic/claude-fable-5"
 
     def test_supervisor_reads_temperature_from_models_config(self) -> None:
         """Supervisor reads temperature from models_config."""
@@ -876,7 +876,7 @@ class TestModelsConfigWiring:
             ),
             agents={
                 "supervisor": ModelRoutingEntry(
-                    model="anthropic/claude-opus-4-7",
+                    model="anthropic/claude-fable-5",
                     temperature=0.1,
                     max_tokens=2048,
                     timeout_seconds=60,

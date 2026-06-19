@@ -34,6 +34,7 @@ _PUBLISHED_KEY: str = "published"
 _RESULTS_KEY: str = "publish_results"
 _TIMESTAMP_KEY: str = "publish_timestamp"
 _PUBLISH_ACTION_KEY: str = "publish_action"
+_DRAFT_KEY: str = "current_draft"
 
 # Platform display order.
 _PLATFORMS: list[str] = ["medium", "wechat", "x"]
@@ -53,7 +54,7 @@ def render() -> None:
     rollback buttons, and confirmation details.  Shows an empty-state
     message when no approved draft or publish data exists.
     """
-    import streamlit as st  # noqa: PLC0415 (lazy import per KD-10)
+    import streamlit as st
 
     approved: bool = st.session_state.get(_APPROVED_KEY, False)
     published: bool = st.session_state.get(_PUBLISHED_KEY, False)
@@ -81,13 +82,56 @@ def render() -> None:
             _render_platform_tile(platform, results)
 
     # --- Publish button (approved but not published) ---
-    if approved and not published and st.button(_PUBLISH_LABEL):
-        st.session_state[_PUBLISH_ACTION_KEY] = "publish"
-        _log.info("publish_requested")
+    if approved and not published and st.button(_PUBLISH_LABEL, type="primary"):
+        # Export the draft to a local Markdown file (TASK-050 local export).
+        from datetime import UTC, datetime
+        import os
+        from pathlib import Path
 
-    # --- Rollback button (within 5-min window) ---
-    if published:
-        _maybe_render_rollback()
+        drafts_dir = Path(os.environ.get("PRED17_PUBLISHER_DRAFTS_DIR", "./drafts"))
+        drafts_dir.mkdir(parents=True, exist_ok=True)
+
+        draft = st.session_state.get(_DRAFT_KEY)
+        markdown_content = ""
+        title = "untitled"
+        if draft:
+            if hasattr(draft, "draft_markdown"):
+                markdown_content = draft.draft_markdown
+                title = getattr(getattr(draft, "medium", None), "title", "untitled")
+            elif isinstance(draft, dict):
+                markdown_content = draft.get("draft_markdown", "")
+                title = draft.get("medium", {}).get("title", "untitled")
+
+        date_tag = datetime.now(UTC).strftime("%Y-%m-%d")
+        safe_title = "".join(c if c.isalnum() or c in "-_" else "-" for c in title)[:50]
+        filename = f"{date_tag}_{safe_title}.md"
+        filepath = drafts_dir / filename
+
+        filepath.write_text(
+            f"# {title}\n\n{markdown_content}\n",
+            encoding="utf-8",
+        )
+
+        st.session_state["published"] = True
+        st.session_state["publish_timestamp"] = datetime.now(UTC).isoformat()
+        st.session_state["publish_results"] = [
+            {
+                "platform": "markdown-export",
+                "status": "published",
+                "url": f"file://{filepath.absolute()}",
+            }
+        ]
+        st.success(f"✅ Article exported to: {filepath.absolute()}")
+        st.balloons()
+        _log.info("markdown_exported", path=str(filepath))
+
+    # --- Rollback button (published → un-publish) ---
+    if published and st.button("↩️ Rollback", type="secondary"):
+        st.session_state["published"] = False
+        st.session_state["publish_results"] = []
+        st.session_state.pop("publish_timestamp", None)
+        st.warning("Publication rolled back. Draft is unpublished.")
+        _log.info("publication_rolled_back")
 
     # --- Confirmation details ---
     _render_confirmation(results)
@@ -106,7 +150,7 @@ def _render_platform_tile(
     References:
         Doc #5 S-08 (platform tiles).
     """
-    import streamlit as st  # noqa: PLC0415 (lazy import per KD-10)
+    import streamlit as st
 
     result = next(
         (r for r in results if r.get("platform") == platform),
@@ -130,7 +174,7 @@ def _maybe_render_rollback() -> None:
     References:
         Doc #5 S-08 (rollback window).
     """
-    import streamlit as st  # noqa: PLC0415 (lazy import per KD-10)
+    import streamlit as st
 
     publish_ts = st.session_state.get(_TIMESTAMP_KEY)
     if publish_ts is None:
@@ -154,7 +198,7 @@ def _render_confirmation(
     References:
         Doc #5 S-08 (confirmation details).
     """
-    import streamlit as st  # noqa: PLC0415 (lazy import per KD-10)
+    import streamlit as st
 
     for result in results:
         if result.get("status") != "published":

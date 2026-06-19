@@ -222,7 +222,7 @@ def _mock_gateway(output: WriterOutput | None = None) -> AsyncMock:
     gw = AsyncMock()
     gw.complete.return_value = MagicMock(
         content=output.model_dump_json(),
-        model_used="anthropic/claude-opus-4-7",
+        model_used="anthropic/claude-fable-5",
         cost=CostBreakdown(llm_usd=0.05, total_usd=0.05),
         finish_reason="stop",
         fallback_chain_used=[],
@@ -235,7 +235,7 @@ def _mock_gateway_dict(output: WriterOutput) -> AsyncMock:
     gw = AsyncMock()
     gw.complete.return_value = MagicMock(
         content=output.model_dump(),
-        model_used="anthropic/claude-opus-4-7",
+        model_used="anthropic/claude-fable-5",
         cost=CostBreakdown(llm_usd=0.05, total_usd=0.05),
         finish_reason="stop",
         fallback_chain_used=[],
@@ -811,14 +811,14 @@ class TestWriterAsyncConfig:
         """Temperature and model read from ModelsConfig."""
         models = ModelsConfig(
             defaults=ModelRoutingEntry(
-                model="x-ai/grok-4",
+                model="x-ai/grok-4.3",
                 temperature=0.5,
                 max_tokens=4096,
                 timeout_seconds=120,
             ),
             agents={
                 "writer": ModelRoutingEntry(
-                    model="anthropic/claude-opus-4-7",
+                    model="anthropic/claude-fable-5",
                     temperature=0.7,
                     max_tokens=8192,
                     timeout_seconds=180,
@@ -830,7 +830,7 @@ class TestWriterAsyncConfig:
         await writer(_state())
         gw.complete.assert_called()
         req_arg = gw.complete.call_args[0][0]
-        assert req_arg.model_id == "anthropic/claude-opus-4-7"
+        assert req_arg.model_id == "anthropic/claude-fable-5"
         assert req_arg.temperature == 0.7
         assert req_arg.max_tokens == 8192
 
@@ -846,7 +846,7 @@ class TestWriterAsyncConfig:
         import pred17ator.agents.writer as mod
 
         cfg = mod._DEFAULT_AGENT_CONFIG
-        assert cfg.model == "anthropic/claude-opus-4-7"
+        assert cfg.model == "anthropic/claude-fable-5"
         assert cfg.temperature == 0.7
         assert cfg.max_tokens == 8192
         assert cfg.timeout_seconds == 180

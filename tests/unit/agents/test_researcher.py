@@ -135,7 +135,7 @@ def _mock_gateway(brief: ResearchBrief | None = None) -> AsyncMock:
     gw = AsyncMock()
     gw.complete.return_value = MagicMock(
         content=brief.model_dump_json(),
-        model_used="anthropic/claude-opus-4-7",
+        model_used="anthropic/claude-fable-5",
         cost=CostBreakdown(llm_usd=0.05, total_usd=0.05),
         finish_reason="stop",
         fallback_chain_used=[],
@@ -465,14 +465,14 @@ class TestResearcherAgent:
         """Temperature and model read from ModelsConfig, not hardcoded."""
         models = ModelsConfig(
             defaults=ModelRoutingEntry(
-                model="x-ai/grok-4",
+                model="x-ai/grok-4.3",
                 temperature=0.7,
                 max_tokens=4096,
                 timeout_seconds=120,
             ),
             agents={
                 "researcher": ModelRoutingEntry(
-                    model="anthropic/claude-opus-4-7",
+                    model="anthropic/claude-fable-5",
                     temperature=0.3,
                     max_tokens=8192,
                     timeout_seconds=120,
@@ -484,7 +484,7 @@ class TestResearcherAgent:
         await researcher(_state())
         gw.complete.assert_called()
         req_arg = gw.complete.call_args[0][0]
-        assert req_arg.model_id == "anthropic/claude-opus-4-7"
+        assert req_arg.model_id == "anthropic/claude-fable-5"
         assert req_arg.temperature == 0.3
         assert req_arg.max_tokens == 8192
 

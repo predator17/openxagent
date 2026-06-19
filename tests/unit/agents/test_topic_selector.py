@@ -135,7 +135,7 @@ def _mock_gateway(
     gw.complete.side_effect = [
         MagicMock(
             content=p.model_dump_json(),
-            model_used="deepseek/deepseek-chat",
+            model_used="deepseek/deepseek-v4-pro",
             cost=CostBreakdown(llm_usd=0.01, total_usd=0.01),
             finish_reason="stop",
             fallback_chain_used=[],
@@ -498,7 +498,7 @@ class TestTopicSelectorFallback:
         gw = AsyncMock()
         gw.complete.return_value = MagicMock(
             content=p.model_dump(),
-            model_used="deepseek/deepseek-chat",
+            model_used="deepseek/deepseek-v4-pro",
             cost=CostBreakdown(llm_usd=0.01, total_usd=0.01),
             finish_reason="stop",
             fallback_chain_used=[],
@@ -520,7 +520,7 @@ class TestTopicSelectorFallback:
             # First call: returns valid proposal
             MagicMock(
                 content=proposals[0].model_dump_json(),
-                model_used="deepseek/deepseek-chat",
+                model_used="deepseek/deepseek-v4-pro",
                 cost=CostBreakdown(llm_usd=0.01, total_usd=0.01),
                 finish_reason="stop",
                 fallback_chain_used=[],
@@ -530,7 +530,7 @@ class TestTopicSelectorFallback:
             # Third call: returns valid proposal
             MagicMock(
                 content=proposals[1].model_dump_json(),
-                model_used="deepseek/deepseek-chat",
+                model_used="deepseek/deepseek-v4-pro",
                 cost=CostBreakdown(llm_usd=0.01, total_usd=0.01),
                 finish_reason="stop",
                 fallback_chain_used=[],
@@ -562,14 +562,14 @@ class TestTopicSelectorAsyncConfig:
         """Temperature and model read from ModelsConfig, not hardcoded."""
         models = ModelsConfig(
             defaults=ModelRoutingEntry(
-                model="x-ai/grok-4",
+                model="x-ai/grok-4.3",
                 temperature=0.7,
                 max_tokens=4096,
                 timeout_seconds=120,
             ),
             agents={
                 "topic_selector": ModelRoutingEntry(
-                    model="deepseek/deepseek-chat",
+                    model="deepseek/deepseek-v4-pro",
                     temperature=0.5,
                     max_tokens=2048,
                     timeout_seconds=30,
@@ -580,7 +580,7 @@ class TestTopicSelectorAsyncConfig:
         proposal = _proposal(title="ConfigTest", virality_score=0.8)
         gw.complete.return_value = MagicMock(
             content=proposal.model_dump_json(),
-            model_used="deepseek/deepseek-chat",
+            model_used="deepseek/deepseek-v4-pro",
             cost=CostBreakdown(llm_usd=0.01, total_usd=0.01),
             finish_reason="stop",
             fallback_chain_used=[],
@@ -593,7 +593,7 @@ class TestTopicSelectorAsyncConfig:
         await sel(_state())
         gw.complete.assert_called()
         req_arg = gw.complete.call_args[0][0]
-        assert req_arg.model_id == "deepseek/deepseek-chat"
+        assert req_arg.model_id == "deepseek/deepseek-v4-pro"
         assert req_arg.temperature == 0.5
         assert req_arg.max_tokens == 2048
 

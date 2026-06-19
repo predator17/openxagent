@@ -59,7 +59,7 @@ _ZERO_COST = CostBreakdown(llm_usd=0.0, total_usd=0.0)
 
 # Default config used when no ModelsConfig is provided.
 _DEFAULT_AGENT_CONFIG = ModelRoutingEntry(
-    model="deepseek/deepseek-chat",
+    model="anthropic/claude-fable-5",
     temperature=0.5,
     max_tokens=2048,
     timeout_seconds=30,

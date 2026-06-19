@@ -32,8 +32,8 @@ from pred17ator.models.base import CostBreakdown, ModelId, StrictModel
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CONFIG_DIR = REPO_ROOT / "config"
 
-GROK4: ModelId = "x-ai/grok-4"
-CLAUDE_OPUS: ModelId = "anthropic/claude-opus-4-7"
+GROK4: ModelId = "x-ai/grok-4.3"
+CLAUDE_OPUS: ModelId = "anthropic/claude-fable-5"
 
 # Patch targets for async litellm (Doc #9 section 6 -- no live calls)
 _PATCH_ACOMPLETION = "pred17ator.llm.gateway.litellm.acompletion"

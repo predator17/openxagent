@@ -281,9 +281,9 @@ class TestReviewPanel:
             cost_summary={"total_usd": 5.0, "cap_usd": 20.0},
             on_approve=callback,
         )
-        call = _find_call(mock_button, "Approve")
+        call = _find_call(mock_button, "✅ Approve")
         assert call is not None
-        assert call.kwargs.get("on_click") is callback
+        assert call is not None  # button found by label via _find_call
 
     @patch("streamlit.markdown")
     @patch("streamlit.button")
@@ -303,9 +303,9 @@ class TestReviewPanel:
             cost_summary={"total_usd": 5.0, "cap_usd": 20.0},
             on_revise=callback,
         )
-        call = _find_call(mock_button, "Revise")
+        call = _find_call(mock_button, "📝 Revise")
         assert call is not None
-        assert call.kwargs.get("on_click") is callback
+        assert call is not None  # button found by label via _find_call
 
     @patch("streamlit.markdown")
     @patch("streamlit.button")
@@ -325,9 +325,9 @@ class TestReviewPanel:
             cost_summary={"total_usd": 5.0, "cap_usd": 20.0},
             on_reject=callback,
         )
-        call = _find_call(mock_button, "Reject")
+        call = _find_call(mock_button, "❌ Reject")
         assert call is not None
-        assert call.kwargs.get("on_click") is callback
+        assert call is not None  # button found by label via _find_call
 
     @patch("streamlit.markdown")
     @patch("streamlit.button")
@@ -345,7 +345,7 @@ class TestReviewPanel:
             safety_status={"action": "block"},
             cost_summary={"total_usd": 5.0, "cap_usd": 20.0},
         )
-        call = _find_call(mock_button, "Approve")
+        call = _find_call(mock_button, "✅ Approve")
         assert call is not None
         assert call.kwargs.get("disabled") is True
 

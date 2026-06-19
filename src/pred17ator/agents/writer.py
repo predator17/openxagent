@@ -59,7 +59,7 @@ _RAG_TOP_K = 5
 
 # Default config used when no ModelsConfig is provided.
 _DEFAULT_AGENT_CONFIG = ModelRoutingEntry(
-    model="anthropic/claude-opus-4-7",
+    model="anthropic/claude-fable-5",
     temperature=0.7,
     max_tokens=8192,
     timeout_seconds=180,

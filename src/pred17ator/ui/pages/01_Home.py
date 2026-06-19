@@ -46,7 +46,7 @@ def _render_run_card(run: dict[str, Any]) -> None:
     Args:
         run: Dict with ``thread_id``, ``phase``, and ``cost_usd`` keys.
     """
-    import streamlit as st  # noqa: PLC0415 (lazy import per KD-10)
+    import streamlit as st
 
     thread_id = str(run.get("thread_id", "—"))
     phase = str(run.get("phase", "—"))
@@ -60,7 +60,7 @@ def _render_review_card(review: dict[str, Any]) -> None:
     Args:
         review: Dict with ``thread_id`` key.
     """
-    import streamlit as st  # noqa: PLC0415 (lazy import per KD-10)
+    import streamlit as st
 
     thread_id = str(review.get("thread_id", "—"))
     st.markdown(f"**{thread_id}** · awaiting review")
@@ -72,7 +72,7 @@ def render() -> None:
     Reads ``active_runs`` and ``pending_reviews`` from
     ``st.session_state`` and renders cards or empty-state messages.
     """
-    import streamlit as st  # noqa: PLC0415 (lazy import per KD-10)
+    import streamlit as st
 
     active_runs: list[dict[str, Any]] = st.session_state.get(
         _ACTIVE_RUNS_KEY,

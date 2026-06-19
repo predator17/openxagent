@@ -109,7 +109,7 @@ def _make_mock_gateway(scout_output: ScoutOutput | None = None) -> AsyncMock:
     gw = AsyncMock()
     resp = MagicMock()
     resp.content = scout_output.model_dump_json()
-    resp.model_used = "x-ai/grok-4"
+    resp.model_used = "x-ai/grok-4.3"
     resp.cost = CostBreakdown(llm_usd=0.01, total_usd=0.01)
     resp.finish_reason = "stop"
     resp.fallback_chain_used = []
@@ -835,14 +835,14 @@ class TestScoutAsyncConfig:
         """Temperature and model read from ModelsConfig, not hardcoded."""
         models = ModelsConfig(
             defaults=ModelRoutingEntry(
-                model="x-ai/grok-4",
+                model="x-ai/grok-4.3",
                 temperature=0.7,
                 max_tokens=4096,
                 timeout_seconds=120,
             ),
             agents={
                 "scout": ModelRoutingEntry(
-                    model="x-ai/grok-4",
+                    model="x-ai/grok-4.3",
                     temperature=0.5,
                     max_tokens=4096,
                     timeout_seconds=60,
@@ -853,7 +853,7 @@ class TestScoutAsyncConfig:
         scout_output = _make_scout_output()
         gw.complete.return_value = MagicMock(
             content=scout_output.model_dump_json(),
-            model_used="x-ai/grok-4",
+            model_used="x-ai/grok-4.3",
             cost=CostBreakdown(llm_usd=0.01, total_usd=0.01),
             finish_reason="stop",
             fallback_chain_used=[],
@@ -872,7 +872,7 @@ class TestScoutAsyncConfig:
             await scout(state)
         gw.complete.assert_called_once()
         req_arg = gw.complete.call_args[0][0]
-        assert req_arg.model_id == "x-ai/grok-4"
+        assert req_arg.model_id == "x-ai/grok-4.3"
         assert req_arg.temperature == 0.5
         assert req_arg.max_tokens == 4096
 

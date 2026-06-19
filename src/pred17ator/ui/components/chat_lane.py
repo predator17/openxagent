@@ -72,8 +72,12 @@ def render_chat_lane(messages: list[dict[str, Any]]) -> None:
                 else:
                     st.markdown(content)
 
-    # Composer input (always rendered)
-    st.chat_input(_COMPOSER_PLACEHOLDER)
+    # Composer input — wired to session_state (TASK-026 wiring fix).
+    user_input = st.chat_input(_COMPOSER_PLACEHOLDER)
+    if user_input and user_input.strip():
+        messages.append({"role": "user", "content": user_input.strip()})
+        st.session_state["chat_messages"] = messages
+        st.rerun()
 
 
 def _render_agent_message(agent_name: str, content: str) -> None:

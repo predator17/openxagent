@@ -134,7 +134,7 @@ class TestPublishPage:
             page = _load_page("05_Publish.py")
             page.render()
         labels = [str(c.args[0]) if c.args else "" for c in mock_button.call_args_list]
-        assert "Rollback" in labels
+        assert "Rollback" in labels or "↩️ Rollback" in labels
 
     @patch("streamlit.info")
     @patch("streamlit.button", return_value=False)
