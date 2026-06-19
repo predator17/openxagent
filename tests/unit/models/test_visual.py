@@ -125,6 +125,12 @@ class TestVisualAsset:
         va = _make_asset(provider="grok-imagine")
         assert va.provider == "grok-imagine"
 
+    def test_image_accepts_any_provider(self) -> None:
+        """ADR-0035: image provider is user-selectable (any string accepted)."""
+        for provider in ("google.imagen-3", "grok.imagine", "flux.local"):
+            va = _make_asset(kind="image", provider=provider)
+            assert va.provider == provider
+
     def test_provider_minimax_video(self) -> None:
         va = _make_asset(
             kind="video",
@@ -206,15 +212,16 @@ class TestVisualAsset:
                 provider="minimax-video",
             )
 
-    def test_image_with_wrong_provider_rejected(self) -> None:
-        with pytest.raises(ValidationError, match="grok"):
-            _make_asset(
-                kind="image",
-                mime_type="image/png",
-                width_px=100,
-                height_px=100,
-                provider="minimax-video",
-            )
+    def test_image_accepts_non_grok_provider(self) -> None:
+        """ADR-0035: image provider is user-selectable (any string accepted)."""
+        va = _make_asset(
+            kind="image",
+            mime_type="image/png",
+            width_px=100,
+            height_px=100,
+            provider="google.imagen-3",
+        )
+        assert va.provider == "google.imagen-3"
 
     def test_video_with_wrong_provider_rejected(self) -> None:
         with pytest.raises(ValidationError, match="minimax"):

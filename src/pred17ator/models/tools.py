@@ -222,6 +222,11 @@ class SafetyModerationOutput(StrictModel):
 # --- §19.5 CLIP Similarity Checker ---
 
 
+# ADR-0035: Generic aliases (GrokImagine names kept for backward compat).
+ImageGenInput = GrokImagineInput
+ImageGenOutput = GrokImagineOutput
+
+
 class ClipSimilarityInput(StrictModel):
     """Input for CLIP similarity checker (Doc #7 §19.5)."""
 

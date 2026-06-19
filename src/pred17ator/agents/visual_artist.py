@@ -101,6 +101,17 @@ class VisualArtist:
             return models_config.agents["visual_artist"]
         return _DEFAULT_AGENT_CONFIG
 
+    def _get_image_tool_name(self) -> str:
+        """ADR-0035: resolve the image tool name (user-selectable provider).
+
+        Reads the ``PRED17_VISUAL_PROVIDER`` env var or defaults to
+        ``google.imagen-3``. The tool name maps to a registered tool in
+        the ToolRegistry.
+        """
+        import os  # noqa: PLC0415
+
+        return os.environ.get("PRED17_VISUAL_PROVIDER", "google.imagen-3")  # noqa: TID251
+
     async def __call__(self, state: GraphState) -> dict[str, Any]:  # noqa: PLR0911
         """Execute the Visual Artist pipeline.
 
@@ -296,9 +307,10 @@ class VisualArtist:
         fallback_used = False
 
         try:
-            grok_tool = self._tool_registry.resolve("grok.imagine")
+            tool_name = self._get_image_tool_name()
+            image_tool = self._tool_registry.resolve(tool_name)
         except Exception:
-            logger.debug("visual_artist_grok_tool_unavailable")
+            logger.debug("visual_artist_image_tool_unavailable")
             return [], False
 
         # TASK-032 (AC-03.3): resolve the MiniMax fallback tool so a Grok
@@ -307,7 +319,7 @@ class VisualArtist:
 
         for i, prompt in enumerate(image_prompts):
             asset, used_fallback = await self._generate_single_asset(
-                fallback_tool, grok_tool, prompt, reference_uris, run_uuid, i
+                fallback_tool, image_tool, prompt, reference_uris, run_uuid, i
             )
             if asset is not None:
                 assets.append(asset)
@@ -330,7 +342,7 @@ class VisualArtist:
     async def _generate_single_asset(
         self,
         fallback_tool: Any,  # noqa: ANN401
-        grok_tool: Any,  # noqa: ANN401
+        image_tool: Any,  # noqa: ANN401
         prompt: str,
         reference_uris: list[str],
         run_uuid: UUID,
@@ -356,7 +368,7 @@ class VisualArtist:
         envelope: ToolEnvelope[GrokImagineOutput] | None = None
         # Primary: Grok Imagine.
         try:
-            envelope = await grok_tool(gen_input, idempotency_key=idem_key)
+            envelope = await image_tool(gen_input, idempotency_key=idem_key)
         except NotImplementedError:
             logger.debug("visual_artist_grok_not_implemented")
         except Exception:

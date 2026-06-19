@@ -18,6 +18,10 @@ References:
 
 from __future__ import annotations
 
+import os
+
+os.environ.setdefault("PRED17_VISUAL_PROVIDER", "grok.imagine")
+
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -175,6 +179,9 @@ def _state(
             "safety": 0,
         },
     }
+
+
+os.environ.setdefault("PRED17_VISUAL_PROVIDER", "grok.imagine")
 
 
 def _make_artist(

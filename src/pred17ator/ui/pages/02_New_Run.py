@@ -42,6 +42,27 @@ def render() -> None:
 
     st.subheader(_HEADER)
 
+    # ADR-0035: user-selectable diffusion model.
+    _visual_provider_key = "visual_provider"
+    _default_provider = "google.imagen-3"
+    st.selectbox(
+        "Diffusion Model (for visuals):",
+        options=[
+            "google.imagen-3",
+            "grok.imagine",
+            "flux.local",
+        ],
+        index=0,
+        help="Select the diffusion model for image generation (ADR-0035).",
+        key=_visual_provider_key,
+    )
+    # Propagate to env for the VisualArtist agent to read (ADR-0035).
+    import os  # noqa: PLC0415
+
+    os.environ["PRED17_VISUAL_PROVIDER"] = st.session_state.get(  # noqa: TID251
+        _visual_provider_key, _default_provider
+    )
+
     demand: str = st.text_area(_DEMAND_PROMPT)
 
     if st.button(_SUBMIT_LABEL):

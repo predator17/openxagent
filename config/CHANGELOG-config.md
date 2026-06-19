@@ -180,3 +180,8 @@ entry here and a semver-bumped filename (for versioned configs).
 
 ### Added
 - `perf-budgets-v1.0.yaml` -- NFR performance budgets for TASK-046 (full cycle p50 ≤ 45min, no-video ≤ 12min, Supervisor decision p95 ≤ 200ms, 5 concurrent sessions, 20 pieces/day).
+
+## [visual-providers] - 2026-06-19
+
+### Added
+- `visual-providers.yaml` -- ADR-0035 available diffusion model providers (Google Imagen 3, Grok Imagine, Flux, MiniMax Video). User-selectable via Streamlit UI.

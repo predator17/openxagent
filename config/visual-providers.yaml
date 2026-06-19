@@ -1,0 +1,26 @@
+# config/visual-providers.yaml
+# ADR-0035: Available diffusion model providers (user-selectable via UI).
+# Each provider has a tool name (registered in ToolRegistry) + display label.
+version: "1.0"
+
+providers:
+  - id: "google.imagen-3"
+    label: "Google Imagen 3 (Banana 2 Pro)"
+    kind: "image"
+    api_type: "google_imagen"
+    default: true
+  - id: "grok.imagine"
+    label: "Grok Imagine"
+    kind: "image"
+    api_type: "grok_imagine"
+    default: false
+  - id: "flux.local"
+    label: "Flux (local)"
+    kind: "image"
+    api_type: "flux"
+    default: false
+  - id: "minimax.video"
+    label: "MiniMax Video (fallback)"
+    kind: "video"
+    api_type: "minimax"
+    default: false

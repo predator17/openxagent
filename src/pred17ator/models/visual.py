@@ -31,7 +31,7 @@ class VisualAsset(StrictModel):
     style_keywords: list[str] = Field(default_factory=list)
     clip_similarity: float = Field(ge=0.0, le=1.0)
     vlm_secondary_score: float | None = Field(ge=0.0, le=1.0, default=None)
-    provider: Literal["grok-imagine", "minimax-video"]
+    provider: str  # ADR-0035: user-selectable; image=any diffusion provider, video=minimax-video
     cost_usd: float = Field(ge=0.0)
 
     @model_validator(mode="after")
@@ -52,9 +52,8 @@ class VisualAsset(StrictModel):
             if not self.mime_type.startswith("image/"):
                 mt = self.mime_type
                 raise ValueError(f"image mime must be image/*, got {mt}")
-            if self.provider != "grok-imagine":
-                ipv = self.provider
-                raise ValueError(f"image provider must be grok, got {ipv}")
+            # ADR-0035: image provider is user-selectable (any diffusion provider).
+            # Video provider must still be minimax-video (enforced above).
         return self
 
 
