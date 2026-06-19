@@ -959,7 +959,7 @@ class XSearchOutput(StrictModel):
 ```
 - `name="x.search"`, `version="1.0"`, `is_idempotent=True` (read-only).
 
-#### 19.2 Grok Imagine (reference-image driven)
+#### 19.2 Diffusion Model Adapter (reference-image driven; ADR-0035)
 
 ```python
 class GrokImagineInput(StrictModel):

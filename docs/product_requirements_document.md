@@ -164,7 +164,7 @@ Rules are loaded at runtime; infinite re-routing is prevented by `iteration_coun
 ### WeChat Policy Engine
 - **Authoritative WeChat publish gate.** `SafetyOutput.wechat_policy_safe: bool` (Safety-Agent-owned; see §Data Models & Schemas / `SafetyOutput`). The Publisher MUST refuse to publish to WeChat unless `wechat_policy_safe == True`.
 - **Writer hint (advisory).** `WriterOutput.wechat.censorship_safe: bool` is authored by the Writer as an *advisory* hint to surface its own self-assessment of likely WeChat-policy compliance. It NEVER substitutes for the Safety-Agent gate above; in case of disagreement the Safety-Agent value wins. (Renaming this field to `wechat_policy_hint` is tracked as a non-breaking deprecation in Doc #7 §6 / Doc #10 ADR-0027.)
-- Produced by: deterministic rule set (YAML) + Mandarin-specific moderation model (Zhipu GLM-5.1 + local CN toxicity classifier).
+- Produced by: deterministic rule set (YAML) + Mandarin-specific moderation model (Zhipu GLM-5.1 (primary) + local CN toxicity classifier (hybrid keyword rule pack + local fine-tuned model; ADR-0022)).
 - Rule set versioned and updated quarterly.
 
 ### Observability
@@ -280,7 +280,7 @@ class SafetyOutput(BaseModel):
   - `style_keywords`
 
 ### Core Mechanisms
-- **Style Consistency:** Reference images embedded via Grok Imagine reference-image API + style keyword lock.
+- **Style Consistency:** Reference images embedded via the user-selected diffusion model's reference-image API + style keyword lock. Default provider: Google Imagen 3 (ADR-0035).
 - **Model Routing:** Configurable YAML file (e.g., `we_chat_draft: "zhipu/glm-4-plus"`, `quality_critic: "anthropic/claude-opus-4-7"`, or latest equivalent). OpenRouter primary; LiteLLM fallback. Claude Opus is the designated model for high-stakes tasks: Quality Critic rubric evaluation, Content Safety Agent moderation, and Supervisor routing decisions.
 - **Human Checkpoint:** LangGraph interrupt + push notification (Telegram/Discord/Slack primary, email fallback). Timeout: 30/60/120 min escalation → auto-pause + repeated notifications. No auto-publish.
 - **Quality Critic:** Rubric-based LLM-as-Judge + historical regression model. Scores emitted as structured JSON.
@@ -353,7 +353,7 @@ class SafetyOutput(BaseModel):
 **Failure Modes & Recovery Strategies**
 - **Invalid agent output** (Pydantic validation fail): Auto-retry with fallback LLM (DeepSeek) up to 3 times; log full trace; notify user.
 - **LLM rate limits / timeouts**: Exponential backoff (OpenRouter native) + automatic model fallback chain (Grok-4 → Claude Opus → Zhipu GLM → MiniMax → DeepSeek). High-stakes agents (Critic, Safety, Supervisor) prefer Claude Opus as primary; others use cost-efficient models.
-- **Grok Imagine unavailable**: Fallback to MiniMax video + cached reference images; system queues and retries every 60s.
+- **Primary image provider unavailable**: Fallback to MiniMax video + cached reference images; system queues and retries every 60s. The user-selected diffusion provider is the primary (ADR-0035).
 - **Vector DB / Memory down**: Graceful degradation to in-memory cache; alert user and pause new sessions until restored.
 - **Human reviewer SLA timeout** (default 30/60/120 min escalation): Auto-pause + repeated notifications (Telegram/Discord/Slack + email). WeChat drafts always require explicit user approval regardless of timeout. No content is published without human confirmation.
 - **Publishing failure** (API error): Rollback draft, retry once, then save to local “Drafts” folder with full error report.

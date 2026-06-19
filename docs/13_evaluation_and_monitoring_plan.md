@@ -640,7 +640,7 @@ def spearman_with_ci(critic: np.ndarray, human: np.ndarray, *, n_resamples: int 
 | ID | Question | Owner | Decision-by | Mitigation today |
 |----|----------|-------|-------------|------------------|
 | OQ-E1 | Should the Critic's per-dim weights stay frozen post-Phase-2? | Product + DS | Phase 2 retro | weights frozen 25/20/20/15/10/5/5 |
-| OQ-E2 | CN toxicity classifier model selection (placeholder in `safety-cn.yaml`) | Security Lead | Phase 1 close | dual-pass with regex + Grok-4 |
+| OQ-E2 | CN toxicity classifier: hybrid keyword + local model (ADR-0022 Accepted 2026-06-19) (placeholder in `safety-cn.yaml`) | Security Lead | Phase 1 close | dual-pass with regex + Grok-4 |
 | OQ-E3 | Golden-set growth rate vs. annotation budget | DS | Phase 2 plan | quarterly +5 |
 | OQ-E4 | Multi-arm bandit for prompt selection | DS | Phase 3 | deterministic A/B |
 | OQ-E5 | Acceptable Spearman threshold if model latency drops 10× (cheap weaker judge with ensemble) | DS | Phase 2 | maintain 0.70 |

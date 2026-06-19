@@ -786,8 +786,8 @@ These are tracked as `Proposed` ADRs (or PRD Open Questions) to be resolved duri
 
 | Tentative # | Working title                                                      | Phase target | Linked PRD Open Question |
 |-------------|--------------------------------------------------------------------|--------------|---------------------------|
-| ADR-0021 | Final video provider mix (Grok Imagine vs MiniMax pricing/quality) | End of Phase 2 | "Final video provider mix" |
-| ADR-0022 | CN toxicity classifier model selection                             | Phase 2 | "CN toxicity classifier" |
+| ~~ADR-0021~~ | ~~Final video provider mix (Grok Imagine vs MiniMax pricing/quality)~~ | **Superseded by ADR-0035** | ~~"Final video provider mix"~~ |
+| ADR-0022 | CN toxicity classifier: hybrid keyword + local model (ACCEPTED 2026-06-19) | Phase 2 | "CN toxicity classifier" |
 | ADR-0023 | Async "notify when ready" UX for video latency                     | Phase 2 | "Video latency budget" |
 | ADR-0024 | Pinecone migration trigger threshold (collection size / QPS)       | When daily runs > 30 | "Pinecone migration trigger" |
 | ADR-0025 | DINOv2 vs CLIP for style consistency (re-evaluation)               | Phase 3 | (internal) |
@@ -994,3 +994,42 @@ print(f"{(nums[-1] + 1) if nums else 1:04d}")
 ---
 
 *End of Document #10 — Architecture Decision Records v1.4.*
+
+---
+
+### ADR-0035 — User-selectable diffusion model (supersedes ADR-0021)
+
+- **Status:** Accepted · **Date:** 2026-06-19 · **Reversibility:** Type-2
+- **Supersedes:** ADR-0021 (Final video provider mix)
+- **PRD Anchors:** §Tech Stack (revised), §Core Mechanisms (revised), US-03
+- **Feature/AT IDs:** F-03, AC-03.1..03.5 (revised), AT-026..AT-038
+
+**Context.** ADR-0021 locked Grok Imagine as the sole image provider. User feedback (2026-06-19) requests user-selectable diffusion models, with Google Imagen 3 ("Banana 2 Pro") as the preferred default. The existing `VisualAsset.provider` Literal and `_kind_dimensions` validator hardcode `"grok-imagine"` as the only valid image provider, blocking any alternative.
+
+**Decision Drivers.** Provider portability (avoid lock-in); user preference; Google Imagen 3 quality; reference-image API availability across providers.
+
+**Considered Options.** (a) Keep Grok Imagine only (status quo); (b) Pluggable `DiffusionModelAdapter` Protocol with user-selectable providers; (c) Multiple hardcoded providers.
+
+**Decision.** **(b)**. Widen `VisualAsset.provider` from `Literal["grok-imagine", "minimax-video"]` to `str` (open). Introduce a `DiffusionModelAdapter` Protocol that any provider implements. Add `config/visual-providers.yaml` listing available providers. Add a Streamlit `selectbox` for model selection. Default provider: Google Imagen 3 (`google/imagen-3`). Video providers remain MiniMax-only (video is a separate kind).
+
+**Positive.** User choice; no provider lock-in; clean Protocol boundary; ADR-0021's "video provider mix" question is moot (video stays MiniMax).
+**Negative.** CLIP ≥ 0.85 gate (ADR-0004) must be verified per-provider — each provider's output is still scored by the same independent CLIP model. Mitigated by the existing injectable scorer.
+**Validation.** AT-026 (image generation), AT-036..AT-038 (CLIP gate per provider).
+
+### ADR-0022 — CN toxicity classifier: hybrid keyword + local model (Accepted)
+
+- **Status:** Accepted · **Date:** 2026-06-19 · **Reversibility:** Type-2
+- **PRD Anchors:** §WeChat Policy Engine, §Open Questions (CN classifier)
+- **Feature/AT IDs:** F-09, BR-10, AT-107..AT-110
+
+**Context.** The PRD names "local CN toxicity classifier" as the fallback behind Zhipu GLM-5.1 for WeChat policy evaluation. SPIKE-S03 was to evaluate candidate local classifiers. Implementation took a different path: TASK-034 shipped a deterministic keyword rule pack as a proxy.
+
+**Decision Drivers.** "Local" constraint (6 documents freeze this term — no API calls for the CN layer); BR-10 (P/R ≥ 0.95 release gate); zero per-evaluation cost; transparency (keyword pack is auditable).
+
+**Considered Options.** (a) LLM-as-Judge via API (violates "local" constraint in 6 docs); (b) Local fine-tuned CN toxicity model (e.g. `uer/roberta-base-finetuned-chinanews-chinese`); (c) Keyword pack only (status quo — insufficient recall); (d) Hybrid: keyword pre-filter + local model (best of both).
+
+**Decision.** **(d)** — Hybrid. The existing keyword rule pack (TASK-034) remains the fast pre-filter (catches obvious violations, < 1ms). A local fine-tuned CN toxicity model (`uer/roberta-base-finetuned-chinanews-chinese` or equivalent via `transformers`) serves as the second-pass classifier for context-dependent violations. No API calls — satisfies the "local" constraint in all 6 documents.
+
+**Positive.** Satisfies "local" requirement; zero per-eval cost; transparent; high recall via the local model.
+**Negative.** Local model weights (~500MB) must be downloaded once and cached on the VPS.
+**Validation.** BR-10 P/R ≥ 0.95 on the CN red-team subset; Doc #13 §7.6 union-recall ≥ 0.97.

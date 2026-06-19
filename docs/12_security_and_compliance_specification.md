@@ -546,7 +546,7 @@ class SafetyOutput(BaseModel):
 - **Rule sources:** YAML rule set under `config/wechat_policy/v1.x.y.yaml`, SemVer + signed; quarterly review committed via ADR-style change record.
 - **Pipeline:**
   1. Deterministic regex/keyword pass (banned topics, sensitive entities).
-  2. Mandarin moderation model — Zhipu GLM-5.1 (primary), local CN toxicity classifier (fallback if Zhipu down).
+  2. Mandarin moderation model — Zhipu GLM-5.1 (primary), local CN toxicity classifier (hybrid keyword + local fine-tuned model; ADR-0022 Accepted).
   3. Rule-vs-model disagreement triggers human review (cannot auto-pass).
 - **Update cadence:** quarterly + ad-hoc on enforcement notice; CHANGELOG-policy.md entries link to ADR id.
 - **Test coverage:** golden CN adversarial set (≥ 200 prompts) maintained under `tests/golden/wechat_policy/`.

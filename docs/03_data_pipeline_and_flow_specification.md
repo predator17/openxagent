@@ -154,7 +154,7 @@ Each stage is specified with the same six-row template: **Trigger · Inputs · P
 
 #### 4.6 Stage 6 — Visual Artist (Phase 2+)
 - **Inputs.** `current_draft.draft_markdown`, reference-image embeddings from memory (`visual_references`), `style_keywords`.
-- **Processing.** Grok Imagine reference-image API call (primary) → MiniMax fallback. CLIP cosine self-check ≥ 0.85; secondary independent VLM (LLaVA / Grok-4 vision) — no generator self-evaluation.
+- **Processing.** User-selectable diffusion provider API call (primary; default: Google Imagen 3) → MiniMax fallback (ADR-0035). CLIP cosine self-check ≥ 0.85; secondary independent VLM (LLaVA / Grok-4 vision) — no generator self-evaluation.
 - **Outputs.** `visual_assets: VisualOutput` (overwrite) — image/video URIs, prompts, similarity scores.
 - **Side effects.** External media generation API; cached locally; cost tagged.
 - **Failure mode.** Provider unavailable → MiniMax fallback + cached references; queue retry every 60 s; budget cap enforced.
@@ -173,7 +173,7 @@ Each stage is specified with the same six-row template: **Trigger · Inputs · P
 
 #### 4.9 Stage 9 — Content Safety Agent (Phase 2+)
 - **Inputs.** Final `current_draft` + `visual_assets`.
-- **Processing.** Grok-4 moderation prompt + MiniMax safety tools + (for WeChat) Zhipu GLM-5.1 + local CN toxicity classifier.
+- **Processing.** Grok-4 moderation prompt + MiniMax safety tools + (for WeChat) Zhipu GLM-5.1 + local CN toxicity classifier (hybrid keyword + local model; ADR-0022).
 - **Outputs.** `safety_report: SafetyOutput` (overwrite, PRD verbatim schema).
 - **Failure mode.** `recommended_action == "revise"` ≤ 2 times → on third pass force `block` → Human escalation.
 

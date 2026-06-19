@@ -109,7 +109,7 @@ The system is composed of **eleven** logical nodes plus four cross-cutting subsy
 | 2 | **Topic Selector** | Ranks 3 topic proposals with virality + mood scores; cites trend sources | `TrendSignals` | `TopicProposal` | DeepSeek (cost-tier) | 1 |
 | 3 | **Researcher** | RAG over Memory + web search; produces fully cited brief; re-invocable for fact fixes (≤2) | `TopicProposal` | `ResearchBrief` | Grok-4 | 1 |
 | 4 | **Writer** | Generates `draft_markdown` + per-platform adaptations (Medium/WeChat/X); confidence score | `ResearchBrief`, `messages` | `WriterOutput` | Zhipu GLM-4-Plus (WeChat); Grok-4 (general) | 1 |
-| 5 | **Visual Artist** | Reference-image-locked image/video generation via Grok Imagine; MiniMax fallback | `WriterOutput`, style refs from Memory | `VisualOutput` | Grok Imagine; MiniMax fallback | 2 |
+| 5 | **Visual Artist** | Reference-image-locked image/video generation via user-selectable diffusion model (default: Google Imagen 3); MiniMax fallback | `WriterOutput`, style refs from Memory | `VisualOutput` | User-selectable diffusion model; MiniMax fallback (ADR-0035) | 2 |
 | 6 | **Editor / Refiner** | Applies Critic suggestions and Human feedback; partial-section regeneration (US-02) | `WriterOutput` + `CriticOutput` ∪ `UserFeedback` | `WriterOutput` (revised) | Grok-4 | 1 |
 | 7 | **Quality Critic** | Rubric-based LLM-as-Judge + historical regression model; emits structured JSON | `WriterOutput`, `VisualOutput?` | `CriticOutput` | **Claude Opus** (high-stakes per PRD) | 1 |
 | 8 | **Content Safety Agent** | Pre-Publisher gate; toxicity / bias / WeChat policy / misinformation flags | `WriterOutput`, `VisualOutput?` | `SafetyOutput` | **Claude Opus** + MiniMax safety + Zhipu GLM-5.1 (CN) | 2 |
@@ -647,7 +647,7 @@ flowchart LR
 | Tool | Used By | I/O Contract |
 |------|---------|--------------|
 | X semantic / keyword search | Scout | `XSearchInput → XSearchResult` |
-| Grok Imagine (reference-image payload) | Visual Artist | `ImaginePayload → ImagineResult` |
+| User-selectable diffusion provider (reference-image payload; ADR-0035) | Visual Artist | `ImaginePayload → ImagineResult` |
 | Medium / WeChat / X publisher adapters | Publisher | `PublishRequest → PublishReceipt` |
 | Content Safety moderation | Safety Agent | `SafetyRequest → SafetyOutput` |
 | CLIP similarity checker | Visual Artist, Critic | `ClipPair → ClipScore` |

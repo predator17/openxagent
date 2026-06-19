@@ -418,7 +418,7 @@ Mandatory pre-publish gate. The user receives a notification within < 30 s of re
 **Owner agents:** Content Safety Agent + WeChat Policy Engine. **Phase:** 2 (M for Phase 2). **Schema:** `SafetyOutput`.
 
 #### 13.1 Description
-Pre-Publisher gate that screens for toxicity, bias, misinformation, and platform-specific policy risk. Mandarin-specific moderation runs through Zhipu GLM-5.1 + local CN toxicity classifier.
+Pre-Publisher gate that screens for toxicity, bias, misinformation, and platform-specific policy risk. Mandarin-specific moderation runs through Zhipu GLM-5.1 + local CN toxicity classifier (hybrid keyword + local model; ADR-0022).
 
 #### 13.2 Functional requirements
 - FR-09.1 Run Grok-4 moderation prompt + MiniMax safety tools on every draft.

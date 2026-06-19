@@ -843,7 +843,8 @@ flowchart TD
 #### Spike / Exploration Tasks (non-TDD, time-boxed)
 
 **Task ID:** SPIKE-S01
-**Title:** Grok Imagine reference-image API capability spike
+**Status:** Superseded by ADR-0035 (2026-06-19)
+**Title:** Grok Imagine reference-image API capability spike (SUPERSEDED)
 **Description:** Time-boxed exploration of Grok Imagine reference-image semantics (number of refs, max image size, watermarking, latency variance). Output: written PoC report + an ADR proposal updating ADR-0021. No production code.
 **Source Documents:** PRD §Core Mechanisms; ADR-0021 (open).
 **Acceptance Criteria:**
@@ -855,7 +856,8 @@ flowchart TD
 **Risks / Notes:** No code paths added; PoC notebooks live under `notebooks/spikes/`.
 
 **Task ID:** SPIKE-S02
-**Title:** LangGraph 1.1 interrupt + checkpoint patterns
+**Status:** Absorbed by TASK-023/027/028 implementation (2026-06-18) — interrupt semantics + checkpoint patterns discovered empirically during development
+**Title:** LangGraph 1.1 interrupt + checkpoint patterns (ABSORBED)
 **Description:** Spike on LangGraph 1.1 `interrupt()` semantics, partial-state replay, and checkpoint compaction; verifies migration assumptions for ADR-0029.
 **Source Documents:** ADR-0001, ADR-0029.
 **Acceptance Criteria:**
@@ -866,7 +868,8 @@ flowchart TD
 **Risks / Notes:** Strictly research; no production code.
 
 **Task ID:** SPIKE-S03
-**Title:** CN toxicity classifier evaluation
+**Status:** Absorbed by ADR-0022 (Accepted 2026-06-19) — hybrid keyword + local model decision ratified
+**Title:** CN toxicity classifier evaluation (ABSORBED by ADR-0022)
 **Description:** Evaluate candidate CN classifiers (`uer/roberta-base-finetuned-chinanews-chinese`, alternatives) on a labelled WeChat-policy red-team set; output ratified ADR-0022.
 **Source Documents:** PRD Open Questions; ADR-0022 (open).
 **Acceptance Criteria:**

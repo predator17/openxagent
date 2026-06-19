@@ -588,7 +588,7 @@ This section documents the **purpose, system contract, key variables, output sch
 #### 13.7 Visual Artist — P-13 `image_prompt`, P-13b `style_lock`
 
 - **Purpose.** Translate draft + brand reference images into a Grok-Imagine tool call (P-13) and pre-flight a style-lock manifest (P-13b) carrying the reference-image IDs and `style_keywords`.
-- **Mode.** P-13 is `tool_call` (the LLM emits a `grok_imagine.generate` call with `reference_image_ids`); P-13b is `json`.
+- **Mode.** P-13 is `tool_call` (the LLM emits a `diffusion.generate` call with `reference_image_ids` (provider is user-selected; ADR-0035)); P-13b is `json`.
 - **Edge case.** CLIP score on returned asset < 0.85 → automatic regen (≤ 2 attempts, then escalate to Human). PRD §US-03 / §Evaluation Strategy.
 
 #### 13.8 Critic — P-14 `rubric_eval`, P-15 `delta_explain`
