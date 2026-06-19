@@ -21,17 +21,21 @@ from pred17ator.models.base import StrictModel
 
 
 class CycleBoundsConfig(StrictModel):
-    """Cycle-bound limits for editor-critic, visual-artist, etc.
+    """Cycle-bound limits per Doc #7 §12.2 (authoritative frozen keys).
+
+    Keys mirror the runtime ``IterationKey`` Literal (``editor_critic,
+    researcher, human_editor, safety``) and the limits in
+    ``config/cycle-policy-v1.0.yaml``.
 
     References:
-        - Doc #6 section 18.1
-        - PRD High-Level Architecture
+        - Doc #7 §12.2 (authoritative — overrides Doc #6 §18.1)
+        - PRD §Cycle Bounds
     """
 
     editor_critic: int
-    visual_artist: int
     researcher: int
-    writer_safety: int
+    human_editor: int
+    safety: int
 
 
 class ThresholdsConfig(StrictModel):

@@ -803,11 +803,11 @@ class Tool[I: BaseModel, O: BaseModel](Protocol):
 
 ```yaml
 # config/default.yaml
-cycle_bounds:           # PRD §High-Level Architecture, HLD §7
+cycle_bounds:           # PRD §Cycle Bounds; Doc #7 §12.2 (authoritative frozen keys)
   editor_critic: 3
-  visual_artist: 2
-  researcher: 5
-  writer_safety: 2
+  researcher: 2
+  human_editor: 5
+  safety: 2
 
 thresholds:
   clip_min: 0.85        # PRD §Evaluation

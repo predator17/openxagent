@@ -4,11 +4,11 @@
 # Every threshold/limit has a PRD anchor comment (R-CFG-01).
 # Validated at startup against Pydantic StrictModel (R-CFG-02).
 
-cycle_bounds:             # PRD High-Level Architecture; HLD 7
+cycle_bounds:             # PRD High-Level Architecture; HLD 7; Doc #7 §12.2 (authoritative)
   editor_critic: 3
-  visual_artist: 2
-  researcher: 5
-  writer_safety: 2
+  researcher: 2
+  human_editor: 5
+  safety: 2
 
 thresholds:               # PRD Evaluation; PRD NFRs
   clip_min: 0.85          # PRD Evaluation - CLIP similarity

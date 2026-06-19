@@ -15,6 +15,7 @@ References:
 from __future__ import annotations
 
 from contextlib import contextmanager, suppress
+import hashlib
 from typing import Any, TypedDict
 
 import structlog
@@ -45,7 +46,11 @@ _SAMPLING_DIVISOR = 10
 class TraceSampler:
     """Deterministic 10% trace sampler based on thread_id hash.
 
-    Sampling decision: ``hash(thread_id) % 10 == 0`` means sampled.
+    Sampling decision: ``int(sha256(thread_id).hexdigest(), 16) % 10 == 0``
+    means sampled. Uses SHA-256 so the decision is stable across processes
+    (Python's built-in ``hash()`` is randomised via ``PYTHONHASHSEED`` and
+    cannot satisfy the deterministic-sampling contract).
+
     Three override conditions force 100% capture:
     - ``level`` is ``"ERROR"`` or ``"WARN"`` — always sample errors/warnings.
     - ``safety_blocked == True`` — always sample safety blocks.
@@ -81,7 +86,8 @@ class TraceSampler:
             return True
         if safety_blocked:
             return True
-        return hash(thread_id) % _SAMPLING_DIVISOR == 0
+        digest = int(hashlib.sha256(thread_id.encode("utf-8")).hexdigest(), 16)
+        return digest % _SAMPLING_DIVISOR == 0
 
 
 # ---------------------------------------------------------------------------

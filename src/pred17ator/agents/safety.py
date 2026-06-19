@@ -122,6 +122,27 @@ class SafetyAgent:
             )
             return self._error_result(run_uuid)
 
+        # TASK-033 / Doc #3 §13: force-block after the safety re-run
+        # budget is exhausted. The ``safety`` cycle counter is bumped by
+        # the Supervisor each time the node runs; when it reaches
+        # ``_MAX_RE_RUNS`` the verdict is clamped to ``block`` so the
+        # Publisher can never approve repeatedly-failing content.
+        iteration_count = state.get("iteration_count") or {}
+        safety_runs = int(iteration_count.get("safety", 0))
+        if safety_runs >= _MAX_RE_RUNS and safety_output.recommended_action != "block":
+            logger.warning(
+                "safety_rerun_exhausted_force_block",
+                safety_runs=safety_runs,
+                limit=_MAX_RE_RUNS,
+                correlation_id=str(run_uuid),
+            )
+            safety_output = safety_output.model_copy(
+                update={
+                    "passed": False,
+                    "recommended_action": "block",
+                },
+            )
+
         logger.info(
             "safety_complete",
             passed=safety_output.passed,

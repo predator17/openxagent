@@ -39,7 +39,11 @@ from pred17ator.observability.redaction import PIIScrubber
 
 
 class TestTraceSamplerHashSampling:
-    """10% sampling: ``hash(thread_id) % 10 == 0`` determines sampling."""
+    """10% sampling: ``int(sha256(thread_id), 16) % 10 == 0`` determines sampling.
+
+    Uses SHA-256 (not Python's randomised ``hash()``) so the decision is
+    stable across processes (Doc #12 §18.2 deterministic-sampling contract).
+    """
 
     def test_thread_sampled(self) -> None:
         """Find a thread_id that hashes to % 10 == 0 and verify sampled."""
@@ -73,10 +77,18 @@ class TestTraceSamplerHashSampling:
             assert sampler.should_sample(tid) == first
 
     def test_hash_value_verification(self) -> None:
-        """Verify specific hash behavior: hash("thread-0") % 10."""
+        """Verify deterministic SHA-256 sampling decision for "thread-0".
+
+        The sampler MUST use a process-stable hash (SHA-256), NOT Python's
+        built-in ``hash()`` (which is randomised via PYTHONHASHSEED and
+        therefore non-deterministic across processes — Doc #12 §18.2
+        requires deterministic sampling).
+        """
+        import hashlib
+
         sampler = TraceSampler()
-        # Use Python's built-in hash; verify the specific thread-0 result
-        expected = hash("thread-0") % 10 == 0
+        digest = int(hashlib.sha256(b"thread-0").hexdigest(), 16)
+        expected = digest % 10 == 0
         assert sampler.should_sample("thread-0") == expected
 
 
