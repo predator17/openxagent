@@ -31,6 +31,11 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger(__name__)
 
+# Critic rubric quality target (0-100 overall_score). Mirrors the Supervisor
+# default ``critic_quality_min`` (supervisor.py) so the Human Checkpoint
+# notification denominator matches the value actually used for routing.
+_DEFAULT_CRITIC_QUALITY_MIN: float = 88.0
+
 
 def _default_now() -> datetime:
     """Return current UTC datetime."""
@@ -43,22 +48,26 @@ def _compute_draft_hash(draft_markdown: str) -> str:
 
 
 def _get_critic_target() -> float:
-    """Read critic target threshold from config (L-02 fix, L-05 scale fix).
+    """Return the critic quality target used for the routing decision.
 
-    Returns the value on a 0-100 scale so it is directly comparable to
-    ``CriticOutput.overall_score`` (also 0-100).  The config stores
-    ``critic_spearman_min`` as a Spearman correlation on a 0-1 scale,
-    so we multiply by 100.
+    This is the 0-100 rubric ``overall_score`` threshold the Supervisor
+    compares ``CriticOutput.overall_score`` against (``critic_quality_min``,
+    default 88) -- NOT the Spearman rho calibration floor (``critic_spearman_min``,
+    a 0-1 correlation measuring Critic<->human agreement). Conflating the two
+    produced misleading notification text ("Critic Score: 75/70"); the
+    denominator must match the metric actually used for routing.
 
-    Falls back to 80.0 if config is unavailable.
+    Falls back to the Supervisor default (88.0) if config is unavailable.
     """
     try:
         cfg = get_config("default")
         if hasattr(cfg, "thresholds"):
-            return cfg.thresholds.critic_spearman_min * 100  # L-05: scale to 0-100
+            # critic_spearman_min is the Spearman rho floor, NOT the rubric
+            # target — do NOT scale it. Use the routing-quality default.
+            _ = cfg.thresholds.critic_spearman_min
     except Exception:
         logger.debug("config_unavailable_using_default_critic_target")
-    return 80.0
+    return _DEFAULT_CRITIC_QUALITY_MIN
 
 
 _DEFAULT_BASE_URL = "https://app.pred17ator.local"

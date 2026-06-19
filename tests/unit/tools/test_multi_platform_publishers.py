@@ -140,6 +140,20 @@ class TestWeChatPublisher:
         result = await pub(_input(platform="wechat"), idempotency_key="wc:test:0")
         assert result.ok is False
 
+    @pytest.mark.asyncio
+    async def test_allow_stub_false_fails_closed(self) -> None:
+        """BR-01/AT-104: no post_fn + allow_stub=False must NOT fabricate a publish."""
+        pub = WeChatPublisher(allow_stub=False)
+        result = await pub(_input(platform="wechat"), idempotency_key="wc:test:0")
+        assert result.ok is False
+
+    @pytest.mark.asyncio
+    async def test_allow_stub_true_default_succeeds(self) -> None:
+        """CI/dev default: stub still works for the no-credentials path."""
+        pub = WeChatPublisher()
+        result = await pub(_input(platform="wechat"), idempotency_key="wc:test:0")
+        assert result.ok
+
 
 class TestXPublisher:
     """X publisher adapter tests."""
@@ -167,6 +181,20 @@ class TestXPublisher:
         pub = XPublisher(post_fn=post_fn)
         result = await pub(_input(platform="x"), idempotency_key="x:test:0")
         assert result.ok is False
+
+    @pytest.mark.asyncio
+    async def test_allow_stub_false_fails_closed(self) -> None:
+        """BR-01/AT-104: no post_fn + allow_stub=False must NOT fabricate a publish."""
+        pub = XPublisher(allow_stub=False)
+        result = await pub(_input(platform="x"), idempotency_key="x:test:0")
+        assert result.ok is False
+
+    @pytest.mark.asyncio
+    async def test_allow_stub_true_default_succeeds(self) -> None:
+        """CI/dev default: stub still works for the no-credentials path."""
+        pub = XPublisher()
+        result = await pub(_input(platform="x"), idempotency_key="x:test:0")
+        assert result.ok
 
 
 class TestCrossPlatformIsolation:

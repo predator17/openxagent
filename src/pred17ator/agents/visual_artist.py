@@ -27,8 +27,6 @@ import structlog
 from pred17ator.config.models import ModelRoutingEntry, ModelsConfig
 from pred17ator.llm._gateway_types import LLMRequest
 from pred17ator.models.tools import (
-    ClipSimilarityInput,
-    ClipSimilarityOutput,
     GrokImagineInput,
     GrokImagineOutput,
     ToolEnvelope,
@@ -293,7 +291,7 @@ class VisualArtist:
         reference_uris: list[str],
         run_uuid: UUID,
     ) -> tuple[list[VisualAsset], bool]:
-        """Generate VisualAssets via grok_imagine + CLIP self-check."""
+        """Generate VisualAssets via grok_imagine (+ MiniMax fallback) + CLIP gate."""
         assets: list[VisualAsset] = []
         fallback_used = False
 
@@ -303,24 +301,50 @@ class VisualArtist:
             logger.debug("visual_artist_grok_tool_unavailable")
             return [], False
 
+        # TASK-032 (AC-03.3): resolve the MiniMax fallback tool so a Grok
+        # 5xx/503 transparently retries via MiniMax (PRD §Error Handling).
+        fallback_tool = self._resolve_fallback_tool()
+
         for i, prompt in enumerate(image_prompts):
-            asset = await self._generate_single_asset(
-                grok_tool, prompt, reference_uris, run_uuid, i
+            asset, used_fallback = await self._generate_single_asset(
+                fallback_tool, grok_tool, prompt, reference_uris, run_uuid, i
             )
             if asset is not None:
                 assets.append(asset)
+                fallback_used = fallback_used or used_fallback
 
         return assets, fallback_used
 
+    def _resolve_fallback_tool(self) -> Any:  # noqa: ANN401
+        """Resolve the MiniMax fallback tool (TASK-032).
+
+        Returns the ``minimax.video`` tool when registered; otherwise ``None``
+        (no fallback available — primary-only generation).
+        """
+        try:
+            return self._tool_registry.resolve("minimax.video")
+        except Exception:
+            logger.debug("visual_artist_no_minimax_fallback")
+            return None
+
     async def _generate_single_asset(
         self,
+        fallback_tool: Any,  # noqa: ANN401
         grok_tool: Any,  # noqa: ANN401
         prompt: str,
         reference_uris: list[str],
         run_uuid: UUID,
         index: int,
-    ) -> VisualAsset | None:
-        """Generate one asset via grok_imagine + CLIP check."""
+    ) -> tuple[VisualAsset | None, bool]:
+        """Generate one asset via grok_imagine (+ MiniMax fallback) + CLIP gate.
+
+        Returns ``(asset, fallback_used)``. Tries Grok Imagine first; on
+        failure (5xx/NotImplementedError) retries once via MiniMax when a
+        fallback tool is registered (TASK-032, AC-03.3, PRD §Error Handling).
+        The image asset's ``provider`` stays ``grok-imagine`` per the
+        ``VisualAsset`` validator; ``fallback_used`` on ``VisualOutput``
+        records that MiniMax produced the bytes.
+        """
         idem_key = f"{run_uuid}:visual:{index}"
         gen_input = GrokImagineInput(
             prompt=prompt,
@@ -328,29 +352,46 @@ class VisualArtist:
             style_keywords=[],
             kind="image",
         )
+        fallback_used = False
+        envelope: ToolEnvelope[GrokImagineOutput] | None = None
+        # Primary: Grok Imagine.
         try:
-            envelope: ToolEnvelope[GrokImagineOutput] = await grok_tool(
-                gen_input,
-                idempotency_key=idem_key,
-            )
+            envelope = await grok_tool(gen_input, idempotency_key=idem_key)
         except NotImplementedError:
             logger.debug("visual_artist_grok_not_implemented")
-            return None
         except Exception:
             logger.debug("visual_artist_grok_call_failed")
-            return None
 
-        if not envelope.ok or envelope.value is None:
-            return None
+        # Fallback: MiniMax (TASK-032) when primary failed and a tool exists.
+        if (envelope is None or not envelope.ok) and fallback_tool is not None:
+            try:
+                fb_envelope: ToolEnvelope[GrokImagineOutput] = await fallback_tool(
+                    gen_input, idempotency_key=f"{idem_key}:minimax"
+                )
+                envelope = fb_envelope
+                if fb_envelope.ok and fb_envelope.value is not None:
+                    fallback_used = True
+                    logger.info(
+                        "visual_fallback_succeeded",
+                        provider="minimax-video",
+                        index=index,
+                    )
+            except Exception:
+                logger.debug("visual_artist_minimax_fallback_failed")
+
+        if envelope is None or not envelope.ok or envelope.value is None:
+            return None, fallback_used
 
         asset = envelope.value.asset
 
-        # CLIP self-check via clip.similarity tool.
+        # CLIP self-check via the StyleConsistencyGate (ADR-0004, BR-08) —
+        # the gate wraps clip.similarity and adds an independent VLM
+        # secondary scorer + anti-self-eval guard.
         clip_score = await self._clip_self_check(asset.uri, reference_uris, run_uuid, index)
         if clip_score is not None:
             asset = asset.model_copy(update={"clip_similarity": clip_score})
 
-        return asset
+        return asset, fallback_used
 
     async def _clip_self_check(
         self,
@@ -359,28 +400,50 @@ class VisualArtist:
         run_uuid: UUID,
         index: int,
     ) -> float | None:
-        """Run CLIP similarity check via the clip.similarity tool."""
+        """Run the CLIP style-consistency gate (ADR-0004, BR-08).
+
+        Routes through ``StyleConsistencyGate`` which wraps the
+        ``clip.similarity`` tool, adds an independent VLM secondary scorer
+        (AC-03.2), and rejects generator self-evaluation by design. Returns
+        the CLIP cosine score (``None`` if the gate/tools are unavailable).
+        """
         try:
             clip_tool = self._tool_registry.resolve("clip.similarity")
         except Exception:
             logger.debug("visual_artist_clip_tool_unavailable")
             return None
 
-        clip_input = ClipSimilarityInput(
-            candidate_uri=candidate_uri,
-            reference_uris=reference_uris,
-        )
         try:
-            envelope: ToolEnvelope[ClipSimilarityOutput] = await clip_tool(
-                clip_input,
+            from pred17ator.tools.images.clip_similarity import (  # noqa: PLC0415
+                StyleConsistencyGate,
+            )
+        except Exception:
+            logger.debug("visual_artist_style_gate_unavailable")
+            return None
+
+        # The gate only requires a callable clip tool; the registry returns a
+        # generic Tool[Any, Any] whose __call__ is structurally compatible.
+        gate = StyleConsistencyGate(clip_tool, threshold=_CLIP_THRESHOLD)  # type: ignore[arg-type]
+        try:
+            passed, clip_score, vlm_score, vlm_disagree = await gate.evaluate(
+                candidate_uri,
+                reference_uris,
                 idempotency_key=f"{run_uuid}:clip:{index}",
             )
         except (NotImplementedError, Exception):
             return None
 
-        if envelope.ok and envelope.value is not None:
-            return envelope.value.cosine_avg
-        return None
+        if vlm_disagree:
+            # AC-03.2: independent VLM disagrees with CLIP by > 0.15 → flag.
+            logger.warning(
+                "visual_vlm_disagreement",
+                clip_score=clip_score,
+                vlm_score=vlm_score,
+                index=index,
+                correlation_id=str(run_uuid),
+            )
+        _ = passed  # gate decision logged via VisualOutput.style_consistency_passed
+        return clip_score
 
     # ------------------------------------------------------------------
     # Guards + helpers

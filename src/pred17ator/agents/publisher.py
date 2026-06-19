@@ -76,21 +76,62 @@ class Publisher:
         prompt_loader: PromptLoader | None = None,
         gateway: Any | None = None,  # noqa: ANN401
         models_config: Any | None = None,  # noqa: ANN401
+        require_safety: bool = False,
+        drafts_dir: str | None = None,
+        thread_id: str | None = None,
     ) -> None:
-        """Initialise Publisher with optional DI."""
+        """Initialise Publisher with optional DI.
+
+        Args:
+            medium_adapter: MediumPublisher adapter (DI for testing).
+            prompt_loader: PromptLoader for P-24 prompt rendering.
+            gateway: Optional LLM gateway (unused in Phase 1).
+            models_config: Optional per-agent model config.
+            require_safety: when True, refuse to publish if no real
+                ``safety_report`` is present (Phase-2 production defence).
+                Default False preserves the Phase-1 path (no Safety Agent
+                until TASK-033) where a synthetic safety report is created
+                and the human gate + ``_safety_gate`` validator remain the
+                authoritative guards (BR-01, ADR-0027).
+            drafts_dir: local folder for failed-publish rollback (FR-10.4 /
+                FR-17.5). When None (default), reads ``PRED17_PUBLISHER_DRAFTS_DIR``
+                from settings; when empty/unset the Medium adapter disables the
+                rollback-to-drafts safety net (CI default).
+            thread_id: LangGraph thread identifier used to scope the publish
+                idempotency key (BR-11 / AT-105 replay-safety). When None the
+                legacy ``default-thread`` fallback is used (CI only); production
+                wiring MUST supply the real thread_id so publish keys do not
+                collide across threads.
+        """
+        from pathlib import Path  # noqa: PLC0415
+
         from pred17ator.tools.publishing.medium import (  # noqa: PLC0415
             MediumPublisher as _MediumPublisher,
         )
 
         if medium_adapter is None:
-            self._adapter: _MediumPublisher = _MediumPublisher()
+            resolved_drafts = drafts_dir
+            if resolved_drafts is None:
+                # FR-10.4: source the drafts folder from settings so
+                # production wiring activates the rollback safety net
+                # without every call site passing it explicitly.
+                try:
+                    from pred17ator.settings import get_settings  # noqa: PLC0415
+
+                    resolved_drafts = get_settings().publisher_drafts_dir or None
+                except Exception:
+                    resolved_drafts = None
+            adapter_drafts = Path(resolved_drafts) if resolved_drafts else None
+            self._adapter: _MediumPublisher = _MediumPublisher(drafts_dir=adapter_drafts)
         else:
             self._adapter = medium_adapter
         self._prompt_loader = prompt_loader
         self._gateway = gateway
         self._models_config = models_config
+        self._require_safety = require_safety
+        self._thread_id = thread_id
 
-    async def __call__(
+    async def __call__(  # noqa: PLR0911
         self,
         state: GraphState,
     ) -> dict[str, Any]:
@@ -143,6 +184,15 @@ class Publisher:
         # --- Step 2: Safety report (synthetic if None) ---
         safety_report = state.get("safety_report")
         if safety_report is None:
+            if self._require_safety:
+                # Phase-2 production defence: a real SafetyOutput is the
+                # authoritative pre-Publisher gate (ADR-0027); refuse to
+                # fabricate an approval when none exists.
+                logger.warning(
+                    "publisher_safety_required_missing",
+                    correlation_id=correlation_id,
+                )
+                return self._error_result(correlation_id)
             safety_report = self._create_synthetic_safety()
             logger.debug(
                 "publisher_synthetic_safety",
@@ -150,10 +200,17 @@ class Publisher:
             )
 
         # --- Step 3: Build PublishRequest ---
+        # BR-11 / AT-105 replay-safety: scope the idempotency key by the real
+        # thread_id (when wired) so publish keys never collide across threads.
+        # The publisher iteration defaults to 1 (publisher is not a cycle-
+        # counter node); a per-thread counter can override this when needed.
+        thread_id = self._thread_id or _DEFAULT_THREAD_ID
+        ic = state.get("iteration_count") or {}
+        publisher_iter = int(ic.get("publisher", 1))
         idem_key = make_idempotency_key(
-            _DEFAULT_THREAD_ID,
+            thread_id,
             "publisher.medium",
-            1,
+            publisher_iter,
         )
         platform = "medium"
 

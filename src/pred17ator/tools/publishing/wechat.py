@@ -65,16 +65,24 @@ class WeChatPublisher:
         post_fn: Callable[..., Awaitable[dict[str, Any]]] | None = None,
         *,
         require_policy_safe: bool = True,
+        allow_stub: bool = True,
     ) -> None:
         """Initialise with an injectable HTTP post function.
 
         Args:
             post_fn: async callable (request) -> receipt_dict. If None,
-                uses the stub (returns a canned receipt).
+                uses the stub (returns a canned receipt) when ``allow_stub``
+                is True; otherwise raises (fail-closed).
             require_policy_safe: enforce wechat_policy_safe gate (default True).
+            allow_stub: permit the credential-less stub receipt when no
+                ``post_fn`` is supplied (default True for CI/dev). Production
+                wiring MUST set ``allow_stub=False`` (or inject a real
+                ``post_fn``) so a missing adapter surfaces loudly instead of
+                fabricating a publish (BR-01 / AT-104).
         """
         self._post_fn = post_fn
         self._require_policy_safe = require_policy_safe
+        self._allow_stub = allow_stub
 
     async def __call__(
         self,
@@ -98,8 +106,14 @@ class WeChatPublisher:
         try:
             if self._post_fn is not None:
                 result = await self._post_fn(request)
-            else:
+            elif self._allow_stub:
                 result = self._stub_receipt(idempotency_key)
+            else:
+                # Fail-closed: no real post_fn and stubs disabled (production).
+                raise NotImplementedError(  # noqa: TRY301
+                    "WeChatPublisher has no post_fn and allow_stub=False; "
+                    "inject a real post_fn or enable the stub only in CI/dev."
+                )
 
             receipt = PublishReceipt(
                 platform="wechat",

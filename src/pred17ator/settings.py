@@ -11,6 +11,8 @@ Env-var overrides (prefix ``PRED17_``):
     * ``PRED17_CHECKPOINTER__BACKEND``      — ``sqlite`` (default) | ``postgres``
     * ``PRED17_CHECKPOINTER__SQLITE_PATH``  — sqlite DB path (default ``checkpoints.sqlite``)
     * ``PRED17_CHECKPOINTER__POSTGRES_DSN`` — Postgres DSN (Phase 2 / TASK-044)
+    * ``PRED17_PUBLISHER_DRAFTS_DIR``       — local Drafts folder for failed-publish
+      rollback (FR-10.4 / FR-17.5). Empty disables the safety net (CI default).
 
 References:
     - PRD §Configuration Versioning
@@ -43,6 +45,10 @@ class Settings(BaseSettings):  # type: ignore[misc]
     )
 
     checkpointer: CheckpointerConfig = CheckpointerConfig()
+    # FR-10.4 / FR-17.5: local folder where failed publishes are saved with a
+    # full error report before rollback. Empty string disables the safety net
+    # (CI default); production MUST set PRED17_PUBLISHER_DRAFTS_DIR.
+    publisher_drafts_dir: str = ""
 
 
 @lru_cache(maxsize=1)

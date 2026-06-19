@@ -538,13 +538,20 @@ class TestHumanCheckpointNode:
 
 
 class TestCriticTargetScale:
-    """L-05: Verify _get_critic_target returns 0-100 scale."""
+    """Verify _get_critic_target returns the routing quality threshold (0-100).
+
+    The notification denominator must be ``critic_quality_min`` (the rubric
+    overall_score floor the Supervisor routes on, default 88) — NOT the
+    Spearman rho calibration floor (a 0-1 correlation measuring Critic<->human
+    agreement) scaled up. Using the wrong metric produced misleading text
+    like "Critic Score: 75/70".
+    """
 
     def test_critic_target_scaled_to_hundred(self) -> None:
-        """Config stores 0.70 (0-1 scale); returned value must be >= 1.0."""
+        """Target equals the Supervisor's critic_quality_min (88), not spearman*100."""
         from unittest.mock import MagicMock
 
-        from pred17ator.graph.interrupts import _get_critic_target
+        from pred17ator.graph.interrupts import _DEFAULT_CRITIC_QUALITY_MIN, _get_critic_target
 
         mock_cfg = MagicMock()
         mock_cfg.thresholds.critic_spearman_min = 0.70
@@ -552,12 +559,12 @@ class TestCriticTargetScale:
         with patch("pred17ator.graph.interrupts.get_config", return_value=mock_cfg):
             result = _get_critic_target()
 
-        # 0.70 * 100 = 70.0, which is >= 1.0 (proves scale conversion)
-        assert result >= 1.0, f"Expected scale-converted value >= 1.0, got {result}"
-        assert result == pytest.approx(70.0)
+        # Must be the rubric quality floor (88), not the Spearman floor (0.70).
+        assert result == _DEFAULT_CRITIC_QUALITY_MIN, f"got {result}"
+        assert result == pytest.approx(88.0)
 
     def test_critic_target_notification_body_scaled(self) -> None:
-        """End-to-end: notification payload critic_target is on 0-100 scale."""
+        """End-to-end: notification payload critic_target is the quality floor."""
         from pred17ator.graph.interrupts import _build_payload
 
         mock_cfg = MagicMock()
@@ -567,9 +574,9 @@ class TestCriticTargetScale:
         with patch("pred17ator.graph.interrupts.get_config", return_value=mock_cfg):
             payload = _build_payload(state, "# Test draft", "sha256:abc", "t:human:0", "medium")
 
-        # critic_target in the notification must be on the same 0-100 scale
-        # as CriticOutput.overall_score
-        assert payload.critic_target >= 1.0, f"got {payload.critic_target}"
+        # critic_target in the notification must be the same 0-100 rubric
+        # quality floor the Supervisor routes on, NOT the Spearman rho floor.
+        assert payload.critic_target == pytest.approx(88.0), f"got {payload.critic_target}"
 
 
 class TestHumanCheckpointHmacVerification:

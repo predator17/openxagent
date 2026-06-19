@@ -133,7 +133,7 @@ def _mock_tool_registry(grok: AsyncMock | None = None, clip: AsyncMock | None = 
             return grok
         if name == "clip.similarity":
             return clip
-        raise ValueError("unknown tool")  # noqa: TRY003
+        raise ValueError("unknown tool")
 
     reg.resolve = resolve
     return reg
@@ -301,3 +301,50 @@ class TestReplayDeterminism:
         assert vo1.assets[0].asset_id == vo2.assets[0].asset_id
         assert vo1.avg_clip_similarity == vo2.avg_clip_similarity
         assert vo1.assets[0].uri == vo2.assets[0].uri
+
+
+class TestMiniMaxFallbackWiring:
+    """TASK-032 (AC-03.3): Grok->MiniMax fallback is wired into the agent."""
+
+    @pytest.mark.asyncio
+    async def test_minimax_fallback_used_when_grok_unavailable(self) -> None:
+        """minimax.video registered + Grok fails -> generation falls back to MiniMax."""
+        # Grok raises (simulated 5xx/NotImplementedError) so the agent
+        # falls back to MiniMax (TASK-032, AC-03.3).
+        grok = AsyncMock()
+        grok.side_effect = NotImplementedError("grok unavailable")
+        minimax = AsyncMock()
+        # The fallback produces an image asset (provider stays grok-imagine
+        # per the VisualAsset validator; fallback_used is the signal).
+        minimax_asset = _visual_asset(clip=0.88)
+        minimax.return_value = SimpleNamespace(ok=True, value=SimpleNamespace(asset=minimax_asset))
+        reg = MagicMock()
+
+        def resolve(name: str) -> Any:
+            if name == "grok.imagine":
+                return grok
+            if name == "clip.similarity":
+                return _mock_clip_tool(0.88)
+            if name == "minimax.video":
+                return minimax
+            raise ValueError("unknown tool")
+
+        reg.resolve = resolve
+        artist = _make_artist(tools=reg)
+        result = await artist(_state())
+        vo = result["visual_assets"]
+        # MiniMax produced an asset → fallback_used reflected on the output.
+        assert vo is not None
+        assert len(vo.assets) >= 1
+        assert vo.fallback_used is True
+
+    @pytest.mark.asyncio
+    async def test_no_fallback_when_minimax_not_registered(self) -> None:
+        """Without a minimax.video tool, primary-only generation runs (no orchestrator)."""
+        grok = _mock_grok_tool(0.90)
+        reg = _mock_tool_registry(grok=grok)  # no minimax.video registered
+        artist = _make_artist(tools=reg)
+        result = await artist(_state())
+        vo = result["visual_assets"]
+        assert vo is not None
+        assert vo.fallback_used is False

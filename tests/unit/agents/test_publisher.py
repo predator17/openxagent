@@ -293,6 +293,16 @@ class TestPublisherSafetyGate:
         # Should succeed — synthetic safety is auto-approved
         assert result.get("published") is True
 
+    @pytest.mark.asyncio
+    async def test_require_safety_blocks_when_missing(self) -> None:
+        """require_safety=True + safety_report=None → refuse to publish (ADR-0027)."""
+        adapter = _make_mock_adapter()
+        publisher = Publisher(medium_adapter=adapter, require_safety=True)
+        state = _base_state(safety_report=None)
+        result = await publisher(state)
+        # Must NOT publish when a real SafetyOutput is required but absent.
+        assert result.get("published") is not True
+
 
 # ---------------------------------------------------------------------------
 # TestPublisherHappyPath — successful publish
@@ -344,6 +354,27 @@ class TestPublisherHappyPath:
         parts = receipt.idempotency_key.split(":")
         assert len(parts) == 3
         assert "publisher.medium" in receipt.idempotency_key
+
+    @pytest.mark.asyncio
+    async def test_publisher_thread_id_scopes_idempotency_key(self) -> None:
+        """BR-11/AT-105: a wired thread_id scopes the publish key (no cross-thread collisions)."""
+        adapter = _make_mock_adapter()
+        publisher = Publisher(medium_adapter=adapter, thread_id="campaign-42")
+        state = _base_state()
+        await publisher(state)
+        # The idempotency key passed to the adapter must carry the real thread_id.
+        passed_key = adapter.call_args.kwargs["idempotency_key"]
+        assert passed_key.startswith("campaign-42:publisher.medium:")
+
+    @pytest.mark.asyncio
+    async def test_publisher_default_thread_id_when_unwired(self) -> None:
+        """CI default: without a thread_id the legacy fallback is used (no crash)."""
+        adapter = _make_mock_adapter()
+        publisher = Publisher(medium_adapter=adapter)
+        state = _base_state()
+        await publisher(state)
+        passed_key = adapter.call_args.kwargs["idempotency_key"]
+        assert passed_key.startswith("default-thread:publisher.medium:")
 
     @pytest.mark.asyncio
     async def test_publisher_appends_message_to_state(
@@ -420,6 +451,26 @@ class TestPublisherEdgeCases:
         result = await publisher(state)
         assert "current_draft" not in result
         assert result.get("published") is None
+
+    def test_publisher_drafts_dir_wired_into_adapter(self, tmp_path) -> None:
+        """FR-10.4: an explicit drafts_dir is forwarded to the Medium adapter."""
+        drafts = tmp_path / "Drafts"
+        publisher = Publisher(drafts_dir=str(drafts))
+        # The default-constructed adapter must carry the resolved drafts_dir.
+        assert publisher._adapter._drafts_dir == drafts
+
+    def test_publisher_drafts_dir_defaults_from_settings(self, tmp_path, monkeypatch) -> None:
+        """FR-10.4: without explicit drafts_dir, Publisher reads PRED17_PUBLISHER_DRAFTS_DIR."""
+        from pred17ator.settings import get_settings
+
+        get_settings.cache_clear()
+        monkeypatch.setenv("PRED17_PUBLISHER_DRAFTS_DIR", str(tmp_path))
+        try:
+            publisher = Publisher()
+            assert publisher._adapter._drafts_dir == tmp_path
+        finally:
+            get_settings.cache_clear()
+            monkeypatch.delenv("PRED17_PUBLISHER_DRAFTS_DIR", raising=False)
 
 
 # ---------------------------------------------------------------------------
