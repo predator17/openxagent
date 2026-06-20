@@ -88,16 +88,6 @@ graph TD
 
 ---
 
-### Implementation Phases
-
-| Phase | Scope | Duration |
-|-------|-------|----------|
-| **Phase 1 — Core Text Pipeline (MVP)** | Supervisor, Scout, Topic Selector, Researcher, Writer, Editor, Critic, Publisher; single platform; Chroma memory; Streamlit UI | 4–6 weeks |
-| **Phase 2 — Visuals + Multi-Platform** | + Visual Artist, Content Safety Agent; all 3 publishing platforms; Grok Imagine + CLIP gate | +3–4 weeks |
-| **Phase 3 — Analytics & Scaling** | + Performance Analyst; closed-loop engagement tracking; scheduled scans; optional Kubernetes | +3–4 weeks |
-
----
-
 ### Architecture North Stars
 
 1. **Determinism over cleverness** — routing rules in versioned YAML; LLM only as fallback.

@@ -21,6 +21,7 @@ build/
 
 # Environment
 .env
+drafts/
 
 # Chroma / vector DB
 chroma_data/
