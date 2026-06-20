@@ -10815,3 +10815,124 @@ This session (2026-06-20).
 **CN-2 — Path bugs were depth-calculation errors.** `02_New_Run.py` lives at `src/pred17ator/ui/pages/`. `parents[3]` resolves to `src/` (not repo root). Fixed by computing `repo_root = parents[4]` once and using it for all paths. The `TestPathIntegrity` tests verify the depth is correct.
 
 **CN-3 — The 55 UI tests use source-file inspection** (not live imports) because Streamlit pages import `streamlit` at module level, which fails outside the Streamlit runtime. The tests read the `.py` source and check for `def render`, `session_state`, button wiring, etc. This is more robust than mocking the Streamlit context.
+
+---
+
+## E2E Pipeline Bug Fixes — Browser UI Testing Session (2026-06-20)
+
+### 1. Task ID
+
+E2E-FIX (post-TASK-051)
+
+### 2. Summary
+
+End-to-end browser-UI testing of the full pipeline (Playwright on
+`localhost:8501`) for the topic *"why tencent stock hk drops dramatically"*
+surfaced 8 bugs that prevented the pipeline from producing article + images +
+video. All were fixed, tested, and pushed to `origin/master`.
+
+### 3. Bugs Fixed
+
+| # | Bug | Root Cause | Fix | Commit |
+|---|-----|-----------|-----|--------|
+| 1 | **XSearchTool ignored HTTPS_PROXY** | `transport=httpx.AsyncHTTPTransport(proxy=None)` hardcoded; `api.x.com` firewall-blocked | Rewrote to respect `proxy` arg + `HTTPS_PROXY`/`HTTP_PROXY` env vars + `NO_PROXY` exemption | `7f23224` |
+| 2 | **Empty ToolRegistry in UI** | `02_New_Run.py` created `ToolRegistry()` with no tools | `_build_tool_registry()` registers XSearchTool, LLMImageAdapter, FFmpegVideoAdapter, ClipSimilarityTool | `7f23224` |
+| 3 | **No video adapter** | `MiniMaxVideoStub` raised `NotImplementedError` | New `FFmpegVideoAdapter`: LLM storyboard → PIL slide rendering → ffmpeg mux into H.264 MP4 | `7f23224` |
+| 4 | **`<untrusted>` wrapper leak** | Agents re-wrapped clean demand via `guard.check()`; wrapper tokens contaminated topic titles + idempotency keys | Added `InjectionGuard.check_clean()` + module-level `strip_untrusted_wrapper()`; applied across Scout/Editor/Writer/Researcher | `7f23224` |
+| 5 | **ChromaStore 5-min hang** | `default_embedding_fn` downloaded `all-MiniLM-L6-v2` from HuggingFace per query (network unreachable → retried minutes) | Offline deterministic 384-dim hash embedder (7ms queries, no download); opt-in real model via `PRED17_MEMORY_EMBEDDING` | `7f23224` |
+| 6 | **Routing infinite loop** | `_human_node` only set `human_approved`, looping on editor_critic-exhausted → human rule | Now sets `published=True` + `routing_decision.next_node="end"`; `recursion_limit=200` safety net | `7f23224` |
+| 7 | **SVG images not rendering in UI** | `st.image()` cannot render SVG (PIL `UnidentifiedImageError`) | Added `_svg_to_png_bytes()` using cairosvg for SVG → PNG conversion | `7f23224` |
+| 8 | **Researcher X search query too long / operator conflict** | `Trending:` prefix from TopicSelector treated as X query operator → HTTP 400 | Strip `Trending:` prefix + newlines, truncate to 500 chars | `408c8d3` |
+
+### 4. Files Changed
+
+| File | Change |
+|------|--------|
+| `src/pred17ator/tools/search/x_search.py` | Proxy arg + env var support (bug #1) |
+| `src/pred17ator/tools/videos/ffmpeg_video_gen.py` | New: FFmpegVideoAdapter (bug #3) |
+| `src/pred17ator/tools/videos/__init__.py` | New: video tools package |
+| `src/pred17ator/tools/images/llm_image_gen.py` | New: LLMImageAdapter (SVG art) |
+| `src/pred17ator/safety/injection_guard.py` | `check_clean()` + `strip_untrusted_wrapper()` (bug #4) |
+| `src/pred17ator/graph/builder.py` | Guard node uses `strip_untrusted_wrapper()` (bug #4) |
+| `src/pred17ator/agents/scout.py` | Use `check_clean()` (bug #4) |
+| `src/pred17ator/agents/editor.py` | Use `check_clean()` (bug #4) |
+| `src/pred17ator/agents/writer.py` | Use `check_clean()` (bug #4) |
+| `src/pred17ator/agents/_researcher_search.py` | Use `check_clean()` + strip `Trending:` (bugs #4, #8) |
+| `src/pred17ator/memory/_embedding.py` | Offline deterministic embedder (bug #5) |
+| `src/pred17ator/ui/pages/02_New_Run.py` | `_build_tool_registry()` + `_generate_visuals_async()` + `_svg_to_png_bytes()` + human node fix (bugs #2, #6, #7) |
+
+### 5. Test Count
+
+- **2251 tests passing** (up from 2241; updated 15 tests for behavioral changes + added new agent post-processor tests)
+
+### 6. Git Commit IDs
+
+`7f23224`, `8d86199`, `83a90e6`, `610b75f`, `d17bc86`, `408c8d3`
+
+---
+
+## Article Quality Fixes — "Remain Unexplained" Root Cause (2026-06-20)
+
+### 1. Task ID
+
+QUALITY-FIX (post-E2E-FIX)
+
+### 2. Summary
+
+User tested the product with `"why Tencent's (HKG: 0700) stock has faced steep
+sell-offs recently"`. The pipeline produced a hedge article saying the drop
+"remains unverified" — no real data flowed through. Root-cause analysis
+identified a 5-step cascade, with the primary cause being PII redaction
+corrupting the X search query.
+
+### 3. Bugs Fixed
+
+| # | Bug | Root Cause | Fix | Commit |
+|---|-----|-----------|-----|--------|
+| 1 | **PII redacts stock ticker `0700`** (PRIMARY) | Phone regex `\d{1,4}[-.\s]?\d{1,4}...` matched the 4-digit HKEX ticker → `[REDACTED-PII]` → X search query corrupted → HTTP 400 → no tweet data | Tightened phone regex: requires `+CC` prefix OR 7+ consecutive digits; ticker/ZIP numbers exempt | `1f6de9b` |
+| 2 | **Critic fails to parse LLM JSON** (×2 per run) | LLM returns dimension name variants (`accuracy` vs `factual_accuracy`), arbitrary rubric weights, missing `weighted_average`/`quality_band`/`trace` | New `_postprocess_critic_json()`: 30+ dimension aliases → 7 canonical names, forces frozen weights, computes weighted_average, derives quality_band, fills trace | `1f6de9b` |
+| 3 | **TopicSelector fails to parse LLM JSON** (×3 per run) | LLM returns missing `citations`/`trace`/`target_platform`, string numbers | New `_postprocess_topic_json()`: fills required fields, coerces types, pads citations, preserves valid traces (determinism-safe) | `1f6de9b` |
+
+### 4. The 5-Step Cascade (diagnosed from pipeline logs)
+
+```
+PII redacts 0700 → X search 400 → no tweet data → Scout LLM fallback
+→ TopicSelector LLM failure ×3 → fallback generic title
+→ Researcher gets 1 citation → Writer hedges ("unverified", confidence 0.1)
+→ Critic parse failure ×2 → Editor noop → article published as "remains unexplained"
+```
+
+### 5. Files Changed
+
+| File | Change |
+|------|--------|
+| `src/pred17ator/llm/_sanitizers.py` | Tightened `_PII_PHONE_RE` (bug #1) |
+| `src/pred17ator/agents/critic.py` | `_postprocess_critic_json()` + `_parse_critic_output` rewrite (bug #2) |
+| `src/pred17ator/agents/topic_selector.py` | `_postprocess_topic_json()` + `_call_llm` rewrite (bug #3) |
+
+### 6. Test Count
+
+- **2251 tests passing**
+
+### 7. Git Commit ID
+
+`1f6de9b`
+
+### 8. Critical Notes
+
+**CN-1 — The PII redaction was the single point of failure.** A single regex
+false-positive on `0700` cascaded through the entire pipeline, starving the
+Writer of all real data. This is a reminder that sanitisation layers must be
+precision-tuned: false-positives are as damaging as false-negatives when they
+corrupt downstream queries.
+
+**CN-2 — The LLM JSON post-processing pattern is now applied to 4 agents.**
+Researcher and Writer already had it (prior session); Critic and TopicSelector
+were the remaining gaps. The pattern: (1) parse LLM JSON as dict, (2)
+post-process to fix field names/missing fields/type coercion, (3) validate
+with `model_validate(data)`.
+
+**CN-3 — The X API credit-billing model changed in 2025-2026.** X removed the
+functional free tier; pay-per-use is now mandatory. The pipeline's
+`XSearchTool` is fully functional but requires a funded X developer account
+(see `docs/notes/x-api-firewall-block.md`).

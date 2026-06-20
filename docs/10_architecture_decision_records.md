@@ -1033,3 +1033,63 @@ print(f"{(nums[-1] + 1) if nums else 1:04d}")
 **Positive.** Satisfies "local" requirement; zero per-eval cost; transparent; high recall via the local model.
 **Negative.** Local model weights (~500MB) must be downloaded once and cached on the VPS.
 **Validation.** BR-10 P/R ≥ 0.95 on the CN red-team subset; Doc #13 §7.6 union-recall ≥ 0.97.
+
+---
+
+### ADR-0036 — XSearchTool egress proxy support (Accepted)
+
+- **Status:** Accepted · **Date:** 2026-06-20 · **Reversibility:** Type-2
+- **PRD Anchors:** §Scout Agent, §Researcher Agent
+- **Feature/AT IDs:** E2E-FIX bug #1
+
+**Context.** The production VPS firewall blocks egress to `api.x.com:443`
+(TCP SYN dropped), preventing `XSearchTool` from reaching the X API. A local
+Privoxy instance at `127.0.0.1:8118` can reach `api.x.com` but the tool
+hardcoded `transport=httpx.AsyncHTTPTransport(proxy=None)`, ignoring the
+`HTTPS_PROXY` env var.
+
+**Decision Drivers.** Network isolation (firewall blocks X hosts); zero code
+change for deployment (must "just work" when proxy env vars are set);
+`NO_PROXY` support (OpenRouter must stay direct).
+
+**Decision.** `XSearchTool.__init__` now accepts an optional `proxy` arg and
+falls back to `HTTPS_PROXY`/`HTTP_PROXY` env vars when `proxy=None`. When a
+proxy is resolved, it's passed as `httpx.AsyncClient(proxy=...)`. The
+`NO_PROXY` env var exempts specific hosts (e.g. `openrouter.ai`).
+
+**Positive.** Works transparently behind any HTTP proxy via standard env vars;
+explicit `proxy` arg for programmatic control; OpenRouter stays direct via
+`NO_PROXY`.
+**Negative.** Requires a proxy to be available in firewall-restricted
+environments (documented in `docs/notes/x-api-firewall-block.md`).
+**Validation.** E2E: x.search latency dropped from 30033ms (TCP timeout) to
+415ms (HTTP 200 with hits).
+
+### ADR-0037 — Offline deterministic ChromaStore embedder (Accepted)
+
+- **Status:** Accepted · **Date:** 2026-06-20 · **Reversibility:** Type-2
+- **PRD Anchors:** §Memory Layer
+- **Feature/AT IDs:** E2E-FIX bug #5
+
+**Context.** The default ChromaStore embedding function
+(`default_embedding_fn`) lazily downloaded `sentence-transformers/all-MiniLM-L6-v2`
+from HuggingFace on every query. In air-gapped / CI / sandboxed environments
+where HuggingFace is unreachable, this caused a 5-minute retry loop per query,
+stalling the entire pipeline.
+
+**Decision Drivers.** Network isolation (HuggingFace unreachable); pipeline
+latency (5-min hang is unacceptable); RAG quality (some similarity is better
+than none); opt-in path for production (real model when network is available).
+
+**Decision.** Replace the default embedding with an offline deterministic
+hash-based 384-dim embedder (`_offline_embed`). Uses rolling SHA-256 over
+3-grams to build stable, deterministic vectors. L2-normalised for cosine
+similarity. Production can opt into the real `all-MiniLM-L6-v2` model via
+`PRED17_MEMORY_EMBEDDING=sentence_transformers`.
+
+**Positive.** Zero network access; 7ms per query (vs 5+ min); deterministic;
+same 384-dim output shape for Chroma compatibility.
+**Negative.** Lower semantic quality than a real transformer model
+(suitable for RAG in mostly-empty stores; production should use the real model).
+**Validation.** ChromaStore upsert+query in 7ms; deterministic vectors;
+`_offline_embed` roundtrips match.

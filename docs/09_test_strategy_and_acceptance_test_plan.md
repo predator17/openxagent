@@ -160,19 +160,23 @@ flowchart TB
 
 #### 4.1 Layer budgets (target test count + wall-clock CI time)
 
-| Layer | Target # of tests (Phase 1) | Target wall-clock on CI | Parallelism |
-|-------|-----------------------------|-------------------------|-------------|
-| 1 Unit | 600+ | < 90 s | `-n auto` |
-| 2 Contract | 200+ | < 30 s | `-n auto` |
-| 3 Node | 120+ | < 5 min | `-n 4` |
-| 4 Tool | 60+ | < 2 min | `-n auto` |
-| 5 Prompt | 32 prompts × ≥ 5 cases = 160+ | < 8 min (cached LLM) | promptfoo workers |
-| 6 E2E smoke | 5 (one per US) | < 25 min | sequential |
-| 7 Evaluation | 4 suites (Critic / Safety / CLIP / RAG) | < 15 min | per-suite |
-| 8 Security | 3 batteries × 50–200 cases | < 10 min | parallel |
-| 9 Performance | 3 scenarios | nightly 60 min | sequential |
-| 10 Chaos | 6 scenarios | nightly 30 min | sequential |
-| 11 UI | 12 flows | < 10 min | Playwright |
+> **Current status (2026-06-20):** 2251 tests passing across all layers
+> (unit + contract + node + tool + UI). Excludes 1 UI Playwright test that
+> requires a running Streamlit server (pre-push hook skips `ui` marker).
+
+| Layer | Target # of tests (Phase 1) | Actual (2026-06-20) | Target wall-clock on CI | Parallelism |
+|-------|-----------------------------|---------------------|-------------------------|-------------|
+| 1 Unit | 600+ | ~1800 | < 90 s | `-n auto` |
+| 2 Contract | 200+ | ~250 | < 30 s | `-n auto` |
+| 3 Node | 120+ | ~120 | < 5 min | `-n 4` |
+| 4 Tool | 60+ | ~80 | < 2 min | `-n auto` |
+| 5 Prompt | 32 prompts × ≥ 5 cases = 160+ | — | < 8 min (cached LLM) | promptfoo workers |
+| 6 E2E smoke | 5 (one per US) | — | < 25 min | sequential |
+| 7 Evaluation | 4 suites (Critic / Safety / CLIP / RAG) | — | < 15 min | per-suite |
+| 8 Security | 3 batteries × 50–200 cases | — | < 10 min | parallel |
+| 9 Performance | 3 scenarios | — | nightly 60 min | sequential |
+| 10 Chaos | 6 scenarios | — | nightly 30 min | sequential |
+| 11 UI | 12 flows | 6 Playwright + 55 widget | < 10 min | Playwright |
 
 #### 4.2 Counter-argument considered & rejected
 A "diamond" shape (heavy integration, light unit) was considered for an LLM-heavy product. **Rejected** because: (a) deterministic Pydantic/Supervisor/reducers logic dominates correctness; (b) integration tests are slow and expensive; (c) LLM stochasticity is better isolated in Layer 7 (Evaluation) where we can use statistical bounds rather than mixing it with deterministic plumbing. Pyramid retained with a *bulged Layer 7* (eval) in lieu of a diamond.
