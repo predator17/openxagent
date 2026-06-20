@@ -99,8 +99,12 @@ async def execute_tool(
         ToolEnvelope with search results, or None on failure.
     """
     try:
+        # Build the query. Strip "Trending:" prefix (X treats it as a query
+        # operator, causing 400), remove newlines, truncate to 500 chars.
+        raw_query = f"{proposal.title} {proposal.angle}".replace("\n", " ")
+        raw_query = raw_query.replace("Trending:", "").replace("Trending ", "").strip()
         inp = XSearchInput(
-            query=f"{proposal.title} {proposal.angle}",
+            query=raw_query[:500],
             mode="semantic",
             max_results=25,
         )
