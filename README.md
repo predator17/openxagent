@@ -164,30 +164,79 @@ The `docs/` directory contains 13 inter-linked, implementation-ready specificati
 
 ### Getting Started
 
-> **Prerequisites:** Python 3.13, `uv` ≥ 0.5.0, Docker 27+, Docker Compose v2.30+
+> **Prerequisites:** Python 3.13, `uv` ≥ 0.5.0
+>
+> **Note:** Docker / Docker Compose is **not required** for the current
+> Phase-1 MVP. The product runs entirely via `uv` + Streamlit. The Docker
+> Compose topology (Chroma, Langfuse, LiteLLM proxy, Caddy) documented in
+> the Deployment Runbook (Doc #11) is a **future-phase** deployment target
+> for production VPS hosting — it is not yet implemented.
+
+#### 1. Install
 
 ```bash
 # Clone
-git clone https://github.com/pred17ator/pred17ator.git && cd pred17ator
+git clone https://github.com/predator17/pred17ator.git && cd pred17ator
 
-# Bootstrap environment
+# Bootstrap environment (uv manages Python + all deps automatically)
 uv python install 3.13.13
 uv sync --all-extras --frozen
 uv run pre-commit install --hook-type pre-commit --hook-type commit-msg
-
-# Copy and configure secrets
-cp .env.example .env
-# Edit .env with your API keys (OpenRouter, Medium, WeChat, X, Telegram, etc.)
-
-# Start services (Chroma, Langfuse, LiteLLM proxy, Streamlit)
-docker compose -f compose.dev.yml up -d
-
-# Smoke test
-uv run pytest -q -m "not slow and not live_llm"
-
-# Open the UI
-uv run streamlit run src/pred17ator/app.py
 ```
+
+#### 2. Configure API keys
+
+```bash
+# Create your .env from the template
+cp .env.example .env
+```
+
+Edit `.env` and fill in **at minimum**:
+
+| Variable | Required? | Where to get it |
+|----------|-----------|-----------------|
+| `PRED17_OPENROUTER_API_KEY` | ✅ **Required** | https://openrouter.ai/keys |
+| `OPENROUTER_API_KEY` | ✅ **Required** (same value) | Same — LiteLLM reads this env name |
+| `PRED17_X_BEARER_TOKEN` | Optional (trend scanning) | https://developer.x.com → your app → Keys and tokens |
+| `HTTPS_PROXY` / `HTTP_PROXY` | Optional (if `api.x.com` is firewall-blocked) | Your local HTTP proxy URL, e.g. `http://127.0.0.1:8118` |
+| `NO_PROXY` | Optional (exempt OpenRouter from proxy) | `openrouter.ai,localhost,127.0.0.1` |
+
+```bash
+# Example minimal .env:
+# PRED17_OPENROUTER_API_KEY=sk-or-v1-xxxxx
+# OPENROUTER_API_KEY=sk-or-v1-xxxxx
+```
+
+#### 3. Run the smoke test
+
+```bash
+uv run pytest -q -m "not slow and not live_llm"
+```
+
+#### 4. Launch the UI
+
+```bash
+# Start the Streamlit app (opens at http://localhost:8501)
+uv run streamlit run src/pred17ator/ui/app.py --server.port 8501
+```
+
+**That's it.** Open http://localhost:8501 in your browser, go to the
+**New Run** page, type your content demand, and press **Submit**.
+
+#### What you'll see
+
+1. **New Run** — enter a topic, click Submit; the pipeline runs
+   (Scout → Topic → Research → Writer → Editor ↔ Critic → Human Checkpoint)
+   and produces an **article + 3 images + a promo video**, all rendered
+   inline in the browser.
+2. **Cockpit** — live agent status, chat lane, cost meter, cycle meters.
+3. **Review** — critic scores, safety report, approve/revise/reject.
+4. **Publish** — export the finished article as Markdown to `drafts/`.
+
+> **Tip:** If `api.x.com` is unreachable from your network (firewall
+> block), set `HTTPS_PROXY` to your local proxy in `.env`. The
+> `XSearchTool` reads it automatically. See
+> `docs/notes/x-api-firewall-block.md` for details.
 
 ---
 

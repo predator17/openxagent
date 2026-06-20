@@ -12,6 +12,12 @@
 > **Audience.** DevOps engineers, on-call SREs, the solo creator self-hosting on a VPS, security reviewers verifying defence-in-depth, future AI coding agents performing automated remediation.
 >
 > **Tooling baseline.** Docker 27+ · Docker Compose v2.30+ · Kubernetes 1.32+ (optional Phase 3) · Helm 3.16+ · `uv` 0.11.10+ (ADR-0030) · Python 3.13 · LangGraph 1.1+ (the 2026 stable line; `langgraph>=1.1,<2.0`) · Langfuse 3.x (self-hosted) · Prometheus 2.55+ · Grafana 11+ · Loki 3.2+ · OpenTelemetry Collector 0.110+ · LiteLLM proxy 1.50+ · Caddy 2.8+ (TLS, MVP) · Traefik 3+ (K8s) · `restic` 0.17+ (off-site backup) · `age` 1.2+ (encryption at rest) · `sops` 3.9+ (secret encryption) · GitHub Actions.
+>
+> **Phase-1 actual (2026-06-20):** The Docker/K8s stack above is the
+> **production target** (not yet implemented). The current MVP runs with
+> **`uv` + Streamlit only** — no Docker, no Compose, no K8s. Launch:
+> `uv run streamlit run src/pred17ator/ui/app.py --server.port 8501`.
+> See `README.md` → Getting Started for the actual quickstart.
 
 ---
 
@@ -82,6 +88,12 @@
 ---
 
 ### 3. Environment Matrix
+
+> **Phase-1 note (2026-06-20):** The current MVP runs **without Docker** —
+> just `uv run streamlit run src/pred17ator/ui/app.py`. The Docker
+> Compose / Kubernetes topology below is the **target architecture** for
+> production VPS deployment (future phase). The `compose.dev.yml` and
+> `compose.prod.yml` files referenced here are **not yet created**.
 
 | Env | Purpose | Host | Compose/K8s | Data | LLM keys | Notes |
 |-----|---------|------|-------------|------|----------|-------|
