@@ -467,7 +467,7 @@ class TestScoutSecurity:
     async def test_injection_guard_runs_on_user_demand(self) -> None:
         """InjectionGuard.check is called on user_demand."""
         guard = MagicMock(spec=InjectionGuard)
-        guard.check.return_value = "<untrusted>safe text</untrusted>"
+        guard.check_clean.return_value = "safe text"
 
         scout, _, _ = _make_scout(injection_guard=guard)
         state = _make_state(user_demand="Write about AI")
@@ -476,8 +476,8 @@ class TestScoutSecurity:
         with _patch_xsearch_call(envelope):
             await scout(state)
 
-        guard.check.assert_called_once()
-        call_args = guard.check.call_args
+        guard.check_clean.assert_called_once()
+        call_args = guard.check_clean.call_args
         assert "Write about AI" in call_args[0][0]
 
     @pytest.mark.asyncio

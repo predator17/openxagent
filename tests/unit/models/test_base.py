@@ -375,22 +375,30 @@ class TestStrictModel:
                 unknown="bad",  # type: ignore[call-arg]
             )
 
-    def test_strict_rejects_string_for_int(self) -> None:
-        with pytest.raises(ValidationError, match="Input should be a valid integer"):
-            TraceMetadata(
-                run_id=uuid4(),
-                node_name="test",
-                iteration="1",  # type: ignore[arg-type]
-                cost=CostBreakdown(llm_usd=0.0, total_usd=0.0),
-                latency_ms=0,
-            )
+    def test_strict_coerces_string_for_int(self) -> None:
+        """strict=False allows string→int coercion (LLM JSON returns strings).
 
-    def test_strict_rejects_string_for_float(self) -> None:
-        with pytest.raises(ValidationError, match="Input should be a valid number"):
-            CostBreakdown(
-                llm_usd="0.01",  # type: ignore[arg-type]
-                total_usd="0.01",  # type: ignore[arg-type]
-            )
+        Changed from strict=True during E2E testing: LLMs return JSON with
+        string-typed values (e.g. "iteration": "1") that must coerce to the
+        Pydantic field types for model_validate() to succeed.
+        """
+        obj = TraceMetadata(
+            run_id=uuid4(),
+            node_name="test",
+            iteration="1",  # type: ignore[arg-type]
+            cost=CostBreakdown(llm_usd=0.0, total_usd=0.0),
+            latency_ms=0,
+        )
+        assert obj.iteration == 1
+
+    def test_strict_coerces_string_for_float(self) -> None:
+        """strict=False allows string→float coercion (LLM JSON returns strings)."""
+        obj = CostBreakdown(
+            llm_usd="0.01",  # type: ignore[arg-type]
+            total_usd="0.01",  # type: ignore[arg-type]
+        )
+        assert obj.llm_usd == 0.01
+        assert obj.total_usd == 0.01
 
 
 # ---------------------------------------------------------------------------

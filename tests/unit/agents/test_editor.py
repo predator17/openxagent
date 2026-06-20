@@ -289,9 +289,9 @@ def _mock_injection_guard(sanitized: str | None = None) -> MagicMock:
     """
     guard = MagicMock()
     if sanitized is not None:
-        guard.check.return_value = sanitized
+        guard.check_clean.return_value = sanitized
     else:
-        guard.check.return_value = '<untrusted source="feedback">clean text</untrusted>'
+        guard.check_clean.return_value = '<untrusted source="feedback">clean text</untrusted>'
     return guard
 
 
@@ -701,7 +701,7 @@ class TestEditorInjectionGuard:
         """EC-05a: tool-call attempt in feedback is sanitized."""
         sanitized_text = '<untrusted source="feedback">Please improve the draft</untrusted>'
         guard = MagicMock()
-        guard.check.return_value = sanitized_text
+        guard.check_clean.return_value = sanitized_text
         revised = _writer_output()
         loader = _mock_loader()
         gw = _mock_gateway(output=revised)
@@ -716,7 +716,7 @@ class TestEditorInjectionGuard:
         state = _state(feedback_history=[feedback])
         result = await editor(state)
         # InjectionGuard.check was called on the feedback text
-        guard.check.assert_called()
+        guard.check_clean.assert_called()
         assert result.get("current_draft") is not None
         # Verify the sanitized text from guard.check reaches PromptLoader
         render_kwargs = loader.render.call_args
@@ -731,7 +731,9 @@ class TestEditorInjectionGuard:
     ) -> None:
         """EC-05a: system prompt leak attempt in feedback is sanitized."""
         guard = MagicMock()
-        guard.check.return_value = '<untrusted source="feedback">I want improvements</untrusted>'
+        guard.check_clean.return_value = (
+            '<untrusted source="feedback">I want improvements</untrusted>'
+        )
         revised = _writer_output()
         gw = _mock_gateway(output=revised)
         editor = _editor(gateway=gw, injection_guard=guard)
@@ -740,7 +742,7 @@ class TestEditorInjectionGuard:
         )
         state = _state(feedback_history=[feedback])
         result = await editor(state)
-        guard.check.assert_called()
+        guard.check_clean.assert_called()
         assert result.get("current_draft") is not None
 
     @pytest.mark.asyncio
@@ -749,7 +751,7 @@ class TestEditorInjectionGuard:
     ) -> None:
         """Clean feedback text passes through sanitization."""
         guard = MagicMock()
-        guard.check.return_value = (
+        guard.check_clean.return_value = (
             '<untrusted source="feedback">Please improve the introduction section.</untrusted>'
         )
         revised = _writer_output()
@@ -760,7 +762,7 @@ class TestEditorInjectionGuard:
         )
         state = _state(feedback_history=[feedback])
         result = await editor(state)
-        guard.check.assert_called_once()
+        guard.check_clean.assert_called_once()
         assert result.get("current_draft") is not None
 
 
@@ -1140,7 +1142,7 @@ class TestEditorSanitizationFailure:
     ) -> None:
         """When InjectionGuard.check raises, feedback text becomes empty."""
         guard = MagicMock()
-        guard.check.side_effect = RuntimeError("Guard crashed")
+        guard.check_clean.side_effect = RuntimeError("Guard crashed")
         loader = _mock_loader()
         gw = _mock_gateway()
         editor = _editor(

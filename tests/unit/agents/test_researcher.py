@@ -546,8 +546,8 @@ class TestResearcherAgent:
         )
         state = _state()
         await researcher(state)
-        guard.check.assert_called()
-        call_kw = guard.check.call_args
+        guard.check_clean.assert_called()
+        call_kw = guard.check_clean.call_args
         assert call_kw.kwargs.get("source") == "external_web" or (
             len(call_kw.args) >= 2 and call_kw.args[1] == "external_web"
         )

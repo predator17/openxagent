@@ -51,12 +51,19 @@ class TestStrictModel:
         with pytest.raises(ValidationError, match="extra"):
             S(x=1, y=2)  # type: ignore[call-arg]
 
-    def test_strict_rejects_string_as_int(self) -> None:
+    def test_strict_coerces_string_as_int(self) -> None:
+        """strict=False allows string→int coercion.
+
+        Changed during E2E testing: LLM-generated JSON frequently returns
+        numeric values as strings, and strict=False lets Pydantic coerce
+        them so model_validate() succeeds on LLM output.
+        """
+
         class S(StrictModel):
             x: int
 
-        with pytest.raises(ValidationError):
-            S(x="1")  # type: ignore[arg-type]
+        obj = S(x="1")  # type: ignore[arg-type]
+        assert obj.x == 1
 
     def test_strict_rejects_bool_as_str(self) -> None:
         class S(StrictModel):

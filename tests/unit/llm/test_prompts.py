@@ -133,10 +133,14 @@ class TestVariableSpec:
         with pytest.raises(pydantic.ValidationError):
             VariableSpec(name="x", type="str", required=True, unknown="bad")  # type: ignore[call-arg]
 
-    def test_strict_no_coercion(self) -> None:
-        """VariableSpec does not coerce types."""
-        with pytest.raises(pydantic.ValidationError):
-            VariableSpec(name="x", type="str", required="yes")  # type: ignore[arg-type]
+    def test_strict_coerces_string_bool(self) -> None:
+        """VariableSpec coerces string→bool under strict=False.
+
+        strict=False (set during E2E testing to allow LLM JSON coercion)
+        means "yes"/"no"/"true"/"false" strings coerce to bool.
+        """
+        spec = VariableSpec(name="x", type="str", required="yes")  # type: ignore[arg-type]
+        assert spec.required is True
 
 
 class TestMessageSpec:

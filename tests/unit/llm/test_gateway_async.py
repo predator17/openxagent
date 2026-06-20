@@ -143,7 +143,7 @@ class TestAsyncGateway:
 
         mock_acompletion.assert_called_once()
         call_kwargs = mock_acompletion.call_args
-        assert call_kwargs.kwargs.get("model") == GROK4
+        assert call_kwargs.kwargs.get("model") == f"openrouter/{GROK4}"
 
     @patch(_PATCH_COST, return_value=0.002)
     @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)

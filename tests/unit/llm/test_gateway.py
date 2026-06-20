@@ -814,7 +814,8 @@ class TestStructuredOutput:
             nonlocal call_count
             call_count += 1
             model = kwargs.get("model", "")
-            if model == CLAUDE_OPUS:
+            # Gateway prepends "openrouter/" to model IDs for LiteLLM routing.
+            if model == f"openrouter/{CLAUDE_OPUS}":
                 return _make_mock_response(
                     content="bad json",
                     model=CLAUDE_OPUS,
@@ -1195,7 +1196,7 @@ class TestGatewayModelSelection:
         await gateway.complete(req)
 
         call_kwargs = mock_acompletion.call_args
-        assert call_kwargs.kwargs.get("model") == CLAUDE_OPUS
+        assert call_kwargs.kwargs.get("model") == f"openrouter/{CLAUDE_OPUS}"
 
     @patch(_PATCH_COST, return_value=0.001)
     @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
@@ -1238,7 +1239,12 @@ class TestResponseFormat:
         _mock_cost: MagicMock,
         gateway: LLMGateway,
     ) -> None:
-        """Set response_format to json_object when schema provided."""
+        """response_format removed (not all OpenRouter models support JSON mode).
+
+        The gateway no longer sets response_format=json_object even when a
+        schema is provided, because some OpenRouter models reject JSON mode.
+        Schema-based parsing is handled in the agent post-processing layer.
+        """
         mock_acompletion.return_value = _make_mock_response(
             content='{"answer": "test", "confidence": 0.5}',
             model=GROK4,
@@ -1252,9 +1258,7 @@ class TestResponseFormat:
         await gateway.complete(req, response_schema=_DummyOutput)
 
         call_kwargs = mock_acompletion.call_args
-        assert call_kwargs.kwargs.get("response_format") == {
-            "type": "json_object",
-        }
+        assert call_kwargs.kwargs.get("response_format") is None
 
     @patch(_PATCH_COST, return_value=0.001)
     @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
