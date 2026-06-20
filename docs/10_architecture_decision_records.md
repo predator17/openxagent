@@ -1093,3 +1093,41 @@ same 384-dim output shape for Chroma compatibility.
 (suitable for RAG in mostly-empty stores; production should use the real model).
 **Validation.** ChromaStore upsert+query in 7ms; deterministic vectors;
 `_offline_embed` roundtrips match.
+
+---
+
+### ADR-0038 — X API query sanitisation layer (Accepted)
+
+- **Status:** Accepted · **Date:** 2026-06-20 · **Reversibility:** Type-1
+- **PRD Anchors:** §Scout Agent, §Researcher Agent
+- **Feature/AT IDs:** QUALITY-FIX-2 bug #2
+
+**Context.** The X API v2 search endpoint treats several characters as
+query operators: parentheses `()` (grouping), colons `:` (field qualifiers
+like `is:`, `from:`), quotes `""` (exact match), `#` (hashtag), `@`
+(mention), and boolean keywords `AND`/`OR`/`NOT`. Passing raw user text or
+LLM-generated topic titles containing these characters (e.g.
+`"why Tencent's (HKG: 0700) stock..."`) causes HTTP 400, which cascades
+into a total pipeline failure (no tweet data → Researcher crashes →
+Writer never called → no article).
+
+**Decision Drivers.** Robustness (user input is unpredictable); X API
+strictness (operators must be well-formed); separation of concerns
+(sanitisation should not be scattered across agents).
+
+**Decision.** Centralised query sanitisation in
+`pred17ator.tools.search._query_util.sanitise_x_query()`. Both Scout and
+Researcher call it before constructing `XSearchInput`. The function:
+1. Strips stock-exchange notation (`(HKG: 0700)`, `(0700.HK)`, `NYSE: AAPL`)
+2. Removes `()`, `:`, `"`, `#`, `@` characters
+3. Removes `Trending:` prefix
+4. Removes X reserved keywords (`is:`, `from:`, `to:`, `AND`, `OR`, `NOT`)
+5. Normalises dashes, quotes, and special punctuation
+6. Truncates to 120 chars (keyword-rich prefix)
+
+**Positive.** Single point of sanitisation; any agent that constructs an X
+search query is protected; eliminates the most common 400 cause.
+**Negative.** Over-strips some queries (e.g. `@mentions` are removed even
+when they might be valid search terms); acceptable trade-off for robustness.
+**Validation.** X search no longer returns 400 on parenthesised input;
+pipeline completes through Writer with real tweet data.

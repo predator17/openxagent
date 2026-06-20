@@ -10936,3 +10936,76 @@ with `model_validate(data)`.
 functional free tier; pay-per-use is now mandatory. The pipeline's
 `XSearchTool` is fully functional but requires a funded X developer account
 (see `docs/notes/x-api-firewall-block.md`).
+
+---
+
+## Session Persistence + Quality Round 2 Fixes (2026-06-20)
+
+### 1. Task ID
+
+QUALITY-FIX-2 (post-QUALITY-FIX)
+
+### 2. Summary
+
+User testing revealed two new issues: (1) pipeline results disappeared on
+browser refresh, and (2) content quality still poor with raw JSON shown in
+the Cockpit. Root-cause analysis found a cascade of 4 bugs — X search
+rejecting parentheses in queries, Researcher crashing on empty citations,
+pipeline dying at Researcher (Writer never called), and the Cockpit
+displaying raw JSON message blobs.
+
+### 3. Bugs Fixed
+
+| # | Bug | Root Cause | Fix | Commit |
+|---|-----|-----------|-----|--------|
+| 1 | **Results lost on browser refresh** | `session_state` is in-memory; no disk persistence | Added `_save_results_to_disk()` → `drafts/.last_run.json`, `_restore_session_from_disk()` on page render, restored-results display section | `dd9ec6b` |
+| 2 | **X search 400 on parentheses** | `(HKG: 0700)` and `(0700.HK)` contain `()` which X treats as grouping operators | New `sanitise_x_query()` utility: strips `()`, `:`, `@`, `#`, stock notation, X reserved keywords; truncates to 120 chars. Applied to Scout + Researcher | `f3373f9` |
+| 3 | **Researcher crashes on empty citations** | `key_facts[].citations` has `min_length=1`; LLM returns empty lists → `researcher_llm_failure` → pipeline dies at Researcher (Writer never called) | Fallback citation padding in researcher post-processor | `f3373f9` |
+| 4 | **Cockpit shows raw JSON** | Agents emit `AIMessage(content=model_dump_json())`; chat lane renders it verbatim | `_summarize_message()` detects JSON and extracts human-readable summaries (signal count, topic title, draft word count, critic score) | `f3373f9` |
+
+### 4. The Cascade (why no article was generated)
+
+```
+User types "why Tencent's (HKG: 0700) stock..."
+→ Scout x.search: parens in query → HTTP 400 → scout_llm_fallback
+→ TopicSelector: LLM parse failures ×3 → fallback generic title
+→ Researcher x.search: whole topic title as query → HTTP 400
+→ Researcher LLM: key_facts citations empty → validation failure ×2
+→ cycle_exhausted (researcher limit=2) → human → end
+→ Writer NEVER CALLED → no article generated
+→ Cockpit shows raw JSON from Scout's AIMessage
+```
+
+### 5. Files Changed
+
+| File | Change |
+|------|--------|
+| `src/pred17ator/tools/search/_query_util.py` | New: `sanitise_x_query()` — X query operator stripping |
+| `src/pred17ator/agents/scout.py` | Use `sanitise_x_query()` before X search (bug #2) |
+| `src/pred17ator/agents/_researcher_search.py` | Use `sanitise_x_query()` (bug #2) |
+| `src/pred17ator/agents/researcher.py` | Pad empty key_facts citations (bug #3) |
+| `src/pred17ator/ui/pages/02_New_Run.py` | Session persistence (bug #1) + `_summarize_message()` (bug #4) |
+
+### 6. Test Count
+
+- **2145 tests passing**
+
+### 7. Git Commit IDs
+
+`dd9ec6b`, `f3373f9`
+
+### 8. Critical Notes
+
+**CN-1 — Stale Streamlit was a compounding factor.** The server was started
+at 11:19 with `--server.fileWatcherType none` (disabled to fix a torchvision
+crash), so it never reloaded after the PII fix was committed at 12:50.
+Always restart Streamlit after code changes when file watching is disabled.
+
+**CN-2 — The X query sanitiser is the single most impactful fix.** Without
+it, ANY user input containing parentheses (common in stock tickers,
+clarifications, dates) breaks the entire pipeline at the very first step.
+
+**CN-3 — The session persistence pattern is generic.** The
+`_save_results_to_disk()` / `_restore_session_from_disk()` pattern can be
+extended to any Streamlit page that needs to survive browser refreshes. The
+`.last_run.json` file in `drafts/` is the single source of truth.
