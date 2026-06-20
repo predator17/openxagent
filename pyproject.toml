@@ -269,6 +269,12 @@ ignore_imports = [
   "pred17ator.safety.injection_guard -> pred17ator.llm._sanitizers",
   # tools/notifications.py uses PromptLoader for P-27 prompt rendering (Doc #8, TASK-023)
   "pred17ator.tools.notifications -> pred17ator.llm.prompts",
+  # TASK-E2E: LLMImageAdapter uses LLMGateway to generate SVG art (no external image API)
+  "pred17ator.tools.images.llm_image_gen -> pred17ator.llm.gateway",
+  "pred17ator.tools.images.llm_image_gen -> pred17ator.llm._gateway_types",
+  # TASK-E2E: FFmpegVideoAdapter uses LLMGateway for storyboard generation
+  "pred17ator.tools.videos.ffmpeg_video_gen -> pred17ator.llm.gateway",
+  "pred17ator.tools.videos.ffmpeg_video_gen -> pred17ator.llm._gateway_types",
   # TASK-025: observability.cost imports from config.models (CostConfig) and models.errors
   "pred17ator.observability.cost -> pred17ator.config.models",
   "pred17ator.observability.cost -> pred17ator.models.errors",
