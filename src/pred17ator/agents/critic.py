@@ -296,11 +296,9 @@ class Critic:
                 max_tokens=_P14_MAX_TOKENS,
                 timeout_s=float(self._agent_config.timeout_seconds),
                 tags=["critic", "rubric_eval"],
-                response_schema_name="CriticOutput",
             )
             response = await self._gateway.complete(
                 request,
-                response_schema=CriticOutput,
             )
             return self._parse_critic_output(response.content)
         except Exception:

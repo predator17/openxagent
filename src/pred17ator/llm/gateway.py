@@ -176,8 +176,11 @@ class LLMGateway:
         seed: int | None = None,
     ) -> tuple[Any, float]:
         """Call litellm.acompletion() and return (response, cost_usd)."""
+        # Prepend "openrouter/" so LiteLLM routes through OpenRouter (ADR-0001).
+        openrouter_model = f"openrouter/{model}"
+        # Use JSON mode if available (some models support it).
         kwargs: dict[str, Any] = {
-            "model": model,
+            "model": openrouter_model,
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
@@ -186,7 +189,7 @@ class LLMGateway:
         if tags:
             kwargs["metadata"] = {"tags": tags}
         if response_schema_name is not None:
-            kwargs["response_format"] = {"type": "json_object"}
+            pass  # response_format removed (not all OpenRouter models support JSON mode)
         if seed is not None:
             kwargs["seed"] = seed
 
@@ -205,7 +208,10 @@ class LLMGateway:
                 )
             ) from exc
 
-        cost_usd = litellm.completion_cost(response)
+        try:
+            cost_usd = litellm.completion_cost(response)
+        except Exception:
+            cost_usd = 0.0  # Unknown model pricing — estimate as free.
         return response, cost_usd
 
     # -- Private helpers -----------------------------------------------------

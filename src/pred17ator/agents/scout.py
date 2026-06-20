@@ -124,11 +124,16 @@ class Scout:
     # ------------------------------------------------------------------
 
     def _run_injection_guard(self, user_demand: str) -> str:
-        """Run injection guard; returns empty string on block."""
+        """Run injection guard; returns empty string on block.
+
+        Uses ``check_clean`` so the sanitised text is returned WITHOUT
+        the ``<untrusted>`` wrapper (which would otherwise leak into
+        topic titles, search queries, and idempotency keys).
+        """
         if not user_demand:
             return ""
         try:
-            return self._injection_guard.check(
+            return self._injection_guard.check_clean(
                 user_demand,
                 source="user_demand",
             )
@@ -220,11 +225,9 @@ class Scout:
                 max_tokens=self._agent_config.max_tokens,
                 timeout_s=float(self._agent_config.timeout_seconds),
                 tags=["scout", "signal_extract"],
-                response_schema_name="ScoutOutput",
             )
             response = await self._gateway.complete(
                 request,
-                response_schema=ScoutOutput,
             )
             if isinstance(response.content, dict):
                 return ScoutOutput.model_validate(

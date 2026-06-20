@@ -351,7 +351,7 @@ class Supervisor:
             remaining = self._default_max_iterations
         cost_so_far, cost_cap = self._safe_cost_pair()
         return RoutingDecision(
-            next_node=match.next_node,  # type: ignore[arg-type]
+            next_node=match.next_node,
             reason=match.description,
             max_iterations_remaining=remaining,
             rule_id=match.rule_id,
@@ -385,7 +385,7 @@ class Supervisor:
         if self._gateway is None:
             cost_so_far, cost_cap = self._safe_cost_pair()
             return RoutingDecision(
-                next_node=self._rule_engine.default_node,  # type: ignore[arg-type]
+                next_node=self._rule_engine.default_node,
                 reason=_NO_GATEWAY_MSG,
                 max_iterations_remaining=remaining,
                 fallback_to_llm=False,

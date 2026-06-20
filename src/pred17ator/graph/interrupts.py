@@ -106,7 +106,7 @@ def _build_payload(
         critic_score=critic_score,
         critic_target=_get_critic_target(),
         safety_verdict=safety_verdict,
-        platform=platform,  # type: ignore[arg-type]
+        platform=platform,
         iteration_count=str(ic) if ic else "{}",
         escalation_tier=0,
         approve_url=f"{base_url}/approve/{idempotency_key}",

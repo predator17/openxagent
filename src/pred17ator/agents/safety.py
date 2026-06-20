@@ -175,7 +175,6 @@ class SafetyAgent:
             max_tokens=self._agent_config.max_tokens,
             timeout_s=float(self._agent_config.timeout_seconds),
             tags=["safety", "safety_eval"],
-            response_schema_name="SafetyOutput",
         )
         response = await self._gateway.complete(request)
 

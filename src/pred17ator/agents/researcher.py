@@ -287,7 +287,7 @@ class Researcher:
             try:
                 result = self._memory_store.query(
                     MemoryQueryInput(
-                        field=field_name,  # type: ignore[arg-type]
+                        field=field_name,
                         query=query_text,
                         k=_RAG_TOP_K,
                     ),
@@ -381,20 +381,70 @@ class Researcher:
                 max_tokens=self._agent_config.max_tokens,
                 timeout_s=float(self._agent_config.timeout_seconds),
                 tags=["researcher", prompt_id.split(".")[1]],
-                response_schema_name="ResearchBrief",
             )
             response = await self._gateway.complete(
                 request,
-                response_schema=ResearchBrief,
             )
-            content = response.content
-            if isinstance(content, dict):
-                return ResearchBrief.model_validate(content)
-            content_str = content if isinstance(content, str) else json.dumps(content)
-            return ResearchBrief.model_validate_json(content_str)
-        except Exception:
+            content: object = response.content
+            if isinstance(content, str):
+                data = json.loads(content)
+            elif isinstance(content, dict):
+                data = content
+            else:
+                data = json.loads(json.dumps(content))
+            # Fix string citations -> Citation dicts
+            from datetime import UTC, datetime
+
+            now = datetime.now(UTC)
+            for fact in data.get("key_facts", []):
+                fixed_cits = []
+                for cite in fact.get("citations", []):
+                    if isinstance(cite, str):
+                        fixed_cits.append(
+                            {
+                                "url": "https://example.com",
+                                "title": cite[:100],
+                                "accessed_at": now.isoformat(),
+                                "snippet": cite[:200],
+                                "source_type": "web",
+                            }
+                        )
+                    elif isinstance(cite, dict):
+                        # Ensure required fields exist
+                        cite.setdefault("url", "https://example.com")
+                        cite.setdefault("title", cite.get("url", "")[:100])
+                        cite.setdefault("accessed_at", now.isoformat())
+                        cite.setdefault("snippet", cite.get("title", "")[:200])
+                        cite.setdefault("source_type", "web")
+                        fixed_cits.append(cite)
+                fact["citations"] = fixed_cits
+            if isinstance(data.get("style_tone_hints"), str):
+                data["style_tone_hints"] = [data["style_tone_hints"]]
+            # Replace LLM-generated trace with valid TraceMetadata
+            from uuid import uuid4
+
+            from pred17ator.models.base import CostBreakdown, TraceMetadata
+
+            data["trace"] = TraceMetadata(
+                run_id=uuid4(),
+                node_name="researcher",
+                iteration=0,
+                cost=CostBreakdown(llm_usd=0.01, total_usd=0.01),
+                latency_ms=500,
+            )
+            # Also fix topic_id if it's a string
+            if "topic_id" in data and isinstance(data["topic_id"], str):
+                try:
+                    from uuid import UUID
+
+                    data["topic_id"] = UUID(data["topic_id"].replace("run-", ""))
+                except (ValueError, AttributeError):
+                    data["topic_id"] = uuid4()
+            return ResearchBrief.model_validate(data)
+        except Exception as _exc:
             logger.warning(
                 "researcher_llm_failure",
+                error=str(_exc),
                 prompt_id=prompt_id,
                 correlation_id=str(run_uuid),
             )

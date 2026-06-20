@@ -12,6 +12,7 @@ References:
 from __future__ import annotations
 
 from datetime import UTC, datetime
+import os
 import time
 from typing import Any, ClassVar
 
@@ -58,17 +59,32 @@ class XSearchTool:
         base_url: str = _DEFAULT_BASE_URL,
         timeout_s: float = _DEFAULT_TIMEOUT_S,
         bearer_token: str | None = None,
+        proxy: str | None = None,
     ) -> None:
-        """Initialise XSearchTool with httpx client."""
+        """Initialise XSearchTool with httpx client.
+
+        Args:
+            base_url: X API base URL (default ``https://api.x.com/2``).
+            timeout_s: HTTP request timeout in seconds.
+            bearer_token: Bearer token for API auth.
+            proxy: Optional proxy URL (e.g. ``http://127.0.0.1:8118``).
+                When ``None``, falls back to the ``HTTPS_PROXY`` / ``HTTP_PROXY``
+                env vars so the tool works behind an egress proxy without code
+                changes. When neither is set, connects directly.
+        """
         self._base_url = base_url
         self._timeout_s = timeout_s
         self._bearer_token = bearer_token if bearer_token is not None else ""
-        self._client = httpx.AsyncClient(
-            base_url=self._base_url,
-            timeout=httpx.Timeout(self._timeout_s),
-            headers=self._build_headers(),
-            transport=httpx.AsyncHTTPTransport(proxy=None),
-        )
+        # Resolve proxy: explicit arg > HTTPS_PROXY env > HTTP_PROXY env > none.
+        resolved_proxy = proxy or os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY")
+        client_kwargs: dict[str, Any] = {
+            "base_url": self._base_url,
+            "timeout": httpx.Timeout(self._timeout_s),
+            "headers": self._build_headers(),
+        }
+        if resolved_proxy:
+            client_kwargs["proxy"] = resolved_proxy
+        self._client = httpx.AsyncClient(**client_kwargs)
 
     async def aclose(self) -> None:
         """Close the underlying httpx client."""

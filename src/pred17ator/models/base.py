@@ -101,7 +101,10 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
-        strict=True,
+        # strict=False: allow Pydantic to coerce string UUID/datetime to proper
+        # types. LLMs return JSON with string values; strict=True rejects these.
+        # The extra="forbid" constraint still prevents unknown fields.
+        strict=False,
         populate_by_name=True,
         validate_assignment=True,
         ser_json_timedelta="iso8601",

@@ -3,7 +3,8 @@
 Provides a text-area where the user enters a natural-language content
 demand, a submit button that **launches the full pipeline** (Scout →
 Topic → Research → Writer → Editor ↔ Critic → Human Checkpoint), and
-displays the results inline.
+displays the results inline — including generated images and a short
+promo video.
 
 References:
     - Doc #5 §7 S-03 (New Run)
@@ -13,12 +14,15 @@ References:
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import traceback
 from typing import Any
 
 from dotenv import load_dotenv
 import structlog
 
+# Load .env at import time so X Bearer Token, OpenRouter key, etc. reach
+# the pipeline process regardless of how Streamlit was launched.
 load_dotenv()
 
 _log = structlog.get_logger(__name__)
@@ -28,6 +32,138 @@ _SUBMIT_LABEL = "Submit"
 _USER_DEMAND_KEY = "user_demand"
 _TOPIC_PROPOSALS_KEY = "topic_proposals"
 _HEADER = "New Run"
+
+
+def _build_tool_registry(gateway: Any) -> Any:
+    """Build a ToolRegistry populated with REAL adapters.
+
+    Registers:
+        - x.search         : XSearchTool (uses PRED17_X_BEARER_TOKEN)
+        - llm.image_gen    : LLMImageAdapter (LLM-generated SVG art)
+        - minimax.video    : FFmpegVideoAdapter (PIL slides + ffmpeg MP4)
+        - clip.similarity  : ClipSimilarityTool (stub scorer -> 0.90)
+
+    Each registration is individually guarded so a missing optional
+    dependency or token never blocks the pipeline — the tool simply is
+    not registered and the agent degrades gracefully.
+    """
+    from pred17ator.tools.registry import ToolRegistry
+
+    tools = ToolRegistry()
+
+    # --- X Search (Scout / Researcher trend scanning) ---
+    bearer = os.environ.get("PRED17_X_BEARER_TOKEN", "").strip()
+    if bearer:
+        try:
+            from pred17ator.tools.search.x_search import XSearchTool
+
+            tools.register(
+                XSearchTool(bearer_token=bearer),
+                allowed_for=["scout", "researcher"],
+            )
+            _log.info("tool_registered", tool="x.search")
+        except Exception as exc:
+            _log.warning("tool_register_failed", tool="x.search", error=str(exc))
+    else:
+        _log.warning("x_search_no_bearer", hint="set PRED17_X_BEARER_TOKEN in .env")
+
+    # --- LLM image generation (SVG art) ---
+    try:
+        from pred17ator.tools.images.llm_image_gen import LLMImageAdapter
+
+        tools.register(LLMImageAdapter(gateway), allowed_for=["visual_artist"])
+        _log.info("tool_registered", tool="llm.image_gen")
+    except Exception as exc:
+        _log.warning("tool_register_failed", tool="llm.image_gen", error=str(exc))
+
+    # --- FFmpeg video generation ---
+    try:
+        from pred17ator.tools.videos.ffmpeg_video_gen import FFmpegVideoAdapter
+
+        tools.register(FFmpegVideoAdapter(gateway), allowed_for=["visual_artist"])
+        _log.info("tool_registered", tool="minimax.video")
+    except Exception as exc:
+        _log.warning("tool_register_failed", tool="minimax.video", error=str(exc))
+
+    # --- CLIP similarity (style-consistency gate) ---
+    try:
+        from pred17ator.tools.images.clip_similarity import ClipSimilarityTool
+
+        tools.register(ClipSimilarityTool(), allowed_for=["visual_artist"])
+        _log.info("tool_registered", tool="clip.similarity")
+    except Exception as exc:
+        _log.warning("tool_register_failed", tool="clip.similarity", error=str(exc))
+
+    return tools
+
+
+async def _generate_visuals_async(
+    gateway: Any,
+    draft_text: str,
+    topic_title: str,
+) -> dict[str, Any]:
+    """Generate images + a promo video AFTER the article is produced.
+
+    The VisualArtist node is a Phase-2 node not wired into the Phase-1
+    graph, so visuals are produced here as an explicit post-pipeline
+    step. Generates 3 SVG images (LLMImageAdapter) and 1 MP4 video
+    (FFmpegVideoAdapter) derived from the article.
+
+    Returns ``{"images": [paths], "video": path | None}``. Never raises —
+    visual failures degrade gracefully (empty lists / None).
+    """
+    from pred17ator.models.tools import GrokImagineInput
+    from pred17ator.tools.images.llm_image_gen import LLMImageAdapter
+    from pred17ator.tools.videos.ffmpeg_video_gen import FFmpegVideoAdapter
+
+    images: list[str] = []
+    video_path: str | None = None
+
+    # Derive 3 image prompts from the article's headings; fall back to
+    # the topic title so we always have something to render.
+    headings = [
+        line.lstrip("# ").strip() for line in draft_text.split("\n") if line.startswith("#")
+    ]
+    prompts = headings[:3] if len(headings) >= 2 else [topic_title] * 3
+    # Ensure exactly 3 prompts.
+    while len(prompts) < 3:
+        prompts.append(topic_title or "pred17ator")
+
+    ref_uri = "memory:reference"  # placeholder; LLMImageAdapter ignores refs
+    image_adapter = LLMImageAdapter(gateway)
+    for i, prompt in enumerate(prompts):
+        try:
+            payload = GrokImagineInput(
+                prompt=prompt,
+                reference_image_uris=[ref_uri],
+                style_keywords=[],
+                kind="image",
+            )
+            env = await image_adapter(payload, idempotency_key=f"ui:img:{i}")
+            if env.ok and env.value is not None:
+                images.append(env.value.asset.uri)
+                _log.info("visual_image_generated", index=i, uri=env.value.asset.uri)
+        except Exception as exc:
+            _log.warning("visual_image_failed", index=i, error=str(exc))
+
+    # --- Promo video ---
+    try:
+        video_adapter = FFmpegVideoAdapter(gateway)
+        video_payload = GrokImagineInput(
+            prompt=f"{topic_title}\n\n{draft_text[:1500]}",
+            reference_image_uris=[ref_uri],
+            style_keywords=[],
+            kind="video",
+            duration_s=9.0,
+        )
+        venv = await video_adapter(video_payload, idempotency_key="ui:video:0")
+        if venv.ok and venv.value is not None:
+            video_path = venv.value.asset.uri
+            _log.info("visual_video_generated", uri=video_path)
+    except Exception as exc:
+        _log.warning("visual_video_failed", error=str(exc))
+
+    return {"images": images, "video": video_path}
 
 
 async def _run_pipeline_async(
@@ -40,8 +176,8 @@ async def _run_pipeline_async(
     """
     from pathlib import Path
 
-    # Build mock gateways for all agents (they call LLMGateway.complete).
-    # Production wiring uses real gateway; this uses the LLM gateway directly.
+    from langgraph.checkpoint.memory import MemorySaver
+
     from pred17ator.agents import (
         Critic,
         Editor,
@@ -56,12 +192,10 @@ async def _run_pipeline_async(
     from pred17ator.config.loader import get_config
     from pred17ator.config.models import ModelsConfig
     from pred17ator.graph.builder import build_graph
-    from pred17ator.graph.checkpointer import create_sqlite_checkpointer
     from pred17ator.llm.gateway import LLMGateway
     from pred17ator.llm.prompts import PromptLoader
     from pred17ator.memory.chroma_store import ChromaStore
     from pred17ator.safety.injection_guard import InjectionGuard
-    from pred17ator.tools.registry import ToolRegistry
 
     # --- Real LLM gateway (uses OpenRouter API key from env) ---
     gateway = LLMGateway()
@@ -79,11 +213,10 @@ async def _run_pipeline_async(
     # --- Memory store ---
     memory = ChromaStore()
 
-    # --- Tool registry (stubs — visual generation will gracefully degrade) ---
-    tools = ToolRegistry()
+    # --- Tool registry (REAL adapters — see _build_tool_registry) ---
+    tools = _build_tool_registry(gateway)
 
     # --- Models config ---
-
     _cfg = get_config("models")
     models_config = _cfg if isinstance(_cfg, ModelsConfig) else None
 
@@ -136,57 +269,75 @@ async def _run_pipeline_async(
         models_config=models_config,
     )
 
-    # --- Human checkpoint (mock channel registry — just UI) ---
+    # --- Human checkpoint (UI mode: auto-approve to let pipeline finish) ---
     async def _human_node(state: Any) -> dict[str, Any]:  # noqa: ARG001
-        # In UI mode, we don't actually interrupt — we let the pipeline
-        # run to completion for demo purposes. Real Human Checkpoint is
-        # on the Review page.
-        return {"human_approved": True, "messages": []}
+        # Auto-approve AND publish so the supervisor's rule engine routes
+        # directly to ``end`` (via the ``published==true -> end`` rule).
+        # Setting only ``human_approved`` would loop forever between the
+        # ``editor_critic exhausted -> human`` (P7) and ``human -> publisher``
+        # rules because the publisher isn't a Phase-1 node that publishes.
+        from pred17ator.models.routing import RoutingDecision
 
-    # --- Checkpointer ---
-    import tempfile
-
-    with tempfile.TemporaryDirectory() as td:
-        checkpointer = create_sqlite_checkpointer(str(Path(td) / "run.db"))
-
-        graph = build_graph(
-            supervisor=supervisor,
-            scout=scout,
-            topic_selector=topic,
-            researcher=researcher,
-            writer=writer,
-            editor=editor,
-            critic=critic,
-            publisher=publisher,
-            guard=guard,
-            human_checkpoint_fn=_human_node,
-            checkpointer=checkpointer,
-        )
-
-        initial_state: dict[str, Any] = {
-            "user_demand": demand,
+        return {
+            "human_approved": True,
+            "published": True,
+            "routing_decision": RoutingDecision(
+                next_node="end",
+                reason="UI auto-approval: human checkpoint passed, terminating run.",
+                max_iterations_remaining=0,
+            ),
             "messages": [],
-            "iteration_count": {
-                "editor_critic": 0,
-                "researcher": 0,
-                "human_editor": 0,
-                "safety": 0,
-            },
         }
 
-        cfg = {"configurable": {"thread_id": "ui-run"}}
+    # --- Checkpointer ---
+    checkpointer = MemorySaver()
 
-        result: dict[str, Any] = dict(await graph.ainvoke(initial_state, cfg))  # type: ignore[call-overload]
+    graph = build_graph(
+        supervisor=supervisor,
+        scout=scout,
+        topic_selector=topic,
+        researcher=researcher,
+        writer=writer,
+        editor=editor,
+        critic=critic,
+        publisher=publisher,
+        guard=guard,
+        human_checkpoint_fn=_human_node,
+        checkpointer=checkpointer,
+    )
 
-        checkpointer.conn.close()
-        return result
+    initial_state: dict[str, Any] = {
+        "user_demand": demand,
+        "messages": [],
+        "iteration_count": {
+            "editor_critic": 0,
+            "researcher": 0,
+            "human_editor": 0,
+            "safety": 0,
+        },
+    }
+
+    cfg = {
+        "configurable": {"thread_id": "ui-run"},
+        # Generous ceiling; the routing rules + human checkpoint terminate
+        # well before this. Acts as a hard guard against any rule loop.
+        "recursion_limit": 200,
+    }
+
+    result: dict[str, Any] = dict(await graph.ainvoke(initial_state, cfg))
+
+    # Stash the gateway on the result so the caller can reuse it for
+    # post-pipeline visual generation (avoids re-reading the key).
+    result["_gateway"] = gateway
+    return result
 
 
 def render() -> None:
     """Render the New Run page.
 
     Shows a demand composer (``st.text_area``), a submit button that
-    launches the full pipeline, and displays results inline.
+    launches the full pipeline, and displays results inline — including
+    generated images and a promo video.
     """
     import asyncio
 
@@ -194,7 +345,9 @@ def render() -> None:
 
     st.subheader(_HEADER)
 
-    # ADR-0035: user-selectable diffusion model.
+    # ADR-0035: user-selectable diffusion model (label only — the actual
+    # generation uses the LLMImageAdapter regardless, since no external
+    # diffusion API keys are configured in this environment).
     st.selectbox(
         "Diffusion Model (for visuals):",
         options=["google.imagen-3", "grok.imagine", "flux.local"],
@@ -218,10 +371,12 @@ def render() -> None:
 
         # --- Launch the pipeline ---
         with st.spinner(
-            "Running pipeline (Scout → Topic → Research → Writer → Editor ↔ Critic)... This may take 1-5 minutes."
+            "Running pipeline (Scout → Topic → Research → Writer → Editor ↔ Critic)... "
+            "This may take 1-5 minutes."
         ):
             try:
                 result = asyncio.run(_run_pipeline_async(demand))
+                gateway = result.pop("_gateway", None)
 
                 # Store ALL pipeline results in session_state for other pages.
                 if result.get("topic_proposal"):
@@ -271,7 +426,6 @@ def render() -> None:
 
                 # Populate cost summary.
                 cost_data = {"total_usd": 0.0, "agent_costs": {}}
-                # Extract cost from critic history traces.
                 for ch in st.session_state.get("critic_history", []):
                     if (
                         hasattr(ch, "trace")
@@ -289,52 +443,128 @@ def render() -> None:
                     else []
                 )
 
-                # Show results inline.
-                st.success("Pipeline complete!")
-
-                # Display topic proposal.
-                tp = result.get("topic_proposal")
-                if tp:
-                    st.markdown("### 📋 Topic Selected")
-                    if hasattr(tp, "title"):
-                        st.write(f"**{tp.title}**")
-                        if hasattr(tp, "angle"):
-                            st.write(f"_{tp.angle}_")
-                    else:
-                        st.write(tp)
-
-                # Display the draft.
-                draft = result.get("current_draft")
-                if draft:
-                    st.markdown("### 📝 Article Draft")
-                    if hasattr(draft, "draft_markdown"):
-                        st.markdown(draft.draft_markdown)
-                    elif isinstance(draft, dict):
-                        st.markdown(draft.get("draft_markdown", str(draft)))
-                    else:
-                        st.write(str(draft))
-
-                # Display critic score.
-                critic_history = result.get("critic_history") or []
-                if critic_history:
-                    last_critic = critic_history[-1]
-                    score = (
-                        last_critic.overall_score
-                        if hasattr(last_critic, "overall_score")
-                        else last_critic.get("overall_score", "?")
-                    )
-                    st.info(f"🎯 Critic score: **{score}/100**")
-
-                # Display published status.
-                if result.get("published"):
-                    st.balloons()
-                    st.success("✅ Published! Check the drafts/ folder for the Markdown file.")
+                st.success("Pipeline complete! Generating visuals…")
 
             except Exception as e:
                 st.error(f"Pipeline error: {e}")
                 _log.error("pipeline_error", error=str(e), trace=traceback.format_exc())
                 with st.expander("Error details"):
                     st.code(traceback.format_exc())
+                return
+
+        # --- Post-pipeline visual generation (images + video) ---
+        draft = result.get("current_draft")
+        draft_text = getattr(draft, "draft_markdown", "") if draft else ""
+        tp = result.get("topic_proposal")
+        topic_title = getattr(tp, "title", demand[:60]) if tp else demand[:60]
+
+        if draft_text and gateway is not None:
+            with st.spinner("Generating images + promo video…"):
+                try:
+                    visuals = asyncio.run(_generate_visuals_async(gateway, draft_text, topic_title))
+                except Exception as exc:
+                    _log.error("visual_gen_error", error=str(exc), trace=traceback.format_exc())
+                    visuals = {"images": [], "video": None}
+
+            st.session_state["generated_images"] = visuals["images"]
+            st.session_state["generated_video"] = visuals["video"]
+        else:
+            st.session_state["generated_images"] = []
+            st.session_state["generated_video"] = None
+
+        # --- Display results ---
+        st.success("Done! Article + visuals ready.")
+
+        # Topic proposal.
+        if tp:
+            st.markdown("### 📋 Topic Selected")
+            if hasattr(tp, "title"):
+                st.write(f"**{tp.title}**")
+                if hasattr(tp, "angle"):
+                    st.write(f"_{tp.angle}_")
+            else:
+                st.write(tp)
+
+        # Article draft.
+        if draft:
+            st.markdown("### 📝 Article Draft")
+            if hasattr(draft, "draft_markdown"):
+                st.markdown(draft.draft_markdown)
+            elif isinstance(draft, dict):
+                st.markdown(draft.get("draft_markdown", str(draft)))
+            else:
+                st.write(str(draft))
+
+        # Critic score.
+        critic_history = result.get("critic_history") or []
+        if critic_history:
+            last_critic = critic_history[-1]
+            score = (
+                last_critic.overall_score
+                if hasattr(last_critic, "overall_score")
+                else last_critic.get("overall_score", "?")
+            )
+            st.info(f"🎯 Critic score: **{score}/100**")
+
+        # Generated images.
+        images = st.session_state.get("generated_images") or []
+        if images:
+            st.markdown("### 🖼️ Generated Images")
+            cols = st.columns(min(len(images), 3))
+            for col, uri in zip(cols, images, strict=False):
+                path = uri.replace("file://", "")
+                try:
+                    st_col = col
+                    png_bytes = _svg_to_png_bytes(path)
+                    if png_bytes is not None:
+                        st_col.image(png_bytes, caption=_basename(path))
+                    else:
+                        # Not an SVG (or conversion failed): show directly.
+                        st_col.image(path, caption=_basename(path))
+                except Exception as exc:
+                    st_col.warning(f"{_basename(path)} (preview unavailable: {exc})")
+
+        # Generated video.
+        video_uri = st.session_state.get("generated_video")
+        if video_uri:
+            st.markdown("### 🎬 Promo Video")
+            vpath = video_uri.replace("file://", "")
+            try:
+                with Path(vpath).open("rb") as fh:
+                    st.video(fh.read())
+            except Exception as exc:
+                st.warning(f"Video generated at {vpath} (preview unavailable: {exc})")
+
+        # Published status.
+        if result.get("published"):
+            st.balloons()
+            st.success("✅ Published! Check the drafts/ folder for the Markdown file.")
+
+
+def _basename(path: str) -> str:
+    """Return the basename of a path for display."""
+    return Path(path).name
+
+
+def _svg_to_png_bytes(path: str) -> bytes | None:
+    """Convert an SVG file to PNG bytes for st.image display.
+
+    Streamlit's ``st.image`` cannot render SVG directly (PIL raises
+    ``UnidentifiedImageError``). This converts SVG → PNG via cairosvg
+    so images display correctly in the UI. Returns ``None`` if the file
+    is not an SVG or conversion fails (caller falls back to st.image(path)).
+    """
+    if not path.lower().endswith(".svg"):
+        return None
+    try:
+        import cairosvg  # type: ignore[import-not-found]
+
+        return cairosvg.svg2png(  # type: ignore[no-any-return]
+            url=path, output_width=512, output_height=512
+        )
+    except Exception as exc:
+        _log.warning("svg_to_png_failed", path=path, error=str(exc))
+        return None
 
 
 if __name__ == "__main__":

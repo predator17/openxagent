@@ -313,11 +313,9 @@ class Editor:
                 max_tokens=self._agent_config.max_tokens,
                 timeout_s=float(self._agent_config.timeout_seconds),
                 tags=["editor", "partial_regen"],
-                response_schema_name="WriterOutput",
             )
             response = await self._gateway.complete(
                 request,
-                response_schema=WriterOutput,
             )
             return self._parse_writer_output(response.content)
         except Exception:
@@ -354,11 +352,9 @@ class Editor:
                 max_tokens=self._agent_config.max_tokens,
                 timeout_s=float(self._agent_config.timeout_seconds),
                 tags=["editor", "refine"],
-                response_schema_name="WriterOutput",
             )
             response = await self._gateway.complete(
                 request,
-                response_schema=WriterOutput,
             )
             return self._parse_writer_output(response.content)
         except Exception:
@@ -399,11 +395,9 @@ class Editor:
                 max_tokens=self._agent_config.max_tokens,
                 timeout_s=float(self._agent_config.timeout_seconds),
                 tags=["editor", "apply_feedback"],
-                response_schema_name="WriterOutput",
             )
             response = await self._gateway.complete(
                 request,
-                response_schema=WriterOutput,
             )
             return self._parse_writer_output(response.content)
         except Exception:
@@ -424,7 +418,7 @@ class Editor:
         must be sanitized before LLM consumption per Doc #12 ss10.
         """
         try:
-            return self._injection_guard.check(
+            return self._injection_guard.check_clean(
                 text,
                 source="feedback",
             )

@@ -56,7 +56,7 @@ async def call_search(
         return ""
     raw = envelope.value.model_dump_json()
     try:
-        return injection_guard.check(raw, source="external_web")
+        return injection_guard.check_clean(raw, source="external_web")
     except Exception:
         logger.warning("researcher_search_sanitization_blocked")
         return ""

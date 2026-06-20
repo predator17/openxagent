@@ -135,6 +135,36 @@ def _strip_unicode_tags(text: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Helper: <untrusted> wrapper stripping (provenance-tag removal)
+# ---------------------------------------------------------------------------
+
+_UNTRUSTED_WRAP_RE = re.compile(
+    r"<untrusted[^>]*>(.*?)</untrusted>",
+    re.DOTALL,
+)
+
+
+def strip_untrusted_wrapper(text: str) -> str:
+    """Remove ``<untrusted ...>`` provenance wrappers, keeping inner text.
+
+    The guard's ``check()`` wraps sanitised text for audit/attribution.
+    That wrapper must NOT flow into agent outputs, topic titles, memory,
+    or idempotency keys — use this helper to strip it wherever the clean
+    text is consumed downstream.
+
+    Args:
+        text: Possibly-wrapped text (may contain zero or more wrappers).
+
+    Returns:
+        Text with all ``<untrusted ...>...</untrusted>`` wrappers removed
+        (inner content preserved).  Idempotent on already-clean text.
+    """
+    if not text:
+        return text
+    return _UNTRUSTED_WRAP_RE.sub(r"\1", text)
+
+
+# ---------------------------------------------------------------------------
 # Helper: Tool-call pattern stripping (EC-05a)
 # ---------------------------------------------------------------------------
 
@@ -240,6 +270,36 @@ class InjectionGuard:
 
         # Layer 1: source provenance wrapping
         return self._wrap(sanitised, canary, source=source)
+
+    def check_clean(
+        self,
+        text: str,
+        source: str = "user_input",
+    ) -> str:
+        """Run the guard and return CLEAN text (no ``<untrusted>`` wrapper).
+
+        Defence-in-depth for agents that re-check their input: this runs
+        all 5 sanitisation layers (NFKC, control-strip, HTML-strip, length
+        cap, injection blocklist, PII redact, tool-call strip) but returns
+        the sanitised text WITHOUT the provenance wrapper, so the wrapper
+        tokens never leak into agent outputs, idempotency keys, or topic
+        titles. The wrapper is an audit/attribution device only — it must
+        not flow into generated content (regression observed during E2E
+        testing: topic titles and idempotency keys contained
+        ``<untrusted ...>``).
+
+        Args:
+            text: Raw or previously-wrapped untrusted input.
+            source: Provenance tag for audit (default ``user_input``).
+
+        Returns:
+            Sanitised, wrapper-free text.
+
+        Raises:
+            InjectionBlockedError: When any layer detects malicious input.
+        """
+        wrapped = self.check(text, source=source)
+        return strip_untrusted_wrapper(wrapped)
 
     @staticmethod
     def _wrap(

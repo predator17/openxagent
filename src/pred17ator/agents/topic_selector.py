@@ -244,11 +244,9 @@ class TopicSelector:
                 max_tokens=self._agent_config.max_tokens,
                 timeout_s=float(self._agent_config.timeout_seconds),
                 tags=["topic_selector", "topic_select"],
-                response_schema_name="TopicProposal",
             )
             response = await self._gateway.complete(
                 request,
-                response_schema=TopicProposal,
             )
             content = response.content
             if isinstance(content, dict):

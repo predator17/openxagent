@@ -85,8 +85,13 @@ def _make_guard_node(
 
     async def _node(state: GraphState) -> dict[str, Any]:
         demand = state.get("user_demand") or ""
-        sanitised = guard.check(demand, source="user_input")
-        return {"user_demand": sanitised}
+        # Run the full 5-layer guard, returning CLEAN text (no
+        # <untrusted> wrapper) so the provenance tags never leak into
+        # agent outputs, topic titles, or idempotency keys.
+        from pred17ator.safety.injection_guard import strip_untrusted_wrapper  # noqa: PLC0415
+
+        clean = strip_untrusted_wrapper(guard.check(demand, source="user_input"))
+        return {"user_demand": clean}
 
     return _node
 
