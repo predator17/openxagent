@@ -13,6 +13,7 @@ References:
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 import os
 from pathlib import Path
 import traceback
@@ -343,6 +344,9 @@ def render() -> None:
 
     import streamlit as st
 
+    # Restore results from disk if session_state was lost (browser refresh).
+    restored = _restore_session_from_disk(st)
+
     st.subheader(_HEADER)
 
     # ADR-0035: user-selectable diffusion model (label only — the actual
@@ -472,6 +476,14 @@ def render() -> None:
             st.session_state["generated_images"] = []
             st.session_state["generated_video"] = None
 
+        # Persist results to disk so they survive browser refresh.
+        _save_results_to_disk(
+            result,
+            st.session_state.get("generated_images", []),
+            st.session_state.get("generated_video"),
+            demand=demand,
+        )
+
         # --- Display results ---
         st.success("Done! Article + visuals ready.")
 
@@ -540,10 +552,163 @@ def render() -> None:
             st.balloons()
             st.success("✅ Published! Check the drafts/ folder for the Markdown file.")
 
+    # ------------------------------------------------------------------
+    # Restored results (after browser refresh)
+    # ------------------------------------------------------------------
+    elif restored:
+        saved = _load_results_from_disk()
+        if saved and saved.get("draft_markdown"):
+            st.info("📂 Restored your last run (results persist across refreshes).")
+            st.markdown("### 📝 Article Draft")
+            st.markdown(saved["draft_markdown"])
+            if saved.get("topic_title"):
+                st.markdown(f"**Topic:** {saved['topic_title']}")
+            if saved.get("critic_score") is not None:
+                st.info(f"🎯 Critic score: **{saved['critic_score']}/100**")
+            images = saved.get("images") or []
+            if images:
+                st.markdown("### 🖼️ Generated Images")
+                cols = st.columns(min(len(images), 3))
+                for col, uri in zip(cols, images, strict=False):
+                    path = uri.replace("file://", "")
+                    try:
+                        png_bytes = _svg_to_png_bytes(path)
+                        col.image(png_bytes or path, caption=_basename(path))
+                    except Exception:
+                        col.code(uri)
+            video_uri = saved.get("video")
+            if video_uri:
+                st.markdown("### 🎬 Promo Video")
+                try:
+                    with Path(video_uri.replace("file://", "")).open("rb") as fh:
+                        st.video(fh.read())
+                except Exception:
+                    st.warning("Video preview unavailable.")
+            if saved.get("published"):
+                st.success("✅ Published! Check the drafts/ folder for the Markdown file.")
+
 
 def _basename(path: str) -> str:
     """Return the basename of a path for display."""
     return Path(path).name
+
+
+# ---------------------------------------------------------------------------
+# Session persistence — save/load pipeline results to survive browser refresh
+# ---------------------------------------------------------------------------
+
+_RESULTS_FILE = Path("drafts") / ".last_run.json"
+
+
+def _save_results_to_disk(
+    result: dict[str, Any],
+    images: list[str],
+    video: str | None,
+    demand: str = "",
+) -> None:
+    """Save pipeline results to a JSON file so they survive browser refresh.
+
+    Streamlit ``session_state`` is in-memory and lost on page refresh.
+    This persists the key results (draft text, topic, critic score, images,
+    video, published status) to ``drafts/.last_run.json`` so the UI can
+    restore them after a refresh.
+    """
+    try:
+        import json
+
+        draft = result.get("current_draft")
+        tp = result.get("topic_proposal")
+        critic_history = result.get("critic_history") or []
+
+        draft_text = ""
+        if draft:
+            draft_text = getattr(draft, "draft_markdown", str(draft))
+
+        last_critic_score = None
+        if critic_history:
+            last_c = critic_history[-1]
+            last_critic_score = getattr(last_c, "overall_score", None)
+
+        topic_title = getattr(tp, "title", None) if tp else None
+        topic_angle = getattr(tp, "angle", None) if tp else None
+
+        payload = {
+            "demand": demand,
+            "draft_markdown": draft_text,
+            "topic_title": topic_title,
+            "topic_angle": topic_angle,
+            "critic_score": last_critic_score,
+            "published": result.get("published", False),
+            "images": images,
+            "video": video,
+            "saved_at": datetime.now(UTC).isoformat(),
+        }
+
+        _RESULTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        _RESULTS_FILE.write_text(json.dumps(payload, default=str, indent=2), encoding="utf-8")
+        _log.info("results_saved_to_disk", file=str(_RESULTS_FILE))
+    except Exception as exc:
+        _log.warning("results_save_failed", error=str(exc))
+
+
+def _load_results_from_disk() -> dict[str, Any] | None:
+    """Load previously-saved pipeline results from disk.
+
+    Called on page render when ``session_state`` doesn't have results (e.g.
+    after a browser refresh). Returns the persisted dict or ``None``.
+    """
+    try:
+        import json
+
+        if not _RESULTS_FILE.is_file():
+            return None
+        data: dict[str, Any] = json.loads(_RESULTS_FILE.read_text(encoding="utf-8"))
+        _log.info("results_loaded_from_disk", file=str(_RESULTS_FILE))
+        return data
+    except Exception as exc:
+        _log.warning("results_load_failed", error=str(exc))
+        return None
+
+
+def _restore_session_from_disk(st_module: Any) -> bool:
+    """Restore session_state from disk if a previous run exists.
+
+    Args:
+        st_module: The ``streamlit`` module (passed from ``render()`` since
+            it's imported inside the function).
+
+    Returns True if results were restored.
+    """
+    if st_module.session_state.get("pipeline_complete"):
+        return False  # already have results in memory
+
+    saved = _load_results_from_disk()
+    if not saved:
+        return False
+
+    # Restore the key session_state keys other pages read.
+    st_module.session_state["pipeline_complete"] = True
+    st_module.session_state["user_demand"] = saved.get("demand", "")
+    st_module.session_state["generated_images"] = saved.get("images", [])
+    st_module.session_state["generated_video"] = saved.get("video")
+    st_module.session_state["published"] = saved.get("published", False)
+    st_module.session_state["pending_reviews"] = (
+        [{"id": "last-run", "title": saved.get("topic_title", "Last run"), "platform": "medium"}]
+        if saved.get("draft_markdown")
+        else []
+    )
+
+    # Restore a lightweight draft object so other pages can read draft_markdown.
+    class _RestoredDraft:
+        """Minimal stand-in for WriterOutput on restore from disk."""
+
+        draft_markdown: str
+
+        def __init__(self, md: str) -> None:
+            self.draft_markdown = md
+
+    st_module.session_state["current_draft"] = _RestoredDraft(saved.get("draft_markdown", ""))
+    return True
 
 
 def _svg_to_png_bytes(path: str) -> bytes | None:
