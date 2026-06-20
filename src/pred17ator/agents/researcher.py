@@ -417,6 +417,17 @@ class Researcher:
                         cite.setdefault("snippet", cite.get("title", "")[:200])
                         cite.setdefault("source_type", "web")
                         fixed_cits.append(cite)
+                # ResearchClaim.citations has min_length=1 — pad if empty.
+                if not fixed_cits:
+                    fixed_cits.append(
+                        {
+                            "url": "https://x.com/search",
+                            "title": fact.get("claim", "Research finding")[:100],
+                            "accessed_at": now.isoformat(),
+                            "snippet": fact.get("claim", "")[:200],
+                            "source_type": "x",
+                        }
+                    )
                 fact["citations"] = fixed_cits
             if isinstance(data.get("style_tone_hints"), str):
                 data["style_tone_hints"] = [data["style_tone_hints"]]

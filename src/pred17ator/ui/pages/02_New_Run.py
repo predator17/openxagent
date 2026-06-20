@@ -418,12 +418,12 @@ def render() -> None:
                     {"name": "Publisher", "status": "done" if result.get("published") else "idle"},
                 ]
 
-                # Populate chat messages for Cockpit.
+                # Populate chat messages for Cockpit (format raw JSON into summaries).
                 messages = result.get("messages") or []
                 st.session_state["chat_messages"] = [
                     {
                         "role": "assistant",
-                        "content": m.content if hasattr(m, "content") else str(m),
+                        "content": _summarize_message(m),
                     }
                     for m in messages[-10:]  # last 10 messages
                 ]
@@ -591,6 +591,63 @@ def render() -> None:
 def _basename(path: str) -> str:
     """Return the basename of a path for display."""
     return Path(path).name
+
+
+def _summarize_message(msg: Any) -> str:
+    """Extract human-readable text from a LangGraph AIMessage.
+
+    Agents emit ``AIMessage(content=scout_output.model_dump_json())`` —
+    raw JSON blobs that look ugly in the Cockpit chat lane. This function
+    detects JSON content and extracts a readable summary (title, score,
+    signal count, etc.) instead of showing the full JSON.
+    """
+    import json
+
+    content = msg.content if hasattr(msg, "content") else str(msg)
+    if not isinstance(content, str):
+        return str(content)
+
+    # If it's not JSON, return as-is.
+    stripped = content.strip()
+    if not stripped.startswith("{"):
+        return content[:500]
+
+    try:
+        data = json.loads(stripped)
+    except (json.JSONDecodeError, ValueError):
+        return content[:500]
+
+    # Summarize based on the node_name field.
+    node = data.get("trace", {}).get("node_name", "")
+    if node == "scout":
+        signals = data.get("signals", [])
+        keywords = [s.get("keyword", "") for s in signals[:3]]
+        return f"🔍 Scout: scanned trends — found {len(signals)} signal(s): {', '.join(keywords)}"
+    if node == "topic_selector" or "title" in data:
+        title = data.get("title", "")
+        angle = data.get("angle", "")
+        return f"📋 Topic: **{title}**\n_{angle}_"
+    if node == "researcher":
+        n_facts = len(data.get("key_facts", []))
+        return f"🔬 Researcher: compiled {n_facts} key fact(s) with citations"
+    if node == "writer" or "draft_markdown" in data:
+        wc = len(data.get("draft_markdown", ""))
+        conf = data.get("confidence", "?")
+        return f"✍️ Writer: drafted article ({wc} chars, confidence={conf})"
+    if node == "critic":
+        score = data.get("overall_score", "?")
+        return f"🎯 Critic: scored **{score}/100**"
+    if node == "editor":
+        return "📝 Editor: refined the draft"
+    if node == "publisher":
+        return "📦 Publisher: exported to drafts/"
+    if "ec_03a" in data:
+        return "⚠️ Face guard: refused image generation (real person detected)"
+    if "node_name" in data.get("trace", {}):
+        return f"⚙️ {node}: completed"
+
+    # Fallback: show first 200 chars of the JSON.
+    return stripped[:200]
 
 
 # ---------------------------------------------------------------------------

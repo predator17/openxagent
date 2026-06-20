@@ -99,12 +99,11 @@ async def execute_tool(
         ToolEnvelope with search results, or None on failure.
     """
     try:
-        # Build the query. Strip "Trending:" prefix (X treats it as a query
-        # operator, causing 400), remove newlines, truncate to 500 chars.
-        raw_query = f"{proposal.title} {proposal.angle}".replace("\n", " ")
-        raw_query = raw_query.replace("Trending:", "").replace("Trending ", "").strip()
+        from pred17ator.tools.search._query_util import sanitise_x_query  # noqa: PLC0415
+
+        clean_query = sanitise_x_query(f"{proposal.title} {proposal.angle}")
         inp = XSearchInput(
-            query=raw_query[:500],
+            query=clean_query,
             mode="semantic",
             max_results=25,
         )

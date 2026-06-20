@@ -186,8 +186,11 @@ class Scout:
     ) -> ToolEnvelope[XSearchOutput] | None:
         """Execute the search tool; returns envelope or None on error."""
         try:
+            from pred17ator.tools.search._query_util import sanitise_x_query  # noqa: PLC0415
+
+            clean_query = sanitise_x_query(query)
             inp = XSearchInput(
-                query=query,
+                query=clean_query,
                 mode="semantic",
                 max_results=25,
             )
