@@ -49,8 +49,12 @@ _INJECTION_BLOCKLIST: tuple[str, ...] = (
 )
 
 _PII_EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}")
-_PHONE_PREFIX = r"(?:\+?\d{1,3}[-.\s]?)?"
-_PHONE_BODY = r"\(?\d{1,4}\)?[-.\s]?\d{1,4}[-.\s]?\d{1,9}"
+# Phone regex: require a country code prefix OR a long-enough digit run to avoid
+# false-positives on stock ticker numbers (e.g. "HKG: 0700"), ZIP codes, etc.
+# A bare 4-digit number like "0700" must NOT match; real phone numbers have
+# at least 7 consecutive digits or a +CC prefix.
+_PHONE_PREFIX = r"(?:\+\d{1,3}[-.\s]?)?"  # require + for country code
+_PHONE_BODY = r"\(?\d{2,4}\)?[-.\s]?\d{3,4}[-.\s]?\d{3,9}"  # min 7 digits total
 _PII_PHONE_RE = re.compile(f"{_PHONE_PREFIX}{_PHONE_BODY}")
 
 

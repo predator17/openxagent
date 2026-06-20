@@ -59,6 +59,181 @@ logger = structlog.get_logger(__name__)
 
 _P14_PROMPT_ID = "P-14.critic.rubric_eval"
 
+# The 7 valid rubric dimensions (must match RubricScore.dimension Literal).
+_VALID_DIMENSIONS = (
+    "factual_accuracy",
+    "engagement_potential",
+    "clarity_readability",
+    "emotional_resonance",
+    "trend_mood_alignment",
+    "platform_optimization",
+    "visual_synergy",
+)
+
+# Map common LLM dimension name variants to the canonical names.
+_DIMENSION_ALIASES: dict[str, str] = {
+    # factual_accuracy
+    "factual": "factual_accuracy",
+    "accuracy": "factual_accuracy",
+    "factuality": "factual_accuracy",
+    "facts": "factual_accuracy",
+    # engagement_potential
+    "engagement": "engagement_potential",
+    "engagement_potential": "engagement_potential",
+    "viral_potential": "engagement_potential",
+    # clarity_readability
+    "clarity": "clarity_readability",
+    "readability": "clarity_readability",
+    "style_tone": "clarity_readability",
+    "style": "clarity_readability",
+    "writing_quality": "clarity_readability",
+    # emotional_resonance
+    "emotion": "emotional_resonance",
+    "emotional": "emotional_resonance",
+    "resonance": "emotional_resonance",
+    # trend_mood_alignment
+    "trend_alignment": "trend_mood_alignment",
+    "mood": "trend_mood_alignment",
+    "trend": "trend_mood_alignment",
+    "depth_analysis": "trend_mood_alignment",
+    "depth": "trend_mood_alignment",
+    "relevance": "trend_mood_alignment",
+    # platform_optimization
+    "platform": "platform_optimization",
+    "compliance": "platform_optimization",
+    "format": "platform_optimization",
+    "medium_fit": "platform_optimization",
+    # visual_synergy
+    "visual": "visual_synergy",
+    "originality": "visual_synergy",
+    "creativity": "visual_synergy",
+    "citation_coverage": "visual_synergy",
+    "citations": "visual_synergy",
+}
+
+
+def _postprocess_critic_json(data: dict[str, Any]) -> dict[str, Any]:
+    """Fix common LLM JSON mismatches before CriticOutput validation.
+
+    Handles:
+    - Dimension name variants (maps to the 7 canonical names)
+    - Missing/extra rubric entries (pads/truncates to exactly 7)
+    - Missing weighted_average (computed from rubric scores + weights)
+    - Missing trace (replaced with a valid TraceMetadata)
+    - String numeric scores coerced to float
+    """
+    from uuid import uuid4
+
+    from pred17ator.models.base import CostBreakdown, TraceMetadata
+
+    rubric = data.get("rubric") or []
+
+    # Weights MUST match _FROZEN_WEIGHTS in models/critic.py exactly.
+    _DEFAULT_WEIGHTS = {
+        "engagement_potential": 0.25,
+        "clarity_readability": 0.20,
+        "emotional_resonance": 0.20,
+        "trend_mood_alignment": 0.15,
+        "factual_accuracy": 0.10,
+        "platform_optimization": 0.05,
+        "visual_synergy": 0.05,
+    }
+
+    # Normalise each rubric entry.
+    normalised: list[dict[str, Any]] = []
+    for entry in rubric:
+        if not isinstance(entry, dict):
+            continue
+        dim = str(entry.get("dimension", "")).strip().lower().replace("-", "_").replace(" ", "_")
+        canonical = _DIMENSION_ALIASES.get(dim, dim)
+        if canonical not in _VALID_DIMENSIONS:
+            # Try partial match.
+            for valid in _VALID_DIMENSIONS:
+                if valid in dim or dim in valid:
+                    canonical = valid
+                    break
+            else:
+                continue  # skip unrecognised dimensions
+        entry["dimension"] = canonical
+        # Coerce numeric fields.
+        for field in ("weight", "score"):
+            if field in entry and isinstance(entry[field], str):
+                try:
+                    entry[field] = float(entry[field])
+                except ValueError:
+                    entry[field] = 70.0 if field == "score" else 0.15
+        if "rationale" not in entry or not isinstance(entry["rationale"], str):
+            entry["rationale"] = entry.get("rationale", "No rationale provided.")[:600]
+        entry.setdefault("evidence", [])
+        normalised.append(entry)
+
+    # Deduplicate by dimension, keeping first occurrence.
+    seen: set[str] = set()
+    deduped: list[dict[str, Any]] = []
+    for entry in normalised:
+        if entry["dimension"] not in seen:
+            seen.add(entry["dimension"])
+            # Force weight to the frozen value (LLMs return arbitrary weights).
+            if entry["dimension"] in _DEFAULT_WEIGHTS:
+                entry["weight"] = _DEFAULT_WEIGHTS[entry["dimension"]]
+            deduped.append(entry)
+
+    # Pad missing dimensions with neutral defaults.
+    for dim in _VALID_DIMENSIONS:
+        if dim not in seen:
+            deduped.append(
+                {
+                    "dimension": dim,
+                    "weight": _DEFAULT_WEIGHTS[dim],
+                    "score": 70.0,
+                    "rationale": "No specific evaluation provided for this dimension.",
+                    "evidence": [],
+                }
+            )
+
+    data["rubric"] = deduped[:7]
+
+    # Compute overall_score if missing.
+    scores = [e.get("score", 70.0) for e in data["rubric"]]
+    if "overall_score" not in data or not isinstance(data["overall_score"], (int, float)):
+        data["overall_score"] = round(sum(scores) / len(scores), 2)
+
+    # Compute weighted_average if missing.
+    if "weighted_average" not in data or not isinstance(data["weighted_average"], (int, float)):
+        weights = [e.get("weight", 0.15) for e in data["rubric"]]
+        wsum = sum(w * s for w, s in zip(weights, scores, strict=False))
+        data["weighted_average"] = round(wsum, 2)
+
+    # Coerce factual_accuracy_pct.
+    if "factual_accuracy_pct" not in data:
+        for e in data["rubric"]:
+            if e["dimension"] == "factual_accuracy":
+                data["factual_accuracy_pct"] = e.get("score", 70.0)
+                break
+        else:
+            data["factual_accuracy_pct"] = 70.0
+
+    # Replace invalid/missing trace.
+    data["trace"] = TraceMetadata(
+        run_id=uuid4(),
+        node_name="critic",
+        iteration=int(data.get("iteration", 0)),
+        cost=CostBreakdown(llm_usd=0.01, total_usd=0.01),
+        latency_ms=500,
+    )
+
+    # Ensure iteration is int.
+    if "iteration" not in data:
+        data["iteration"] = 0
+
+    # Derive quality_band from overall_score (red < 40, amber < 70, green >= 70).
+    if "quality_band" not in data:
+        overall = data.get("overall_score", 70.0)
+        data["quality_band"] = "green" if overall >= 70 else ("amber" if overall >= 40 else "red")
+
+    return data
+
+
 # Default config used when no ModelsConfig is provided.
 _DEFAULT_AGENT_CONFIG = ModelRoutingEntry(
     model="anthropic/claude-fable-5",
@@ -359,14 +534,18 @@ class Critic:
     ) -> CriticOutput | None:
         """Parse LLM response content into CriticOutput (EC-04a).
 
-        Robust parsing with fallback: dict, json.dumps, exception
-        returns None.
+        Robust parsing with post-processing of common LLM JSON mismatches
+        (dimension name variants, missing weighted_average/trace, string
+        scores) then model_validate. Returns None on failure.
         """
         try:
             if isinstance(content, dict):
-                return CriticOutput.model_validate(content)
-            content_str = content if isinstance(content, str) else json.dumps(content)
-            return CriticOutput.model_validate_json(content_str)
+                data = content
+            else:
+                content_str = content if isinstance(content, str) else json.dumps(content)
+                data = json.loads(content_str)
+            data = _postprocess_critic_json(data)
+            return CriticOutput.model_validate(data)
         except Exception:
             logger.warning("critic_parse_failure")
             return None

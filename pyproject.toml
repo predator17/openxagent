@@ -129,7 +129,9 @@ ignore = [
 "src/pred17ator/memory/_embedding.py" = ["TID251", "PLR2004"]  # TASK-E2E: offline embedder env toggle + n-gram size
 "src/pred17ator/llm/_json_fixer.py" = ["PLC0415", "FURB162", "PLR0912"]  # TASK-E2E: LLM JSON post-processor
 "src/pred17ator/agents/writer.py" = ["PLC0415", "PLR0912", "PLR0915", "E501"]  # TASK-E2E: LLM JSON post-processing + medium adapters
-"src/pred17ator/agents/researcher.py" = ["PLC0415", "PLR0912", "PLR0915", "E501"]  # TASK-E2E: LLM JSON post-processing (citations/trace)  # TASK-E2E: LLM JSON post-processor
+"src/pred17ator/agents/researcher.py" = ["PLC0415", "PLR0912", "PLR0915", "E501"]  # TASK-E2E: LLM JSON post-processing (citations/trace)
+"src/pred17ator/agents/critic.py" = ["PLC0415", "PLR0912", "PLR0915", "N806", "PERF401", "PLR2004"]  # TASK-E2E: Critic rubric post-processor (dimension aliases, weights)
+"src/pred17ator/agents/topic_selector.py" = ["PLC0415", "PLR0912"]  # TASK-E2E: TopicProposal post-processor  # TASK-E2E: LLM JSON post-processor
 
 [tool.ruff.lint.isort]
 known-first-party = ["pred17ator"]
