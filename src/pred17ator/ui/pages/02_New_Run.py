@@ -553,6 +553,18 @@ def render() -> None:
             st.success("✅ Published! Check the drafts/ folder for the Markdown file.")
 
     # ------------------------------------------------------------------
+    # Topic-proposal grid (TASK-026 AC-a; Doc #5 §6.3)
+    # ------------------------------------------------------------------
+    # When topic proposals are already present in session_state (either
+    # injected for E2E or carried over from a prior run), render them as a
+    # card grid.  This takes precedence over the disk-restore branch so the
+    # AC-a contract ("demand renders three topic-proposal cards") holds.
+    elif st.session_state.get(_TOPIC_PROPOSALS_KEY):
+        from pred17ator.ui.components import render_topic_proposal_grid
+
+        render_topic_proposal_grid(st.session_state[_TOPIC_PROPOSALS_KEY])
+
+    # ------------------------------------------------------------------
     # Restored results (after browser refresh)
     # ------------------------------------------------------------------
     elif restored:
