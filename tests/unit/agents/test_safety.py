@@ -164,3 +164,30 @@ class TestSafetyOutputContract:
         result = await agent(_state())
         so = result["safety_report"]
         assert hasattr(so, "wechat_policy_safe")
+
+
+class TestSafetyAgentRenderFailure:
+    """Prompt-render failures must fail closed, never crash mid-flight."""
+
+    @pytest.mark.asyncio
+    async def test_render_failure_propagates_original_error(self) -> None:
+        """A render failure must surface the real error, not UnboundLocalError.
+
+        Regression (safety.py._call_p21): when ``render`` raised, the inner
+        ``except`` only logged at debug level, leaving ``rendered`` unbound;
+        the next line then read ``rendered.messages`` and raised
+        ``UnboundLocalError`` instead of the genuine failure.
+        """
+        agent = _make_agent()
+        agent._prompt_loader.render.side_effect = RuntimeError("render boom")
+        with pytest.raises(RuntimeError, match="render boom"):
+            await agent._call_p21("draft text", _TRACE_RUN)
+
+    @pytest.mark.asyncio
+    async def test_render_failure_fails_closed(self) -> None:
+        """The pre-Publisher gate must not approve when safety eval can't run."""
+        agent = _make_agent()
+        agent._prompt_loader.render.side_effect = RuntimeError("render boom")
+        result = await agent(_state())
+        # No SafetyOutput -> Publisher cannot approve (fail closed).
+        assert result["safety_report"] is None

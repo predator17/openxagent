@@ -166,7 +166,11 @@ class SafetyAgent:
                 draft_text=draft_text[:4000],
             )
         except Exception:
+            # Fail closed: a render failure must propagate so __call__
+            # converts it into an error result (no SafetyOutput), never
+            # leaving ``rendered`` unbound for the request below.
             logger.debug("safety_p21_render_failed")
+            raise
 
         request = LLMRequest(
             messages=[{"role": m.role, "content": m.content} for m in rendered.messages],
