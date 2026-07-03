@@ -84,6 +84,22 @@ def _input(platform: str = "wechat", wechat_safe: bool = True) -> PublisherInput
     return PublisherInput(request=_request(platform, wechat_safe))
 
 
+@pytest.fixture(autouse=True)
+def _reset_side_effect_ledger() -> Any:
+    """Isolate the global SideEffectLedger between tests (audit F-54).
+
+    The ledger is a process-global singleton and is now the durable
+    idempotency authority for publishers. Without a per-test reset, the
+    first publish for a reused key (``wc:test:0`` / ``x:test:0``) is
+    replayed to every subsequent test, masking their own logic.
+    """
+    from pred17ator.tools.idempotency import reset_ledger
+
+    reset_ledger()
+    yield
+    reset_ledger()
+
+
 class TestWeChatPublisher:
     """WeChat publisher adapter tests."""
 

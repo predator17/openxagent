@@ -49,7 +49,9 @@ class TestAT101BudgetExceeded:
         cfg = _cost_config(cap_usd=20.0)
         tracker = CostTracker(cfg)
         tracker.record_call("t1", "writer", 15.0)
-        tracker.record_call("t1", "critic", 6.0)
+        # Audit F-15: record_call now enforces the cap and raises on overage.
+        with pytest.raises(BudgetExceededError):
+            tracker.record_call("t1", "critic", 6.0)
 
         with pytest.raises(BudgetExceededError) as exc_info:
             tracker.check_budget("t1")
@@ -136,8 +138,9 @@ class TestAT103CostCapSuite:
         # 4. Still under cap — should not raise
         tracker.check_budget("t1")
 
-        # 5. Exceed cap
-        tracker.record_call("t1", "writer", 8.0)  # total = 26.0 > 25.0
+        # 5. Exceed cap (audit F-15: record_call now raises on overage)
+        with pytest.raises(BudgetExceededError):
+            tracker.record_call("t1", "writer", 8.0)  # total = 26.0 > 25.0
 
         with pytest.raises(BudgetExceededError) as exc_info:
             tracker.check_budget("t1")

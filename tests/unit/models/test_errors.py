@@ -301,4 +301,6 @@ class TestErrorCodes:
 
     def test_error_codes_registry_count(self) -> None:
         """Catch accidental additions/removals from the registry."""
-        assert len(ERROR_CODES) == 24
+        # Audit F-39: +3 codes (llm.auth_failed, llm.bad_request,
+        # llm.provider_error) for fail-fast permanent-vs-transient triage.
+        assert len(ERROR_CODES) == 27

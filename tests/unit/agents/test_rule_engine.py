@@ -55,7 +55,8 @@ class TestRuleEngineLoading:
     def test_load_production_config(self, engine: _RuleEngine) -> None:
         """Engine loads without errors from production config."""
         assert engine.rules is not None
-        assert len(engine.rules) == 15
+        # Audit F-28: +1 dormant safety rule (16 total).
+        assert len(engine.rules) == 16
 
     def test_default_node_loaded(self, engine: _RuleEngine) -> None:
         """Default node is parsed from the YAML."""

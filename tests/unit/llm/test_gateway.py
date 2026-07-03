@@ -1376,12 +1376,12 @@ class TestClassifyLitellmError:
     """Tests for the error classification helper."""
 
     def test_unknown_exception_fallback(self) -> None:
-        """Unknown exceptions map to llm.fallback_exhausted."""
-        assert classify_litellm_error(RuntimeError("boom")) == "llm.fallback_exhausted"
+        """Unknown exceptions map to the transient catch-all (audit F-39)."""
+        assert classify_litellm_error(RuntimeError("boom")) == "llm.provider_error"
 
     def test_generic_exception_code(self) -> None:
-        """A plain Exception maps to llm.fallback_exhausted."""
-        assert classify_litellm_error(Exception("generic")) == "llm.fallback_exhausted"
+        """A plain Exception maps to the transient catch-all (audit F-39)."""
+        assert classify_litellm_error(Exception("generic")) == "llm.provider_error"
 
     def test_context_window_error_if_available(self) -> None:
         """ContextWindowExceededError maps to llm.context_too_long."""

@@ -20,6 +20,7 @@ from pred17ator.agents._rule_engine import _RuleEngine
 from pred17ator.agents.supervisor import Supervisor
 from pred17ator.config.models import CostConfig
 from pred17ator.graph.state import DEFAULT_ITERATION_COUNT, GraphState
+from pred17ator.models.errors import BudgetExceededError
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -86,8 +87,12 @@ class TestCostCapIntegration:
         cfg = _cost_config(cap_usd=20.0)
         tracker = CostTracker(cfg)
 
-        # Accumulate cost to exactly the cap
-        tracker.record_call("t1", "writer", 20.0)
+        # Accumulate cost to exactly the cap. Audit F-15: record_call now
+        # records the overage then raises (BudgetExceededError); the snapshot
+        # is preserved, so the Supervisor still sees the at-cap total and
+        # applies its defense-in-depth redirect to human.
+        with pytest.raises(BudgetExceededError):
+            tracker.record_call("t1", "writer", 20.0)
 
         sup = Supervisor(
             rule_engine=_RuleEngine(ROUTING_YAML),
@@ -177,8 +182,11 @@ class TestCostCapIntegration:
         cfg = _cost_config(cap_usd=20.0)
         tracker = CostTracker(cfg)
 
-        # Accumulate cost *over* the cap ($25 > $20)
-        tracker.record_call("t3", "writer", 25.0)
+        # Accumulate cost *over* the cap ($25 > $20). Audit F-15: the call
+        # records then raises; the preserved over-cap snapshot drives the
+        # Supervisor redirect below.
+        with pytest.raises(BudgetExceededError):
+            tracker.record_call("t3", "writer", 25.0)
 
         sup = Supervisor(
             rule_engine=_RuleEngine(ROUTING_YAML),
@@ -208,9 +216,11 @@ class TestCostCapIntegration:
         cfg = _cost_config(cap_usd=20.0)
         tracker = CostTracker(cfg)
 
-        # $25 > $20 cap
+        # $25 > $20 cap. Audit F-15: the second call crosses the cap and
+        # raises after recording; the preserved snapshot drives the redirect.
         tracker.record_call("t4", "writer", 15.0)
-        tracker.record_call("t4", "critic", 10.0)
+        with pytest.raises(BudgetExceededError):
+            tracker.record_call("t4", "critic", 10.0)
 
         sup = Supervisor(
             rule_engine=_RuleEngine(ROUTING_YAML),

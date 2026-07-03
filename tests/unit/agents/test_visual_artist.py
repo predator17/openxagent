@@ -133,7 +133,7 @@ def _mock_tool_registry(grok: AsyncMock | None = None, clip: AsyncMock | None = 
     grok = grok or _mock_grok_tool()
     clip = clip or _mock_clip_tool()
 
-    def resolve(name: str) -> Any:
+    def resolve(name: str, **kwargs: Any) -> Any:  # noqa: ARG001
         if name == "grok.imagine":
             return grok
         if name == "clip.similarity":
@@ -329,7 +329,7 @@ class TestMiniMaxFallbackWiring:
         minimax.return_value = SimpleNamespace(ok=True, value=SimpleNamespace(asset=minimax_asset))
         reg = MagicMock()
 
-        def resolve(name: str) -> Any:
+        def resolve(name: str, **kwargs: Any) -> Any:  # noqa: ARG001
             if name == "grok.imagine":
                 return grok
             if name == "clip.similarity":

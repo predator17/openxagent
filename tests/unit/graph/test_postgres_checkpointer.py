@@ -60,8 +60,10 @@ class TestCheckpointerFactory:
 class TestMigration:
     """Migration function exists."""
 
-    def test_migration_returns_int(self, tmp_path) -> None:
+    def test_migration_raises_not_implemented(self, tmp_path) -> None:
         sqlite_path = str(tmp_path / "cp.db")
-        # Migration requires postgres deps; expect ImportError.
-        with pytest.raises(ImportError):
+        # Audit F-63: the fake stub that returned 0 (success-shaped) is
+        # replaced by a loud NotImplementedError until TASK-044b lands, so
+        # a DR runbook cannot silently "migrate" nothing.
+        with pytest.raises(NotImplementedError):
             migrate_sqlite_to_postgres(sqlite_path, "postgresql://test")

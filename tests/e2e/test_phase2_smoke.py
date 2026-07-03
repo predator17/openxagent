@@ -78,7 +78,14 @@ class TestPhase2Visuals:
             )
         )
         reg = MagicMock()
-        reg.resolve = lambda name: grok if name == "grok.imagine" else clip
+
+        def _resolve(name, **kwargs):  # noqa: ARG001
+            # Order-independent: the CLIP self-check tool returns the cosine
+            # mock; the image tool (whatever provider _get_image_tool_name()
+            # resolves — default "google.imagen-3", ADR-0035) returns grok.
+            return clip if name == "clip.similarity" else grok
+
+        reg.resolve = _resolve
         memory = MagicMock()
         memory.query.return_value = MagicMock(
             items=[{"metadata": {"uri": "ref://1"}, "document": ""}]

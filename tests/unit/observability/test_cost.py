@@ -151,7 +151,10 @@ class TestCostTracker:
 
         cfg = _default_cost_config(cap_usd=20.0)
         tracker = CostTracker(cfg)
-        tracker.record_call("t1", "writer", 20.0)
+        # Audit F-15: record_call now enforces the cap (records then raises);
+        # the recorded overage is preserved, so check_budget still raises too.
+        with pytest.raises(BudgetExceededError):
+            tracker.record_call("t1", "writer", 20.0)
         with pytest.raises(BudgetExceededError):
             tracker.check_budget("t1")
 
@@ -163,7 +166,9 @@ class TestCostTracker:
         cfg = _default_cost_config(cap_usd=20.0)
         tracker = CostTracker(cfg)
         tracker.record_call("t1", "writer", 15.0)
-        tracker.record_call("t1", "critic", 6.0)
+        # Audit F-15: the second call crosses the cap and now raises on record.
+        with pytest.raises(BudgetExceededError):
+            tracker.record_call("t1", "critic", 6.0)
         with pytest.raises(BudgetExceededError):
             tracker.check_budget("t1")
 
@@ -232,7 +237,10 @@ class TestCostTracker:
         cfg = _default_cost_config(cap_usd=10.0)
         tracker = CostTracker(cfg)
         tracker.record_call("t1", "writer", 5.0)
-        tracker.record_call("t1", "writer", 6.0)
+        # Audit F-15: record_call records the overage then raises; the
+        # snapshot must remain intact (auditability) after the error.
+        with pytest.raises(BudgetExceededError):
+            tracker.record_call("t1", "writer", 6.0)
 
         with pytest.raises(BudgetExceededError):
             tracker.check_budget("t1")

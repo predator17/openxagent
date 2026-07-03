@@ -239,12 +239,13 @@ class TestGraphStateStructure:
         """draft_history field must be present on GraphState."""
         assert "draft_history" in GraphState.__annotations__
 
-    def test_total_fields_is_14(self) -> None:
-        """GraphState must define exactly 14 fields.
+    def test_total_fields_is_16(self) -> None:
+        """GraphState must define exactly 16 fields.
 
-        HLD §6.1 + draft_history + human_approved + published.
+        HLD §6.1 + draft_history + human_approved + published, plus the
+        audit additions last_best_draft (F-25) and phase3_enabled (F-26).
         """
-        assert len(GraphState.__annotations__) == 14
+        assert len(GraphState.__annotations__) == 16
 
     def test_empty_dict_is_valid_state(self) -> None:
         """Initial empty state {} is valid (total=False TypedDict).

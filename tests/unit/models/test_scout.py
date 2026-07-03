@@ -145,12 +145,14 @@ class TestTrendSignal:
 
 
 class TestScoutOutput:
-    def test_signals_min_length_1(self) -> None:
-        with pytest.raises(ValidationError, match="at least 1"):
-            ScoutOutput(
-                signals=[],
-                trace=_trace(),
-            )
+    def test_signals_empty_allowed(self) -> None:
+        # Audit F-47: min_length=0 — zero signals is an honest degraded
+        # result (tool/LLM outage), not a validation error.
+        so = ScoutOutput(
+            signals=[],
+            trace=_trace(),
+        )
+        assert so.signals == []
 
     def test_construction(self) -> None:
         so = ScoutOutput(

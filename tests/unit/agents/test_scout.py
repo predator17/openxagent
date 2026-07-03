@@ -238,14 +238,18 @@ def _patch_xsearch_call(
 class TestScoutOutput:
     """Verify ScoutOutput and TrendSignal model contracts."""
 
-    def test_requires_at_least_one_signal(self) -> None:
-        """ScoutOutput.signals must have min_length=1."""
-        with pytest.raises(ValidationError, match=r"at least 1"):
-            ScoutOutput(
-                signals=[],
-                sanitized=True,
-                trace=TraceMetadata.unset(),
-            )
+    def test_empty_signals_valid_honest_degradation(self) -> None:
+        """ScoutOutput.signals may be empty — honest degraded output (audit F-47).
+
+        On a tool/LLM outage the Scout emits zero signals rather than
+        fabricating a TrendSignal; the topic selector owns the no-signals branch.
+        """
+        output = ScoutOutput(
+            signals=[],
+            sanitized=True,
+            trace=TraceMetadata.unset(),
+        )
+        assert output.signals == []
 
     def test_three_or_more_signals_valid(self) -> None:
         """ScoutOutput with 3+ signals is valid."""
