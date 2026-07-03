@@ -86,6 +86,15 @@ class XPublisher:
         idempotency_key: str,
     ) -> ToolEnvelope[PublisherOutputEnvelope]:
         """Publish to X."""
+        # Audit F-54: the durable SideEffectLedger is the idempotency
+        # authority — crash-replay must not re-post (BR-11/AT-105).
+        from pred17ator.tools.idempotency import get_ledger
+
+        ledger = get_ledger()
+        if ledger.has(idempotency_key):
+            logger.info("x_replay_suppressed", idempotency_key=idempotency_key)
+            return self._replayed_envelope(idempotency_key, ledger.get(idempotency_key))
+
         request: PublishRequest = payload.request
 
         try:
@@ -110,7 +119,7 @@ class XPublisher:
                 idempotency_key=idempotency_key,
                 trace=_trace(),
             )
-            return ToolEnvelope[PublisherOutputEnvelope](
+            envelope = ToolEnvelope[PublisherOutputEnvelope](
                 ok=True,
                 value=PublisherOutputEnvelope(receipt=receipt),
                 cost=CostBreakdown(llm_usd=0.0, tools_usd=0.0, total_usd=0.0),
@@ -119,9 +128,34 @@ class XPublisher:
                 tool_name=self.name,
                 tool_version=self.version,
             )
+            # Audit F-54: record the executed side effect durably (success
+            # only — failures must remain retryable).
+            ledger.record(idempotency_key, "publisher.x", envelope.model_dump(mode="json"))
+            return envelope
         except Exception as exc:
             logger.warning("x_publish_failed", error=str(exc))
             return self._error_envelope(str(exc), idempotency_key)
+
+    @staticmethod
+    def _replayed_envelope(
+        idempotency_key: str,
+        entry: Any,  # noqa: ANN401 — LedgerEntry
+    ) -> ToolEnvelope[PublisherOutputEnvelope]:
+        """Rebuild the recorded envelope from the durable ledger (F-54).
+
+        Raises:
+            ValueError: if the ledger entry carries no payload — BR-11:
+                refusing to re-publish is safer than duplicating.
+        """
+        import json
+
+        if entry is None or not entry.result_json:
+            msg = (
+                f"ledger entry for '{idempotency_key}' has no result payload; "
+                "cannot reconstruct receipt (BR-11: refusing to re-publish)"
+            )
+            raise ValueError(msg)
+        return ToolEnvelope[PublisherOutputEnvelope].model_validate(json.loads(entry.result_json))
 
     @staticmethod
     def _stub_receipt(_idempotency_key: str) -> dict[str, Any]:

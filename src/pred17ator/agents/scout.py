@@ -12,7 +12,6 @@ References:
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 import json
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
@@ -24,7 +23,7 @@ from pred17ator.config.models import ModelRoutingEntry, ModelsConfig
 from pred17ator.llm._gateway_types import LLMRequest
 from pred17ator.models.base import CostBreakdown, TraceMetadata
 from pred17ator.models.errors import ToolNotAllowedError
-from pred17ator.models.scout import ScoutOutput, TrendSignal
+from pred17ator.models.scout import ScoutOutput
 from pred17ator.models.tools import (
     Tool,
     ToolEnvelope,
@@ -163,7 +162,7 @@ class Scout:
         Returns the tool instance or None if unavailable/not allowed.
         """
         try:
-            tool = self._tool_registry.resolve(_TOOL_NAME)
+            tool = self._tool_registry.resolve(_TOOL_NAME, agent="scout")
         except (ToolNotAllowedError, Exception):
             logger.debug("search_tool_unavailable")
             return None
@@ -290,7 +289,17 @@ class Scout:
         query: str,
         run_uuid: UUID,
     ) -> ScoutOutput:
-        """Build a minimal ScoutOutput on LLM/tool failure."""
+        """Build a minimal ScoutOutput on LLM/tool failure.
+
+        Audit F-47: degraded output must be *honest* — no fabricated
+        TrendSignal. Emits zero signals and logs at WARNING so a search
+        outage is distinguishable from genuinely quiet trends.
+        """
+        logger.warning(
+            "scout_degraded_output",
+            run_id=str(run_uuid),
+            reason="llm_or_tool_failure",
+        )
         trace = TraceMetadata(
             run_id=(run_uuid if isinstance(run_uuid, UUID) else uuid4()),
             node_name="scout",
@@ -298,16 +307,8 @@ class Scout:
             cost=_ZERO_COST,
             latency_ms=0,
         )
-        signal = TrendSignal(
-            keyword=query[:100] if query else "general_trends",
-            platform="x",
-            virality_score=0.0,
-            sentiment_score=0.0,
-            sample_posts=[],
-            captured_at=datetime.now(UTC),
-        )
         return ScoutOutput(
-            signals=[signal],
+            signals=[],
             sanitized=True,
             trace=trace,
         )

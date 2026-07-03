@@ -416,12 +416,21 @@ class Editor:
 
         Defense-in-depth: UserFeedback.free_text is untrusted and
         must be sanitized before LLM consumption per Doc #12 ss10.
+
+        Audit F-51: a *blocked* feedback is a security event, not an
+        empty edit request — re-raise so the node surfaces it instead of
+        laundering it into a paid no-op P-08b call.
         """
+        from pred17ator.models.errors import InjectionBlockedError  # noqa: PLC0415
+
         try:
             return self._injection_guard.check_clean(
                 text,
                 source="feedback",
             )
+        except InjectionBlockedError:
+            logger.warning("feedback_injection_blocked")
+            raise
         except Exception:
             logger.warning("feedback_sanitization_failed")
             return ""

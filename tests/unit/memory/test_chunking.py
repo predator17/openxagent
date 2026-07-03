@@ -87,10 +87,21 @@ class TestChunkTextCustomSize:
     """Custom chunk_size and chunk_overlap."""
 
     def test_custom_chunk_size(self) -> None:
-        """Custom chunk_size produces smaller chunks."""
+        """Custom chunk_size produces proportionally more chunks (F-44)."""
         doc = "word " * 500
         chunks = chunk_text(doc, chunk_size=100)
-        assert len(chunks) >= 5
+        # 500 words (~2500 chars) @ size 100 tokens (= 400 chars at the
+        # 4-chars-per-token approximation) must yield a count in the
+        # right order of magnitude, not merely ">= 5" (which tolerated
+        # 5x under-chunking).
+        assert 5 <= len(chunks) <= 30
+        # Size bound: chunk_size is in tokens at 4 chars/token.
+        assert all(len(c) <= 100 * 4 for c in chunks)
+        # No loss: with zero overlap the chunks reconstruct the exact
+        # word count (the default overlap duplicates words across
+        # chunks, so the exact-count check must disable it).
+        no_overlap = chunk_text(doc, chunk_size=100, chunk_overlap=0)
+        assert "".join(c.strip() + " " for c in no_overlap).count("word") == 500
 
     def test_custom_chunk_overlap(self) -> None:
         """Custom chunk_overlap is respected."""

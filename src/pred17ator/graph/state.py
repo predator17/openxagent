@@ -48,7 +48,7 @@ _PROTECTED_FIELDS: frozenset[str] = frozenset(
 
 
 class GraphState(TypedDict, total=False):
-    """LangGraph checkpoint state — 14 fields per HLD §6.1 + Doc #7 §5.
+    """LangGraph checkpoint state — 16 fields per HLD §6.1 + Doc #7 §5.
 
     All fields are optional (``total=False``) because nodes populate
     incrementally; initial state is an empty dict.
@@ -63,7 +63,9 @@ class GraphState(TypedDict, total=False):
         * ``draft_history``       -> ``Annotated[..., operator.add]``
         * All other fields -> overwrite (last-write-wins; bare types).
         * ``iteration_count``, ``routing_decision`` -> BR-02 single-writer
-          (Supervisor only; enforced by ``merge_state`` at runtime).
+          (Supervisor only; enforced by ``merge_state`` on the manual-merge
+          path and by the BR-02 runtime wrapper in ``graph/builder.py`` on
+          the LangGraph native-reducer path — audit F-19/F-27).
     """
 
     # --- Group A: Conversation & user intent (checkpointed) ---
@@ -78,6 +80,15 @@ class GraphState(TypedDict, total=False):
     safety_report: SafetyOutput | None
     human_approved: bool | None
     published: bool | None
+    # EC-04d (score oscillation): best-scoring draft snapshot, written by
+    # Supervisor. NOTE: extends the Doc #7 §5 anchor (14 -> 16 fields);
+    # CT-graphstate-001 and Doc #7 §5 MUST be amended in lockstep
+    # (audit F-25 — Supervisor already wrote this key; without the channel
+    # LangGraph raises InvalidUpdateError on the oscillation path).
+    last_best_draft: WriterOutput | None
+    # Phase-3 gate read by routing rule P3 (audit F-26 — previously read
+    # but undeclared, so the analyst gate could never be enabled).
+    phase3_enabled: bool | None
 
     # --- Group C: Append-only histories (checkpointed; reducer = list concat) ---
     critic_history: Annotated[list[CriticOutput], operator.add]

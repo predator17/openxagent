@@ -39,6 +39,7 @@ def create_prod_checkpointer(
         A BaseCheckpointSaver instance.
 
     Raises:
+        ValueError: if the Postgres backend is selected without a DSN.
         ImportError: if Postgres deps not installed.
     """
     backend = os.environ.get("PRED17_CHECKPOINTER__BACKEND", "sqlite")
@@ -72,7 +73,12 @@ def _create_postgres_saver(dsn: str) -> BaseCheckpointSaver:
         conn = psycopg.connect(dsn)
         saver = PostgresSaver(conn)
         saver.setup()
-        logger.info("postgres_checkpointer_created", dsn=dsn[:30] + "...")
+        logger.info(
+            "postgres_checkpointer_created",
+            # Doc #12 (audit F-21): never log DSN prefixes — they can
+            # contain credentials.
+            backend="postgres",
+        )
         return saver
     except ImportError:
         raise ImportError(
@@ -87,24 +93,22 @@ def migrate_sqlite_to_postgres(
 ) -> int:
     """Migrate checkpoints from Sqlite to Postgres (ADR-0008 zero-downtime).
 
+    Audit F-63: NOT IMPLEMENTED. The previous body returned 0 while
+    logging success-shaped output — an operator following Doc #11 §11
+    would believe the migration ran. Fails loudly until TASK-044b lands.
+
     Args:
         sqlite_path: path to the existing Sqlite checkpoint DB.
         postgres_dsn: Postgres connection string.
 
     Returns:
         Number of checkpoint entries migrated.
+
+    Raises:
+        NotImplementedError: always — the migration copy loop is
+            deferred to TASK-044b.
     """
-    from pred17ator.graph.checkpointer import create_sqlite_checkpointer
-
-    sqlite_saver = create_sqlite_checkpointer(sqlite_path)
-    _create_postgres_saver(postgres_dsn)
-
-    # In production, this would iterate all thread_ids and copy checkpoints.
-    # For now, return 0 (the migration is a deployment-runbook operation).
-    logger.info(
-        "sqlite_to_postgres_migration",
-        sqlite=sqlite_path,
-        target="postgres",
+    raise NotImplementedError(
+        "sqlite->postgres checkpoint migration is not implemented "
+        "(TASK-044b). Do not run this in a DR procedure; see Doc #11 §11."
     )
-    sqlite_saver.conn.close()
-    return 0

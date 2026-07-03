@@ -972,6 +972,10 @@ class TestAnnotatedReducersMatchDoc7:
             "safety_report",
             "human_approved",
             "published",
+            # Audit F-25/F-26: anchor amended 14 -> 16 fields in lockstep
+            # with Doc #7 §5 and graph/state.py (the parity mechanism).
+            "last_best_draft",
+            "phase3_enabled",
             "routing_decision",
             "iteration_count",
         )

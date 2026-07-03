@@ -113,9 +113,9 @@ ignore = [
 "src/pred17ator/ui/state_binding.py" = ["ANN401", "PLR2004"]  # TASK-026: generic _get_attr helper uses Any; cycle-guard thresholds are UI constants
 "src/pred17ator/tools/resilience.py" = ["ANN401", "TRY300"]  # TASK-038
 "src/pred17ator/tools/images/minimax_video.py" = ["PLC0415", "TRY300"]  # TASK-032
-"src/pred17ator/tools/publishing/wechat.py" = ["PLC0415"]  # TASK-035
-"src/pred17ator/tools/publishing/x.py" = ["PLC0415"]  # TASK-035
-"src/pred17ator/tools/idempotency.py" = ["ANN401", "D107", "N817", "PLC0415", "TRY003"]  # TASK-036
+"src/pred17ator/tools/publishing/wechat.py" = ["PLC0415", "TRY300"]  # TASK-035; audit F-54: ledger record-then-return
+"src/pred17ator/tools/publishing/x.py" = ["PLC0415", "TRY300"]  # TASK-035; audit F-54: ledger record-then-return
+"src/pred17ator/tools/idempotency.py" = ["ANN401", "D107", "N817", "PLC0415", "TRY003", "TID251"]  # TASK-036; audit F-54: env-gated ledger persist path
 "src/pred17ator/agents/analyst.py" = ["PLC0415", "ARG002"]  # TASK-041
 "src/pred17ator/memory/writeback.py" = ["PLC0415"]  # TASK-042
 "src/pred17ator/graph/postgres_checkpointer.py" = ["TID251", "TRY003", "PLC0415", "TRY300"]  # TASK-044
@@ -133,6 +133,8 @@ ignore = [
 "src/pred17ator/agents/researcher.py" = ["PLC0415", "PLR0912", "PLR0915", "E501"]  # TASK-E2E: LLM JSON post-processing (citations/trace)
 "src/pred17ator/agents/critic.py" = ["PLC0415", "PLR0912", "PLR0915", "N806", "PERF401", "PLR2004"]  # TASK-E2E: Critic rubric post-processor (dimension aliases, weights)
 "src/pred17ator/agents/topic_selector.py" = ["PLC0415", "PLR0912"]  # TASK-E2E: TopicProposal post-processor  # TASK-E2E: LLM JSON post-processor
+"src/pred17ator/llm/gateway.py" = ["TRY300", "ARG002"]  # audit: F-11 retry success-return; F-12/F-36 legacy response_schema_name param kept
+"src/pred17ator/agents/scout.py" = ["ARG004"]  # audit F-47: honest minimal-output keeps query param for signature stability
 
 [tool.ruff.lint.isort]
 known-first-party = ["pred17ator"]

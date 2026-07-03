@@ -33,6 +33,10 @@ class LedgerEntry:
     tool_name: str
     result_hash: str
     timestamp: str
+    # Audit F-54: full result payload so crash-replay can return the
+    # original receipt (hash alone cannot reconstruct it). Additive with
+    # a default so load_from tolerates absence in older ledger files.
+    result_json: str = ""
 
 
 class SideEffectLedger:
@@ -44,10 +48,18 @@ class SideEffectLedger:
 
     The ledger can be persisted to disk alongside the checkpointer
     (``persist_to`` method) for crash recovery.
+
+    Audit F-54: when *persist_path* is provided, the ledger loads any
+    persisted state at construction and appends-and-flushes on every
+    ``record()`` — without persistence it is just a second in-memory
+    cache and crash-replay still duplicates side effects.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, persist_path: str | Path | None = None) -> None:
         self._entries: dict[str, LedgerEntry] = {}
+        self._persist_path: str | Path | None = persist_path
+        if persist_path is not None:
+            self.load_from(persist_path)
 
     def has(self, idempotency_key: str) -> bool:
         """Check if a key has already been executed."""
@@ -75,12 +87,17 @@ class SideEffectLedger:
             tool_name=tool_name,
             result_hash=result_hash,
             timestamp=datetime.now(UTC).isoformat(),
+            result_json=result_str,
         )
         logger.debug(
             "ledger_recorded",
             key=idempotency_key,
             tool=tool_name,
         )
+        # Audit F-54: append-and-flush so the record survives a crash
+        # between the side effect and the next checkpoint commit.
+        if self._persist_path is not None:
+            self.persist_to(self._persist_path)
 
     def get(self, idempotency_key: str) -> LedgerEntry | None:
         """Retrieve a recorded entry."""
@@ -106,6 +123,7 @@ class SideEffectLedger:
                 "tool_name": v.tool_name,
                 "result_hash": v.result_hash,
                 "timestamp": v.timestamp,
+                "result_json": v.result_json,
             }
             for k, v in self._entries.items()
         }
@@ -128,11 +146,28 @@ class SideEffectLedger:
 _ledger: SideEffectLedger | None = None
 
 
-def get_ledger() -> SideEffectLedger:
-    """Get the global side-effect ledger singleton."""
+def get_ledger(persist_path: str | Path | None = None) -> SideEffectLedger:
+    """Get the global side-effect ledger singleton.
+
+    Audit F-54: the ledger is the durable idempotency authority for the
+    publishers. When *persist_path* is omitted, a sidecar file next to
+    the sqlite checkpointer is used if ``PRED17_CHECKPOINTER__SQLITE_PATH``
+    is configured (production wiring, ADR-0008 — same volume/backup
+    policy per Doc #11 §11); otherwise the ledger stays in-memory
+    (CI/test default).
+
+    Args:
+        persist_path: Optional explicit persistence path override.
+    """
     global _ledger  # noqa: PLW0603
     if _ledger is None:
-        _ledger = SideEffectLedger()
+        if persist_path is None:
+            import os
+
+            sqlite_path = os.environ.get("PRED17_CHECKPOINTER__SQLITE_PATH")
+            if sqlite_path:
+                persist_path = f"{sqlite_path}.ledger.json"
+        _ledger = SideEffectLedger(persist_path=persist_path)
     return _ledger
 
 
@@ -143,6 +178,16 @@ def reset_ledger() -> None:
 
 
 class DuplicateSideEffectError(Exception):
+    """Raised when a duplicate external side effect is detected.
+
+    Audit F-57: historically this was raised for a *missing* key — that
+    path now raises :class:`MissingIdempotencyKeyError` (a subclass, so
+    existing ``except`` clauses stay green) and this name is reserved
+    for real duplicate detection.
+    """
+
+
+class MissingIdempotencyKeyError(DuplicateSideEffectError):
     """Raised when a side effect is attempted without an idempotency key."""
 
 
@@ -156,10 +201,10 @@ def require_idempotency_key(key: str | None) -> str:
         The validated key.
 
     Raises:
-        DuplicateSideEffectError: if key is None or empty.
+        MissingIdempotencyKeyError: if key is None or empty.
     """
     if not key:
-        raise DuplicateSideEffectError(
+        raise MissingIdempotencyKeyError(
             "external side effects require a non-empty idempotency key (BR-11)"
         )
     return key

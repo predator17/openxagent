@@ -51,6 +51,13 @@ ERROR_CODES: frozenset[str] = frozenset(
         "llm.rate_limited",
         "llm.fallback_exhausted",
         "llm.validation_failed",
+        # Audit F-39: distinct non-retryable codes for permanent failures
+        # (auth, bad request) + a transient catch-all — the former
+        # catch-all "llm.fallback_exhausted" is reserved for actual
+        # chain exhaustion.
+        "llm.auth_failed",
+        "llm.bad_request",
+        "llm.provider_error",
         "safety.prompt_injection",
         "safety.pii_leak",
         "safety.toxicity",

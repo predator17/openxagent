@@ -175,6 +175,11 @@ class CostTracker:
 
         self._maybe_warn(thread_id, budget)
 
+        # AT-102 hard stop as an invariant, not a caller convention
+        # (audit F-15): the overage is recorded (auditability) and then
+        # raised.
+        self.check_budget(thread_id)
+
         return budget.to_snapshot(thread_id)
 
     def _maybe_warn(self, thread_id: str, budget: _MutableBudget) -> None:

@@ -115,6 +115,13 @@ class MediumPublisher:
         Returns:
             ToolEnvelope with PublishReceipt on success.
         """
+        # Audit F-54: the per-instance self._cache dies with the process —
+        # crash-replay produced DUPLICATE PUBLISHES (BR-11/AT-105 void).
+        # The durable SideEffectLedger is now the authority; the local
+        # cache remains as a same-process fast path.
+        from pred17ator.tools.idempotency import get_ledger  # noqa: PLC0415
+
+        ledger = get_ledger()
         # Idempotency: return cached result for same key
         if idempotency_key in self._cache:
             logger.debug(
@@ -122,6 +129,12 @@ class MediumPublisher:
                 idempotency_key=idempotency_key,
             )
             return self._cache[idempotency_key]
+        if ledger.has(idempotency_key):
+            logger.info(
+                "medium_replay_suppressed",
+                idempotency_key=idempotency_key,
+            )
+            return self._replayed_envelope(idempotency_key, ledger.get(idempotency_key))
 
         request = payload.request
         draft = request.draft
@@ -191,6 +204,9 @@ class MediumPublisher:
                 attempts,
             )
             self._cache[idempotency_key] = envelope
+            # Audit F-54: record the executed side effect durably (success
+            # only — failures must remain retryable).
+            ledger.record(idempotency_key, "publisher.medium", envelope.model_dump(mode="json"))
             return envelope
 
         # Failure path — rollback to drafts
@@ -217,6 +233,34 @@ class MediumPublisher:
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
+
+    def _replayed_envelope(
+        self,
+        idempotency_key: str,
+        entry: Any,  # noqa: ANN401 — LedgerEntry
+    ) -> ToolEnvelope[PublisherOutputEnvelope]:
+        """Rebuild the original envelope from the durable ledger (F-54).
+
+        Crash-replay returns the recorded receipt instead of re-publishing;
+        the rebuilt envelope is cached for same-process fast-path hits.
+
+        Raises:
+            ValueError: if the ledger entry carries no payload — BR-11:
+                refusing to re-publish is safer than duplicating.
+        """
+        import json  # noqa: PLC0415
+
+        if entry is None or not entry.result_json:
+            msg = (
+                f"ledger entry for '{idempotency_key}' has no result payload; "
+                "cannot reconstruct receipt (BR-11: refusing to re-publish)"
+            )
+            raise ValueError(msg)
+        envelope = ToolEnvelope[PublisherOutputEnvelope].model_validate(
+            json.loads(entry.result_json)
+        )
+        self._cache[idempotency_key] = envelope
+        return envelope
 
     def _build_headers(self) -> dict[str, str]:
         """Build HTTP headers for Medium API."""

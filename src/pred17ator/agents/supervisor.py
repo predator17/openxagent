@@ -279,8 +279,13 @@ class Supervisor:
             # TASK-024: derived from published field in GraphState
             "published": bool(state.get("published") is True),
             "topic_selected": (state.get("topic_proposal") is not None),
-            "trends_scanned": (
-                state.get("messages") is not None and len(state.get("messages", [])) > 0
+            # Audit F-46 (interim): trends are "scanned" only when an AI-
+            # authored message exists — a seeded HumanMessage previously
+            # satisfied len(messages) > 0 and skipped Scout entirely. The
+            # terminal fix (dedicated scout artefact channel) is tracked in
+            # the Doc #7 §5 amendment bundle.
+            "trends_scanned": any(
+                getattr(m, "type", "") == "ai" for m in state.get("messages", []) or []
             ),
             "editor_iterations": ic.get("editor_critic", 0),
             "editor_critic_limit": CYCLE_LIMITS["editor_critic"],
@@ -295,6 +300,11 @@ class Supervisor:
                 bool(feedback_history)
                 and getattr(feedback_history[-1], "sentiment", None) == "revise"
             ),
+            # F-29: a human decision has been recorded (feedback or explicit
+            # approve/reject flag) — enables the P50 reject->end terminal rule.
+            "human_reviewed": (bool(feedback_history) or state.get("human_approved") is not None),
+            # F-28: the safety node is un-wired in Phase 1; keep P6 dormant.
+            "safety_agent_enabled": False,
             "human_editor_iterations": ic.get("human_editor", 0),
             "human_editor_limit": CYCLE_LIMITS["human_editor"],
             # P1-6: Phase-3 gate. The analyst node is not wired until Phase 3,

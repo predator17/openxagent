@@ -40,10 +40,14 @@ class TrendSignal(StrictModel):
 class ScoutOutput(VersionedModel):
     """Envelope emitted by the Trend & Mood Scout node.
 
-    Contains at least one :class:`TrendSignal` and mandatory trace metadata.
+    Contains zero or more :class:`TrendSignal` entries and mandatory
+    trace metadata (empty = honest degraded output, audit F-47).
     """
 
-    signals: list[TrendSignal] = Field(min_length=1)
+    # Audit F-47: min_length=0 — an honest degraded result (zero signals
+    # on tool/LLM outage) must be representable; the topic selector owns
+    # the no-signals branch.
+    signals: list[TrendSignal] = Field(min_length=0)
     sanitized: bool = True
     trace: TraceMetadata
 

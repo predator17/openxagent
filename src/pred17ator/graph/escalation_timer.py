@@ -51,6 +51,12 @@ class EscalationTimer:
         wechat_always_requires_approval: bool = True,
     ) -> None:
         """Initialise with escalation thresholds and clock."""
+        if len(escalation_minutes) < _MAX_TIER:
+            msg = (
+                f"escalation_minutes requires at least {_MAX_TIER} entries "
+                f"(tiers 1-3); got {len(escalation_minutes)}"
+            )
+            raise ValueError(msg)
         # Cap escalation_minutes to at most _MAX_TIER (3) entries
         self._escalation_minutes = escalation_minutes[:_MAX_TIER]
         self._now = now

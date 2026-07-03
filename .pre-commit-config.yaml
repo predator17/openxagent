@@ -88,6 +88,10 @@ repos:
     hooks:
       - id: markdownlint
         files: '^docs/.*\.md$'
+        # Audit/review summaries are generated report artifacts with a
+        # multi-chunk (multiple-H1) structure that intentionally violates
+        # MD025/MD023; exempt them from prose markdown linting.
+        exclude: '^docs/review_summary.*\.md$'
 
   # --- Local hooks ---
   - repo: local

@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import traceback
 from typing import Any
+from uuid import uuid4
 
 from dotenv import load_dotenv
 import structlog
@@ -169,15 +170,23 @@ async def _generate_visuals_async(
 
 async def _run_pipeline_async(
     demand: str,
+    thread_id: str | None = None,
+    *,
+    demo_auto_approve: bool = False,
 ) -> dict[str, Any]:
     """Run the full LangGraph pipeline for the given demand.
 
     Returns the final GraphState after the pipeline completes (or pauses
     at the Human Checkpoint interrupt).
+
+    Args:
+        demand: The user demand text.
+        thread_id: Checkpoint thread id — one per run (audit F-60). When
+            ``None`` a fresh UUID is minted.
+        demo_auto_approve: Explicit demo-only auto-approval of the human
+            checkpoint (audit F-18; default OFF per BR-01).
     """
     from pathlib import Path
-
-    from langgraph.checkpoint.memory import MemorySaver
 
     from pred17ator.agents import (
         Critic,
@@ -191,15 +200,29 @@ async def _run_pipeline_async(
     )
     from pred17ator.agents._rule_engine import _RuleEngine
     from pred17ator.config.loader import get_config
-    from pred17ator.config.models import ModelsConfig
+    from pred17ator.config.models import DefaultConfig, ModelsConfig
     from pred17ator.graph.builder import build_graph
+    from pred17ator.graph.postgres_checkpointer import create_prod_checkpointer
     from pred17ator.llm.gateway import LLMGateway
     from pred17ator.llm.prompts import PromptLoader
     from pred17ator.memory.chroma_store import ChromaStore
+    from pred17ator.observability.cost import CostTracker
     from pred17ator.safety.injection_guard import InjectionGuard
+
+    if thread_id is None:
+        thread_id = str(uuid4())
 
     # --- Real LLM gateway (uses OpenRouter API key from env) ---
     gateway = LLMGateway()
+    # Audit F-53/F-61: construct the CostTracker at the composition root
+    # and attach it to the gateway — without this wiring the $20 cap,
+    # the 80% warning and the UI cost panel all read $0.00 forever.
+    _default_cfg = get_config("default")
+    cost_tracker = (
+        CostTracker(config=_default_cfg.cost) if isinstance(_default_cfg, DefaultConfig) else None
+    )
+    gateway.cost_tracker = cost_tracker
+    gateway.thread_id = thread_id
 
     # --- Prompt loader ---
     repo_root = Path(__file__).resolve().parents[4]
@@ -268,30 +291,40 @@ async def _run_pipeline_async(
     publisher = Publisher(
         prompt_loader=prompt_loader,
         models_config=models_config,
+        # Audit F-14: thread-scoped idempotency — without this every run
+        # shared the default-thread key and replays collided (BR-11).
+        thread_id=thread_id,
     )
 
-    # --- Human checkpoint (UI mode: auto-approve to let pipeline finish) ---
+    # --- Human checkpoint (UI mode) ---
+    # Audit F-18/F-29 (final, supersedes the fabricating auto-approve):
+    # the node no longer writes published/routing_decision — BR-02 is
+    # enforced at runtime by the builder wrapper (F-27). Approval happens
+    # only via the explicit demo checkbox (default OFF); otherwise the
+    # run terminates honestly through the P50 reviewed->end rule and the
+    # UI reports "awaiting review" (BR-01: never auto-publish).
     async def _human_node(state: Any) -> dict[str, Any]:  # noqa: ARG001
-        # Auto-approve AND publish so the supervisor's rule engine routes
-        # directly to ``end`` (via the ``published==true -> end`` rule).
-        # Setting only ``human_approved`` would loop forever between the
-        # ``editor_critic exhausted -> human`` (P7) and ``human -> publisher``
-        # rules because the publisher isn't a Phase-1 node that publishes.
-        from pred17ator.models.routing import RoutingDecision
+        from pred17ator.models.user import UserFeedback
 
+        if demo_auto_approve:
+            return {"human_approved": True, "messages": []}
         return {
-            "human_approved": True,
-            "published": True,
-            "routing_decision": RoutingDecision(
-                next_node="end",
-                reason="UI auto-approval: human checkpoint passed, terminating run.",
-                max_iterations_remaining=0,
-            ),
+            "human_approved": False,
+            "feedback_history": [
+                UserFeedback(
+                    free_text=("Awaiting human review in the UI " "(BR-01: no auto-approval)."),
+                    sentiment="reject",
+                    received_at=datetime.now(UTC),
+                ),
+            ],
             "messages": [],
         }
 
     # --- Checkpointer ---
-    checkpointer = MemorySaver()
+    # Audit F-59: durable checkpointer at the composition root (ADR-0008,
+    # HLD §16) — the previous MemorySaver() silently bypassed the entire
+    # durability stack, losing all run state on every restart.
+    checkpointer = create_prod_checkpointer()
 
     graph = build_graph(
         supervisor=supervisor,
@@ -319,7 +352,10 @@ async def _run_pipeline_async(
     }
 
     cfg = {
-        "configurable": {"thread_id": "ui-run"},
+        # Audit F-60: per-run thread id — the hardcoded "ui-run" merged
+        # every campaign into one checkpoint lineage (histories
+        # concatenated; publisher idempotency keys collided).
+        "configurable": {"thread_id": thread_id},
         # Generous ceiling; the routing rules + human checkpoint terminate
         # well before this. Acts as a hard guard against any rule loop.
         "recursion_limit": 200,
@@ -330,6 +366,11 @@ async def _run_pipeline_async(
     # Stash the gateway on the result so the caller can reuse it for
     # post-pipeline visual generation (avoids re-reading the key).
     result["_gateway"] = gateway
+    # Audit F-23/F-53: expose the tracker snapshot so the UI reports real
+    # spend (critic_history traces under-report).
+    result["_cost_snapshot"] = (
+        cost_tracker.get_budget(thread_id) if cost_tracker is not None else None
+    )
     return result
 
 
@@ -344,9 +385,10 @@ def render() -> None:
 
     import streamlit as st
 
-    # Restore results from disk if session_state was lost (browser refresh).
-    restored = _restore_session_from_disk(st)
-
+    # Audit F-62: shadow disk persistence retired — durable resume now
+    # comes from the checkpointer (F-59) + per-run thread ids (F-60);
+    # drafts/.last_run.json wrote unredacted demand+draft outside the
+    # Doc #12 PII controls and fabricated review state on restore.
     st.subheader(_HEADER)
 
     # ADR-0035: user-selectable diffusion model (label only — the actual
@@ -363,6 +405,17 @@ def render() -> None:
         "visual_provider", "google.imagen-3"
     )
 
+    # Audit F-18: explicit demo-only auto-approval (default OFF — BR-01).
+    demo_auto_approve: bool = st.checkbox(
+        "Demo mode: auto-approve the human checkpoint (dev only)",
+        value=False,
+        key="demo_auto_approve",
+        help=(
+            "When off (default), runs end 'awaiting human review' and the "
+            "draft is NOT auto-approved (BR-01: never auto-publish)."
+        ),
+    )
+
     demand: str = st.text_area(_DEMAND_PROMPT, height=100)
 
     if st.button(_SUBMIT_LABEL, type="primary"):
@@ -373,13 +426,24 @@ def render() -> None:
         st.session_state[_USER_DEMAND_KEY] = demand
         _log.info("demand_stored", length=len(demand))
 
+        # Audit F-60: one checkpoint lineage per run — fresh thread id per
+        # submission, pinned in session_state for downstream pages.
+        run_thread_id = str(uuid4())
+        st.session_state["active_thread_id"] = run_thread_id
+
         # --- Launch the pipeline ---
         with st.spinner(
             "Running pipeline (Scout → Topic → Research → Writer → Editor ↔ Critic)... "
             "This may take 1-5 minutes."
         ):
             try:
-                result = asyncio.run(_run_pipeline_async(demand))
+                result = asyncio.run(
+                    _run_pipeline_async(
+                        demand,
+                        run_thread_id,
+                        demo_auto_approve=demo_auto_approve,
+                    )
+                )
                 gateway = result.pop("_gateway", None)
 
                 # Store ALL pipeline results in session_state for other pages.
@@ -428,22 +492,30 @@ def render() -> None:
                     for m in messages[-10:]  # last 10 messages
                 ]
 
-                # Populate cost summary.
-                cost_data = {"total_usd": 0.0, "agent_costs": {}}
-                for ch in st.session_state.get("critic_history", []):
-                    if (
-                        hasattr(ch, "trace")
-                        and ch.trace
-                        and hasattr(ch.trace, "cost")
-                        and ch.trace.cost
-                    ):
-                        cost_data["total_usd"] += float(getattr(ch.trace.cost, "total_usd", 0))  # type: ignore[operator]
-                st.session_state["cost_summary"] = cost_data
+                # Populate cost summary from the CostTracker snapshot
+                # (audit F-23/F-53: critic_history traces under-report —
+                # the tracker records EVERY gateway completion).
+                snapshot = result.pop("_cost_snapshot", None)
+                st.session_state["cost_summary"] = (
+                    {
+                        "total_usd": snapshot.total_usd,
+                        "agent_costs": dict(snapshot.agent_costs),
+                    }
+                    if snapshot is not None
+                    else {"total_usd": 0.0, "agent_costs": {}}
+                )
 
-                # Populate review status.
+                # Populate review status (audit F-18/F-60: real thread id,
+                # pending only while the draft actually awaits review).
                 st.session_state["pending_reviews"] = (
-                    [{"id": "ui-run", "title": "Latest run", "platform": "medium"}]
-                    if result.get("current_draft")
+                    [
+                        {
+                            "id": run_thread_id,
+                            "title": "Latest run",
+                            "platform": "medium",
+                        }
+                    ]
+                    if result.get("current_draft") and not result.get("published")
                     else []
                 )
 
@@ -476,13 +548,8 @@ def render() -> None:
             st.session_state["generated_images"] = []
             st.session_state["generated_video"] = None
 
-        # Persist results to disk so they survive browser refresh.
-        _save_results_to_disk(
-            result,
-            st.session_state.get("generated_images", []),
-            st.session_state.get("generated_video"),
-            demand=demand,
-        )
+        # Audit F-62: results are no longer shadow-persisted to disk; the
+        # durable checkpointer (F-59) owns cross-restart state.
 
         # --- Display results ---
         st.success("Done! Article + visuals ready.")
@@ -547,57 +614,30 @@ def render() -> None:
             except Exception as exc:
                 st.warning(f"Video generated at {vpath} (preview unavailable: {exc})")
 
-        # Published status.
+        # Published status (audit F-18: honest reporting — no fabricated
+        # "Published!" claims).
         if result.get("published"):
             st.balloons()
             st.success("✅ Published! Check the drafts/ folder for the Markdown file.")
+        elif result.get("human_approved") is True:
+            st.info("👍 Approved — publish step did not complete; see logs and drafts/.")
+        else:
+            st.info(
+                "⏸️ Run ended awaiting human review (BR-01: no auto-approval). "
+                "Tick the demo checkbox to auto-approve in dev runs."
+            )
 
     # ------------------------------------------------------------------
     # Topic-proposal grid (TASK-026 AC-a; Doc #5 §6.3)
     # ------------------------------------------------------------------
     # When topic proposals are already present in session_state (either
     # injected for E2E or carried over from a prior run), render them as a
-    # card grid.  This takes precedence over the disk-restore branch so the
-    # AC-a contract ("demand renders three topic-proposal cards") holds.
+    # card grid so the AC-a contract ("demand renders three topic-proposal
+    # cards") holds.
     elif st.session_state.get(_TOPIC_PROPOSALS_KEY):
         from pred17ator.ui.components import render_topic_proposal_grid
 
         render_topic_proposal_grid(st.session_state[_TOPIC_PROPOSALS_KEY])
-
-    # ------------------------------------------------------------------
-    # Restored results (after browser refresh)
-    # ------------------------------------------------------------------
-    elif restored:
-        saved = _load_results_from_disk()
-        if saved and saved.get("draft_markdown"):
-            st.info("📂 Restored your last run (results persist across refreshes).")
-            st.markdown("### 📝 Article Draft")
-            st.markdown(saved["draft_markdown"])
-            if saved.get("topic_title"):
-                st.markdown(f"**Topic:** {saved['topic_title']}")
-            if saved.get("critic_score") is not None:
-                st.info(f"🎯 Critic score: **{saved['critic_score']}/100**")
-            images = saved.get("images") or []
-            if images:
-                st.markdown("### 🖼️ Generated Images")
-                cols = st.columns(min(len(images), 3))
-                for col, uri in zip(cols, images, strict=False):
-                    path = uri.replace("file://", "")
-                    try:
-                        png_bytes = _svg_to_png_bytes(path)
-                        col.image(png_bytes or path, caption=_basename(path))
-                    except Exception:
-                        col.code(uri)
-            video_uri = saved.get("video")
-            if video_uri:
-                st.markdown("### 🎬 Promo Video")
-                try:
-                    with Path(video_uri.replace("file://", "")).open("rb") as fh:
-                        st.video(fh.read())
-                except Exception:
-                    st.warning("Video preview unavailable.")
-            if saved.get("published"):
-                st.success("✅ Published! Check the drafts/ folder for the Markdown file.")
 
 
 def _basename(path: str) -> str:
@@ -663,121 +703,14 @@ def _summarize_message(msg: Any) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Session persistence — save/load pipeline results to survive browser refresh
+# Session persistence — RETIRED (audit F-62)
 # ---------------------------------------------------------------------------
-
-_RESULTS_FILE = Path("drafts") / ".last_run.json"
-
-
-def _save_results_to_disk(
-    result: dict[str, Any],
-    images: list[str],
-    video: str | None,
-    demand: str = "",
-) -> None:
-    """Save pipeline results to a JSON file so they survive browser refresh.
-
-    Streamlit ``session_state`` is in-memory and lost on page refresh.
-    This persists the key results (draft text, topic, critic score, images,
-    video, published status) to ``drafts/.last_run.json`` so the UI can
-    restore them after a refresh.
-    """
-    try:
-        import json
-
-        draft = result.get("current_draft")
-        tp = result.get("topic_proposal")
-        critic_history = result.get("critic_history") or []
-
-        draft_text = ""
-        if draft:
-            draft_text = getattr(draft, "draft_markdown", str(draft))
-
-        last_critic_score = None
-        if critic_history:
-            last_c = critic_history[-1]
-            last_critic_score = getattr(last_c, "overall_score", None)
-
-        topic_title = getattr(tp, "title", None) if tp else None
-        topic_angle = getattr(tp, "angle", None) if tp else None
-
-        payload = {
-            "demand": demand,
-            "draft_markdown": draft_text,
-            "topic_title": topic_title,
-            "topic_angle": topic_angle,
-            "critic_score": last_critic_score,
-            "published": result.get("published", False),
-            "images": images,
-            "video": video,
-            "saved_at": datetime.now(UTC).isoformat(),
-        }
-
-        _RESULTS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        _RESULTS_FILE.write_text(json.dumps(payload, default=str, indent=2), encoding="utf-8")
-        _log.info("results_saved_to_disk", file=str(_RESULTS_FILE))
-    except Exception as exc:
-        _log.warning("results_save_failed", error=str(exc))
-
-
-def _load_results_from_disk() -> dict[str, Any] | None:
-    """Load previously-saved pipeline results from disk.
-
-    Called on page render when ``session_state`` doesn't have results (e.g.
-    after a browser refresh). Returns the persisted dict or ``None``.
-    """
-    try:
-        import json
-
-        if not _RESULTS_FILE.is_file():
-            return None
-        data: dict[str, Any] = json.loads(_RESULTS_FILE.read_text(encoding="utf-8"))
-        _log.info("results_loaded_from_disk", file=str(_RESULTS_FILE))
-        return data
-    except Exception as exc:
-        _log.warning("results_load_failed", error=str(exc))
-        return None
-
-
-def _restore_session_from_disk(st_module: Any) -> bool:
-    """Restore session_state from disk if a previous run exists.
-
-    Args:
-        st_module: The ``streamlit`` module (passed from ``render()`` since
-            it's imported inside the function).
-
-    Returns True if results were restored.
-    """
-    if st_module.session_state.get("pipeline_complete"):
-        return False  # already have results in memory
-
-    saved = _load_results_from_disk()
-    if not saved:
-        return False
-
-    # Restore the key session_state keys other pages read.
-    st_module.session_state["pipeline_complete"] = True
-    st_module.session_state["user_demand"] = saved.get("demand", "")
-    st_module.session_state["generated_images"] = saved.get("images", [])
-    st_module.session_state["generated_video"] = saved.get("video")
-    st_module.session_state["published"] = saved.get("published", False)
-    st_module.session_state["pending_reviews"] = (
-        [{"id": "last-run", "title": saved.get("topic_title", "Last run"), "platform": "medium"}]
-        if saved.get("draft_markdown")
-        else []
-    )
-
-    # Restore a lightweight draft object so other pages can read draft_markdown.
-    class _RestoredDraft:
-        """Minimal stand-in for WriterOutput on restore from disk."""
-
-        draft_markdown: str
-
-        def __init__(self, md: str) -> None:
-            self.draft_markdown = md
-
-    st_module.session_state["current_draft"] = _RestoredDraft(saved.get("draft_markdown", ""))
-    return True
+# The _save_results_to_disk/_load_results_from_disk/_restore_session_from_disk
+# helpers wrote unredacted demand+draft to drafts/.last_run.json (outside the
+# Doc #12 PII controls), fabricated pending_reviews on restore, and returned a
+# duck-typed _RestoredDraft that broke on any real WriterOutput field access.
+# Durable resume is owned by the checkpointer (F-59) + per-run thread ids
+# (F-60): graph.aget_state(active_thread_id) is the supported restore path.
 
 
 def _svg_to_png_bytes(path: str) -> bytes | None:

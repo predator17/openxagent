@@ -56,6 +56,8 @@ REDUCERS: dict[str, Callable[[Any, Any], Any]] = {
     "safety_report": _overwrite,
     "human_approved": _overwrite,
     "published": _overwrite,
+    "last_best_draft": _overwrite,
+    "phase3_enabled": _overwrite,
     # Group C: Append-only histories
     "critic_history": operator.add,
     "feedback_history": operator.add,

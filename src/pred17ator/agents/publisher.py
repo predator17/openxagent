@@ -212,6 +212,9 @@ class Publisher:
             "publisher.medium",
             publisher_iter,
         )
+        # NOTE (audit F-13): platform is intentionally fixed to "medium" in
+        # Phase 1; the guard below becomes live when Phase-2 platform
+        # routing lands (TASK-034..036). Do NOT remove the guard.
         platform = "medium"
 
         # Phase 1 guard: only supported platforms allowed

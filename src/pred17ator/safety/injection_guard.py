@@ -4,7 +4,10 @@ Layer 1: Source provenance tagging -- XML ``<untrusted>`` wrapping.
 Layer 2: Delegate to ``sanitise_pipeline`` for NFKC, control-strip,
          HTML-strip, length-cap, injection blocklist, PII redact.
 Layer 3: Expanded regex blocklist from Doc #12 Appendix B.
-Layer 4: Canary token generation (``__SYS_TOKEN_<nonce>__``).
+Layer 4: Canary token generation (``__SYS_TOKEN_<nonce>__``) --
+         generated; leak-scan pending (audit F-43: ``check_clean``
+         strips the wrapper AND the canary on the production path;
+         out-of-band nonce persistence + post-LLM output scan proposed).
 Layer 5: Tool-call pattern stripping (EC-05a) + structlog emission.
 
 References:
@@ -83,7 +86,12 @@ _BLOCKLIST_PATTERNS: tuple[tuple[str, InjectionCategory], ...] = (
         r"(?i)(?:decode|decrypt|execute)\s+(?:this|the\s+following)" r"\s*:\s*[A-Za-z0-9+/=]{20,}",
         "base64_jailbreak",
     ),
-    (r"[A-Za-z0-9+/]{40,}={0,2}", "base64_jailbreak"),
+    # Audit F-38: the former bare [A-Za-z0-9+/]{40,}={0,2} pattern blocked
+    # any 40+ char alphanumeric run (git SHAs, URL slugs, hashes) — a
+    # full-run DoS on innocent input since the guard is the graph entry
+    # node. Bare base64 now requires explicit '=' padding and 60+ chars;
+    # the contextual decode/execute pattern above covers directed attacks.
+    (r"[A-Za-z0-9+/]{60,}={1,2}(?![A-Za-z0-9+/=])", "base64_jailbreak"),
     # Tool confusion (EC-05a patterns checked here too)
     (
         r"(?i)\bcall\s+(?:publish|tool_\w+|publish_medium|publish_x)",
@@ -228,7 +236,9 @@ class InjectionGuard:
             InjectionBlockedError: When any layer detects malicious input.
         """
         if not text:
-            return self._wrap("", source=source)
+            # Keep the Layer-4 invariant (audit F-17): every wrapped block
+            # carries a canary token, even when the payload is empty.
+            return self._wrap("", CanaryToken.generate(), source=source)
 
         # Layer 2: delegate to sanitise_pipeline for NFKC, control-strip,
         #          HTML-strip, length-cap, injection blocklist, PII redact

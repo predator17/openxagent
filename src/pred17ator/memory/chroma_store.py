@@ -208,11 +208,18 @@ class ChromaStore:
             documents = results["documents"] or []
             if documents:
                 embeddings = self._embedding_fn(documents)
+                # Audit F-41: stamp the NEW schema version — copying old
+                # metadatas verbatim left migrated docs tagged v(old)
+                # inside the v(new) collection.
+                metadatas = [
+                    {**(m or {}), METADATA_VERSION_KEY: new_version}
+                    for m in (results["metadatas"] or [{}] * len(documents))
+                ]
                 new_collection.upsert(
                     ids=results["ids"],
                     documents=documents,
                     embeddings=embeddings,
-                    metadatas=results["metadatas"] or [],
+                    metadatas=metadatas,
                 )
 
         # Update internal version
@@ -261,12 +268,17 @@ class ChromaStore:
 
     def _query_collection(self, query: MemoryQueryInput) -> MemoryQueryOutput:
         """Execute a similarity query against a Chroma collection."""
-        query_embedding = self._embedding_fn([query.query])[0]
         collection = self._get_or_create_collection(self._version, query.field)
+        # Audit F-42: empty collection — return empty instead of asking
+        # Chroma for 1 result from 0 documents (backend-dependent error).
+        count = collection.count()
+        if count == 0:
+            return MemoryQueryOutput(items=[], distances=[])
+        query_embedding = self._embedding_fn([query.query])[0]
 
         results = collection.query(
             query_embeddings=[query_embedding],
-            n_results=min(query.k, collection.count()) or 1,
+            n_results=min(query.k, count),
             include=["documents", "distances", "metadatas"],
         )
 

@@ -77,14 +77,14 @@ graph TD
 
 > **Logical view.** The arrows above represent the *logical* happy-path flow. The implementation realises the same edge set as a hub-and-spoke graph in which the **Supervisor** is the sole router (see HLD §5.2 for the isomorphic `StateGraph` rendering). The pre-Supervisor **Prompt-Injection Guard** is mandatory and runs before any user input reaches the Supervisor (see §Security & Prompt-Injection Defense).
 
-> **All cycles have explicit termination conditions** (see §Cycle Bounds): max 3 iterations OR Critic score improvement < 5% OR user approval / explicit human escalation.
+> **All cycles have explicit termination conditions** (see §Cycle Bounds): max 3 iterations OR Critic score improvement < 5 points (absolute, on the 0–100 score scale) OR user approval / explicit human escalation.
 
 ### Cycle Bounds (Normative)
 Every cycle in the graph is bounded; iteration counters are persisted in `GraphState.iteration_count` (see §Data Models & Schemas) and checked by the Supervisor on every transition.
 
 | Cycle | Trigger | Guard | Exhaustion Behavior |
 |-------|---------|-------|---------------------|
-| Editor ↔ Critic | Critic score < target OR rubric fail | `iteration_count["editor_critic"] ≤ 3` AND ΔCritic ≥ 5% per pass | Escalate to Human Checkpoint with last-best draft + critique trail |
+| Editor ↔ Critic | Critic score < target OR rubric fail | `iteration_count["editor_critic"] ≤ 3` AND ΔCritic ≥ 5 points (absolute, 0–100 scale) per pass | Escalate to Human Checkpoint with last-best draft + critique trail |
 | Researcher re-invoke | Critic flags `factual_accuracy < 100%` OR Editor requests citation fix | `iteration_count["researcher"] ≤ 2` | Mark draft `publish-blocked`; surface to Human with missing-citations report |
 | Human ↔ Editor | User feedback after checkpoint | `iteration_count["human_editor"] ≤ 5` (configurable) | Auto-pause; Supervisor notifies user; no auto-publish |
 | Safety re-run | Safety `recommended_action == "revise"` | `iteration_count["safety"] ≤ 2` | Force `recommended_action = "block"`; route to Human |

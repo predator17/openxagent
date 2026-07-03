@@ -308,8 +308,6 @@ class Writer:
                 data = json.loads(json.dumps(content))
 
             # Post-process LLM JSON to match WriterOutput schema
-            from uuid import uuid4
-
             from pred17ator.models.base import CostBreakdown, TraceMetadata
 
             # Map common LLM field name variants to schema field names
@@ -401,14 +399,18 @@ class Writer:
             data.setdefault("sources", [])
             data.setdefault("citations", [])
 
-            # Replace trace with valid TraceMetadata
-            data["trace"] = TraceMetadata(
-                run_id=uuid4(),
-                node_name="writer",
-                iteration=0,
-                cost=CostBreakdown(llm_usd=0.01, total_usd=0.01),
-                latency_ms=500,
-            )
+            # Audit F-48: only synthesise trace when the LLM omitted it —
+            # and keep the REAL run_id (correlation) with zero claimed cost
+            # (actual cost is accounted by the gateway/CostTracker, not
+            # invented here; the former hardcoded 0.01 fabricated spend).
+            if "trace" not in data or not data["trace"]:
+                data["trace"] = TraceMetadata(
+                    run_id=run_uuid,
+                    node_name="writer",
+                    iteration=0,
+                    cost=CostBreakdown(llm_usd=0.0, total_usd=0.0),
+                    latency_ms=0,
+                )
 
             return WriterOutput.model_validate(data)
         except Exception as _e:

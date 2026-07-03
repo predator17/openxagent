@@ -98,16 +98,30 @@ def _make_guard_node(
 
 def _make_agent_node(
     agent: Callable[[GraphState], Awaitable[dict[str, Any]]],
+    node_name: str | None = None,
 ) -> _NodeFn:
     """Wrap an agent instance (``async __call__(state)``) as a node.
 
     All Phase-1 agents share the ``async def __call__(self, state) ->
     dict`` contract, so the instance is directly callable. This wrapper
-    preserves the async signature LangGraph expects.
+    preserves the async signature LangGraph expects and, when
+    *node_name* is provided and is not the Supervisor, enforces BR-02
+    at runtime on the native-reducer path (audit F-19/F-27): only the
+    Supervisor may write ``routing_decision`` / ``iteration_count``.
     """
+    from pred17ator.graph.state import _PROTECTED_FIELDS  # noqa: PLC0415
 
     async def _node(state: GraphState) -> dict[str, Any]:
-        return await agent(state)
+        delta = await agent(state)
+        if node_name is not None and node_name != SUPERVISOR_NODE:
+            violations = set(delta) & _PROTECTED_FIELDS
+            if violations:
+                _msg = (
+                    f"BR-02 violation: node '{node_name}' attempted to write "
+                    f"protected field(s): {', '.join(sorted(violations))}."
+                )
+                raise RuntimeError(_msg)
+        return delta
 
     return _node
 
@@ -215,15 +229,15 @@ def build_graph(
 
     # --- Nodes ---
     graph.add_node(GUARD_NODE, _make_guard_node(guard))
-    graph.add_node(SUPERVISOR_NODE, _make_agent_node(supervisor))
-    graph.add_node("scout", _make_agent_node(scout))
-    graph.add_node("topic", _make_agent_node(topic_selector))
-    graph.add_node("researcher", _make_agent_node(researcher))
-    graph.add_node("writer", _make_agent_node(writer))
-    graph.add_node("editor", _make_agent_node(editor))
-    graph.add_node("critic", _make_agent_node(critic))
-    graph.add_node("publisher", _make_agent_node(publisher))
-    graph.add_node("human", human_checkpoint_fn)
+    graph.add_node(SUPERVISOR_NODE, _make_agent_node(supervisor, SUPERVISOR_NODE))
+    graph.add_node("scout", _make_agent_node(scout, "scout"))
+    graph.add_node("topic", _make_agent_node(topic_selector, "topic"))
+    graph.add_node("researcher", _make_agent_node(researcher, "researcher"))
+    graph.add_node("writer", _make_agent_node(writer, "writer"))
+    graph.add_node("editor", _make_agent_node(editor, "editor"))
+    graph.add_node("critic", _make_agent_node(critic, "critic"))
+    graph.add_node("publisher", _make_agent_node(publisher, "publisher"))
+    graph.add_node("human", _make_agent_node(human_checkpoint_fn, "human"))
 
     # --- Entry: __start__ -> guard -> supervisor ---
     graph.set_entry_point(GUARD_NODE)

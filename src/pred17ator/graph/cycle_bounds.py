@@ -12,7 +12,6 @@ References:
 
 from __future__ import annotations
 
-import contextlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -115,16 +114,24 @@ def load_cycle_policy(
 
 
 def apply_cycle_policy(path: Path | None = None) -> None:
-    """Apply an external cycle policy, overriding module-level defaults.
+    """Apply an external cycle policy, mutating module-level defaults in place.
 
     When *path* is ``None``, looks for ``config/cycle-policy-v1.0.yaml``
     relative to the repo root.  When the file is missing, the hardcoded
     defaults remain in effect.
 
+    Audit F-06/F-35: partial YAML is *merged* over the defaults with
+    in-place mutation.  Rebinding the module globals desyncs consumers
+    that did ``from cycle_bounds import CYCLE_LIMITS`` (the supervisor
+    does exactly this), and wholesale replacement orphans counters
+    iterated by ``CYCLE_EXHAUSTION_BEHAVIORS`` (KeyError on a partial
+    ``limits:`` block).  Only ``_DELTA_CRITIC_THRESHOLD`` is rebound
+    (immutable float) and must be read via the module namespace.
+
     Args:
         path: Explicit path to the YAML policy file.
     """
-    global CYCLE_LIMITS, _DELTA_CRITIC_THRESHOLD, CYCLE_EXHAUSTION_BEHAVIORS  # noqa: PLW0603
+    global _DELTA_CRITIC_THRESHOLD  # noqa: PLW0603
 
     if path is None:
         # Walk up to find config/ directory (repo root).
@@ -142,15 +149,9 @@ def apply_cycle_policy(path: Path | None = None) -> None:
     if result is None:
         return
 
-    limits = result["limits"]
-    delta_threshold = result["delta_critic_threshold"]
-    behaviors = result["exhaustion_behaviors"]
-    if limits:
-        CYCLE_LIMITS = limits
-    if delta_threshold != 5.0 or limits:
-        _DELTA_CRITIC_THRESHOLD = delta_threshold
-    if behaviors:
-        CYCLE_EXHAUSTION_BEHAVIORS = behaviors
+    CYCLE_LIMITS.update(result["limits"])
+    _DELTA_CRITIC_THRESHOLD = result["delta_critic_threshold"]
+    CYCLE_EXHAUSTION_BEHAVIORS.update(result["exhaustion_behaviors"])
 
 
 # ---------------------------------------------------------------------------
@@ -354,6 +355,13 @@ class CycleBoundsGuard:
         Returns:
             Possibly overridden RoutingDecision.
         """
+        # AT-039 scope (audit F-31): delta escalation exists to pre-empt
+        # CONTINUING the editor<->critic cycle on a plateau. It must never
+        # hijack terminal/forward routing (publisher/end/human) — doing so
+        # livelocked the approve->publish path whenever the last refinement
+        # gained < 5 points.
+        if routing.next_node not in {"editor", "critic"}:
+            return routing
         delta = compute_critic_delta(critic_history)
         if delta is None:
             return routing
@@ -422,8 +430,11 @@ def derive_last_best_draft(
 # Auto-load external cycle policy on module import
 # ---------------------------------------------------------------------------
 
-# Silent fallback to hardcoded defaults when config is missing or
-# malformed. This ensures the externalized config is used when present
-# without breaking imports when it is absent.
-with contextlib.suppress(Exception):
+# Audit F-35: import-time policy load failures must be LOUD —
+# contextlib.suppress(Exception) hid malformed change-controlled YAML
+# (the policy silently reverted to hardcoded defaults). Import still
+# survives, but never silently.
+try:
     apply_cycle_policy()
+except Exception:
+    logger.warning("cycle_policy_load_failed", exc_info=True)

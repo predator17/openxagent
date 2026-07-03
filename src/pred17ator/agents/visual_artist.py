@@ -308,7 +308,7 @@ class VisualArtist:
 
         try:
             tool_name = self._get_image_tool_name()
-            image_tool = self._tool_registry.resolve(tool_name)
+            image_tool = self._tool_registry.resolve(tool_name, agent="visual_artist")
         except Exception:
             logger.debug("visual_artist_image_tool_unavailable")
             return [], False
@@ -334,7 +334,7 @@ class VisualArtist:
         (no fallback available — primary-only generation).
         """
         try:
-            return self._tool_registry.resolve("minimax.video")
+            return self._tool_registry.resolve("minimax.video", agent="visual_artist")
         except Exception:
             logger.debug("visual_artist_no_minimax_fallback")
             return None
@@ -424,7 +424,7 @@ class VisualArtist:
         the CLIP cosine score (``None`` if the gate/tools are unavailable).
         """
         try:
-            clip_tool = self._tool_registry.resolve("clip.similarity")
+            clip_tool = self._tool_registry.resolve("clip.similarity", agent="visual_artist")
         except Exception:
             logger.debug("visual_artist_clip_tool_unavailable")
             return None

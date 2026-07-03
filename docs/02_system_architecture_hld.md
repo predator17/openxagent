@@ -284,7 +284,7 @@ sequenceDiagram
     W-->>S: WriterOutput (medium/wechat/x)
     S->>V: route(visual)  %% Phase 2+
     V-->>S: VisualOutput (CLIP-checked)
-    loop bounded ≤3, ΔCritic ≥ 5%
+    loop bounded ≤3, ΔCritic ≥ 5 pts (0–100 scale)
         S->>E: route(editor)
         E-->>S: WriterOutput (revised)
         S->>C: route(critic)

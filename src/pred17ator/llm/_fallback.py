@@ -133,21 +133,35 @@ class FallbackChain:
 _CONTEXT_WINDOW_ERRORS: tuple[type[Exception], ...] = ()
 _RATE_LIMIT_ERRORS: tuple[type[Exception], ...] = ()
 _TIMEOUT_ERRORS: tuple[type[Exception], ...] = ()
+_AUTH_ERRORS: tuple[type[Exception], ...] = ()
+_BAD_REQUEST_ERRORS: tuple[type[Exception], ...] = ()
 
-with suppress(AttributeError):
+with suppress(ImportError, AttributeError):
     import litellm as _litellm
 
     _CONTEXT_WINDOW_ERRORS = (_litellm.ContextWindowExceededError,)  # type: ignore[attr-defined]
     _RATE_LIMIT_ERRORS = (_litellm.RateLimitError,)  # type: ignore[attr-defined]
     _TIMEOUT_ERRORS = (_litellm.Timeout,)  # type: ignore[attr-defined]
+    _AUTH_ERRORS = (_litellm.AuthenticationError,)  # type: ignore[attr-defined]
+    _BAD_REQUEST_ERRORS = (_litellm.BadRequestError,)  # type: ignore[attr-defined]
 
 
 def classify_litellm_error(exc: Exception) -> str:
-    """Map a LiteLLM exception to an error code from ERROR_CODES."""
+    """Map a LiteLLM exception to an error code from ERROR_CODES.
+
+    Audit F-39: permanent failures (auth, bad request) get distinct
+    non-retryable codes; the catch-all is ``llm.provider_error``
+    (retryable transient), NOT ``llm.fallback_exhausted`` -- that code
+    is reserved for actual chain exhaustion.
+    """
     if isinstance(exc, _CONTEXT_WINDOW_ERRORS):
         return "llm.context_too_long"
+    if isinstance(exc, _AUTH_ERRORS):
+        return "llm.auth_failed"
+    if isinstance(exc, _BAD_REQUEST_ERRORS):
+        return "llm.bad_request"
     if isinstance(exc, _TIMEOUT_ERRORS):
         return "llm.timeout"
     if isinstance(exc, _RATE_LIMIT_ERRORS):
         return "llm.rate_limited"
-    return "llm.fallback_exhausted"
+    return "llm.provider_error"

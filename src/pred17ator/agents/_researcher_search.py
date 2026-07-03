@@ -74,7 +74,7 @@ def resolve_tool(
         Resolved Tool, or None if unavailable/not allowed.
     """
     try:
-        tool = tool_registry.resolve(_TOOL_NAME)
+        tool = tool_registry.resolve(_TOOL_NAME, agent="researcher")
     except (ToolNotAllowedError, Exception):
         logger.debug("search_tool_unavailable")
         return None

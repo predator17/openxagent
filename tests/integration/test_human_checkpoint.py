@@ -221,11 +221,15 @@ def _build_checkpoint_graph(
     _checkpoint_decision: HumanCheckpointDecision,
     registry: Any,
     now_fn: Any = None,
+    checkpointer: Any = None,
 ) -> Any:
     """Build a minimal StateGraph with Human Checkpoint node.
 
     Uses a checkpointer and the Command(resume=...) pattern to handle
     the interrupt flow in tests.
+
+    Audit F-22/F-37: *checkpointer* is injectable so AT-057 can resume
+    on the SAME thread with the SAME saver across two compiled graphs.
     """
     from pred17ator.graph.interrupts import human_checkpoint
 
@@ -259,7 +263,7 @@ def _build_checkpoint_graph(
     graph.add_edge("editor", END)
     graph.set_entry_point("human_checkpoint")
 
-    checkpointer = MemorySaver()
+    checkpointer = checkpointer if checkpointer is not None else MemorySaver()
     return graph.compile(checkpointer=checkpointer)
 
 
@@ -383,15 +387,19 @@ class TestFullCheckpointFlow:
 
     @pytest.mark.asyncio
     async def test_tg5_resume_after_auto_pause(self) -> None:
-        """TG-5 (AT-057): Auto-paused → user resumes → approves.
+        """TG-5 (AT-057): Auto-paused → SAME-thread resume → approves.
 
-        Verifies that after an auto-pause, a subsequent approval
-        can be processed.  Uses two separate graph executions to
-        simulate the pause → resume cycle.
+        Audit F-22/F-37 (replaces the legacy fresh-thread phase 2 per
+        F-58): the previous version "resumed" with a fresh graph + fresh
+        thread, which never exercised checkpoint restore — deleting the
+        resume mechanism left it green. This version shares ONE
+        checkpointer and ONE thread_id across the pause and the resume,
+        so the approval run starts from the persisted checkpoint state.
         """
         import uuid
 
         registry = _mock_registry()
+        checkpointer = MemorySaver()
 
         # Phase 1: Auto-pause
         pause_decision = HumanCheckpointDecision(
@@ -406,9 +414,14 @@ class TestFullCheckpointFlow:
             channel="email",
         )
 
-        graph = _build_checkpoint_graph(pause_decision, registry)
+        graph = _build_checkpoint_graph(
+            pause_decision,
+            registry,
+            checkpointer=checkpointer,
+        )
         state = _base_state()
-        config = {"configurable": {"thread_id": str(uuid.uuid4())}}
+        thread_id = str(uuid.uuid4())
+        config = {"configurable": {"thread_id": thread_id}}
 
         # First invoke hits interrupt
         await graph.ainvoke(state, config)
@@ -420,22 +433,27 @@ class TestFullCheckpointFlow:
         assert len(fb1) >= 1
         assert fb1[-1].sentiment == "reject"
 
-        # Phase 2: User manually resumes and approves
-        # In production, this would be a new invocation with the
-        # approval decision. Here we verify the pause doesn't
-        # permanently block the system.
+        # Phase 2 (AT-057): user manually resumes and approves on the
+        # SAME thread with the SAME checkpointer — the new turn starts
+        # from the checkpointed phase-1 state (append-only reducers
+        # concatenate; bare fields overwrite), not from scratch.
         approval_decision = HumanCheckpointDecision(
             approved=True,
             hmac_token=_valid_token(),
             channel="telegram",
         )
-        # Simulate a fresh graph run with approval
-        registry2 = _mock_registry()
-        graph2 = _build_checkpoint_graph(approval_decision, registry2)
-        config2 = {"configurable": {"thread_id": str(uuid.uuid4())}}
-        await graph2.ainvoke(state, config2)
-        result2 = await graph2.ainvoke(Command(resume=approval_decision), config2)
+        graph2 = _build_checkpoint_graph(
+            approval_decision,
+            registry,
+            checkpointer=checkpointer,
+        )
+        await graph2.ainvoke(state, config)
+        result2 = await graph2.ainvoke(Command(resume=approval_decision), config)
         assert result2.get("human_approved") is True
+        # Same-thread lineage: phase-1 reject feedback is still present
+        # in the resumed run's history (proves checkpoint restore).
+        fb2 = result2.get("feedback_history", [])
+        assert any(f.sentiment == "reject" for f in fb2)
 
     @pytest.mark.asyncio
     async def test_tg6_multiple_notifications_no_duplicates(self) -> None:

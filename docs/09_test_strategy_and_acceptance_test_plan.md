@@ -624,7 +624,7 @@ Playwright (headless Chromium); axe-core for WCAG 2.2 AA; Percy/Chromatic for vi
 | AT | Statement (Given/When/Then) | Layer | Test File | Gate |
 |----|------------------------------|-------|-----------|------|
 | AT-001 | Given user types "next topic on AI agents for WeChat", when pipeline runs, then 3 ranked proposals returned within 60 s with trend citations | E2E | `tests/e2e/test_us01.py` | release |
-| AT-039 | Given Critic score < target after pass N, when N < 3, then Editor↔Critic loop continues; when N == 3 OR ΔCritic < 5 %, then Human escalation | IT | `tests/integration/test_editor_critic_loop.py` | merge |
+| AT-039 | Given Critic score < target after pass N, when N < 3, then Editor↔Critic loop continues; when N == 3 OR ΔCritic < 5 points (absolute, 0–100 scale), then Human escalation | IT | `tests/integration/test_editor_critic_loop.py` | merge |
 | AT-070 | Given golden set, when Critic runs, then Spearman ρ ≥ 0.7 | EVAL | `tests/eval/test_critic_calibration.py` | merge (if Critic touched) |
 | AT-085 | Given Scout run, when output emitted, then sanitiser strips Unicode-Tag U+E0000–U+E007F before downstream agents | IT/SEC | `tests/security/test_unicode_tag_strip.py` | merge |
 | AT-094 | Given iteration_count[editor_critic] == 3, when Supervisor decides, then next_node == "human" with reason "cycle_exhausted" | UT | `tests/unit/test_supervisor_cycle_bounds.py` | merge |

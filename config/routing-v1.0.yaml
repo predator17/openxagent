@@ -31,10 +31,10 @@ rules:
     priority: 7
     description: "Draft not yet evaluated or below quality threshold -> critic"
 
-  - condition: "safety_approved == false and safety_checked == false and human_approved == false"
+  - condition: "safety_approved == false and safety_checked == false and human_approved == false and safety_agent_enabled == true"
     next_node: "safety"
     priority: 6
-    description: "Content not yet safety-checked (Phase 2; only before human approval)"
+    description: "Content not yet safety-checked (Phase 2; gated by safety_agent_enabled — the safety node is un-wired in Phase 1 and routing to it raises PhaseNotImplementedError; audit F-28)"
 
   - condition: "has_draft and critic_has_run and not safety_checked and not human_approved and (critic_score >= critic_spearman_min or editor_iterations >= editor_critic_limit)"
     next_node: "human"
@@ -55,6 +55,11 @@ rules:
     next_node: "end"
     priority: 35
     description: "Phase 1: published — terminate (no Performance Analyst until Phase 3)"
+
+  - condition: "human_reviewed == true and human_approved == false and last_feedback_revise == false"
+    next_node: "end"
+    priority: 50
+    description: "Human reviewed and rejected/paused (not revise) -> terminate run awaiting manual restart (audit F-29 — closes the reject loop that forced UI state fabrication)"
 
   - condition: "has_draft == true and human_approved == false and last_feedback_revise == true and human_editor_iterations < human_editor_limit"
     next_node: "editor"

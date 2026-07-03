@@ -70,18 +70,25 @@ class ToolRegistry(StrictModel):
         self,
         name: str,
         version_spec: str = "*",
+        *,
+        agent: str | None = None,
     ) -> Tool:  # type: ignore[type-arg]
         """Look up a tool by name (and optional version spec).
 
         Args:
             name: Globally unique tool name.
             version_spec: SemVer spec (currently only exact match or "*").
+            agent: Calling agent name. When provided, the per-tool
+                whitelist is enforced at dispatch time (BR-14, audit
+                F-32/F-09) — the prompt-level filter in ``list_tools``
+                is advisory only; this is the enforcement point.
 
         Returns:
             The registered Tool instance.
 
         Raises:
-            ToolNotAllowedError: If the tool name is not registered.
+            ToolNotAllowedError: If the tool name is not registered, or
+                *agent* is not on the tool's whitelist.
             ValueError: If the version spec does not match.
         """
         tool = self._tools.get(name)
@@ -89,6 +96,20 @@ class ToolRegistry(StrictModel):
             env = ErrorEnvelope(
                 code="tool.not_allowed",
                 message=f"Tool '{name}' is not registered",
+                severity="high",
+                retryable=False,
+                occurred_at=datetime.now(UTC),
+            )
+            raise ToolNotAllowedError(env)
+
+        allowed = self._allowed_for.get(name, [])
+        if agent is not None and allowed and agent not in allowed:
+            env = ErrorEnvelope(
+                code="tool.not_allowed",
+                message=(
+                    f"BR-14: agent '{agent}' is not whitelisted for tool "
+                    f"'{name}' (allowed: {', '.join(allowed)})"
+                ),
                 severity="high",
                 retryable=False,
                 occurred_at=datetime.now(UTC),

@@ -95,20 +95,19 @@ _DIMENSION_ALIASES: dict[str, str] = {
     "trend_alignment": "trend_mood_alignment",
     "mood": "trend_mood_alignment",
     "trend": "trend_mood_alignment",
-    "depth_analysis": "trend_mood_alignment",
-    "depth": "trend_mood_alignment",
     "relevance": "trend_mood_alignment",
     # platform_optimization
     "platform": "platform_optimization",
-    "compliance": "platform_optimization",
     "format": "platform_optimization",
     "medium_fit": "platform_optimization",
     # visual_synergy
     "visual": "visual_synergy",
-    "originality": "visual_synergy",
-    "creativity": "visual_synergy",
-    "citation_coverage": "visual_synergy",
-    "citations": "visual_synergy",
+    # Audit F-49: removed semantically-wrong aliases (originality/
+    # creativity/citation_coverage/citations -> visual_synergy,
+    # compliance -> platform_optimization, depth/depth_analysis ->
+    # trend_mood_alignment). Unknown dimensions must FAIL parsing so the
+    # Doc #7 §20.2 corrective retry fires — silently re-labelling scores
+    # applied ADR-0017's frozen weights to the wrong dimension.
 }
 
 

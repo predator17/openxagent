@@ -202,6 +202,8 @@ QualityBand:   TypeAlias = Literal["red", "amber", "green"]
 
 `GraphState` is a `TypedDict` (LangGraph requirement) — not a `BaseModel` — because reducers operate on raw dicts. It is reproduced verbatim from PRD lines 207–236 with one normative addition: **annotated reducers documented in §6**.
 
+> **Anchor amendment (audit F-25/F-26).** Two channels were added to the frozen anchor in lockstep with `graph/state.py` and the CT-graphstate parity test: `last_best_draft` (EC-04d score-oscillation snapshot, Supervisor-written) and `phase3_enabled` (Phase-3 gate read by routing rule P3, which was previously read but undeclared — the gate could never be enabled). The anchor is now **16 fields**.
+
 ```python
 # src/pred17ator/models/state.py
 from __future__ import annotations
@@ -243,6 +245,8 @@ class GraphState(TypedDict, total=False):
     safety_report:   SafetyOutput   | None
     human_approved:  bool           | None       # TASK-023: set by Human Checkpoint on approval (BR-01)
     published:       bool           | None       # TASK-024: set by Publisher on successful publish; activates rule P3
+    last_best_draft: WriterOutput   | None       # EC-04d: best-scoring draft snapshot (Supervisor-written; audit F-25)
+    phase3_enabled:  bool           | None       # Phase-3 gate read by routing rule P3 (audit F-26)
 
     # --- Append-only histories (checkpointed; reducer = list concat) --------
     critic_history:   Annotated[list[CriticOutput],  add]
@@ -267,6 +271,8 @@ class GraphState(TypedDict, total=False):
 | `safety_report` | Human, Publisher | Safety Agent | overwrite | yes |
 | `human_approved` | Supervisor (routing rules P4/P5) | Human Checkpoint | overwrite | yes |
 | `published` | Supervisor (routing rule P3) | Publisher | overwrite | yes |
+| `last_best_draft` | Human Checkpoint (UI), Publisher | **Supervisor only** (EC-04d oscillation snapshot) | overwrite | yes |
+| `phase3_enabled` | Supervisor (routing rule P3) | Composition root (run config) | overwrite | yes |
 | `critic_history` | Editor, Supervisor, UI | Critic (append-only) | `operator.add` | yes |
 | `feedback_history` | Editor, Supervisor, Memory | Human Checkpoint | `operator.add` | yes |
 | `draft_history` | Supervisor | Editor | `operator.add` | yes |

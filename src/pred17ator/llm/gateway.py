@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import litellm
+import structlog
 
 from pred17ator.config.loader import ConfigLoader
 from pred17ator.config.models import ModelsConfig
@@ -35,6 +36,8 @@ from pred17ator.models.errors import ErrorEnvelope, LLMError
 
 # Re-export request/response models for backward compatibility.
 __all__ = ["LLMGateway", "LLMRequest", "LLMResponse"]
+
+logger = structlog.get_logger(__name__)
 
 _CONFIG_DIR_HINT = "config"
 
@@ -61,11 +64,16 @@ class LLMGateway:
             )
         self._models_cache: ModelsConfig | None = None
         self._fallback_chain = FallbackChain()
+        # Audit F-53: cost sink — when set, every completion's cost is
+        # recorded so CostTracker/check_budget see real spend.
+        self.cost_tracker: Any | None = None
+        self.thread_id: str | None = None
 
     async def complete(
         self,
         request: LLMRequest,
         response_schema: type[StrictModel] | None = None,
+        fallback_chain: list[str] | None = None,
     ) -> LLMResponse:
         """Execute an LLM completion with fallback chain.
 
@@ -77,6 +85,9 @@ class LLMGateway:
             request: Typed request envelope.
             response_schema: Optional Pydantic model for structured
                 output.
+            fallback_chain: Optional per-prompt chain (Doc #8 §4,
+                ``PromptFile.fallback_chain``).  Overrides the global
+                default from models.yaml; order is frozen (ADR-0009).
 
         Returns:
             Typed response envelope with cost and fallback metadata.
@@ -86,7 +97,7 @@ class LLMGateway:
                 output validation fails after retries.
         """
         config_chain = self._resolve_fallback_chain(
-            prompt_chain=None,
+            prompt_chain=fallback_chain,
         )
         fallback_models = [m for m in config_chain if m != request.model_id]
         chain = [request.model_id, *fallback_models]
@@ -109,6 +120,15 @@ class LLMGateway:
             call_fn=call_fn,
         )
         resp = cast("LLMResponse", result)
+        # Audit F-53: feed the tracker (previously record_call had ZERO
+        # callers — the $20 cap and 80% warning were dead code).
+        if self.cost_tracker is not None and self.thread_id is not None:
+            agent_tag = request.tags[0] if request.tags else "unknown"
+            self.cost_tracker.record_call(
+                thread_id=self.thread_id,
+                agent=agent_tag,
+                cost_usd=resp.cost.total_usd,
+            )
         # Patch fallback_chain_used with actual models tried.
         return LLMResponse(
             content=resp.content,
@@ -143,20 +163,55 @@ class LLMGateway:
         corrective re-prompt on the same model before escalating.
         """
         attempts = 0
+        wasted_cost_usd = 0.0
+        current = request
 
         while attempts <= max_validation_retries:
             try:
-                return await self._call_and_build_response(
+                resp = await self._call_and_build_response(
                     model=model,
-                    request=request,
+                    request=current,
                     response_schema=response_schema,
                 )
+                if wasted_cost_usd > 0.0:
+                    # AT-101..103 (audit F-11): failed validation attempts
+                    # still cost money — fold them into the reported
+                    # breakdown.
+                    resp = LLMResponse(
+                        content=resp.content,
+                        model_used=resp.model_used,
+                        cost=CostBreakdown(
+                            llm_usd=resp.cost.llm_usd + wasted_cost_usd,
+                            total_usd=resp.cost.total_usd + wasted_cost_usd,
+                            model_id=resp.cost.model_id,
+                        ),
+                        finish_reason=resp.finish_reason,
+                        fallback_chain_used=resp.fallback_chain_used,
+                    )
+                return resp
             except LLMError as exc:
                 is_validation = hasattr(exc, "envelope") and (
                     exc.envelope.code == "llm.validation_failed"
                 )
                 if is_validation and attempts < max_validation_retries:
                     attempts += 1
+                    wasted_cost_usd += getattr(exc, "cost_usd", 0.0) or 0.0
+                    # Doc #7 §20.2 (audit F-33): the retry must be a
+                    # CORRECTIVE re-prompt, not a byte-identical resend
+                    # (which at low temperature deterministically
+                    # reproduces the same invalid output — paid twice).
+                    corrective = {
+                        "role": "user",
+                        "content": (
+                            "Your previous reply failed schema validation: "
+                            f"{exc.envelope.message[:300]}. "
+                            "Reply again with ONLY valid JSON matching the "
+                            "requested schema — no prose, no code fences."
+                        ),
+                    }
+                    current = current.model_copy(
+                        update={"messages": [*current.messages, corrective]},
+                    )
                     continue
                 raise
 
@@ -178,7 +233,6 @@ class LLMGateway:
         """Call litellm.acompletion() and return (response, cost_usd)."""
         # Prepend "openrouter/" so LiteLLM routes through OpenRouter (ADR-0001).
         openrouter_model = f"openrouter/{model}"
-        # Use JSON mode if available (some models support it).
         kwargs: dict[str, Any] = {
             "model": openrouter_model,
             "messages": messages,
@@ -188,8 +242,9 @@ class LLMGateway:
         }
         if tags:
             kwargs["metadata"] = {"tags": tags}
-        if response_schema_name is not None:
-            pass  # response_format removed (not all OpenRouter models support JSON mode)
+        # NOTE (audit F-12): response_format / JSON mode intentionally NOT
+        # sent — not all OpenRouter models support it; validation happens
+        # post-hoc via validate_structured_output (Doc #7 §20.2).
         if seed is not None:
             kwargs["seed"] = seed
 
@@ -197,7 +252,14 @@ class LLMGateway:
             response = await litellm.acompletion(**kwargs)
         except Exception as exc:
             code = classify_litellm_error(exc)
-            retryable = code != "llm.context_too_long"
+            # Audit F-39: permanent failures must fail fast — auth and
+            # bad-request errors can never succeed on another model behind
+            # the same key, so walking the chain just burns time/money.
+            retryable = code not in {
+                "llm.context_too_long",
+                "llm.auth_failed",
+                "llm.bad_request",
+            }
             raise LLMError(
                 ErrorEnvelope(
                     code=code,
@@ -211,7 +273,15 @@ class LLMGateway:
         try:
             cost_usd = litellm.completion_cost(response)
         except Exception:
-            cost_usd = 0.0  # Unknown model pricing — estimate as free.
+            # Audit F-34: unknown pricing must NOT silently count as
+            # free — the Supervisor's cost-cap guard depends on this
+            # accumulator. Surface it loudly for ops reconciliation.
+            cost_usd = 0.0
+            logger.warning(
+                "llm_cost_unknown",
+                model=model,
+                hint="pricing missing in litellm map; spend under-reported",
+            )
         return response, cost_usd
 
     # -- Private helpers -----------------------------------------------------
