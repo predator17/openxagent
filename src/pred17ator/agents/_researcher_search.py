@@ -75,7 +75,7 @@ def resolve_tool(
     """
     try:
         tool = tool_registry.resolve(_TOOL_NAME, agent="researcher")
-    except (ToolNotAllowedError, Exception):
+    except ToolNotAllowedError, Exception:
         logger.debug("search_tool_unavailable")
         return None
     allowed_names = [spec.name for spec in tool_registry.list_tools(allowed_for="researcher")]

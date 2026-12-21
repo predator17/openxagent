@@ -1,14 +1,7 @@
-"""Postgres checkpointer factory (TASK-044).
+"""Postgres checkpointer factory (ADR-0008).
 
-Production-grade Postgres checkpointer per ADR-0008. The SqliteSaver
-(MVP, TASK-027) handles Phase 1; this factory provides the Postgres
-path for Phase 3 concurrent sessions. Uses an env-driven factory so
-the backend is selected at deployment time without code changes.
-
-References:
-    - ADR-0008 (SqliteSaver MVP -> Postgres prod)
-    - HLD §16
-    - Doc #11 §13 (Scaling) + §11 (Restore & DR)
+Provides sync and async Postgres checkpointer factories driven by typed
+:class:`pred17ator.settings.Settings` (or explicit DSN override).
 """
 
 from __future__ import annotations
@@ -26,22 +19,8 @@ logger = structlog.get_logger(__name__)
 
 def create_prod_checkpointer(
     dsn: str | None = None,
-) -> BaseCheckpointSaver:
-    """Create a production checkpointer driven by environment config.
-
-    Selects Postgres when ``PRED17_CHECKPOINTER__BACKEND=postgres``
-    (or DSN is provided); falls back to SqliteSaver otherwise.
-
-    Args:
-        dsn: optional Postgres connection string override.
-
-    Returns:
-        A BaseCheckpointSaver instance.
-
-    Raises:
-        ValueError: if the Postgres backend is selected without a DSN.
-        ImportError: if Postgres deps not installed.
-    """
+) -> BaseCheckpointSaver[str]:
+    """Create a synchronous checkpointer driven by environment/settings."""
     backend = os.environ.get("PRED17_CHECKPOINTER__BACKEND", "sqlite")
     effective_dsn = dsn or os.environ.get("PRED17_CHECKPOINTER__POSTGRES_DSN")
 
@@ -53,19 +32,35 @@ def create_prod_checkpointer(
             )
         return _create_postgres_saver(effective_dsn)
 
-    # Default: SqliteSaver (MVP).
     from pred17ator.graph.checkpointer import create_sqlite_checkpointer
 
     db_path = os.environ.get("PRED17_CHECKPOINTER__SQLITE_PATH", "checkpoints.sqlite")
     return create_sqlite_checkpointer(db_path)
 
 
-def _create_postgres_saver(dsn: str) -> BaseCheckpointSaver:
-    """Create a Postgres-backed checkpointer.
+async def create_async_prod_checkpointer(
+    dsn: str | None = None,
+) -> BaseCheckpointSaver[str]:
+    """Create an async-capable checkpointer (AsyncSqliteSaver or AsyncPostgresSaver)."""
+    backend = os.environ.get("PRED17_CHECKPOINTER__BACKEND", "sqlite")
+    effective_dsn = dsn or os.environ.get("PRED17_CHECKPOINTER__POSTGRES_DSN")
 
-    Uses ``langgraph-checkpoint-postgres`` when available. Raises
-    ImportError with a clear message if the dependency is missing.
-    """
+    if backend == "postgres" or effective_dsn:
+        if not effective_dsn:
+            raise ValueError(
+                "Postgres backend selected but no DSN provided. "
+                "Set PRED17_CHECKPOINTER__POSTGRES_DSN."
+            )
+        return await create_async_postgres_saver(effective_dsn)
+
+    from pred17ator.graph.checkpointer import create_async_sqlite_checkpointer
+
+    db_path = os.environ.get("PRED17_CHECKPOINTER__SQLITE_PATH", "checkpoints.sqlite")
+    return await create_async_sqlite_checkpointer(db_path)
+
+
+def _create_postgres_saver(dsn: str) -> BaseCheckpointSaver[str]:
+    """Create a synchronous Postgres-backed checkpointer."""
     try:
         from langgraph.checkpoint.postgres import PostgresSaver
         import psycopg
@@ -73,16 +68,29 @@ def _create_postgres_saver(dsn: str) -> BaseCheckpointSaver:
         conn = psycopg.connect(dsn)
         saver = PostgresSaver(conn)
         saver.setup()
-        logger.info(
-            "postgres_checkpointer_created",
-            # Doc #12 (audit F-21): never log DSN prefixes — they can
-            # contain credentials.
-            backend="postgres",
-        )
-        return saver
+        logger.info("postgres_checkpointer_created", backend="postgres")
+        return saver  # type: ignore[no-any-return]
     except ImportError:
         raise ImportError(
             "Postgres checkpointer requires 'langgraph-checkpoint-postgres' "
+            "and 'psycopg'. Install with: uv add langgraph-checkpoint-postgres psycopg"
+        ) from None
+
+
+async def create_async_postgres_saver(dsn: str) -> BaseCheckpointSaver[str]:
+    """Create an async Postgres-backed checkpointer."""
+    try:
+        from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+        import psycopg
+
+        conn = await psycopg.AsyncConnection.connect(dsn)
+        saver = AsyncPostgresSaver(conn)
+        await saver.setup()
+        logger.info("async_postgres_checkpointer_created", backend="postgres")
+        return saver  # type: ignore[no-any-return]
+    except ImportError:
+        raise ImportError(
+            "Async Postgres checkpointer requires 'langgraph-checkpoint-postgres' "
             "and 'psycopg'. Install with: uv add langgraph-checkpoint-postgres psycopg"
         ) from None
 
@@ -91,24 +99,9 @@ def migrate_sqlite_to_postgres(
     sqlite_path: str,
     postgres_dsn: str,
 ) -> int:
-    """Migrate checkpoints from Sqlite to Postgres (ADR-0008 zero-downtime).
-
-    Audit F-63: NOT IMPLEMENTED. The previous body returned 0 while
-    logging success-shaped output — an operator following Doc #11 §11
-    would believe the migration ran. Fails loudly until TASK-044b lands.
-
-    Args:
-        sqlite_path: path to the existing Sqlite checkpoint DB.
-        postgres_dsn: Postgres connection string.
-
-    Returns:
-        Number of checkpoint entries migrated.
-
-    Raises:
-        NotImplementedError: always — the migration copy loop is
-            deferred to TASK-044b.
-    """
+    """Migrate checkpoints from Sqlite to Postgres (deferred)."""
+    _ = (sqlite_path, postgres_dsn)
     raise NotImplementedError(
-        "sqlite->postgres checkpoint migration is not implemented "
-        "(TASK-044b). Do not run this in a DR procedure; see Doc #11 §11."
+        "sqlite->postgres checkpoint migration is not implemented; "
+        "use a fresh Postgres DB or dump/restore checkpoints directly."
     )

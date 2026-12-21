@@ -1,17 +1,9 @@
-"""Integration tests for Publisher flow (TASK-024).
+"""Integration tests for X Publisher flow (TASK-024 — 100% X-only).
 
-Validates end-to-end Publisher flow through merge_state and state updates.
-
-Test groups:
-    - TestPublisherFlow: full flow human approve → publish
+Validates end-to-end Publisher flow through merge_state and state updates:
+    - TestPublisherFlow: full flow human approve -> X publish
     - TestPublisherReplay: idempotency on replay
-    - TestPublisherNoAutoPublish: no auto-publish on timeout
-    - TestPublisherPublishedFlag: published=True activates P3
-
-References:
-    - PRD US-04 (Human Checkpoint)
-    - Doc #7 ss15 (Publisher contracts)
-    - TASK-024 acceptance criteria
+    - TestPublisherNoAutoPublish: no auto-publish on timeout (BR-01)
 """
 
 from __future__ import annotations
@@ -32,40 +24,10 @@ from pred17ator.models.tools import (
     PublisherOutputEnvelope,
     ToolEnvelope,
 )
-from pred17ator.models.writer import (
-    MediumAdaptation,
-    WeChatAdaptation,
-    WriterOutput,
-    XThreadAdaptation,
-)
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
+from pred17ator.models.writer import WriterOutput, XThreadAdaptation
 
 _DT = datetime(2026, 5, 18, 12, 0, tzinfo=UTC)
 _TRACE = TraceMetadata.unset()
-
-
-def _medium(**kw: Any) -> MediumAdaptation:
-    defaults: dict[str, Any] = {
-        "title": "Integration Test",
-        "subtitle": "Integration Subtitle",
-        "tags": ["test"],
-    }
-    defaults.update(kw)
-    return MediumAdaptation(**defaults)
-
-
-def _wechat(**kw: Any) -> WeChatAdaptation:
-    defaults: dict[str, Any] = {
-        "title": "Test",
-        "summary": "Test summary",
-        "wechat_friendly_hooks": ["hook"],
-        "censorship_safe": True,
-    }
-    defaults.update(kw)
-    return WeChatAdaptation(**defaults)
 
 
 def _x_thread(**kw: Any) -> XThreadAdaptation:
@@ -79,8 +41,6 @@ def _x_thread(**kw: Any) -> XThreadAdaptation:
 def _draft(**kw: Any) -> WriterOutput:
     defaults: dict[str, Any] = {
         "draft_markdown": "# Integration Test\n\nContent.",
-        "medium": _medium(),
-        "wechat": _wechat(),
         "x_thread": _x_thread(),
         "confidence_score": 0.95,
         "sources": ["https://example.com"],
@@ -95,7 +55,6 @@ def _safety(**kw: Any) -> SafetyOutput:
         "passed": True,
         "risk_score": 0.05,
         "flags": [],
-        "wechat_policy_safe": True,
         "recommended_action": "approve",
         "trace": _TRACE,
     }
@@ -105,13 +64,13 @@ def _safety(**kw: Any) -> SafetyOutput:
 
 def _receipt(**kw: Any) -> PublishReceipt:
     defaults: dict[str, Any] = {
-        "platform": "medium",
-        "external_id": "int-abc123",
-        "url": "https://medium.com/@test/int-article",
+        "platform": "x",
+        "external_id": "190001234",
+        "url": "https://x.com/i/web/status/190001234",
         "status": "published",
         "cost_usd": 0.0,
         "latency_ms": 200,
-        "idempotency_key": "int-thread:publisher.medium:1",
+        "idempotency_key": "int-thread:publisher.x:1",
         "trace": _TRACE,
     }
     defaults.update(kw)
@@ -131,15 +90,15 @@ def _ok_envelope(
         cost=CostBreakdown(llm_usd=0.0, total_usd=0.0),
         latency_ms=200,
         idempotency_key=r.idempotency_key,
-        tool_name="publisher.medium",
+        tool_name="publisher.x",
         tool_version="1.0",
     )
 
 
 def _err_envelope() -> ToolEnvelope[PublisherOutputEnvelope]:
     err = ErrorEnvelope(
-        code="tool.publisher.medium.rate_limited",
-        message="503 Service Unavailable",
+        code="tool.publisher.x.rate_limited",
+        message="429 Too Many Requests",
         severity="medium",
         retryable=True,
         occurred_at=datetime.now(UTC),
@@ -151,8 +110,8 @@ def _err_envelope() -> ToolEnvelope[PublisherOutputEnvelope]:
         attempts=2,
         cost=CostBreakdown(llm_usd=0.0, total_usd=0.0),
         latency_ms=5000,
-        idempotency_key="int-thread:publisher.medium:1",
-        tool_name="publisher.medium",
+        idempotency_key="int-thread:publisher.x:1",
+        tool_name="publisher.x",
         tool_version="1.0",
     )
 
@@ -183,40 +142,25 @@ def _make_adapter(
 ) -> AsyncMock:
     mock = AsyncMock()
     mock.return_value = envelope or _ok_envelope()
-    mock.name = "publisher.medium"
+    mock.name = "publisher.x"
     mock.version = "1.0"
     mock.is_idempotent = True
     return mock
 
 
-# ---------------------------------------------------------------------------
-# TestPublisherFlow
-# ---------------------------------------------------------------------------
-
-
 class TestPublisherFlow:
-    """Full flow: human approve → Publisher → receipt emitted."""
+    """Full flow: human approve -> X Publisher -> receipt emitted."""
 
     @pytest.mark.asyncio
-    async def test_full_flow_human_approve_then_publish(
-        self,
-    ) -> None:
-        """StateGraph: human_approved=True → Publisher → receipt emitted."""
+    async def test_full_flow_human_approve_then_publish(self) -> None:
         adapter = _make_adapter()
-        publisher = Publisher(medium_adapter=adapter)
+        publisher = Publisher(x_adapter=adapter)
         initial = _base_state()
 
-        # Publisher returns partial state
         partial = await publisher(initial)
-
-        # Merge via merge_state
-        merged = merge_state(
-            initial,
-            partial,
-            caller="publisher",
-        )
+        merged = merge_state(initial, partial, caller="publisher")
         assert merged["published"] is True
-        # PublisherOutput is serialized in the AIMessage content
+
         messages = merged["messages"]
         assert len(messages) >= 1
         content = messages[-1].content
@@ -224,76 +168,49 @@ class TestPublisherFlow:
         output = PublisherOutput.model_validate_json(content)
         assert output.all_succeeded is True
         assert len(output.receipts) == 1
+        assert output.receipts[0].platform == "x"
         assert output.receipts[0].status == "published"
 
     @pytest.mark.asyncio
-    async def test_full_flow_published_true_activates_p3(
-        self,
-    ) -> None:
-        """After publish, state has published=True (P3 analyst gate)."""
+    async def test_full_flow_published_true_activates_p3(self) -> None:
         adapter = _make_adapter()
-        publisher = Publisher(medium_adapter=adapter)
+        publisher = Publisher(x_adapter=adapter)
         initial = _base_state()
 
         partial = await publisher(initial)
-        merged = merge_state(
-            initial,
-            partial,
-            caller="publisher",
-        )
+        merged = merge_state(initial, partial, caller="publisher")
         assert merged["published"] is True
 
 
-# ---------------------------------------------------------------------------
-# TestPublisherReplay
-# ---------------------------------------------------------------------------
-
-
 class TestPublisherReplay:
-    """Idempotency on replay — no duplicate Medium posts."""
+    """Idempotency on replay — no duplicate X posts."""
 
     @pytest.mark.asyncio
-    async def test_full_flow_replay_no_duplicate(
-        self,
-    ) -> None:
-        """Same checkpoint replayed → adapter called once (idempotent)."""
+    async def test_full_flow_replay_no_duplicate(self) -> None:
         adapter = _make_adapter()
-        publisher = Publisher(medium_adapter=adapter)
+        publisher = Publisher(x_adapter=adapter)
         initial = _base_state()
 
-        # First call
         partial1 = await publisher(initial)
         merged1 = merge_state(initial, partial1, caller="publisher")
 
-        # Second call with same state (replay)
         partial2 = await publisher(merged1)
         merged2 = merge_state(merged1, partial2, caller="publisher")
 
         assert merged2["published"] is True
-        # Adapter should have been called twice (publisher calls it each
-        # time), but adapter-level idempotency prevents duplicate POSTs
         assert adapter.call_count == 2
-
-
-# ---------------------------------------------------------------------------
-# TestPublisherNoAutoPublish
-# ---------------------------------------------------------------------------
 
 
 class TestPublisherNoAutoPublish:
     """No auto-publish on timeout (BR-01)."""
 
     @pytest.mark.asyncio
-    async def test_full_flow_no_auto_publish_on_timeout(
-        self,
-    ) -> None:
-        """human_approved=None → never publishes, raises error."""
+    async def test_full_flow_no_auto_publish_on_timeout(self) -> None:
         adapter = _make_adapter()
-        publisher = Publisher(medium_adapter=adapter)
+        publisher = Publisher(x_adapter=adapter)
         initial = _base_state(human_approved=None)
 
         with pytest.raises(HumanGateBypassError):
             await publisher(initial)
 
-        # Adapter was never called
         adapter.assert_not_called()

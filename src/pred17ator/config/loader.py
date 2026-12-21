@@ -34,7 +34,7 @@ from pred17ator.config.models import (
     FullThresholdsConfig,
     ModelsConfig,
     RoutingConfig,
-    SafetyCnConfig,
+    VisualProvidersConfig,
 )
 
 # ---------------------------------------------------------------------------
@@ -52,7 +52,7 @@ _CONFIG_VERSION_NOT_FOUND_MSG = (
 _UNKNOWN_DOMAIN_MSG = (
     "Unknown config domain '{name}'. "
     "Expected one of: 'default', 'routing', 'thresholds', "
-    "'models', 'safety-cn'."
+    "'models', 'visual-providers'."
 )
 
 _YAML_PARSE_ERROR_MSG = "Failed to parse YAML in {path}: {exc}"
@@ -68,22 +68,7 @@ _VALIDATION_FAILED_MSG = "Validation failed for config '{name}': {exc}"
 
 
 class ConfigLoader:
-    """Loads typed config from a directory of YAML files.
-
-    Supports both versioned configs
-    (``<name>-v<major>.<minor>.yaml``) resolved by semver and
-    non-versioned configs (``<name>.yaml``) loaded directly.
-    All loaded models are frozen Pydantic StrictModel instances
-    with ``extra="forbid"`` (R-CFG-02).
-
-    Args:
-        config_dir: Path to the directory with YAML config files.
-
-    References:
-        - PRD Configuration Versioning
-        - Doc #6 sections 16, 18
-        - BR-05, BR-19
-    """
+    """Loads typed config from a directory of YAML files."""
 
     def __init__(self, config_dir: Path) -> None:
         """Initialise the loader with the given config directory."""
@@ -96,32 +81,13 @@ class ConfigLoader:
         name: str,
         version: str | None = None,
     ) -> AnyConfigModel:
-        """Load a config by name, optionally at a specific version.
-
-        Args:
-            name: Config domain (e.g. ``"routing"``, ``"default"``).
-            version: Semver string (e.g. ``"1.0"``).  ``None`` =
-                highest available.
-
-        Returns:
-            Frozen Pydantic model validated against the config
-            schema.
-
-        Raises:
-            ConfigNotFoundError: No config file matches.
-            ConfigValidationError: YAML content fails validation.
-            InvalidSemverError: Filename has invalid semver.
-        """
+        """Load a config by name, optionally at a specific version."""
         path = self._resolve_path(name, version)
         data = self._load_yaml(path)
         return self._validate(name, data)
 
     def validate_changelog(self) -> list[str]:
-        """Verify every config file has a CHANGELOG entry (BR-19).
-
-        Returns:
-            List of missing entries.  Empty list means valid.
-        """
+        """Verify every config file has a CHANGELOG entry (BR-19)."""
         changelog_path = self._config_dir / "CHANGELOG-config.md"
         entries = get_changelog_entries(changelog_path)
         identifiers = get_config_file_identifiers(
@@ -138,7 +104,12 @@ class ConfigLoader:
     ) -> Path:
         """Resolve YAML path for *name* and optional *version*.
 
-        Algorithm: exact version -> highest semver -> plain fallback.
+        Algorithm:
+            - When *version* is explicitly specified, require exact
+              ``<name>-v<version>.yaml`` (do NOT silently fall back to an
+              unversioned file if a versioned file exists or version mismatches).
+            - When *version* is ``None``, pick highest semver, then plain
+              ``<name>.yaml``.
         """
         yaml_files = list(self._config_dir.glob("*.yaml"))
 
@@ -149,10 +120,6 @@ class ConfigLoader:
             target = self._config_dir / f"{name}-v{version}.yaml"
             if target.is_file():
                 return target
-            # Fallback to non-versioned if exact version not found
-            fallback = self._config_dir / f"{name}.yaml"
-            if fallback.is_file():
-                return fallback
             raise ConfigNotFoundError(
                 _CONFIG_VERSION_NOT_FOUND_MSG.format(
                     name=name,
@@ -179,17 +146,7 @@ class ConfigLoader:
         )
 
     def _load_yaml(self, path: Path) -> dict[str, object]:
-        """Load and parse a YAML file.
-
-        Args:
-            path: Path to the YAML file.
-
-        Returns:
-            Parsed YAML data as a dict.
-
-        Raises:
-            ConfigValidationError: If the file cannot be parsed.
-        """
+        """Load and parse a YAML file."""
         try:
             with path.open(encoding="utf-8") as fh:
                 data = yaml.safe_load(fh)
@@ -215,18 +172,7 @@ class ConfigLoader:
         name: str,
         data: dict[str, object],
     ) -> AnyConfigModel:
-        """Validate raw YAML data against the Pydantic model.
-
-        Args:
-            name: Config domain name used to select the model.
-            data: Raw parsed YAML data.
-
-        Returns:
-            Validated, frozen Pydantic model instance.
-
-        Raises:
-            ConfigValidationError: If validation fails.
-        """
+        """Validate raw YAML data against the Pydantic model."""
         model_class = self._get_model_class(name)
         try:
             return model_class.model_validate(data)
@@ -249,8 +195,8 @@ class ConfigLoader:
             return FullThresholdsConfig
         if name == "models":
             return ModelsConfig
-        if name == "safety-cn":
-            return SafetyCnConfig
+        if name == "visual-providers":
+            return VisualProvidersConfig
         raise ConfigNotFoundError(
             _UNKNOWN_DOMAIN_MSG.format(name=name),
         )
@@ -265,35 +211,12 @@ def get_config(
     name: str,
     version: str | None = None,
 ) -> AnyConfigModel:
-    """Load a config by name from the project ``config/`` directory.
-
-    Convenience wrapper around :class:`ConfigLoader` using the
-    default project config directory.
-
-    Args:
-        name: Config domain (e.g. ``"routing"``, ``"default"``).
-        version: Semver string (e.g. ``"1.0"``).  ``None`` =
-            highest.
-
-    Returns:
-        Frozen Pydantic model validated against the config schema.
-
-    Raises:
-        ConfigNotFoundError: No config file matches.
-        ConfigValidationError: YAML content fails validation.
-        InvalidSemverError: Filename has invalid semver.
-    """
+    """Load a config by name from the project ``config/`` directory."""
     loader = ConfigLoader(config_dir=_CONFIG_DIR)
     return loader.get_config(name, version)
 
 
 def validate_changelog() -> list[str]:
-    """Validate CHANGELOG-config.md has entries for all configs.
-
-    Convenience wrapper using the default project config directory.
-
-    Returns:
-        List of missing CHANGELOG entries.  Empty = valid.
-    """
+    """Validate CHANGELOG-config.md has entries for all configs."""
     loader = ConfigLoader(config_dir=_CONFIG_DIR)
     return loader.validate_changelog()

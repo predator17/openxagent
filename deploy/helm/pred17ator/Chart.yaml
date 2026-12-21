@@ -1,12 +1,13 @@
 apiVersion: v2
 name: pred17ator
-description: Self-hosted multi-agent content-creation system
+description: Self-hosted X-only multi-agent AI content studio (FastAPI + React + LangGraph)
 type: application
-version: 1.0.0
-appVersion: "1.0.0"
+version: 2.0.0
+appVersion: "2.0.0"
 keywords:
   - langgraph
   - multi-agent
-  - content-creation
+  - x-content-studio
+  - fastapi
 sources:
   - https://github.com/predator17/pred17ator

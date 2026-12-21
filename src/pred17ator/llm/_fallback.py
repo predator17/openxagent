@@ -2,7 +2,7 @@
 
 Implements the retry-and-fallback logic specified in ADR-0009.
 When the primary model fails with a retryable error (rate-limit, timeout,
-5xx), the chain walks to the next model.  The chain order is frozen at
+5xx), the chain walks to the next model. The chain order is frozen at
 config-load time and must not be reordered at runtime (AT-080).
 
 References:
@@ -19,7 +19,12 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from pred17ator.models.base import ModelId, StrictModel
-from pred17ator.models.errors import ErrorEnvelope, LLMError, RateLimitError
+from pred17ator.models.errors import (
+    BudgetExceededError,
+    ErrorEnvelope,
+    LLMError,
+    RateLimitError,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
@@ -29,23 +34,25 @@ class FallbackConfig(StrictModel):
     """Retry configuration for fallback chain traversal.
 
     Attributes:
-        max_retries: Total attempts across the chain.
+        max_retries: Maximum number of models tried across the chain.
+            Defaults to 5 so multi-model fallback chains are not prematurely
+            truncated.
         structured_output_retries: Retries on the *same* model when
             structured-output schema validation fails.
     """
 
-    max_retries: int = 3
+    max_retries: int = 5
     structured_output_retries: int = 1
 
 
 class FallbackChain:
     """Traverses a fallback chain of model IDs, retrying on transient errors.
 
-    The chain order is *frozen* per ADR-0009 / AT-080.  This class never
+    The chain order is *frozen* per ADR-0009 / AT-080. This class never
     reorders the chain; it simply walks it left-to-right.
 
     Args:
-        config: Retry configuration.  Uses sensible defaults when ``None``.
+        config: Retry configuration. Uses sensible defaults when ``None``.
     """
 
     def __init__(self, config: FallbackConfig | None = None) -> None:
@@ -62,14 +69,15 @@ class FallbackChain:
         Args:
             chain: Ordered list of model IDs (primary first).
             call_fn: Async callable that takes a ModelId and returns
-                an awaitable yielding the LLM result.  Should raise on
+                an awaitable yielding the LLM result. Should raise on
                 failure.
 
         Returns:
-            Tuple of (result, models_tried).  *models_tried* lists
+            Tuple of (result, models_tried). *models_tried* lists
             every model that was attempted *before* the successful one.
 
         Raises:
+            BudgetExceededError: Propagated immediately without fallback.
             LLMError: When every model in the chain has been exhausted
                 (or *max_retries* reached) without success.
         """
@@ -94,6 +102,8 @@ class FallbackChain:
             try:
                 result = await call_fn(model_id)
                 return result, list(tried)
+            except BudgetExceededError:
+                raise
             except Exception as exc:
                 last_error = exc
                 if not self._is_retryable(exc):
@@ -101,7 +111,6 @@ class FallbackChain:
                 tried.append(model_id)
                 attempts += 1
 
-        # All models exhausted -- raise the last error wrapped in LLMError.
         if last_error is not None and isinstance(last_error, LLMError):
             raise last_error
         raise LLMError(
@@ -118,9 +127,12 @@ class FallbackChain:
     def _is_retryable(error: Exception) -> bool:
         """Classify whether *error* warrants a fallback attempt.
 
-        Uses ``ErrorEnvelope.retryable`` for LLMError instances;
-        isinstance checks for other known transient errors.
+        ``BudgetExceededError`` is NEVER retryable. Uses
+        ``ErrorEnvelope.retryable`` for ``LLMError`` instances;
+        ``isinstance`` checks for other known transient errors.
         """
+        if isinstance(error, BudgetExceededError):
+            return False
         if isinstance(error, LLMError) and hasattr(error, "envelope"):
             return error.envelope.retryable
         return isinstance(error, RateLimitError | TimeoutError)
@@ -128,22 +140,28 @@ class FallbackChain:
 
 # ---------------------------------------------------------------------------
 # Error classification helper (used by gateway.py)
+# Each attribute lookup is isolated so one missing symbol never blanks others.
 # ---------------------------------------------------------------------------
 
-_CONTEXT_WINDOW_ERRORS: tuple[type[Exception], ...] = ()
-_RATE_LIMIT_ERRORS: tuple[type[Exception], ...] = ()
-_TIMEOUT_ERRORS: tuple[type[Exception], ...] = ()
-_AUTH_ERRORS: tuple[type[Exception], ...] = ()
-_BAD_REQUEST_ERRORS: tuple[type[Exception], ...] = ()
 
-with suppress(ImportError, AttributeError):
-    import litellm as _litellm
+def _load_litellm_exc(attr: str) -> tuple[type[Exception], ...]:
+    """Safely load a single exception class from ``litellm``."""
+    with suppress(ImportError, AttributeError):
+        import litellm as _litellm  # noqa: PLC0415
 
-    _CONTEXT_WINDOW_ERRORS = (_litellm.ContextWindowExceededError,)  # type: ignore[attr-defined]
-    _RATE_LIMIT_ERRORS = (_litellm.RateLimitError,)  # type: ignore[attr-defined]
-    _TIMEOUT_ERRORS = (_litellm.Timeout,)  # type: ignore[attr-defined]
-    _AUTH_ERRORS = (_litellm.AuthenticationError,)  # type: ignore[attr-defined]
-    _BAD_REQUEST_ERRORS = (_litellm.BadRequestError,)  # type: ignore[attr-defined]
+        cls = getattr(_litellm, attr, None)
+        if isinstance(cls, type) and issubclass(cls, Exception):
+            return (cls,)
+    return ()
+
+
+_CONTEXT_WINDOW_ERRORS: tuple[type[Exception], ...] = _load_litellm_exc(
+    "ContextWindowExceededError"
+)
+_RATE_LIMIT_ERRORS: tuple[type[Exception], ...] = _load_litellm_exc("RateLimitError")
+_TIMEOUT_ERRORS: tuple[type[Exception], ...] = _load_litellm_exc("Timeout")
+_AUTH_ERRORS: tuple[type[Exception], ...] = _load_litellm_exc("AuthenticationError")
+_BAD_REQUEST_ERRORS: tuple[type[Exception], ...] = _load_litellm_exc("BadRequestError")
 
 
 def classify_litellm_error(exc: Exception) -> str:

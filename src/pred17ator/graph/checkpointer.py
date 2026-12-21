@@ -1,41 +1,34 @@
-"""Checkpointer factory — SqliteSaver (MVP) / PostgresSaver (prod).
+"""Checkpointer factory — AsyncSqliteSaver (async runtime), SqliteSaver (sync), Postgres.
 
-This module is the single entry point through which the graph builder
-obtains a ``BaseCheckpointSaver``. MVP uses an on-disk
-:class:`langgraph.checkpoint.sqlite.SqliteSaver`; production migrates to
-Postgres (``AsyncPostgresSaver``, TASK-044) behind the same
-``BaseCheckpointSaver`` interface (ADR-0008).
-
-The sqlite factory returns a **long-lived** saver instance (not a
-context manager) so that the AC (c) "kill-mid-run + resume" pattern can
-build a brand-new graph against the same on-disk DB and resume. The
-caller owns the connection lifecycle and must call ``saver.close()``
-when done.
+Fixes audit C-01: LangGraph's ``SqliteSaver`` is synchronous-only and raises
+``NotImplementedError`` under ``await graph.ainvoke(...)``. This module provides
+:func:`create_async_sqlite_checkpointer` backed by ``aiosqlite`` and
+``AsyncSqliteSaver``, plus thread listing utilities for the studio API & CLI.
 
 References:
-    - ADR-0008 (SqliteSaver MVP -> Postgres prod)
-    - ADR-0029 / ADR-0034 (langgraph + langgraph-checkpoint-sqlite pins)
-    - HLD §15.2 (resilience patterns), §16.2 (SqliteSaver checkpoints)
-    - Doc #9 §16.2 (CHAOS-supervisor-crash-001 resume test)
+    - ADR-0008 (SqliteSaver -> Postgres prod)
+    - HLD §16.2 (checkpoint persistence & resume)
 """
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager
 from pathlib import Path
 import sqlite3
 from typing import TYPE_CHECKING
 
+import aiosqlite
 from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from pred17ator.config.models import CheckpointerConfig  # noqa: TC001
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
     from langgraph.checkpoint.base import BaseCheckpointSaver
 
-# ``check_same_thread=False`` is required so the SqliteSaver can serve
-# LangGraph's async ``ainvoke`` path via the event-loop thread pool
-# (mirrors ``SqliteSaver.from_conn_string``'s own setting — see
-# langgraph-checkpoint-sqlite source).
 _CHECK_SAME_THREAD = False
 
 
@@ -44,27 +37,10 @@ def create_sqlite_checkpointer(
     *,
     timeout_ms: int = 5_000,
 ) -> SqliteSaver:
-    """Create and initialise a long-lived ``SqliteSaver`` on disk.
+    """Create and initialise a long-lived synchronous ``SqliteSaver``.
 
-    Creates parent directories, opens the sqlite connection, constructs
-    the saver, and runs ``setup()`` so the ``checkpoints`` / ``writes``
-    schema exists before the first invoke (avoids a lazy-setup race on
-    concurrent threads).
-
-    Args:
-        db_path: Filesystem path to the sqlite database. Parent dirs are
-            created if missing. Use ``":memory:"`` for an in-memory DB
-            (single-process only; never persists across graph instances).
-        timeout_ms: SQLite busy-timeout in milliseconds (default 5000).
-            Guards against ``database is locked`` under concurrent writes.
-
-    Returns:
-        A ready-to-use :class:`SqliteSaver`. The caller must call
-        ``.close()`` to release the underlying connection.
-
-    Raises:
-        OSError: If parent directory creation fails.
-        sqlite3.OperationalError: If the connection cannot be opened.
+    Use :func:`create_async_sqlite_checkpointer` whenever invoking a graph
+    asynchronously via ``ainvoke`` / ``astream`` / ``astream_events``.
     """
     path_str = str(db_path)
     if path_str != ":memory:":
@@ -80,26 +56,107 @@ def create_sqlite_checkpointer(
     return saver
 
 
-def create_checkpointer(config: CheckpointerConfig) -> BaseCheckpointSaver:
-    """Create a checkpointer from a typed config (factory dispatch).
+async def create_async_sqlite_checkpointer(
+    db_path: str | Path,
+    *,
+    timeout_ms: int = 5_000,
+) -> AsyncSqliteSaver:
+    """Create and initialise a long-lived ``AsyncSqliteSaver`` via ``aiosqlite``.
 
-    Phase 1 always uses the sqlite backend. The postgres branch raises
-    a clear ``NotImplementedError`` until TASK-044 lands.
-
-    Args:
-        config: Validated :class:`CheckpointerConfig`.
-
-    Returns:
-        A ``BaseCheckpointSaver`` instance (sqlite in Phase 1).
-
-    Raises:
-        NotImplementedError: If ``config.backend == "postgres"`` before
-            TASK-044.
+    Caller owns the connection lifecycle and should close ``saver.conn`` via
+    ``await saver.conn.close()`` on shutdown (or use
+    :func:`async_sqlite_checkpointer`).
     """
-    if config.backend == "postgres":
-        _msg = (
-            "Postgres checkpointer is not implemented in Phase 1; see "
-            "ADR-0008 + TASK-044. Use backend='sqlite' for MVP."
+    path_str = str(db_path)
+    if path_str != ":memory:":
+        Path(path_str).parent.mkdir(parents=True, exist_ok=True)
+
+    conn = await aiosqlite.connect(
+        path_str,
+        timeout=timeout_ms / 1000,
+    )
+    saver = AsyncSqliteSaver(conn)
+    await saver.setup()
+    return saver
+
+
+@asynccontextmanager
+async def async_sqlite_checkpointer(
+    db_path: str | Path,
+    *,
+    timeout_ms: int = 5_000,
+) -> AsyncIterator[AsyncSqliteSaver]:
+    """Async context manager yielding a ready-to-use ``AsyncSqliteSaver``."""
+    saver = await create_async_sqlite_checkpointer(db_path, timeout_ms=timeout_ms)
+    try:
+        yield saver
+    finally:
+        await saver.conn.close()
+
+
+def list_checkpoint_threads(db_path: str | Path) -> list[str]:
+    """List distinct LangGraph ``thread_id`` values persisted in a SQLite DB."""
+    path = Path(db_path)
+    if str(db_path) == ":memory:" or not path.is_file():
+        return []
+    conn = sqlite3.connect(str(path))
+    try:
+        cur = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='checkpoints'"
         )
-        raise NotImplementedError(_msg)
+        if cur.fetchone() is None:
+            return []
+        rows = conn.execute(
+            "SELECT DISTINCT thread_id FROM checkpoints ORDER BY thread_id"
+        ).fetchall()
+        return [str(r[0]) for r in rows if r and r[0]]
+    finally:
+        conn.close()
+
+
+async def alist_checkpoint_threads(db_path: str | Path) -> list[str]:
+    """Async variant of :func:`list_checkpoint_threads`."""
+    path = Path(db_path)
+    if str(db_path) == ":memory:" or not await asyncio.to_thread(path.is_file):
+        return []
+    async with aiosqlite.connect(str(path)) as conn:
+        async with conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='checkpoints'"
+        ) as cur:
+            if await cur.fetchone() is None:
+                return []
+        async with conn.execute(
+            "SELECT DISTINCT thread_id FROM checkpoints ORDER BY thread_id"
+        ) as cur:
+            rows = await cur.fetchall()
+            return [str(r[0]) for r in rows if r and r[0]]
+
+
+def create_checkpointer(config: CheckpointerConfig) -> BaseCheckpointSaver[str]:
+    """Create a synchronous checkpointer from typed config."""
+    if config.backend == "postgres":
+        from pred17ator.graph.postgres_checkpointer import (  # noqa: PLC0415
+            _create_postgres_saver,
+        )
+
+        if not config.postgres_dsn:
+            msg = "Postgres backend selected but no postgres_dsn configured."
+            raise ValueError(msg)
+        return _create_postgres_saver(config.postgres_dsn)
     return create_sqlite_checkpointer(config.sqlite_path)
+
+
+async def create_async_checkpointer(
+    config: CheckpointerConfig,
+) -> BaseCheckpointSaver[str]:
+    """Create an async-capable checkpointer from typed config."""
+    if config.backend == "postgres":
+        from pred17ator.graph.postgres_checkpointer import (  # noqa: PLC0415
+            create_async_postgres_saver,
+        )
+
+        if not config.postgres_dsn:
+            msg = "Postgres backend selected but no postgres_dsn configured."
+            raise ValueError(msg)
+        return await create_async_postgres_saver(config.postgres_dsn)
+    return await create_async_sqlite_checkpointer(config.sqlite_path)

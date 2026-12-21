@@ -1,26 +1,25 @@
-"""Supervisor agent — deterministic YAML routing + LLM fallback.
+"""Supervisor agent — deterministic YAML routing + LLM fallback (X-only).
 
-The sole writer of routing_decision and iteration_count (BR-02).
-Follows HLD S7.3 decision algorithm:
+The sole writer of ``routing_decision`` and ``iteration_count`` (BR-02).
 
-1. bump_counters — increment based on last routing_decision.next_node
-2. rule_engine.evaluate — match YAML rules against state
-3. llm_fallback — if ambiguous (no rule match), use LLM
-4. enforce_cycle_bounds — AT-094 exhaustion override
-5. enforce_cost_cap — pre-empt to human on budget breach
-6. emit RoutingDecision + iteration_count
-
-References:
-    - PRD SSupervisor Design
-    - HLD S7
-    - Doc #3 S6
-    - Feature: F-12
-    - ATs: AT-094
+Fixes audit C-02, C-03, C-04, C-05, H-02, H-05, H-12:
+- Evaluates rules against post-bump ``iteration_count`` (not stale state).
+- Exposes ``human_rejected``, ``safety_agent_enabled`` (default True when wired),
+  ``safety_action``, ``visuals_requested``, ``has_visuals``, ``visual_attempted``,
+  ``pause_for_topic_selection``, ``topic_confirmed``, ``re_invoke_researcher``,
+  ``researcher_iterations``, ``safety_iterations``, ``analytics_complete``.
+- Unifies critic quality threshold to ``85``.
+- Unifies LLM fallback model to ``google/gemini-4-neon`` and honors configured
+  temperature & max_tokens, passing ``response_schema=RoutingDecision``.
+- Caps repeated consecutive failures of ANY automated agent node (including
+  ``critic``, ``researcher``, ``editor``, ``safety``, ``analyst``, etc.) to
+  prevent unbounded livelocks.
+- Cost cap enforcement stops further LLM/media spend while still allowing
+  post-approval dry-run/publish or clean termination.
 """
 
 from __future__ import annotations
 
-import json
 from typing import TYPE_CHECKING, Any
 
 import structlog
@@ -29,10 +28,12 @@ from pred17ator.agents._llm_fallback import (
     _LLM_FALLBACK_MODEL,
     build_llm_request,
 )
+from pred17ator.agents.base import complete_with_schema, parse_llm_json
 from pred17ator.graph.cycle_bounds import (
     CYCLE_LIMITS,
     NODE_TO_COUNTER,
     CycleBoundsGuard,
+    _clamp_reason,
     compute_critic_delta,
     derive_last_best_draft,
 )
@@ -42,10 +43,7 @@ from pred17ator.models.routing import RoutingDecision
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from pred17ator.agents._rule_engine import (
-        RuleMatch,
-        _RuleEngine,
-    )
+    from pred17ator.agents._rule_engine import RuleMatch, _RuleEngine
     from pred17ator.config.models import ModelsConfig
     from pred17ator.observability.cost import CostTracker
 
@@ -55,6 +53,7 @@ _VALID_NEXT_NODES: frozenset[str] = frozenset(
     {
         "scout",
         "topic",
+        "topic_checkpoint",
         "researcher",
         "writer",
         "visual",
@@ -68,46 +67,43 @@ _VALID_NEXT_NODES: frozenset[str] = frozenset(
     }
 )
 
+_AUTOMATED_AGENT_NODES: frozenset[str] = frozenset(
+    {
+        "scout",
+        "topic",
+        "researcher",
+        "writer",
+        "visual",
+        "editor",
+        "critic",
+        "safety",
+        "publisher",
+        "analyst",
+    }
+)
+
 _LLM_FALLBACK_MSG = "LLM fallback failed, routing to human"
 _INVALID_NODE_MSG = "LLM returned invalid node, routing to human (fail-safe)"
 _NO_GATEWAY_MSG = "Ambiguous state, no LLM gateway, using default_node"
+_MAX_CONSECUTIVE_SAME_NODE_FAILURES = 2
+_MIN_REASON_LEN = 3
 
 
 class Supervisor:
-    """Supervisor agent — deterministic routing with LLM fallback.
+    """Supervisor agent — deterministic routing with LLM fallback."""
 
-    The sole writer of routing_decision and iteration_count (BR-02).
-    Implements the HLD S7.3 decision algorithm with six sequential
-    stages: bump counters, rule evaluate, LLM fallback, cycle bounds,
-    cost cap, iteration limit.
-
-    Args:
-        rule_engine: Pre-loaded _RuleEngine instance.
-        gateway: Optional LLMGateway for fallback.  When ``None``,
-            ambiguous states route to default_node.
-        default_max_iterations: Starting max_iterations_remaining.
-        cost_cap_usd: Hard budget ceiling per campaign (backward compat).
-        critic_quality_min: Critic quality score threshold (0-100).
-            Defaults to 88 per PRD quality targets.
-        llm_fallback_model: Model ID for LLM fallback.  Defaults to
-            ``anthropic/claude-opus-4-7`` per ADR-0010.
-        cost_tracker: Optional CostTracker for real accumulation.
-            When provided, overrides cost_cap_usd for enforcement.
-        thread_id: Thread identifier for CostTracker scoping.
-        models_config: Optional ModelsConfig for per-agent model routing.
-    """
-
-    def __init__(
+    def __init__(  # noqa: PLR0917
         self,
         rule_engine: _RuleEngine,
         gateway: Any | None = None,  # noqa: ANN401
         default_max_iterations: int = 50,
-        cost_cap_usd: float = 20.0,
-        critic_quality_min: int = 88,
+        cost_cap_usd: float = 5.0,
+        critic_quality_min: int = 85,
         llm_fallback_model: str = _LLM_FALLBACK_MODEL,
         cost_tracker: CostTracker | None = None,
         thread_id: str | None = None,
         models_config: ModelsConfig | None = None,
+        safety_agent_enabled: bool = False,
     ) -> None:
         """Initialize Supervisor with rule engine and optional gateway."""
         self._rule_engine = rule_engine
@@ -118,34 +114,31 @@ class Supervisor:
         self._critic_quality_min = critic_quality_min
         self._cost_tracker = cost_tracker
         self._thread_id = thread_id
+        self._safety_agent_enabled = safety_agent_enabled
 
-        # TASK-025 (C-9): read model/temperature from ModelsConfig
         if models_config is not None and "supervisor" in models_config.agents:
             entry = models_config.agents["supervisor"]
             self._llm_fallback_model = entry.model
             self._llm_fallback_temperature = entry.temperature
+            self._llm_fallback_max_tokens = entry.max_tokens
         else:
             self._llm_fallback_model = llm_fallback_model
             self._llm_fallback_temperature = 0.0
+            self._llm_fallback_max_tokens = 2048
 
     async def __call__(self, state: GraphState) -> dict[str, Any]:
-        """Execute the Supervisor decision algorithm.
-
-        Args:
-            state: Current GraphState from the LangGraph checkpoint.
-
-        Returns:
-            Dict with ``routing_decision`` (RoutingDecision) and
-            ``iteration_count`` (dict) -- the two BR-02 fields.
-        """
+        """Execute the Supervisor decision algorithm."""
         iteration_count = self._bump_counters(state)
-        state_vars = self._extract_state_vars(state)
+        state_vars = self._extract_state_vars(state, iteration_count)
         match = self._rule_engine.evaluate(state_vars)
 
         if match is not None:
             routing = self._build_from_match(match, state)
         else:
             routing = await self._llm_fallback(state)
+
+        # Guard against repeated consecutive failure loops on any automated agent node (H-05).
+        routing = self._guard_repeated_node_failure(routing, state, iteration_count)
 
         critic_history = state.get("critic_history", [])
         routing = self._enforce_cycle_bounds(routing, iteration_count, critic_history)
@@ -165,7 +158,6 @@ class Supervisor:
             "iteration_count": iteration_count,
         }
 
-        # Include last_best_draft when available (EC-04d score oscillation).
         last_best = derive_last_best_draft(
             critic_history,
             state.get("draft_history", []),
@@ -183,22 +175,9 @@ class Supervisor:
         self,
         state: GraphState,
     ) -> dict[str, int]:
-        """Increment iteration counters based on last routing.
-
-        Only bumps when a previous routing_decision exists (i.e.,
-        not on the first Supervisor call).
-
-        Args:
-            state: Current GraphState.
-
-        Returns:
-            Updated iteration_count dict.
-        """
+        """Increment iteration counters based on last routing."""
         prev_rd = state.get("routing_decision")
-        prev_ic = state.get(
-            "iteration_count",
-            dict(DEFAULT_ITERATION_COUNT),
-        )
+        prev_ic = state.get("iteration_count", dict(DEFAULT_ITERATION_COUNT))
         ic = dict(prev_ic)
 
         if prev_rd is None:
@@ -212,135 +191,180 @@ class Supervisor:
         return ic
 
     # ------------------------------------------------------------------
-    # Step 2: State variable extraction
+    # Step 2: State variable extraction (uses POST-BUMP iteration_count!)
     # ------------------------------------------------------------------
 
     def _extract_state_vars(
         self,
         state: GraphState,
+        iteration_count: dict[str, int] | None = None,
     ) -> dict[str, Any]:
-        """Extract flat state dict from GraphState for rule evaluation.
-
-        Maps GraphState fields to the boolean/numeric variables used
-        by routing-v1.0.yaml conditions.
-
-        Args:
-            state: Current GraphState.
-
-        Returns:
-            Flat dict with state variables for condition eval.
-        """
-        ic = state.get(
-            "iteration_count",
-            dict(DEFAULT_ITERATION_COUNT),
+        """Extract flat state dict from GraphState for YAML rule evaluation."""
+        ic = (
+            iteration_count
+            if iteration_count is not None
+            else state.get("iteration_count", dict(DEFAULT_ITERATION_COUNT))
         )
-        critic_history = state.get("critic_history", [])
-        feedback_history = state.get("feedback_history", [])
+        critic_history = state.get("critic_history", []) or []
+        feedback_history = state.get("feedback_history", []) or []
 
-        # Derive last_node from the previous routing decision.
         prev_rd = state.get("routing_decision")
         last_node = prev_rd.next_node if prev_rd else ""
 
-        # DeltaCritic: improvement between last two critic scores.
         delta_raw = compute_critic_delta(critic_history)
         delta_critic_pct = delta_raw if delta_raw is not None else float("inf")
-
         critic_has_run = len(critic_history) > 0
+        latest_critic = critic_history[-1] if critic_has_run else None
+
+        safety_report = state.get("safety_report")
+        safety_action = getattr(safety_report, "recommended_action", None)
+        safety_approved = safety_report is not None and safety_action == "approve"
+        safety_checked = safety_report is not None or state.get("current_draft") is None
+
+        # Respect explicit state flag if set, else Supervisor config default.
+        state_safety_flag = state.get("safety_agent_enabled")
+        safety_enabled = (
+            bool(state_safety_flag) if state_safety_flag is not None else self._safety_agent_enabled
+        )
+
+        # Human decision state variables (C-02/C-03 fixed):
+        last_sentiment = (
+            getattr(feedback_history[-1], "sentiment", None) if feedback_history else None
+        )
+        revision_flag = state.get("revision_requested")
+        last_feedback_revise = revision_flag is True or (
+            revision_flag is None and last_sentiment == "revise"
+        )
+        human_approved = state.get("human_approved") is True or (
+            state.get("human_approved") is None
+            and not last_feedback_revise
+            and last_sentiment == "approve"
+        )
+        human_rejected = (
+            not human_approved
+            and not last_feedback_revise
+            and (state.get("human_approved") is False or last_sentiment == "reject")
+        )
+        human_reviewed = bool(feedback_history) or state.get("human_approved") is not None
+
+        # Topic selection & visual flags
+        pause_for_topic = bool(state.get("pause_for_topic_selection") is True)
+        topic_confirmed = (
+            state.get("topic_confirmed") is True or state.get("selected_topic_index") is not None
+        )
+        visuals_requested = bool(
+            state.get("generate_images") is True or state.get("generate_video") is True
+        )
+        has_visuals = state.get("visual_assets") is not None
+        visual_attempted = state.get("visual_attempted") is True or last_node == "visual"
 
         return {
             "has_draft": state.get("current_draft") is not None,
-            "research_complete": (state.get("research_brief") is not None),
-            "safety_approved": (
-                state.get("safety_report") is not None
-                and getattr(
-                    state.get("safety_report"),
-                    "recommended_action",
-                    None,
-                )
-                == "approve"
-            ),
-            # No draft => no content to safety-check; skip safety gate
-            "safety_checked": (
-                state.get("safety_report") is not None or state.get("current_draft") is None
-            ),
-            "human_approved": (
-                state.get("human_approved") is True
-                or (
-                    state.get("feedback_history") is not None
-                    and len(state.get("feedback_history", [])) > 0
-                    and getattr(
-                        state["feedback_history"][-1],
-                        "sentiment",
-                        None,
-                    )
-                    == "approve"
-                )
-            ),
-            # TASK-024: derived from published field in GraphState
+            "research_complete": state.get("research_brief") is not None,
+            "safety_approved": safety_approved,
+            "safety_checked": safety_checked,
+            "safety_action": safety_action or "",
+            "safety_agent_enabled": safety_enabled,
+            "human_approved": human_approved,
+            "human_rejected": human_rejected,
+            "human_reviewed": human_reviewed,
+            "last_feedback_revise": last_feedback_revise,
             "published": bool(state.get("published") is True),
-            "topic_selected": (state.get("topic_proposal") is not None),
-            # Audit F-46 (interim): trends are "scanned" only when an AI-
-            # authored message exists — a seeded HumanMessage previously
-            # satisfied len(messages) > 0 and skipped Scout entirely. The
-            # terminal fix (dedicated scout artefact channel) is tracked in
-            # the Doc #7 §5 amendment bundle.
+            "analytics_complete": state.get("analytics_report") is not None,
+            "topic_selected": state.get("topic_proposal") is not None,
+            "pause_for_topic_selection": pause_for_topic,
+            "topic_confirmed": topic_confirmed,
+            "visuals_requested": visuals_requested,
+            "has_visuals": has_visuals,
+            "visual_attempted": visual_attempted,
             "trends_scanned": any(
                 getattr(m, "type", "") == "ai" for m in state.get("messages", []) or []
             ),
             "editor_iterations": ic.get("editor_critic", 0),
             "editor_critic_limit": CYCLE_LIMITS["editor_critic"],
-            "critic_score": (critic_history[-1].overall_score if critic_history else 0),
+            "researcher_iterations": ic.get("researcher", 0),
+            "researcher_limit": CYCLE_LIMITS["researcher"],
+            "safety_iterations": ic.get("safety", 0),
+            "safety_limit": CYCLE_LIMITS["safety"],
+            "human_editor_iterations": ic.get("human_editor", 0),
+            "human_editor_limit": CYCLE_LIMITS["human_editor"],
+            "critic_score": latest_critic.overall_score if latest_critic is not None else 0,
+            "critic_quality_min": self._critic_quality_min,
             "critic_spearman_min": self._critic_quality_min,
+            "re_invoke_researcher": bool(getattr(latest_critic, "re_invoke_researcher", False)),
             "last_node": last_node,
             "delta_critic_pct": delta_critic_pct,
             "critic_has_run": critic_has_run,
-            # Feedback-revision path (HLD §5.3): detect a "revise" feedback
-            # and route back to the Editor.
-            "last_feedback_revise": (
-                bool(feedback_history)
-                and getattr(feedback_history[-1], "sentiment", None) == "revise"
-            ),
-            # F-29: a human decision has been recorded (feedback or explicit
-            # approve/reject flag) — enables the P50 reject->end terminal rule.
-            "human_reviewed": (bool(feedback_history) or state.get("human_approved") is not None),
-            # F-28: the safety node is un-wired in Phase 1; keep P6 dormant.
-            "safety_agent_enabled": False,
-            "human_editor_iterations": ic.get("human_editor", 0),
-            "human_editor_limit": CYCLE_LIMITS["human_editor"],
-            # P1-6: Phase-3 gate. The analyst node is not wired until Phase 3,
-            # so the published -> analyst routing rule (priority 3) must only
-            # match when Phase 3 is explicitly enabled; otherwise the higher-
-            # priority published -> end rule terminates the run.
             "phase3_enabled": bool(state.get("phase3_enabled") is True),
         }
 
     # ------------------------------------------------------------------
-    # Cost helper
+    # Step 2b: Guard against repeated automated-node failure loops (H-05)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _guard_repeated_node_failure(
+        routing: RoutingDecision,
+        state: GraphState,
+        iteration_count: dict[str, int],
+    ) -> RoutingDecision:
+        """Stop unbounded retries if any automated agent node fails repeatedly."""
+        prev_rd = state.get("routing_decision")
+        if prev_rd is None:
+            return routing
+        if prev_rd.next_node not in _AUTOMATED_AGENT_NODES:
+            return routing
+
+        fail_key = f"_fail_{prev_rd.next_node}"
+        if routing.next_node != prev_rd.next_node:
+            # State progressed to a different node; reset consecutive failure counter.
+            iteration_count.pop(fail_key, None)
+            return routing
+
+        count = iteration_count.get(fail_key, 0) + 1
+        iteration_count[fail_key] = count
+        if count >= _MAX_CONSECUTIVE_SAME_NODE_FAILURES:
+            target = "end" if routing.next_node == "publisher" else "human"
+            logger.warning(
+                "supervisor_repeated_node_failure",
+                node=routing.next_node,
+                attempts=count,
+                redirect=target,
+            )
+            return routing.model_copy(
+                update={
+                    "next_node": target,
+                    "reason": _clamp_reason(
+                        f"Node '{routing.next_node}' failed {count} consecutive times; "
+                        f"redirecting to '{target}'."
+                    ),
+                }
+            )
+        return routing
+
+    # ------------------------------------------------------------------
+    # Cost helpers
     # ------------------------------------------------------------------
 
     def _effective_costs(self) -> tuple[float, float]:
-        """Return (cost_so_far_usd, cost_cap_usd) from tracker or legacy.
-
-        Returns the *unclamped* cost pair so that ``_enforce_cost_cap``
-        can correctly detect over-cap and redirect to human.
-        """
+        """Return unclamped (cost_so_far_usd, cost_cap_usd)."""
         if self._cost_tracker is not None and self._thread_id is not None:
             total = self._cost_tracker.total_usd(self._thread_id)
             budget = self._cost_tracker.get_budget(self._thread_id)
             cap = budget.cap_usd if budget is not None else self._cost_cap_usd
+            # Also honor global cap if tracker exposes it
+            if hasattr(self._cost_tracker, "get_global_spend") and hasattr(
+                self._cost_tracker, "get_global_cap"
+            ):
+                global_spend = float(self._cost_tracker.get_global_spend())
+                global_cap = float(self._cost_tracker.get_global_cap())
+                if global_spend >= global_cap:
+                    return global_spend, global_cap
             return total, cap
         return self._cost_so_far_usd, self._cost_cap_usd
 
     def _safe_cost_pair(self) -> tuple[float, float]:
-        """Return (cost_so_far_usd, cost_cap_usd) clamped for RoutingDecision.
-
-        ``RoutingDecision._cost_within_cap`` rejects instances where
-        ``cost_so_far_usd > cost_cap_usd``.  This helper clamps the
-        reported cost to the cap so that the model can be constructed
-        even when the real cost is over-budget.  ``_enforce_cost_cap``
-        uses the *unclamped* ``_effective_costs()`` to detect over-cap
-        and redirect routing to the human node.
-        """
+        """Return (cost_so_far_usd, cost_cap_usd) clamped for RoutingDecision."""
         cost_so_far, cost_cap = self._effective_costs()
         return min(cost_so_far, cost_cap), cost_cap
 
@@ -362,7 +386,7 @@ class Supervisor:
         cost_so_far, cost_cap = self._safe_cost_pair()
         return RoutingDecision(
             next_node=match.next_node,
-            reason=match.description,
+            reason=_clamp_reason(match.description or f"Matched rule {match.rule_id}"),
             max_iterations_remaining=remaining,
             rule_id=match.rule_id,
             fallback_to_llm=False,
@@ -374,18 +398,7 @@ class Supervisor:
         self,
         state: GraphState,
     ) -> RoutingDecision:
-        """Attempt LLM fallback for ambiguous state.
-
-        When gateway is ``None``, routes to the default_node.
-        When gateway is available, calls it with P-03 prompt,
-        validates the response, and falls back to human on failure.
-
-        Args:
-            state: Current GraphState.
-
-        Returns:
-            RoutingDecision from LLM or default_node.
-        """
+        """Attempt LLM fallback for ambiguous state."""
         prev_rd = state.get("routing_decision")
         if prev_rd is not None:
             remaining = max(prev_rd.max_iterations_remaining - 1, 0)
@@ -404,22 +417,30 @@ class Supervisor:
             )
 
         try:
-            resp = await self._gateway.complete(
-                build_llm_request(state, self._llm_fallback_model),
+            req = build_llm_request(
+                state,
+                self._llm_fallback_model,
+                temperature=self._llm_fallback_temperature,
+                max_tokens=self._llm_fallback_max_tokens,
             )
-            content = resp.content
-            parsed = json.loads(content) if isinstance(content, str) else content
-            next_node = parsed.get("next_node", "human")
-            reason = parsed.get(
-                "reason",
-                "LLM fallback decision",
+            resp = await complete_with_schema(
+                self._gateway,
+                req,
+                response_schema=RoutingDecision,
+            )
+            parsed = parse_llm_json(resp.content)
+            next_node = parsed.get("next_node", "human") if isinstance(parsed, dict) else "human"
+            raw_reason = (
+                str(parsed.get("reason", "LLM fallback decision"))
+                if isinstance(parsed, dict)
+                else "LLM fallback decision"
+            )
+            reason = _clamp_reason(
+                raw_reason if len(raw_reason.strip()) >= _MIN_REASON_LEN else "LLM fallback"
             )
 
             if next_node not in _VALID_NEXT_NODES:
-                logger.warning(
-                    "llm_invalid_node",
-                    next_node=next_node,
-                )
+                logger.warning("llm_invalid_node", next_node=next_node)
                 next_node = "human"
                 reason = _INVALID_NODE_MSG
         except Exception:
@@ -438,7 +459,7 @@ class Supervisor:
         )
 
     # ------------------------------------------------------------------
-    # Step 4: Cycle bounds enforcement
+    # Steps 4-6: Cycle bounds, cost cap, iteration limit
     # ------------------------------------------------------------------
 
     def _enforce_cycle_bounds(
@@ -447,47 +468,24 @@ class Supervisor:
         iteration_count: dict[str, int],
         critic_history: Sequence[Any] | None = None,
     ) -> RoutingDecision:
-        """Delegate cycle-bounds enforcement to CycleBoundsGuard.
-
-        Delegates to :class:`CycleBoundsGuard` which implements
-        differentiated exhaustion per Doc #7 §12.2 and delta-Critic
-        escalation per AT-039.
-
-        Args:
-            routing: Current RoutingDecision.
-            iteration_count: Current iteration counters.
-            critic_history: Chronological CriticOutput list for delta checks.
-
-        Returns:
-            Possibly overridden RoutingDecision.
-        """
+        """Delegate cycle-bounds enforcement to CycleBoundsGuard."""
         return CycleBoundsGuard.check(routing, iteration_count, critic_history)
-
-    # ------------------------------------------------------------------
-    # Step 5: Cost cap enforcement
-    # ------------------------------------------------------------------
 
     def _enforce_cost_cap(
         self,
         routing: RoutingDecision,
     ) -> RoutingDecision:
-        """Override routing when cost exceeds cap.
+        """Override paid LLM/media nodes when cost cap is reached.
 
-        Uses ``_effective_costs()`` which reads from CostTracker when
-        available, or falls back to legacy ``_cost_so_far_usd``.
-        Routes to human with auto-pause when cost >= cap.
-
-        Args:
-            routing: Current RoutingDecision.
-
-        Returns:
-            Possibly overridden RoutingDecision.
+        Allows ``human``, ``end``, and ``publisher`` (zero-LLM X publish)
+        to complete cleanly rather than livelocking after approval.
         """
         current_cost, effective_cap = self._effective_costs()
 
         if current_cost >= effective_cap and routing.next_node not in {
             "human",
             "end",
+            "publisher",
         }:
             logger.warning(
                 "cost_cap_exceeded",
@@ -501,30 +499,16 @@ class Supervisor:
             return routing.model_copy(
                 update={
                     "next_node": "human",
-                    "reason": _cost_msg,
+                    "reason": _clamp_reason(_cost_msg),
                 }
             )
         return routing
-
-    # ------------------------------------------------------------------
-    # Step 6: Iteration limit enforcement
-    # ------------------------------------------------------------------
 
     def _enforce_iteration_limit(
         self,
         routing: RoutingDecision,
     ) -> RoutingDecision:
-        """Override routing when max_iterations_remaining is 0.
-
-        When the global iteration budget is exhausted, route to
-        ``human`` for manual review.
-
-        Args:
-            routing: Current RoutingDecision.
-
-        Returns:
-            Possibly overridden RoutingDecision.
-        """
+        """Override routing when max_iterations_remaining is 0."""
         if routing.max_iterations_remaining <= 0 and routing.next_node not in {"human", "end"}:
             logger.info(
                 "iteration_limit_exhausted",
@@ -532,13 +516,12 @@ class Supervisor:
             )
             _iter_msg = (
                 f"Max iterations exhausted (remaining=0). "
-                f"Routing to human for review. "
-                f"Original: {routing.reason}"
+                f"Routing to human for review. Original: {routing.reason}"
             )
             return routing.model_copy(
                 update={
                     "next_node": "human",
-                    "reason": _iter_msg,
+                    "reason": _clamp_reason(_iter_msg),
                 }
             )
         return routing

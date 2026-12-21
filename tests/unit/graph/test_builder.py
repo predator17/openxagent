@@ -74,7 +74,7 @@ def _fake_supervisor(next_node: str) -> _FakeAgent:
         "supervisor",
         delta={
             "routing_decision": RoutingDecision(
-                next_node=next_node,  # type: ignore[arg-type]
+                next_node=next_node,
                 reason="fake",
                 max_iterations_remaining=3,
             ),
@@ -161,17 +161,15 @@ class TestHld52Phase1EdgesPresent:
         """SUP -- conditional --> each Phase-1 spoke (scout/topic/
         researcher/writer/editor/critic/publisher/human)."""
         compiled = _build_default_graph()
-        assert ("supervisor", spoke) in self._edge_set(
-            compiled
-        ), f"missing SUP->sup spoke edge to '{spoke}'"
+        msg = f"missing SUP->sup spoke edge to '{spoke}'"
+        assert ("supervisor", spoke) in self._edge_set(compiled), msg
 
     @pytest.mark.parametrize("spoke", list(PHASE1_SPOKE_NODES))
     def test_each_spoke_returns_to_supervisor(self, spoke: str) -> None:
         """Hub-and-spoke invariant: every spoke -> supervisor."""
         compiled = _build_default_graph()
-        assert (spoke, "supervisor") in self._edge_set(
-            compiled
-        ), f"missing spoke->SUP edge from '{spoke}'"
+        msg = f"missing spoke->SUP edge from '{spoke}'"
+        assert (spoke, "supervisor") in self._edge_set(compiled), msg
 
     def test_supervisor_can_route_to_end(self) -> None:
         """SUP -- conditional --> END."""
@@ -236,9 +234,8 @@ class TestSupervisorSoleConditionalRouter:
         # __start__ is the entry pseudo-edge (conditional in some versions);
         # every other conditional source must be the supervisor.
         non_start_conditional = conditional_sources - {"__start__"}
-        assert non_start_conditional == {
-            "supervisor"
-        }, f"non-supervisor conditional routers found: {non_start_conditional}"
+        msg = f"non-supervisor conditional routers found: {non_start_conditional}"
+        assert non_start_conditional == {"supervisor"}, msg
 
     def test_spoke_edges_are_unconditional(self) -> None:
         """Every spoke->supervisor return edge is unconditional."""
@@ -269,7 +266,7 @@ class TestPhase23RoutingRaises:
         route_fn = builder_mod._route_after_supervisor
         state: GraphState = {
             "routing_decision": RoutingDecision(
-                next_node=node,  # type: ignore[arg-type]
+                next_node=node,
                 reason="attempt phase2/3",
                 max_iterations_remaining=1,
             )
@@ -285,7 +282,7 @@ class TestPhase23RoutingRaises:
         route_fn = builder_mod._route_after_supervisor
         state: GraphState = {
             "routing_decision": RoutingDecision(
-                next_node=node,  # type: ignore[arg-type]
+                next_node=node,
                 reason="phase1 routing",
                 max_iterations_remaining=1,
             )
@@ -320,3 +317,30 @@ class TestBuildGraphStructure:
         # The structural entry: __start__ must reach guard first.
         edges = {(e.source, e.target) for e in compiled.get_graph().edges}
         assert ("__start__", "guard") in edges
+
+
+class TestOptionalPhase23Wiring:
+    """Audit C-06: build_graph() wires visual_artist, safety, analyst, and topic_checkpoint."""
+
+    def test_full_pipeline_wires_all_optional_spokes(self) -> None:
+        compiled = build_graph(
+            supervisor=_fake_supervisor("end"),
+            scout=_FakeAgent("scout"),
+            topic_selector=_FakeAgent("topic"),
+            researcher=_FakeAgent("researcher"),
+            writer=_FakeAgent("writer"),
+            editor=_FakeAgent("editor"),
+            critic=_FakeAgent("critic"),
+            publisher=_FakeAgent("publisher"),
+            guard=_fake_guard(),
+            human_checkpoint_fn=_fake_human_fn(),
+            visual_artist=_FakeAgent("visual"),
+            safety=_FakeAgent("safety"),
+            analyst=_FakeAgent("analyst"),
+        )
+        nodes = set(compiled.get_graph().nodes.keys())
+        edges = {(e.source, e.target) for e in compiled.get_graph().edges}
+        for spoke in ("topic_checkpoint", "visual", "safety", "analyst"):
+            assert spoke in nodes
+            assert ("supervisor", spoke) in edges
+            assert (spoke, "supervisor") in edges

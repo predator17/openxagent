@@ -42,8 +42,6 @@ from pred17ator.models.critic import CriticOutput, RubricScore
 from pred17ator.models.routing import RoutingDecision
 from pred17ator.models.user import UserFeedback
 from pred17ator.models.writer import (
-    MediumAdaptation,
-    WeChatAdaptation,
     WriterOutput,
     XThreadAdaptation,
 )
@@ -71,27 +69,6 @@ _DT = datetime(2026, 5, 15, 12, 0, tzinfo=UTC)
 _TRACE = TraceMetadata.unset()
 
 
-def _medium(**kw: Any) -> MediumAdaptation:
-    defaults: dict[str, Any] = {
-        "title": "Test Article",
-        "subtitle": "Test Subtitle",
-        "tags": ["test"],
-    }
-    defaults.update(kw)
-    return MediumAdaptation(**defaults)
-
-
-def _wechat(**kw: Any) -> WeChatAdaptation:
-    defaults: dict[str, Any] = {
-        "title": "Test",
-        "summary": "Test summary",
-        "wechat_friendly_hooks": ["hook"],
-        "censorship_safe": True,
-    }
-    defaults.update(kw)
-    return WeChatAdaptation(**defaults)
-
-
 def _x_thread(**kw: Any) -> XThreadAdaptation:
     defaults: dict[str, Any] = {
         "thread_posts": ["Test post"],
@@ -103,8 +80,6 @@ def _x_thread(**kw: Any) -> XThreadAdaptation:
 def _writer_output(**kw: Any) -> WriterOutput:
     defaults: dict[str, Any] = {
         "draft_markdown": "# Test\n\nContent here.\n",
-        "medium": _medium(),
-        "wechat": _wechat(),
         "x_thread": _x_thread(),
         "confidence_score": 0.85,
         "sources": ["https://example.com"],
@@ -128,7 +103,7 @@ def _rubric_score(
         "visual_synergy": 0.05,
     }
     return RubricScore(
-        dimension=dimension,  # type: ignore[arg-type]
+        dimension=dimension,
         weight=weights[dimension],
         score=score,
         rationale=f"Score rationale for {dimension}.",
@@ -141,7 +116,7 @@ def _critic_output(overall_score: float = 75.0, **kw: Any) -> CriticOutput:
         _rubric_score("clarity_readability", overall_score),
         _rubric_score("emotional_resonance", overall_score),
         _rubric_score("trend_mood_alignment", overall_score),
-        _rubric_score("factual_accuracy", 90.0),
+        _rubric_score("factual_accuracy", 100.0),
         _rubric_score("platform_optimization", 80.0),
         _rubric_score("visual_synergy", 70.0),
     ]
@@ -153,7 +128,7 @@ def _critic_output(overall_score: float = 75.0, **kw: Any) -> CriticOutput:
         "rubric": rubric,
         "rubric_failures": [],
         "revise_suggestions": ["Improve quality."],
-        "factual_accuracy_pct": 95.0,
+        "factual_accuracy_pct": 100.0,
         "quality_band": "amber",
         "trace": _TRACE,
     }
@@ -329,7 +304,7 @@ class TestEditorCriticLoop:
         )
 
         critic = Critic(gateway=critic_gw, prompt_loader=loader)
-        graph = build_cycle_graph(supervisor, editor, critic)
+        graph: Any = build_cycle_graph(supervisor, editor, critic)
 
         state = _make_initial_state()
         result = await graph.ainvoke(state)
@@ -337,11 +312,11 @@ class TestEditorCriticLoop:
         critic_history = result.get("critic_history", [])
         # Verify the expected number of critic evaluations
         assert len(critic_history) >= 2
-        # Verify iteration_count reflects the editor_critic cycle activity.
-        # editor_critic counter bumps for both editor AND critic nodes,
-        # so it is >= the number of critic evaluations.
+        # Verify iteration_count reflects the editor_critic revision rounds
+        # (initial critic pass + N editor-critic rounds => len(critic_history) - 1).
         ic = result.get("iteration_count", {})
-        assert ic.get("editor_critic", 0) >= len(critic_history)
+        assert ic.get("editor_critic", 0) >= 2
+        assert ic.get("editor_critic", 0) == len(critic_history) - 1
         # Verify each consecutive delta is >= 5%
         for i in range(1, len(critic_history)):
             delta = critic_history[i].overall_score - critic_history[i - 1].overall_score
@@ -393,7 +368,7 @@ class TestEditorCriticLoop:
             fallback_chain_used=[],
         )
         critic = Critic(gateway=critic_gw, prompt_loader=loader)
-        graph = build_cycle_graph(supervisor, editor, critic)
+        graph: Any = build_cycle_graph(supervisor, editor, critic)
 
         state = _make_initial_state()
         result = await graph.ainvoke(state)
@@ -466,7 +441,7 @@ class TestEditorCriticLoop:
             fallback_chain_used=[],
         )
         critic = Critic(gateway=critic_gw, prompt_loader=loader)
-        graph = build_cycle_graph(supervisor, editor, critic)
+        graph: Any = build_cycle_graph(supervisor, editor, critic)
 
         state = _make_initial_state()
         result = await graph.ainvoke(state)
@@ -511,7 +486,7 @@ class TestEditorCriticLoop:
         critic_output = _critic_output(overall_score=92.0)
         critic_gw = _mock_critic_gateway(critic_output)
         critic = Critic(gateway=critic_gw, prompt_loader=loader)
-        graph = build_cycle_graph(supervisor, editor, critic)
+        graph: Any = build_cycle_graph(supervisor, editor, critic)
 
         state = _make_initial_state()
         # Add feedback to simulate user having provided it
@@ -614,7 +589,7 @@ class TestEditorCriticLoop:
         )
         critic_gw = _mock_critic_gateway(critic_output)
         critic = Critic(gateway=critic_gw, prompt_loader=loader)
-        graph = build_cycle_graph(supervisor, editor, critic)
+        graph: Any = build_cycle_graph(supervisor, editor, critic)
 
         state = _make_initial_state()
         # Pre-populate critic history so editor sees unfixable entry

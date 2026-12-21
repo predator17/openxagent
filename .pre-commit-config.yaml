@@ -1,5 +1,5 @@
 default_language_version:
-  python: python3.13
+  python: python3.14
 
 repos:
   # --- Hygiene ---
@@ -7,7 +7,9 @@ repos:
     rev: v5.0.0
     hooks:
       - id: trailing-whitespace
+        exclude: '^src/pred17ator/web/static/'
       - id: end-of-file-fixer
+        exclude: '^src/pred17ator/web/static/'
       - id: check-yaml
         args: ["--unsafe"]
         exclude: 'deploy/helm/.*/templates/.*'
@@ -16,107 +18,93 @@ repos:
         args: ["--maxkb=1024"]
       - id: check-merge-conflict
       - id: mixed-line-ending
+        exclude: '^src/pred17ator/web/static/'
 
-  # --- Lint + isort (ruff) ---
-  # NOTE: ruff-format is intentionally omitted. It conflicts with the black
-  # hook below on `assert <long condition>, <message>` formatting (the two
-  # tools place the line break differently and ping-pong, so neither hook
-  # can ever pass on such code). black is the project's canonical formatter
-  # (Doc #6 §C: "black --target-version py313"); ruff is kept as the linter
-  # only. See TASK-027 commit notes for the reproduction.
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.15.12
-    hooks:
-      - id: ruff
-        args: ["--fix", "--exit-non-zero-on-fix"]
-
-  # --- Format (black — final pass guarantor) ---
-  - repo: https://github.com/psf/black-pre-commit-mirror
-    rev: 25.1.0
-    hooks:
-      - id: black
-        args: ["--target-version", "py313"]
-
-  # --- Type checking ---
-  - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v1.15.0
-    hooks:
-      - id: mypy
-        additional_dependencies:
-          - "pydantic>=2.10"
-          - "types-PyYAML"
-          - "types-jinja2"
-          - "pytest>=8.3"
-          - "litellm>=1.89"
-          - "streamlit>=1.40"
-        args: ["--strict", "--config-file=pyproject.toml"]
-        exclude: "^tests/"  # mypy runs on src/ via direct invocation; test conftest.py duplicates cause false errors
-
-  # --- Security lint ---
-  - repo: https://github.com/PyCQA/bandit
-    rev: 1.9.4
-    hooks:
-      - id: bandit
-        args: ["-c", "pyproject.toml", "-r", "src"]
-        additional_dependencies: ["bandit[toml]"]
-
-  # --- Secret scanning ---
-  - repo: https://github.com/Yelp/detect-secrets
-    rev: v1.5.0
-    hooks:
-      - id: detect-secrets
-        args: ["--baseline", ".secrets.baseline"]
-        exclude: package-lock\.json
-
-  # --- Conventional commits ---
-  - repo: https://github.com/commitizen-tools/commitizen
-    rev: v4.9.1
-    hooks:
-      - id: commitizen
-        stages: [commit-msg]
-
-  # --- YAML lint ---
-  - repo: https://github.com/adrienverge/yamllint
-    rev: v1.37.0
-    hooks:
-      - id: yamllint
-        files: '^(config|prompts)/.*\.ya?ml$'
-
-  # --- Markdown lint ---
-  - repo: https://github.com/igorshubovych/markdownlint-cli
-    rev: v0.9.0
-    hooks:
-      - id: markdownlint
-        files: '^docs/.*\.md$'
-        # Audit/review summaries are generated report artifacts with a
-        # multi-chunk (multiple-H1) structure that intentionally violates
-        # MD025/MD023; exempt them from prose markdown linting.
-        exclude: '^docs/review_summary.*\.md$'
-
-  # --- Local hooks ---
+  # --- Local toolchain hooks (pinned to uv.lock Python 3.14.11 env) ---
   - repo: local
     hooks:
+      - id: ruff
+        name: ruff (lint)
+        entry: uv run --offline ruff check --fix --exit-non-zero-on-fix
+        language: system
+        types: [python]
+
+      - id: ruff-format
+        name: ruff format
+        entry: uv run --offline ruff format --check
+        language: system
+        types: [python]
+
+      - id: black
+        name: black (py314)
+        entry: uv run --offline black --check --target-version py314
+        language: system
+        types: [python]
+
+      - id: mypy
+        name: mypy (--strict)
+        entry: uv run --offline mypy --strict --explicit-package-bases src tests
+        language: system
+        pass_filenames: false
+        types: [python]
+
+      - id: bandit
+        name: bandit (security)
+        entry: uv run --offline bandit -c pyproject.toml -r src
+        language: system
+        pass_filenames: false
+        types: [python]
+
+      - id: yamllint
+        name: yamllint
+        entry: uv run --offline yamllint
+        language: system
+        files: '^(config|prompts)/.*\.ya?ml$'
+
+      - id: detect-secrets
+        name: detect-secrets
+        entry: uv run --offline detect-secrets-hook --baseline .secrets.baseline
+        language: system
+        exclude: '(package-lock\.json|^src/pred17ator/web/static/|^uv\.lock$)'
+
+      - id: commitizen
+        name: commitizen (conventional commits)
+        entry: uv run --offline cz check --allow-abort --commit-msg-file
+        language: system
+        stages: [commit-msg]
+
       - id: import-linter
         name: import-linter (layered architecture)
-        entry: uv run lint-imports
+        entry: uv run --offline lint-imports
         language: system
         pass_filenames: false
         stages: [pre-push]
 
       - id: pip-audit
         name: pip-audit (CVE scan)
-        # CVE-2026-45829 (chromadb 1.5.9): no patched release available upstream;
-        # accepted risk, re-evaluate when chromadb > 1.5.9 ships.
-        # CVE-2025-3000 (torch 2.11.0): no patched release available upstream;
-        # pulled transitively by sentence-transformers; accepted risk.
-        entry: uv run pip-audit --skip-editable --ignore-vuln CVE-2026-45829 --ignore-vuln CVE-2025-3000
+        # Upstream-unpatched / upstream-capped transitive advisories (re-evaluate on next release):
+        # - chromadb 1.5.9 (latest): CVE-2026-45829, PYSEC-2026-3813..3815 (no fix version upstream)
+        # - orjson 3.13.0 (latest): PYSEC-2026-4403..4406 (no fix version upstream)
+        # - oauthlib 3.3.1 (capped <4 by tweepy 4.17.0): PYSEC-2026-4114, CVE-2026-49272
+        entry: >-
+          uv run pip-audit --skip-editable
+          --ignore-vuln CVE-2026-45829
+          --ignore-vuln PYSEC-2026-3813
+          --ignore-vuln PYSEC-2026-3814
+          --ignore-vuln PYSEC-2026-3815
+          --ignore-vuln PYSEC-2026-4403
+          --ignore-vuln PYSEC-2026-4404
+          --ignore-vuln PYSEC-2026-4405
+          --ignore-vuln PYSEC-2026-4406
+          --ignore-vuln PYSEC-2026-4114
+          --ignore-vuln CVE-2026-49272
         language: system
         pass_filenames: false
         stages: [pre-push]
 
       - id: pytest-quick
         name: pytest (unit, no-network)
-        entry: uv run pytest -q -m "not slow and not live_llm and not ui"
+        entry: uv run --offline pytest -q -m "not slow and not live_llm and not ui"
         language: system
         pass_filenames: false
         stages: [pre-push]

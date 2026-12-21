@@ -1,6 +1,6 @@
 """Full 5-step PII redaction pipeline for storage-time redaction.
 
-Implements Doc #12 ss13.2: regex, spaCy NER, LLM moderation,
+Implements Doc #12 ss13.2: regex, optional NER callable, LLM moderation,
 token replacement, and audit logging.  Three-layer separation:
 observability/redaction.py (trace), memory/pii.py (storage),
 safety/pii.py (facade).  Refs: Doc #12 ss13.1-13.2, Doc #8 ss13.12
@@ -184,7 +184,7 @@ class RegexPass:
 
 
 class NERPass:
-    """spaCy NER-based PII redaction.
+    """Optional NER-callable PII redaction pass.
 
     Maps PERSON -> [REDACTED:NAME], GPE/LOC -> [REDACTED:ADDR].
     """
@@ -242,7 +242,8 @@ class MemoryPIIRedactor:
         """Initialise pipeline steps.
 
         Args:
-            nlp_fn: Optional spaCy NLP processing function.
+            nlp_fn: Optional NER processing callable returning an object with
+                ``.ents`` (``label_``, ``start_char``, ``end_char``).
             gateway: Optional LLMGateway for moderation pass.
             prompt_loader: Optional PromptLoader for P-28 prompt.
             models_config: Optional ModelsConfig; propagated to

@@ -1,27 +1,19 @@
-"""Researcher agent -- RAG over Memory with 100% cited claims.
+"""Researcher agent -- RAG over Memory with cited claims (X-only, Gemini Neon).
 
-Takes TopicProposal from GraphState, queries MemoryStore for draft_text
-and style_keywords (RAG per Doc #3 ss4.4), calls x_search tool for web
-results (sanitized with InjectionGuard L1-L5), assembles LLMRequest,
-and produces a ResearchBrief with 100% cited claims.
-
-Supports re-invocation via P-07 (delta fix) when Critic flags factual
-accuracy issues. Has defense-in-depth BR-04 cycle bound check
-(Supervisor's CycleBoundsGuard is primary).
-
-References:
-    - PRD ssMemory Layer, ssResearcher
-    - Doc #2 ss4.1, ss5.2, ss6.2, ss7.1-7.2
-    - Doc #3 ss4.4, ss11, ss12
-    - Doc #4 F-02, BR-04, BR-17
-    - Doc #7 ss5.1, ss7, ss8, ss13.2
-    - Doc #8 P-06, P-07, ss13.4, ss15-16
-    - ATs: AT-011..AT-025
+Fixes audit H-01, H-06, H-08:
+- Unified on ``google/gemini-4-neon``; passes ``response_schema=ResearchBrief``.
+- If ``iteration > 0`` but ``research_brief`` is still ``None`` (previous P-06
+  failed), retries P-06 instead of immediately failing in P-07!
+- Never fabricates ``https://example.com`` citations; grounds fallback citation
+  URLs in the TopicProposal's own citations and lowers confidence to ``0.0``
+  for unverified claims.
+- Stamps honest ``TraceMetadata`` from real ``LLMResponse.cost`` & latency.
 """
 
 from __future__ import annotations
 
-import json
+from datetime import UTC, datetime
+import time
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
@@ -34,8 +26,15 @@ from pred17ator.agents._researcher_messages import (
     build_p07_messages,
 )
 from pred17ator.agents._researcher_search import call_search
+from pred17ator.agents.base import (
+    DEFAULT_REASONING_MODEL,
+    build_trace_from_response,
+    complete_with_schema,
+    parse_llm_json,
+)
 from pred17ator.config.models import ModelRoutingEntry, ModelsConfig
 from pred17ator.llm._gateway_types import LLMRequest
+from pred17ator.models.errors import BudgetExceededError
 from pred17ator.models.research import ResearchBrief
 from pred17ator.models.scout import TopicProposal
 from pred17ator.models.tools import MemoryQueryInput
@@ -55,32 +54,22 @@ _P07_PROMPT_ID = "P-07.researcher.citation_fix"
 _BR04_RESEARCHER_LIMIT = 2
 _FULL_COVERAGE_THRESHOLD = 100.0
 
-# RAG fields per Doc #3 ss4.4 (draft_text + style_keywords).
 _RAG_FIELDS: tuple[str, ...] = ("draft_text", "style_keywords")
 _RAG_TOP_K = 5
 
-# Default config used when no ModelsConfig is provided.
 _DEFAULT_AGENT_CONFIG = ModelRoutingEntry(
-    model="anthropic/claude-fable-5",
+    model=DEFAULT_REASONING_MODEL,
     temperature=0.3,
-    max_tokens=8192,
+    max_tokens=4096,
     timeout_seconds=120,
+    fallback_chain=[DEFAULT_REASONING_MODEL],
 )
 
 
 class Researcher:
-    """Researcher agent -- RAG over Memory with 100% cited claims.
+    """Researcher agent -- RAG over Memory with verified claims."""
 
-    Args:
-        gateway: LLMGateway for structured output generation.
-        memory_store: MemoryStore for RAG retrieval.
-        tool_registry: Registry for tool lookup (x_search).
-        prompt_loader: PromptLoader for P-06/P-07 prompts.
-        injection_guard: InjectionGuard for L1-L5 sanitization.
-        models_config: Optional ModelsConfig for per-agent routing.
-    """
-
-    def __init__(
+    def __init__(  # noqa: PLR0917
         self,
         gateway: LLMGateway,
         memory_store: MemoryStore,
@@ -95,9 +84,7 @@ class Researcher:
         self._tool_registry = tool_registry
         self._prompt_loader = prompt_loader
         self._injection_guard = injection_guard
-        self._agent_config = self._resolve_agent_config(
-            models_config,
-        )
+        self._agent_config = self._resolve_agent_config(models_config)
 
     @staticmethod
     def _resolve_agent_config(
@@ -109,15 +96,10 @@ class Researcher:
         return _DEFAULT_AGENT_CONFIG
 
     async def __call__(self, state: GraphState) -> dict[str, Any]:
-        """Execute the Researcher pipeline.
-
-        Returns dict with ``research_brief`` and ``messages`` keys
-        (BR-02 compliant).
-        """
+        """Execute the Researcher pipeline."""
         run_uuid = uuid4()
         iteration = self._get_iteration(state)
 
-        # BR-04 defense-in-depth: refuse if exhausted
         if iteration >= _BR04_RESEARCHER_LIMIT:
             logger.warning(
                 "researcher_br04_exceeded",
@@ -126,7 +108,6 @@ class Researcher:
             )
             return self._error_result(run_uuid)
 
-        # Extract TopicProposal
         proposal = self._extract_topic_proposal(state)
         if proposal is None:
             logger.warning(
@@ -135,19 +116,12 @@ class Researcher:
             )
             return self._error_result(run_uuid)
 
-        # P-06 vs P-07 dispatch
-        if iteration == 0:
-            brief = await self._p06_path(
-                proposal,
-                state,
-                run_uuid,
-            )
+        existing = state.get("research_brief")
+        # H-06 fix: only enter P-07 when an existing ResearchBrief actually exists!
+        if iteration > 0 and isinstance(existing, ResearchBrief):
+            brief = await self._p07_path(proposal, existing, state, run_uuid, iteration)
         else:
-            brief = await self._p07_path(
-                proposal,
-                state,
-                run_uuid,
-            )
+            brief = await self._p06_path(proposal, state, run_uuid, iteration)
 
         if brief is None:
             logger.warning(
@@ -156,7 +130,6 @@ class Researcher:
             )
             return self._error_result(run_uuid)
 
-        # CitationLedger: verify citation coverage per Doc #8 ss13.4
         ledger = CitationLedger()
         ledger.track(brief.key_facts)
         coverage = ledger.coverage_percent()
@@ -181,14 +154,8 @@ class Researcher:
         )
         return {
             "research_brief": brief,
-            "messages": [
-                AIMessage(content=brief.model_dump_json()),
-            ],
+            "messages": [AIMessage(content=brief.model_dump_json())],
         }
-
-    # ------------------------------------------------------------------
-    # Step helpers
-    # ------------------------------------------------------------------
 
     @staticmethod
     def _get_iteration(state: GraphState) -> int:
@@ -216,17 +183,14 @@ class Researcher:
                 continue
         return None
 
-    # ------------------------------------------------------------------
-    # P-06 path: initial brief composition
-    # ------------------------------------------------------------------
-
     async def _p06_path(
         self,
         proposal: TopicProposal,
         state: GraphState,  # noqa: ARG002
         run_uuid: UUID,
+        iteration: int,
     ) -> ResearchBrief | None:
-        """P-06: full brief composition from topic + RAG + web."""
+        """P-06: full brief composition from topic + RAG + X search."""
         rag_context = self._call_rag(proposal)
         search_context = await call_search(
             proposal,
@@ -234,29 +198,29 @@ class Researcher:
             self._tool_registry,
             self._injection_guard,
         )
-        return await self._call_llm_p06(
+        messages = build_p06_messages(
+            self._prompt_loader,
             proposal,
             rag_context,
             search_context,
-            run_uuid,
         )
-
-    # ------------------------------------------------------------------
-    # P-07 path: citation fix / delta patch
-    # ------------------------------------------------------------------
+        return await self._call_llm(
+            messages,
+            proposal,
+            run_uuid,
+            _P06_PROMPT_ID,
+            iteration,
+        )
 
     async def _p07_path(
         self,
         proposal: TopicProposal,
+        existing: ResearchBrief,
         state: GraphState,
         run_uuid: UUID,
+        iteration: int,
     ) -> ResearchBrief | None:
         """P-07: fix only flagged claims from existing brief."""
-        existing = state.get("research_brief")
-        if not isinstance(existing, ResearchBrief):
-            logger.warning("researcher_p07_no_existing_brief")
-            return None
-
         critic_flags = self._extract_critic_flags(state)
         search_context = await call_search(
             proposal,
@@ -264,23 +228,22 @@ class Researcher:
             self._tool_registry,
             self._injection_guard,
         )
-        return await self._call_llm_p07(
+        messages = build_p07_messages(
+            self._prompt_loader,
             existing,
             critic_flags,
             search_context,
+        )
+        return await self._call_llm(
+            messages,
+            proposal,
             run_uuid,
+            _P07_PROMPT_ID,
+            iteration,
         )
 
-    # ------------------------------------------------------------------
-    # RAG retrieval
-    # ------------------------------------------------------------------
-
     def _call_rag(self, proposal: TopicProposal) -> str:
-        """Query MemoryStore for draft_text and style_keywords.
-
-        Returns concatenated context string. Graceful degradation
-        on any error.
-        """
+        """Query MemoryStore for draft_text and style_keywords."""
         parts: list[str] = []
         query_text = f"{proposal.title} {proposal.angle}"
         for field_name in _RAG_FIELDS:
@@ -299,19 +262,20 @@ class Researcher:
                     if docs:
                         parts.append(f"[{field_name}]: " + " | ".join(docs[:3]))
             except Exception:
-                logger.debug(
-                    "rag_query_failed",
-                    field=field_name,
-                )
+                logger.debug("rag_query_failed", field=field_name)
         return "\n".join(parts)
-
-    # ------------------------------------------------------------------
-    # Critic flag extraction
-    # ------------------------------------------------------------------
 
     @staticmethod
     def _extract_critic_flags(state: GraphState) -> str:
-        """Extract critic feedback from messages for P-07 path."""
+        """Extract critic feedback from critic_history or messages for P-07."""
+        critic_history = state.get("critic_history") or []
+        if critic_history:
+            last = critic_history[-1]
+            notes = list(getattr(last, "revise_suggestions", []) or [])
+            failures = list(getattr(last, "rubric_failures", []) or [])
+            combined = [*failures, *notes]
+            if combined:
+                return "\n".join(combined[:5])
         messages = state.get("messages", [])
         flags: list[str] = []
         for msg in reversed(messages):
@@ -322,57 +286,16 @@ class Researcher:
                 flags.append(content[:500])
         return "\n".join(flags[-3:]) if flags else "No specific flags found"
 
-    # ------------------------------------------------------------------
-    # LLM calls
-    # ------------------------------------------------------------------
-
-    async def _call_llm_p06(
-        self,
-        proposal: TopicProposal,
-        rag_context: str,
-        search_context: str,
-        run_uuid: UUID,
-    ) -> ResearchBrief | None:
-        """P-06: compose full research brief via LLM."""
-        messages = build_p06_messages(
-            self._prompt_loader,
-            proposal,
-            rag_context,
-            search_context,
-        )
-        return await self._call_llm(
-            messages,
-            run_uuid,
-            _P06_PROMPT_ID,
-        )
-
-    async def _call_llm_p07(
-        self,
-        existing: ResearchBrief,
-        critic_flags: str,
-        search_context: str,
-        run_uuid: UUID,
-    ) -> ResearchBrief | None:
-        """P-07: fix flagged claims via LLM."""
-        messages = build_p07_messages(
-            self._prompt_loader,
-            existing,
-            critic_flags,
-            search_context,
-        )
-        return await self._call_llm(
-            messages,
-            run_uuid,
-            _P07_PROMPT_ID,
-        )
-
     async def _call_llm(
         self,
         messages: list[dict[str, str]],
+        proposal: TopicProposal,
         run_uuid: UUID,
         prompt_id: str,
+        iteration: int,
     ) -> ResearchBrief | None:
-        """Call LLMGateway; parse ResearchBrief from response."""
+        """Call LLMGateway; parse and validate ResearchBrief cleanly."""
+        start = time.monotonic()
         try:
             request = LLMRequest(
                 messages=messages,
@@ -382,97 +305,95 @@ class Researcher:
                 timeout_s=float(self._agent_config.timeout_seconds),
                 tags=["researcher", prompt_id.split(".")[1]],
             )
-            response = await self._gateway.complete(
+            response = await complete_with_schema(
+                self._gateway,
                 request,
+                response_schema=ResearchBrief,
+                fallback_chain=self._agent_config.fallback_chain or None,
             )
-            content: object = response.content
-            if isinstance(content, str):
-                data = json.loads(content)
-            elif isinstance(content, dict):
-                data = content
-            else:
-                data = json.loads(json.dumps(content))
-            # Fix string citations -> Citation dicts
-            from datetime import UTC, datetime
+            latency_ms = int((time.monotonic() - start) * 1000)
+            trace = build_trace_from_response(
+                run_uuid=run_uuid,
+                node_name="researcher",
+                response=response,
+                latency_ms=latency_ms,
+                iteration=iteration,
+            )
+            data = parse_llm_json(response.content)
+            if not isinstance(data, dict):
+                return None
 
-            now = datetime.now(UTC)
+            now_iso = datetime.now(UTC).isoformat()
+            fallback_url = proposal.citations[0].url if proposal.citations else ""
+            valid_source_types = {"web", "x", "rss", "internal_memory"}
+
             for fact in data.get("key_facts", []):
-                fixed_cits = []
+                if not isinstance(fact, dict):
+                    continue
+                fixed_cits: list[dict[str, Any]] = []
                 for cite in fact.get("citations", []):
-                    if isinstance(cite, str):
+                    if isinstance(cite, str) and cite.strip().startswith(("http://", "https://")):
                         fixed_cits.append(
                             {
-                                "url": "https://example.com",
-                                "title": cite[:100],
-                                "accessed_at": now.isoformat(),
-                                "snippet": cite[:200],
+                                "url": cite.strip(),
+                                "title": cite.strip()[:100],
+                                "accessed_at": now_iso,
+                                "snippet": str(fact.get("claim", ""))[:200],
                                 "source_type": "web",
                             }
                         )
                     elif isinstance(cite, dict):
-                        # Ensure required fields exist
-                        cite.setdefault("url", "https://example.com")
-                        cite.setdefault("title", cite.get("url", "")[:100])
-                        cite.setdefault("accessed_at", now.isoformat())
-                        cite.setdefault("snippet", cite.get("title", "")[:200])
-                        cite.setdefault("source_type", "web")
-                        fixed_cits.append(cite)
-                # ResearchClaim.citations has min_length=1 — pad if empty.
-                if not fixed_cits:
+                        c = dict(cite)
+                        url = str(c.get("url", "")).strip()
+                        if not url:
+                            url = fallback_url
+                        c["url"] = url
+                        c.setdefault("title", url[:100] or "Source")
+                        c.setdefault("accessed_at", now_iso)
+                        c.setdefault("snippet", str(c.get("title", ""))[:200])
+                        stype = str(c.get("source_type", "web"))
+                        c["source_type"] = stype if stype in valid_source_types else "web"
+                        fixed_cits.append(c)
+                if not fixed_cits and fallback_url:
+                    # Grounded fallback to proposal citation; mark claim confidence 0.0 (unverified)
                     fixed_cits.append(
                         {
-                            "url": "https://x.com/search",
-                            "title": fact.get("claim", "Research finding")[:100],
-                            "accessed_at": now.isoformat(),
-                            "snippet": fact.get("claim", "")[:200],
+                            "url": fallback_url,
+                            "title": proposal.title[:100],
+                            "accessed_at": now_iso,
+                            "snippet": str(fact.get("claim", ""))[:200],
                             "source_type": "x",
                         }
                     )
+                    fact["confidence"] = 0.0
                 fact["citations"] = fixed_cits
+
             if isinstance(data.get("style_tone_hints"), str):
                 data["style_tone_hints"] = [data["style_tone_hints"]]
-            # Replace LLM-generated trace with valid TraceMetadata
-            from uuid import uuid4
 
-            from pred17ator.models.base import CostBreakdown, TraceMetadata
-
-            data["trace"] = TraceMetadata(
-                run_id=uuid4(),
-                node_name="researcher",
-                iteration=0,
-                cost=CostBreakdown(llm_usd=0.01, total_usd=0.01),
-                latency_ms=500,
-            )
-            # Also fix topic_id if it's a string
-            if "topic_id" in data and isinstance(data["topic_id"], str):
+            data["trace"] = trace
+            if "topic_id" not in data or not data["topic_id"]:
+                data["topic_id"] = proposal.correlation_id
+            elif isinstance(data["topic_id"], str):
                 try:
-                    from uuid import UUID
-
                     data["topic_id"] = UUID(data["topic_id"].replace("run-", ""))
-                except (ValueError, AttributeError):
-                    data["topic_id"] = uuid4()
+                except ValueError, AttributeError:
+                    data["topic_id"] = proposal.correlation_id
+
             return ResearchBrief.model_validate(data)
-        except Exception as _exc:
+        except BudgetExceededError:
+            raise
+        except Exception as exc:
             logger.warning(
                 "researcher_llm_failure",
-                error=str(_exc),
+                error=str(exc),
                 prompt_id=prompt_id,
                 correlation_id=str(run_uuid),
             )
         return None
 
-    # ------------------------------------------------------------------
-    # Error result
-    # ------------------------------------------------------------------
-
     @staticmethod
     def _error_result(run_uuid: UUID) -> dict[str, Any]:
         """Return empty result dict on failure (no crash)."""
-        logger.debug(
-            "researcher_error_result",
-            run_id=str(run_uuid),
-        )
-        return {
-            "research_brief": None,
-            "messages": [],
-        }
+        logger.debug("researcher_error_result", run_id=str(run_uuid))
+        return {"research_brief": None, "messages": []}

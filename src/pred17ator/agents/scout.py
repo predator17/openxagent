@@ -1,28 +1,37 @@
-"""Trend & Mood Scout agent -- X/WeChat/RSS trend signal collection.
+"""Trend & Mood Scout agent -- X trend signal collection.
 
-First specialist node after the Supervisor. Takes user_demand, runs
-the injection guard, calls x_search tool, feeds results into the
-LLM, and emits a ScoutOutput envelope.
-
-References:
-    - PRD Trend/Mood Scanning, Doc #4 F-07
-    - Doc #7 section 13 (Scout interface)
-    - ATs: AT-001, AT-079..AT-088
+Fixes audit C-13 & H-13:
+- Unified on ``google/gemini-4-neon``.
+- Passes ``response_schema=ScoutOutput`` to ``LLMGateway.complete()``.
+- Post-processes raw LLM JSON (normalising missing ``trace`` / ``captured_at`` /
+  ``platform``) and stamps real ``CostBreakdown`` and wall-clock latency.
+- Propagates ``InjectionBlockedError`` instead of swallowing security blocks.
 """
 
 from __future__ import annotations
 
-import json
+from datetime import UTC, datetime
+import time
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 from langchain_core.messages import AIMessage
 import structlog
 
+from pred17ator.agents.base import (
+    DEFAULT_REASONING_MODEL,
+    build_trace_from_response,
+    complete_with_schema,
+    parse_llm_json,
+)
 from pred17ator.config.models import ModelRoutingEntry, ModelsConfig
 from pred17ator.llm._gateway_types import LLMRequest
-from pred17ator.models.base import CostBreakdown, TraceMetadata
-from pred17ator.models.errors import ToolNotAllowedError
+from pred17ator.models.base import CostBreakdown, TraceMetadata, evolve
+from pred17ator.models.errors import (
+    BudgetExceededError,
+    InjectionBlockedError,
+    ToolNotAllowedError,
+)
 from pred17ator.models.scout import ScoutOutput
 from pred17ator.models.tools import (
     Tool,
@@ -43,26 +52,68 @@ logger = structlog.get_logger(__name__)
 _TOOL_NAME = "x.search"
 _PROMPT_ID = "P-01.scout.signal_extract"
 _ZERO_COST = CostBreakdown(llm_usd=0.0, total_usd=0.0)
+_VALID_SIGNAL_PLATFORMS = frozenset({"x", "web", "rss"})
 
-# Default config used when no ModelsConfig is provided.
 _DEFAULT_AGENT_CONFIG = ModelRoutingEntry(
-    model="anthropic/claude-fable-5",
+    model=DEFAULT_REASONING_MODEL,
     temperature=0.5,
     max_tokens=4096,
     timeout_seconds=60,
+    fallback_chain=[DEFAULT_REASONING_MODEL],
 )
 
 
-class Scout:
-    """Trend & Mood Scout agent -- discovers trending signals.
+def _normalise_scout_payload(data: Any, trace: TraceMetadata) -> dict[str, Any]:  # noqa: ANN401
+    """Normalise raw LLM JSON into valid ScoutOutput fields without fabricating signals."""
+    if not isinstance(data, dict):
+        msg = f"Scout expected JSON object, got {type(data).__name__}"
+        raise TypeError(msg)
 
-    Args:
-        gateway: LLMGateway for structured output generation.
-        injection_guard: Pre-Supervisor injection defence.
-        tool_registry: Registry for tool lookup.
-        prompt_loader: PromptLoader for P-01 prompt (required).
-        models_config: Optional ModelsConfig for per-agent routing.
-    """
+    raw_signals = data.get("signals")
+    if not isinstance(raw_signals, list):
+        raw_signals = []
+
+    now_iso = datetime.now(UTC).isoformat()
+    cleaned_signals: list[dict[str, Any]] = []
+    for item in raw_signals:
+        if not isinstance(item, dict):
+            continue
+        keyword = str(item.get("keyword", "")).strip()
+        if not keyword:
+            continue
+        platform = str(item.get("platform", "x")).strip().lower()
+        if platform not in _VALID_SIGNAL_PLATFORMS:
+            platform = "x"
+        try:
+            virality = max(0.0, min(1.0, float(item.get("virality_score", 0.5))))
+        except TypeError, ValueError:
+            virality = 0.5
+        try:
+            sentiment = max(-1.0, min(1.0, float(item.get("sentiment_score", 0.0))))
+        except TypeError, ValueError:
+            sentiment = 0.0
+        raw_posts = item.get("sample_posts") or []
+        posts = [str(p)[:280] for p in raw_posts[:10] if p] if isinstance(raw_posts, list) else []
+        cleaned_signals.append(
+            {
+                "keyword": keyword,
+                "platform": platform,
+                "virality_score": virality,
+                "sentiment_score": sentiment,
+                "sample_posts": posts,
+                "captured_at": item.get("captured_at") or now_iso,
+            }
+        )
+
+    return {
+        "signals": cleaned_signals,
+        "sanitized": bool(data.get("sanitized", True)),
+        "trace": trace,
+    }
+
+
+class Scout:
+    """Trend & Mood Scout agent -- discovers trending X signals."""
 
     def __init__(
         self,
@@ -77,9 +128,7 @@ class Scout:
         self._injection_guard = injection_guard
         self._tool_registry = tool_registry
         self._prompt_loader = prompt_loader
-        self._agent_config = self._resolve_agent_config(
-            models_config,
-        )
+        self._agent_config = self._resolve_agent_config(models_config)
 
     @staticmethod
     def _resolve_agent_config(
@@ -91,11 +140,7 @@ class Scout:
         return _DEFAULT_AGENT_CONFIG
 
     async def __call__(self, state: GraphState) -> dict[str, Any]:
-        """Execute the Scout agent pipeline.
-
-        Returns dict with ``messages`` key containing an AIMessage
-        with serialised ScoutOutput.
-        """
+        """Execute the Scout agent pipeline."""
         user_demand = state.get("user_demand") or ""
         run_uuid = uuid4()
         safe_demand = self._run_injection_guard(user_demand)
@@ -112,9 +157,7 @@ class Scout:
         )
         return {
             "messages": [
-                AIMessage(
-                    content=scout_output.model_dump_json(),
-                ),
+                AIMessage(content=scout_output.model_dump_json()),
             ],
         }
 
@@ -123,12 +166,7 @@ class Scout:
     # ------------------------------------------------------------------
 
     def _run_injection_guard(self, user_demand: str) -> str:
-        """Run injection guard; returns empty string on block.
-
-        Uses ``check_clean`` so the sanitised text is returned WITHOUT
-        the ``<untrusted>`` wrapper (which would otherwise leak into
-        topic titles, search queries, and idempotency keys).
-        """
+        """Run injection guard; re-raises InjectionBlockedError (H-13)."""
         if not user_demand:
             return ""
         try:
@@ -136,8 +174,11 @@ class Scout:
                 user_demand,
                 source="user_demand",
             )
-        except Exception:
+        except InjectionBlockedError:
             logger.warning("injection_guard_blocked")
+            raise
+        except Exception:
+            logger.warning("injection_guard_error")
             return ""
 
     # ------------------------------------------------------------------
@@ -145,7 +186,7 @@ class Scout:
     # ------------------------------------------------------------------
 
     async def _call_search_tool(self, query: str) -> str:
-        """Call x_search tool; returns JSON string or empty."""
+        """Call x.search tool; returns JSON string or empty."""
         tool = self._resolve_tool()
         if tool is None or not query:
             return ""
@@ -157,22 +198,13 @@ class Scout:
         return ""
 
     def _resolve_tool(self) -> Tool[Any, Any] | None:
-        """Resolve and validate the x_search tool for scout.
-
-        Returns the tool instance or None if unavailable/not allowed.
-        """
+        """Resolve and validate the x.search tool for scout."""
         try:
             tool = self._tool_registry.resolve(_TOOL_NAME, agent="scout")
-        except (ToolNotAllowedError, Exception):
+        except ToolNotAllowedError, Exception:
             logger.debug("search_tool_unavailable")
             return None
-        # BR-14: verify tool is allowed for scout
-        allowed_names = [
-            spec.name
-            for spec in self._tool_registry.list_tools(
-                allowed_for="scout",
-            )
-        ]
+        allowed_names = [spec.name for spec in self._tool_registry.list_tools(allowed_for="scout")]
         if _TOOL_NAME not in allowed_names:
             logger.debug("search_tool_not_allowed_for_scout")
             return None
@@ -214,11 +246,9 @@ class Scout:
         search_context: str,
         run_uuid: UUID,
     ) -> ScoutOutput:
-        """Build LLM request; falls back to minimal output."""
-        messages = self._build_messages(
-            safe_demand,
-            search_context,
-        )
+        """Build LLM request; falls back to honest empty signals on failure."""
+        messages = self._build_messages(safe_demand, search_context)
+        start = time.monotonic()
         try:
             request = LLMRequest(
                 messages=messages,
@@ -228,25 +258,35 @@ class Scout:
                 timeout_s=float(self._agent_config.timeout_seconds),
                 tags=["scout", "signal_extract"],
             )
-            response = await self._gateway.complete(
+            response = await complete_with_schema(
+                self._gateway,
                 request,
+                response_schema=ScoutOutput,
+                fallback_chain=self._agent_config.fallback_chain or None,
             )
-            if isinstance(response.content, dict):
-                return ScoutOutput.model_validate(
-                    response.content,
-                )
-            content = (
-                response.content
-                if isinstance(response.content, str)
-                else json.dumps(response.content)
+            latency_ms = int((time.monotonic() - start) * 1000)
+            trace = build_trace_from_response(
+                run_uuid=run_uuid,
+                node_name="scout",
+                response=response,
+                latency_ms=latency_ms,
             )
-            return ScoutOutput.model_validate_json(content)
+            parsed = parse_llm_json(response.content)
+            # If already valid ScoutOutput dict with signals, validate & attach real trace
+            try:
+                out = ScoutOutput.model_validate(parsed)
+            except Exception:
+                normalised = _normalise_scout_payload(parsed, trace)
+                return ScoutOutput.model_validate(normalised)
+            else:
+                if out.trace.node_name == "unset":
+                    out = evolve(out, trace=trace)
+                return out
+        except BudgetExceededError:
+            raise
         except Exception:
             logger.warning("scout_llm_fallback")
-            return self._make_minimal_output(
-                safe_demand,
-                run_uuid,
-            )
+            return self._make_minimal_output(safe_demand, run_uuid)
 
     def _build_messages(
         self,
@@ -260,13 +300,10 @@ class Scout:
                 tools=["x_search"],
                 query_keywords=safe_demand,
                 time_window_hours=24,
-                platform_filter="all",
+                platform_filter="x",
             )
         except Exception:
-            logger.warning(
-                "prompt_render_failed",
-                prompt_id=_PROMPT_ID,
-            )
+            logger.warning("prompt_render_failed", prompt_id=_PROMPT_ID)
             raise
         messages: list[dict[str, str]] = [
             {"role": m.role, "content": m.content} for m in rendered.messages
@@ -275,7 +312,7 @@ class Scout:
             messages.append(
                 {
                     "role": "user",
-                    "content": (f"Search results context:\n{search_context}"),
+                    "content": f"Search results context:\n{search_context}",
                 },
             )
         return messages
@@ -289,12 +326,7 @@ class Scout:
         query: str,
         run_uuid: UUID,
     ) -> ScoutOutput:
-        """Build a minimal ScoutOutput on LLM/tool failure.
-
-        Audit F-47: degraded output must be *honest* — no fabricated
-        TrendSignal. Emits zero signals and logs at WARNING so a search
-        outage is distinguishable from genuinely quiet trends.
-        """
+        """Build an honest degraded ScoutOutput (zero signals) on failure."""
         logger.warning(
             "scout_degraded_output",
             run_id=str(run_uuid),

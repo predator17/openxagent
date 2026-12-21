@@ -418,3 +418,44 @@ class TestLangfuseExporter:
             assert call_count > 0
         finally:
             exporter._scrubber.scrub = original_scrub  # type: ignore[method-assign]
+
+    def test_trace_propagates_caller_exception_cleanly(self) -> None:
+        """Caller exceptions inside trace() must propagate without RuntimeError."""
+        from unittest.mock import MagicMock
+
+        exporter = LangfuseExporter()
+        mock_client = MagicMock()
+        mock_client.trace.return_value = MagicMock()
+        exporter._client = mock_client
+
+        with (
+            pytest.raises(ValueError, match="caller boom"),
+            exporter.trace(name="writer", thread_id="t1", level="ERROR"),
+        ):
+            raise ValueError("caller boom")
+
+    def test_trace_scrubs_nested_tags_and_kwargs(self) -> None:
+        """Nested dicts/lists in tags and **kwargs must be PII-scrubbed."""
+        from unittest.mock import MagicMock
+
+        exporter = LangfuseExporter()
+        mock_client = MagicMock()
+        mock_client.trace.return_value = MagicMock()
+        exporter._client = mock_client
+
+        with exporter.trace(
+            name="span for alice@example.com",
+            thread_id="t1",
+            level="ERROR",
+            tags={"nested": {"emails": ["bob@corp.org"]}, "items": ["ip 192.168.1.1"]},
+            user_id="carol@domain.net",
+        ):
+            pass
+
+        mock_client.trace.assert_called_once()
+        kw = mock_client.trace.call_args.kwargs
+        assert "alice@example.com" not in kw["name"]
+        assert "bob@corp.org" not in str(kw["metadata"])
+        assert "192.168.1.1" not in str(kw["metadata"])
+        assert "carol@domain.net" not in kw["user_id"]
+        assert "[REDACTED:EMAIL]" in kw["user_id"]

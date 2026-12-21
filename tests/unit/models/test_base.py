@@ -21,9 +21,13 @@ from pred17ator.models.base import (
     TraceMetadata,
     evolve,
 )
+from pred17ator.models.enums import (
+    CampaignStatus,
+    PlatformEnum,
+    PostMode,
+    SafetyActionEnum,
+)
 from pred17ator.models.writer import (
-    MediumAdaptation,
-    WeChatAdaptation,
     WriterOutput,
     XThreadAdaptation,
 )
@@ -32,19 +36,12 @@ from pred17ator.models.writer import (
 def _make_writer_output(**overrides: object) -> WriterOutput:
     defaults = {
         "draft_markdown": "test",
-        "medium": MediumAdaptation(title="T", subtitle="S", tags=["t"]),
-        "wechat": WeChatAdaptation(
-            title="T",
-            summary="S",
-            wechat_friendly_hooks=["h"],
-            censorship_safe=True,
-        ),
         "x_thread": XThreadAdaptation(thread_posts=["p"]),
         "confidence_score": 0.5,
         "sources": [],
     }
     defaults.update(overrides)
-    return WriterOutput(**defaults)  # type: ignore[arg-type]
+    return WriterOutput(**defaults)
 
 
 # ---------------------------------------------------------------------------
@@ -252,18 +249,28 @@ class TestCitation:
         )
         assert len(c.snippet) == 500
 
-    _SOURCE_TYPES = ("web", "x", "wechat", "rss", "internal_memory")
+    _SOURCE_TYPES = ("web", "x", "rss", "internal_memory")
 
     @pytest.mark.parametrize("source_type", _SOURCE_TYPES)
-    def test_source_type_five_values(self, source_type: str) -> None:
+    def test_source_type_four_values(self, source_type: str) -> None:
         c = Citation(
             url="https://example.com",
             title="Test",
             accessed_at=datetime.now(UTC),
             snippet="snippet",
-            source_type=source_type,  # type: ignore[arg-type]
+            source_type=source_type,
         )
         assert c.source_type == source_type
+
+    def test_wechat_source_type_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="literal"):
+            Citation(
+                url="https://example.com",
+                title="Test",
+                accessed_at=datetime.now(UTC),
+                snippet="snippet",
+                source_type="wechat",
+            )
 
     def test_source_type_invalid_rejected(self) -> None:
         with pytest.raises(ValidationError, match="literal"):
@@ -272,7 +279,7 @@ class TestCitation:
                 title="Test",
                 accessed_at=datetime.now(UTC),
                 snippet="snippet",
-                source_type="invalid",  # type: ignore[arg-type]
+                source_type="invalid",
             )
 
     def test_citation_snippet_empty_ok(self) -> None:
@@ -385,7 +392,7 @@ class TestStrictModel:
         obj = TraceMetadata(
             run_id=uuid4(),
             node_name="test",
-            iteration="1",  # type: ignore[arg-type]
+            iteration="1",
             cost=CostBreakdown(llm_usd=0.0, total_usd=0.0),
             latency_ms=0,
         )
@@ -394,8 +401,8 @@ class TestStrictModel:
     def test_strict_coerces_string_for_float(self) -> None:
         """strict=False allows string→float coercion (LLM JSON returns strings)."""
         obj = CostBreakdown(
-            llm_usd="0.01",  # type: ignore[arg-type]
-            total_usd="0.01",  # type: ignore[arg-type]
+            llm_usd="0.01",
+            total_usd="0.01",
         )
         assert obj.llm_usd == 0.01
         assert obj.total_usd == 0.01
@@ -447,3 +454,20 @@ class TestStrictModelConfig:
         assert wo.created_at.tzinfo is not None
         assert wo.created_at.utcoffset() is not None
         assert wo.created_at.utcoffset().total_seconds() == 0  # type: ignore[union-attr]
+
+
+class TestEnums:
+    def test_platform_enum_x_only(self) -> None:
+        assert list(PlatformEnum) == [PlatformEnum.X]
+        assert PlatformEnum.X.value == "x"
+
+    def test_post_mode_values(self) -> None:
+        assert {m.value for m in PostMode} == {"thread", "single"}
+
+    def test_safety_action_enum_values(self) -> None:
+        assert {a.value for a in SafetyActionEnum} == {"approve", "revise", "block"}
+
+    def test_campaign_status_values(self) -> None:
+        assert CampaignStatus.AWAITING_TOPIC.value == "awaiting_topic"
+        assert CampaignStatus.AWAITING_REVIEW.value == "awaiting_review"
+        assert CampaignStatus.PUBLISHED.value == "published"

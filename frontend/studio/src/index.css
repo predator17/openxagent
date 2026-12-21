@@ -1,0 +1,87 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --surface-canvas: #f8fafc;
+    --surface-panel: #ffffff;
+    --surface-card: #f4f4f5;
+    --surface-hover: #e4e4e7;
+    --border-subtle: rgba(9, 9, 11, 0.09);
+    --border-strong: rgba(9, 9, 11, 0.16);
+    --text-primary: #09090b;
+    --text-secondary: #52525b;
+    --text-muted: #71717a;
+    --x-blue: #1d9bf0;
+    --x-blue-hover: #1a8cd8;
+  }
+
+  .dark {
+    --surface-canvas: #09090b;
+    --surface-panel: #111114;
+    --surface-card: #18181b;
+    --surface-hover: #222227;
+    --border-subtle: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.14);
+    --text-primary: #fafafa;
+    --text-secondary: #a1a1aa;
+    --text-muted: #71717a;
+    --x-blue: #1d9bf0;
+    --x-blue-hover: #1a8cd8;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    font-family:
+      'Inter',
+      -apple-system,
+      BlinkMacSystemFont,
+      'Segoe UI',
+      Roboto,
+      sans-serif;
+    background-color: var(--surface-canvas);
+    color: var(--text-primary);
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  *:focus-visible {
+    outline: 2px solid var(--x-blue);
+    outline-offset: 2px;
+  }
+
+  /* Subtle custom scrollbars */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--border-strong);
+    border-radius: 9999px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

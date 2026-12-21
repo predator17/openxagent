@@ -1,0 +1,53 @@
+# P-24 -- Publisher: X Pre-Publish Format Check
+id: P-24.publisher.x_format
+version: "1.0"
+title: "Publisher X Format -- pre-publish formatting"
+agent: publisher
+purpose: |
+  Verify and format an approved X thread/post payload before dispatching
+  to X API v2 (dry-run or live publish).
+prd_refs:
+  - "PRD US-04 Human Checkpoint"
+  - "PRD Publisher"
+feature_refs:
+  - F-10
+pipeline_stage: S-10-publish
+mode: json
+language: en
+model_route: publisher_primary
+fallback_chain:
+  - "google/gemini-4-neon"
+temperature: 0.2
+max_output_tokens: 2048
+allowed_tools: []
+variables:
+  - name: thread_posts
+    type: str
+    required: true
+    sanitize: strip_control+length_cap
+  - name: hashtags
+    type: str
+    required: false
+    default: "[]"
+    sanitize: strip_control+length_cap
+  - name: user_demand
+    type: str
+    required: false
+    default: ""
+    sanitize: strip_control+length_cap
+messages:
+  - role: system
+    content: |
+      You are the X Publisher formatter. Verify every tweet is <= 280 characters,
+      preserves factual accuracy and citations, and is ready for X API v2 posting.
+      Return ONLY valid JSON: {"thread_posts": [...], "hashtags": [...]}.
+  - role: user
+    content: |
+      Original demand: {{ user_demand }}
+      Thread posts: {{ thread_posts }}
+      Hashtags: {{ hashtags }}
+
+      Return formatted JSON.
+metadata:
+  owner: "@prompt-eng"
+  created_at: "2026-12-22"

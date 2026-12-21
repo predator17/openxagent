@@ -17,10 +17,12 @@ from pred17ator.models.errors import (
     BudgetExceededError,
     CheckpointReplayError,
     ContractViolation,
+    CredentialsMissingError,
     CycleExhaustedError,
     ErrorEnvelope,
     HumanGateBypassError,
     LLMError,
+    PhaseNotImplementedError,
     Pred17atorError,
     RateLimitError,
     SafetyBlockError,
@@ -97,7 +99,7 @@ class TestErrorEnvelope:
         env = ErrorEnvelope(
             code="E001",
             message="test",
-            severity=severity,  # type: ignore[arg-type]
+            severity=severity,
             retryable=False,
             occurred_at=_utc_now(),
         )
@@ -108,7 +110,7 @@ class TestErrorEnvelope:
             ErrorEnvelope(
                 code="E001",
                 message="test",
-                severity="critical",  # type: ignore[arg-type]
+                severity="critical",
                 retryable=False,
                 occurred_at=_utc_now(),
             )
@@ -238,6 +240,15 @@ class TestExceptionHierarchy:
     def test_tool_not_allowed_inherits_tool_error(self) -> None:
         assert issubclass(ToolNotAllowedError, ToolError)
 
+    def test_credentials_missing_inherits_tool_error(self) -> None:
+        assert issubclass(CredentialsMissingError, ToolError)
+
+    def test_phase_not_implemented_inherits_pred17ator_error(self) -> None:
+        assert issubclass(PhaseNotImplementedError, Pred17atorError)
+        exc = PhaseNotImplementedError("visual")
+        assert exc.node == "visual"
+        assert exc.envelope.code == "graph.phase_not_implemented"
+
     def test_llm_error_inherits_tool_error(self) -> None:
         assert issubclass(LLMError, ToolError)
 
@@ -272,6 +283,7 @@ class TestExceptionHierarchy:
             ContractViolation,
             ToolError,
             ToolNotAllowedError,
+            CredentialsMissingError,
             LLMError,
             RateLimitError,
             SafetyBlockError,
@@ -300,7 +312,8 @@ class TestErrorCodes:
             assert all(p for p in parts), f"code '{code}' has empty segment"
 
     def test_error_codes_registry_count(self) -> None:
-        """Catch accidental additions/removals from the registry."""
-        # Audit F-39: +3 codes (llm.auth_failed, llm.bad_request,
-        # llm.provider_error) for fail-fast permanent-vs-transient triage.
-        assert len(ERROR_CODES) == 27
+        """Catch accidental additions/removals from the X-only registry."""
+        assert len(ERROR_CODES) == 25
+        assert "safety.x_policy" in ERROR_CODES
+        assert "tool.publisher.x.credentials_missing" in ERROR_CODES
+        assert "safety.wechat_policy" not in ERROR_CODES

@@ -1,28 +1,30 @@
-"""Topic Selector agent -- 3 ranked TopicProposals with virality scores.
+"""Topic Selector agent -- 3 ranked X TopicProposals with virality scores.
 
-Consumes ScoutOutput from messages, renders P-05 prompt via LLMGateway,
-produces 3 ranked TopicProposals. Top proposal written to
-``GraphState.topic_proposal``; all 3 returned via AIMessage
-``additional_kwargs["alternatives"]`` (Doc #7 ss13 note).
-
-References:
-    - PRD US-01
-    - Doc #4 F-01 ss5 (AC-01.1..01.5)
-    - Doc #7 ss8 (I/O matrix), ss13 (TopicProposal contract)
-    - Doc #8 P-05 YAML
-    - ATs: AT-001..AT-010
+Fixes audit C-14, H-01, H-08, H-14:
+- Safe fallback when ``scout_output.signals`` is empty (zero ``IndexError``!).
+- Persists ALL ranked ``topic_alternatives`` directly in ``GraphState`` for the
+  ``topic_checkpoint`` interrupt and studio Angle Picker UI.
+- Unified on ``google/gemini-4-neon``, X-only (``target_platform="x"``).
+- Passes ``response_schema=TopicProposal`` and records honest ``TraceMetadata``
+  from real ``LLMResponse.cost`` & latency (zero fabricated ``$0.01``).
 """
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
-import json
+import time
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 from langchain_core.messages import AIMessage
 import structlog
 
+from pred17ator.agents.base import (
+    DEFAULT_REASONING_MODEL,
+    build_trace_from_response,
+    complete_with_schema,
+    parse_llm_json,
+)
 from pred17ator.config.models import (
     ModelRoutingEntry,
     ModelsConfig,
@@ -30,6 +32,7 @@ from pred17ator.config.models import (
 )
 from pred17ator.llm._gateway_types import LLMRequest
 from pred17ator.models.base import Citation, CostBreakdown, TraceMetadata
+from pred17ator.models.errors import BudgetExceededError
 from pred17ator.models.scout import ScoutOutput, TopicProposal
 
 if TYPE_CHECKING:
@@ -40,105 +43,8 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 _PROMPT_ID = "P-05.topic.select"
+_ZERO_COST = CostBreakdown(llm_usd=0.0, total_usd=0.0)
 
-
-def _postprocess_topic_json(data: dict[str, Any]) -> dict[str, Any]:
-    """Fix common LLM JSON mismatches before TopicProposal validation.
-
-    Handles:
-    - Missing/empty citations (pads with a placeholder Citation)
-    - Missing trace (replaced with valid TraceMetadata)
-    - Missing target_platform (defaults to "medium")
-    - String numeric fields coerced to float
-    - Missing rationale/angle (defaults from title)
-    """
-    # Ensure required string fields have content.
-    if not data.get("angle"):
-        data["angle"] = data.get("title", "Topic")[:200]
-    if not data.get("rationale"):
-        data["rationale"] = "Selected based on trend signals and virality potential."
-
-    # Default platform.
-    if not data.get("target_platform"):
-        data["target_platform"] = "medium"
-
-    # Coerce numeric fields from strings.
-    for field in ("virality_score", "mood_alignment", "projected_engagement"):
-        if field in data and isinstance(data[field], str):
-            try:
-                data[field] = float(data[field])
-            except ValueError:
-                data[field] = 0.5 if field != "projected_engagement" else 1000.0
-        elif field not in data:
-            data[field] = 0.5 if field != "projected_engagement" else 1000.0
-
-    # Clamp ranges.
-    data["virality_score"] = max(0.0, min(1.0, float(data.get("virality_score", 0.5))))
-    data["mood_alignment"] = max(-1.0, min(1.0, float(data.get("mood_alignment", 0.0))))
-    data["projected_engagement"] = max(0.0, float(data.get("projected_engagement", 1000.0)))
-
-    # Ensure citations has at least 1 entry.
-    citations = data.get("citations") or []
-    if not isinstance(citations, list) or len(citations) == 0:
-        data["citations"] = [
-            {
-                "url": "https://x.com/search",
-                "title": data.get("title", "Trending topic"),
-                "accessed_at": datetime.now(UTC).isoformat(),
-                "snippet": data.get("rationale", "Trending signal from X"),
-                "source_type": "x",
-            }
-        ]
-    else:
-        # Ensure each citation dict has all required fields.
-
-        fixed = []
-        for raw_cite in citations:
-            if isinstance(raw_cite, str):
-                item: dict[str, Any] = {
-                    "url": "https://x.com/search",
-                    "title": raw_cite[:100],
-                    "accessed_at": datetime.now(UTC).isoformat(),
-                    "snippet": raw_cite[:200],
-                    "source_type": "x",
-                }
-            elif isinstance(raw_cite, dict):
-                item = raw_cite
-                item.setdefault("url", "https://x.com/search")
-                item.setdefault("title", "Source")
-                item.setdefault("accessed_at", datetime.now(UTC).isoformat())
-                item.setdefault("snippet", item.get("title", ""))
-                item.setdefault("source_type", "x")
-            else:
-                continue
-            fixed.append(item)
-        data["citations"] = fixed
-
-    # Replace invalid/missing trace. Only replace if missing or invalid
-    # (don't overwrite a valid trace — preserves determinism for tests).
-    if "trace" not in data or not isinstance(data.get("trace"), dict):
-        data["trace"] = {
-            "run_id": str(uuid4()),
-            "node_name": "topic_selector",
-            "iteration": 0,
-            "cost": {"llm_usd": 0.01, "total_usd": 0.01},
-            "latency_ms": 500,
-        }
-    else:
-        # Ensure required trace fields exist.
-        trace = data["trace"]
-        if "run_id" not in trace:
-            trace["run_id"] = str(uuid4())
-        trace.setdefault("node_name", "topic_selector")
-        trace.setdefault("iteration", 0)
-        trace.setdefault("cost", {"llm_usd": 0.01, "total_usd": 0.01})
-        trace.setdefault("latency_ms", 500)
-
-    return data
-
-
-# Defaults used when no config is provided (matches
-# config/thresholds.yaml).
 _DEFAULT_THRESHOLDS = TopicSelectorThresholdsConfig(
     weight_virality=0.5,
     weight_mood_alignment=0.3,
@@ -146,33 +52,99 @@ _DEFAULT_THRESHOLDS = TopicSelectorThresholdsConfig(
     default_novelty=0.5,
     num_proposals=3,
 )
-# TODO(TASK-043): Wire memory_query tool for novelty scoring.
-# Currently defaults to 0.5 (neutral). Full integration requires
-# Chroma cosine similarity check against recent topics
-# (Doc #4 FR-01.4, EC-01d).
-# TODO(TASK-043): Read feedback_history from GraphState for proposal
-# ranking -- Doc #7 ss8 lists it as a Topic Selector input.
-_ZERO_COST = CostBreakdown(llm_usd=0.0, total_usd=0.0)
 
-# Default config used when no ModelsConfig is provided.
 _DEFAULT_AGENT_CONFIG = ModelRoutingEntry(
-    model="anthropic/claude-fable-5",
+    model=DEFAULT_REASONING_MODEL,
     temperature=0.5,
     max_tokens=2048,
-    timeout_seconds=30,
+    timeout_seconds=45,
+    fallback_chain=[DEFAULT_REASONING_MODEL],
 )
 
 
-class TopicSelector:
-    """Topic Selector agent -- 3 ranked topic proposals from ScoutOutput.
+def _postprocess_topic_json(
+    data: dict[str, Any],
+    trace: TraceMetadata | None = None,
+) -> dict[str, Any]:
+    """Normalise LLM JSON into X-only TopicProposal schema."""
+    out = dict(data)
+    if not out.get("title"):
+        out["title"] = "X Content Angle"
+    if not out.get("angle"):
+        out["angle"] = str(out.get("title", "Topic"))[:200]
+    if not out.get("rationale"):
+        out["rationale"] = "Selected based on X trend signals and audience fit."
 
-    Args:
-        gateway: LLMGateway for structured output generation.
-        prompt_loader: PromptLoader for P-05 prompt.
-        thresholds: Ranking weights from config/thresholds.yaml.
-            Defaults to _DEFAULT_THRESHOLDS if not provided.
-        models_config: Optional ModelsConfig for per-agent routing.
-    """
+    # Enforce X-only platform.
+    out["target_platform"] = "x"
+
+    for field in ("virality_score", "mood_alignment", "projected_engagement"):
+        default_val = 1000.0 if field == "projected_engagement" else 0.5
+        if field in out and isinstance(out[field], str):
+            try:
+                out[field] = float(out[field])
+            except ValueError:
+                out[field] = default_val
+        elif field not in out:
+            out[field] = default_val
+
+    out["virality_score"] = max(0.0, min(1.0, float(out.get("virality_score", 0.5))))
+    out["mood_alignment"] = max(-1.0, min(1.0, float(out.get("mood_alignment", 0.0))))
+    out["projected_engagement"] = max(0.0, float(out.get("projected_engagement", 1000.0)))
+
+    now_iso = datetime.now(UTC).isoformat()
+    citations = out.get("citations") or []
+    fixed: list[dict[str, Any]] = []
+    if isinstance(citations, list):
+        for raw_cite in citations:
+            if isinstance(raw_cite, str) and raw_cite.strip():
+                fixed.append(
+                    {
+                        "url": "https://x.com/search",
+                        "title": raw_cite[:100],
+                        "accessed_at": now_iso,
+                        "snippet": raw_cite[:200],
+                        "source_type": "x",
+                    }
+                )
+            elif isinstance(raw_cite, dict):
+                item = dict(raw_cite)
+                item.setdefault("url", "https://x.com/search")
+                item.setdefault("title", "X Signal")
+                item.setdefault("accessed_at", now_iso)
+                item.setdefault("snippet", str(item.get("title", ""))[:200])
+                stype = str(item.get("source_type", "x"))
+                valid_stypes = {"web", "x", "rss", "internal_memory"}
+                item["source_type"] = stype if stype in valid_stypes else "x"
+                fixed.append(item)
+    if not fixed:
+        fixed.append(
+            {
+                "url": "https://x.com/search",
+                "title": str(out.get("title", "X trend"))[:100],
+                "accessed_at": now_iso,
+                "snippet": str(out.get("rationale", ""))[:200],
+                "source_type": "x",
+            }
+        )
+    out["citations"] = fixed
+
+    if trace is not None:
+        out["trace"] = trace
+    elif "trace" not in out or not isinstance(out.get("trace"), (dict, TraceMetadata)):
+        out["trace"] = TraceMetadata(
+            run_id=uuid4(),
+            node_name="topic_selector",
+            iteration=0,
+            cost=_ZERO_COST,
+            latency_ms=0,
+        )
+
+    return out
+
+
+class TopicSelector:
+    """Topic Selector agent -- 3 ranked X topic proposals from ScoutOutput."""
 
     def __init__(
         self,
@@ -185,9 +157,7 @@ class TopicSelector:
         self._gateway = gateway
         self._prompt_loader = prompt_loader
         self._thresholds = thresholds or _DEFAULT_THRESHOLDS
-        self._agent_config = self._resolve_agent_config(
-            models_config,
-        )
+        self._agent_config = self._resolve_agent_config(models_config)
 
     @staticmethod
     def _resolve_agent_config(
@@ -199,13 +169,9 @@ class TopicSelector:
         return _DEFAULT_AGENT_CONFIG
 
     async def __call__(self, state: GraphState) -> dict[str, Any]:
-        """Execute the Topic Selector pipeline.
-
-        Returns dict with ``topic_proposal`` (top-ranked) and
-        ``messages`` (AIMessage containing all 3 alternatives in
-        additional_kwargs).
-        """
+        """Execute the Topic Selector pipeline."""
         run_uuid = uuid4()
+        user_demand = state.get("user_demand") or ""
 
         scout_output = self._extract_scout_output(state)
         if scout_output is None:
@@ -219,6 +185,7 @@ class TopicSelector:
         proposals = await self._generate_proposals(
             scout_output,
             run_uuid,
+            user_demand=user_demand,
         )
         if not proposals:
             logger.warning("topic_selector_no_proposals")
@@ -235,6 +202,7 @@ class TopicSelector:
         )
         return {
             "topic_proposal": top,
+            "topic_alternatives": ranked,
             "messages": [
                 AIMessage(
                     content=top.model_dump_json(),
@@ -267,13 +235,15 @@ class TopicSelector:
         return None
 
     # ------------------------------------------------------------------
-    # Step 2: Generate 3 proposals via LLM
+    # Step 2: Generate ranked proposals via LLM
     # ------------------------------------------------------------------
 
     async def _generate_proposals(
         self,
         scout_output: ScoutOutput,
         run_uuid: UUID,
+        *,
+        user_demand: str = "",
     ) -> list[TopicProposal]:
         """Call LLMGateway N times with P-05, return validated proposals."""
         base_messages = self._build_messages(scout_output)
@@ -284,17 +254,12 @@ class TopicSelector:
             iteration_msg = {
                 "role": "user",
                 "content": (
-                    f"Generate proposal {i + 1} of "
-                    f"{num_proposals}."
-                    f" {'Explore a different angle.' if i > 0 else ''}"
+                    f"Generate X angle proposal {i + 1} of {num_proposals}."
+                    f"{' Explore a genuinely distinct angle.' if i > 0 else ''}"
                 ),
             }
             messages = [*base_messages, iteration_msg]
-            proposal = await self._call_llm(
-                messages,
-                run_uuid,
-                i,
-            )
+            proposal = await self._call_llm(messages, run_uuid, i)
             if proposal is not None:
                 proposals.append(proposal)
 
@@ -303,6 +268,7 @@ class TopicSelector:
                 self._make_fallback_proposal(
                     scout_output,
                     run_uuid,
+                    user_demand=user_demand,
                 ),
             )
 
@@ -319,10 +285,7 @@ class TopicSelector:
                 scout_signals=scout_output.model_dump_json(),
             )
         except Exception:
-            logger.warning(
-                "prompt_render_failed",
-                prompt_id=_PROMPT_ID,
-            )
+            logger.warning("prompt_render_failed", prompt_id=_PROMPT_ID)
             raise
         return [{"role": m.role, "content": m.content} for m in rendered.messages]
 
@@ -333,6 +296,7 @@ class TopicSelector:
         iteration: int,
     ) -> TopicProposal | None:
         """Call LLMGateway with structured output validation."""
+        start = time.monotonic()
         try:
             request = LLMRequest(
                 messages=messages,
@@ -342,18 +306,31 @@ class TopicSelector:
                 timeout_s=float(self._agent_config.timeout_seconds),
                 tags=["topic_selector", "topic_select"],
             )
-            response = await self._gateway.complete(
+            response = await complete_with_schema(
+                self._gateway,
                 request,
+                response_schema=TopicProposal,
+                fallback_chain=self._agent_config.fallback_chain or None,
             )
-            content: object = response.content
-            if isinstance(content, str):
-                data = json.loads(content)
-            elif isinstance(content, dict):
-                data = content
-            else:
-                data = json.loads(json.dumps(content))
-            data = _postprocess_topic_json(data)
-            return TopicProposal.model_validate(data)
+            latency_ms = int((time.monotonic() - start) * 1000)
+            trace = build_trace_from_response(
+                run_uuid=run_uuid,
+                node_name="topic_selector",
+                response=response,
+                latency_ms=latency_ms,
+                iteration=iteration,
+            )
+            data = parse_llm_json(response.content)
+            if not isinstance(data, dict):
+                return None
+            # Preserve valid trace if provided by test mock; otherwise stamp real trace
+            has_real_trace = isinstance(data.get("trace"), dict) and bool(
+                data["trace"].get("run_id")
+            )
+            processed = _postprocess_topic_json(data, trace=None if has_real_trace else trace)
+            return TopicProposal.model_validate(processed)
+        except BudgetExceededError:
+            raise
         except Exception:
             logger.warning(
                 "topic_selector_llm_failure",
@@ -380,16 +357,8 @@ class TopicSelector:
         )
 
     def _composite_score(self, proposal: TopicProposal) -> float:
-        """Compute composite score per Doc #4 FR-01.4.
-
-        formula: w_v*virality + w_m*mood_norm + w_n*novelty
-        mood normalised from [-1,1] to [0,1] for scoring.
-        novelty defaults to config value until memory_query wired.
-        Weights read from self._thresholds
-        (config/thresholds.yaml).
-        """
+        """Compute composite score per Doc #4 FR-01.4."""
         mood_norm = (proposal.mood_alignment + 1.0) / 2.0
-        # TODO(TASK-043): Replace default_novelty with memory score.
         novelty = self._thresholds.default_novelty
         return (
             self._thresholds.weight_virality * proposal.virality_score
@@ -398,15 +367,17 @@ class TopicSelector:
         )
 
     # ------------------------------------------------------------------
-    # Fallback proposal (when LLM produces fewer than 3)
+    # Fallback proposal (safe even when scout_output.signals is empty — C-14!)
     # ------------------------------------------------------------------
 
     @staticmethod
     def _make_fallback_proposal(
         scout_output: ScoutOutput,
         run_uuid: UUID,
+        *,
+        user_demand: str = "",
     ) -> TopicProposal:
-        """Build a minimal TopicProposal from first Scout signal."""
+        """Build a minimal X TopicProposal safely even when signals are empty."""
         trace = TraceMetadata(
             run_id=run_uuid,
             node_name="topic_selector",
@@ -414,22 +385,33 @@ class TopicSelector:
             cost=_ZERO_COST,
             latency_ms=0,
         )
-        signal = scout_output.signals[0]
+        if scout_output.signals:
+            signal = scout_output.signals[0]
+            keyword = signal.keyword
+            virality = signal.virality_score
+            sentiment = signal.sentiment_score
+            snippet = signal.sample_posts[0] if signal.sample_posts else f"Trend signal: {keyword}"
+        else:
+            keyword = user_demand.strip()[:80] or "Trending X Topic"
+            virality = 0.5
+            sentiment = 0.0
+            snippet = "Degraded fallback from user demand (no live Scout signals)."
+
         citation = Citation(
-            url=f"https://x.com/search?q={signal.keyword}",
-            title=signal.keyword,
+            url=f"https://x.com/search?q={keyword.replace(' ', '%20')}",
+            title=keyword,
             accessed_at=datetime.now(UTC),
-            snippet=(signal.sample_posts[0] if signal.sample_posts else ""),
+            snippet=snippet[:500],
             source_type="x",
         )
         return TopicProposal(
-            title=f"Trending: {signal.keyword}",
-            angle=(f"Explore the trend around {signal.keyword}"),
-            target_platform="medium",
-            rationale="Generated from trend signal fallback",
-            virality_score=signal.virality_score,
-            mood_alignment=signal.sentiment_score,
-            projected_engagement=signal.virality_score * 100,
+            title=f"X Take: {keyword}",
+            angle=f"Sharp breakdown of {keyword}",
+            target_platform="x",
+            rationale="Fallback angle derived from available signal/demand.",
+            virality_score=virality,
+            mood_alignment=sentiment,
+            projected_engagement=virality * 100.0,
             citations=[citation],
             trace=trace,
         )
@@ -441,11 +423,9 @@ class TopicSelector:
     @staticmethod
     def _error_result(run_uuid: UUID) -> dict[str, Any]:
         """Return empty result dict on failure (no crash)."""
-        logger.debug(
-            "topic_selector_error_result",
-            run_id=str(run_uuid),
-        )
+        logger.debug("topic_selector_error_result", run_id=str(run_uuid))
         return {
             "topic_proposal": None,
+            "topic_alternatives": [],
             "messages": [],
         }

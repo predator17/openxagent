@@ -38,8 +38,8 @@ def _make_flag(
     severity: str = "low",
 ) -> SafetyFlag:
     return SafetyFlag(
-        category=category,  # type: ignore[arg-type]
-        severity=severity,  # type: ignore[arg-type]
+        category=category,
+        severity=severity,
         description="A test safety flag description",
         source_text_snippet="some text",
     )
@@ -64,24 +64,33 @@ class TestSafetyFlag:
             "bias",
             "policy_risk",
             "misinformation",
-            "wechat_policy",
+            "x_policy",
             "pii_leak",
             "prompt_injection",
         ],
     )
     def test_category_seven_values(self, cat: str) -> None:
         f = SafetyFlag(
-            category=cat,  # type: ignore[arg-type]
+            category=cat,
             severity="low",
             description="A test safety flag description",
             source_text_snippet="text",
         )
         assert f.category == cat
 
+    def test_wechat_policy_category_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="literal"):
+            SafetyFlag(
+                category="wechat_policy",
+                severity="low",
+                description="A test safety flag description",
+                source_text_snippet="text",
+            )
+
     def test_invalid_category_rejected(self) -> None:
         with pytest.raises(ValidationError, match="literal"):
             SafetyFlag(
-                category="invalid",  # type: ignore[arg-type]
+                category="invalid",
                 severity="low",
                 description="A test safety flag description",
                 source_text_snippet="text",
@@ -91,7 +100,7 @@ class TestSafetyFlag:
     def test_severity_three_values(self, sev: str) -> None:
         f = SafetyFlag(
             category="toxicity",
-            severity=sev,  # type: ignore[arg-type]
+            severity=sev,
             description="A test safety flag description",
             source_text_snippet="text",
         )
@@ -232,27 +241,20 @@ class TestSafetyOutput:
                 passed=(action == "approve"),
                 risk_score=0.1,
                 recommended_action=action,
-                wechat_policy_safe=True,
                 flags=[],
                 trace=_trace(),
             )
             assert so.recommended_action == action
 
-    def test_prd_anchor_ct_safety_002(self) -> None:
-        """CT-safety-002: five frozen fields required; Doc #7 additions have defaults."""
+    def test_x_only_fields_ct_safety_002(self) -> None:
+        """CT-safety-002: X-only safety fields (no wechat_policy_safe or cn_classifier_version)."""
         fields = SafetyOutput.model_fields
-        for frozen in (
-            "passed",
-            "risk_score",
-            "flags",
-            "wechat_policy_safe",
-            "recommended_action",
-        ):
-            assert frozen in fields, f"Missing frozen field: {frozen}"
-        # Verify addition fields actually have defaults
+        for required in ("passed", "risk_score", "flags", "recommended_action"):
+            assert required in fields, f"Missing field: {required}"
+        assert "wechat_policy_safe" not in fields
+        assert "cn_classifier_version" not in fields
         assert fields["risk_threshold"].default == 0.7
         assert fields["moderation_models"].default_factory is not None
-        assert fields["cn_classifier_version"].default is None
         assert fields["trace"].default_factory is not None
 
     def test_high_severity_forces_block(self) -> None:
@@ -261,7 +263,6 @@ class TestSafetyOutput:
                 passed=False,
                 risk_score=0.9,
                 recommended_action="revise",
-                wechat_policy_safe=True,
                 flags=[_make_flag(severity="high")],
                 trace=_trace(),
             )
@@ -271,7 +272,6 @@ class TestSafetyOutput:
             passed=False,
             risk_score=0.9,
             recommended_action="block",
-            wechat_policy_safe=True,
             flags=[_make_flag(severity="high")],
             trace=_trace(),
         )
@@ -283,7 +283,6 @@ class TestSafetyOutput:
                 passed=True,
                 risk_score=0.1,
                 recommended_action="revise",
-                wechat_policy_safe=True,
                 flags=[],
                 trace=_trace(),
             )
@@ -295,18 +294,17 @@ class TestSafetyOutput:
                 passed=False,
                 risk_score=0.3,
                 recommended_action="approve",
-                wechat_policy_safe=True,
                 flags=[],
                 trace=_trace(),
             )
 
-    def test_wechat_unsafe_forbids_approve(self) -> None:
-        with pytest.raises(ValidationError, match="wechat_policy_safe=False"):
+    def test_legacy_wechat_field_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="Extra inputs"):
             SafetyOutput(
                 passed=True,
                 risk_score=0.1,
                 recommended_action="approve",
-                wechat_policy_safe=False,
+                wechat_policy_safe=True,  # type: ignore[call-arg]
                 flags=[],
                 trace=_trace(),
             )
@@ -317,7 +315,6 @@ class TestSafetyOutput:
                 passed=True,
                 risk_score=1.5,
                 recommended_action="approve",
-                wechat_policy_safe=True,
                 flags=[],
                 trace=_trace(),
             )
@@ -327,7 +324,6 @@ class TestSafetyOutput:
             passed=True,
             risk_score=1.0,
             recommended_action="approve",
-            wechat_policy_safe=True,
             flags=[],
             trace=_trace(),
         )
@@ -338,7 +334,6 @@ class TestSafetyOutput:
             passed=True,
             risk_score=0.0,
             recommended_action="approve",
-            wechat_policy_safe=True,
             flags=[],
             trace=_trace(),
         )
@@ -350,7 +345,6 @@ class TestSafetyOutput:
                 passed=True,
                 risk_score=-0.1,
                 recommended_action="approve",
-                wechat_policy_safe=True,
                 flags=[],
                 trace=_trace(),
             )
@@ -361,7 +355,6 @@ class TestSafetyOutput:
                 passed=True,
                 risk_score=0.1,
                 recommended_action="approve",
-                wechat_policy_safe=True,
                 flags=[],
                 trace=_trace(),
                 risk_threshold=1.5,
@@ -372,7 +365,6 @@ class TestSafetyOutput:
             passed=True,
             risk_score=0.1,
             recommended_action="approve",
-            wechat_policy_safe=True,
             flags=[],
             trace=_trace(),
         )
@@ -383,29 +375,16 @@ class TestSafetyOutput:
             passed=True,
             risk_score=0.1,
             recommended_action="approve",
-            wechat_policy_safe=True,
             flags=[],
             trace=_trace(),
         )
         assert so.moderation_models == []
-
-    def test_cn_classifier_version_default_none(self) -> None:
-        so = SafetyOutput(
-            passed=True,
-            risk_score=0.1,
-            recommended_action="approve",
-            wechat_policy_safe=True,
-            flags=[],
-            trace=_trace(),
-        )
-        assert so.cn_classifier_version is None
 
     def test_trace_default_unset(self) -> None:
         so = SafetyOutput(
             passed=True,
             risk_score=0.1,
             recommended_action="approve",
-            wechat_policy_safe=True,
             flags=[],
         )
         assert so.trace == TraceMetadata.unset()
@@ -415,7 +394,6 @@ class TestSafetyOutput:
             passed=True,
             risk_score=0.1,
             recommended_action="approve",
-            wechat_policy_safe=True,
             flags=[],
         )
         assert so.schema_version == "1.0"
@@ -432,7 +410,6 @@ class TestSafetyOutput:
             passed=False,
             risk_score=0.8,
             recommended_action="block",
-            wechat_policy_safe=True,
             flags=flags,
             trace=_trace(),
         )
@@ -445,7 +422,6 @@ class TestSafetyOutput:
             passed=False,
             risk_score=0.0,
             recommended_action="block",
-            wechat_policy_safe=True,
             flags=[_make_flag(severity="high")],
             trace=_trace(),
         )
@@ -458,12 +434,10 @@ class TestSafetyOutput:
             passed=True,
             risk_score=0.1,
             recommended_action="approve",
-            wechat_policy_safe=True,
         )
         assert so.flags == []
         assert so.risk_threshold == 0.7
         assert so.moderation_models == []
-        assert so.cn_classifier_version is None
         assert so.trace == TraceMetadata.unset()
 
     def test_json_roundtrip(self) -> None:
@@ -471,7 +445,6 @@ class TestSafetyOutput:
             passed=True,
             risk_score=0.2,
             recommended_action="approve",
-            wechat_policy_safe=True,
             flags=[],
             trace=_trace(),
         )
@@ -481,5 +454,4 @@ class TestSafetyOutput:
         assert restored.risk_score == so.risk_score
         assert restored.recommended_action == so.recommended_action
         assert restored.risk_threshold == so.risk_threshold
-        assert restored.wechat_policy_safe == so.wechat_policy_safe
         assert restored.schema_version == "1.0"

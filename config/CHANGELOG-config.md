@@ -8,6 +8,20 @@ entry here and a semver-bumped filename (for versioned configs).
 
 ---
 
+## [default] - 2026-12-22 (X-only & Gemini Neon unification)
+
+### Changed
+- `default.yaml`: lowered `cost.per_run_cap_usd` to `5.0`, removed `wechat_always_requires_approval`, unified `llm_fallback_chain` to `google/gemini-4-neon`.
+- `models.yaml`: unified all 12 agents and defaults to `google/gemini-4-neon`.
+- `visual-providers.yaml`: replaced legacy providers with `openrouter.image` (`google/gemini-nano-banana-3`), `openrouter.video` (`google/veo-3.1-lite`), and explicit offline fallbacks (`llm.image_gen`, `ffmpeg.video`).
+- `routing-v1.0.yaml`: fixed priority inversions (`P65`/`P50`/`P45`/`P8`/`P4`/`P35`/`P3`) and added `topic_checkpoint`, `visual`, `safety`, and `critic -> researcher` rules.
+- `prompts.lock.yaml`: removed `P-10` (`draft_wechat`), replaced `P-09`/`P-24` with X-only variants (`draft_x`, `x_format`), added `P-13` (`visual_artist.image_prompt`) and `P-21` (`safety.safety_eval`), fixed `P-12`, and added SHA-256 hashes.
+
+### Removed
+- `safety-cn-v1.0.yaml`: removed WeChat/China safety config (system is 100% X-only).
+
+---
+
 ## [default] - 2026-06-19 (integrity audit)
 
 ### Changed

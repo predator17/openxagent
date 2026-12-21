@@ -1,20 +1,14 @@
-"""Scheduled trend scanning (TASK-043).
+"""Scheduled trend scanning (100% X-only).
 
-Cron-style scheduler for Scout (Req 7) — hourly WeChat hot-search,
-real-time X stream, daily web/RSS digest. Uses an injectable clock
-for deterministic virtual-clock tests.
-
-References:
-    - PRD §Trend/Mood Scanning
-    - Doc #11 §9 (Daily Operations) + §20 (Memory/Scout Operations)
-    - Doc #9 AT-079..AT-088 (Trends/Moods, Req 7)
-    - F-07
+Cron-style scheduler for Scout — hourly X trending digest, real-time X
+stream (5-minute cadence), and daily web/RSS digest. Uses an injectable
+clock for deterministic virtual-clock tests.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import structlog
@@ -24,9 +18,9 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger(__name__)
 
-# PRD §Trend/Mood Scanning cadence.
-SCAN_INTERVALS = {
-    "wechat_hot": timedelta(hours=1),
+# X-only trend scanning cadence.
+SCAN_INTERVALS: dict[str, timedelta] = {
+    "x_trending": timedelta(hours=1),
     "x_stream": timedelta(minutes=5),
     "web_rss": timedelta(days=1),
 }
@@ -43,16 +37,14 @@ class ScanSchedule:
 
 @dataclass
 class TrendScheduler:
-    """Scheduler for periodic trend scans (TASK-043).
+    """Scheduler for periodic X & web trend scans.
 
     Uses an injectable ``now_fn`` for deterministic virtual-clock tests.
-    Production uses ``datetime.now(UTC)``; tests inject a fixed clock.
+    Production defaults to ``datetime.now(UTC)``.
     """
 
     schedules: dict[str, ScanSchedule] = field(default_factory=dict)
-    now_fn: Callable[[], datetime] = field(
-        default_factory=lambda: lambda: datetime.fromisoformat("2026-01-01T00:00:00+00:00")
-    )
+    now_fn: Callable[[], datetime] = field(default_factory=lambda: lambda: datetime.now(UTC))
 
     def __post_init__(self) -> None:
         """Initialize default schedules if empty."""

@@ -1,9 +1,10 @@
 """LLM Gateway -- OpenRouter primary + LiteLLM fallback chain.
 
-Single entry point for all LLM calls. Uses LiteLLM for
-provider-agnostic completion with OpenRouter slugs, cost tracking,
-and structured-output validation. Delegates fallback traversal
-to :class:`FallbackChain` (ADR-0009).
+Single entry point for all LLM calls. Uses LiteLLM for provider-agnostic
+completion with OpenRouter slugs (default ``google/gemini-4-neon``),
+iron-clad pre-flight budget checks, authoritative cost extraction (OpenRouter
+``usage.cost`` -> LiteLLM price map -> verified local table -> fail-safe),
+JSON repair, and structured-output validation.
 
 References: PRD Tech Stack, HLD section 10, ADR-0009, ADR-0010,
 Doc #7 section 20, Doc #9 section 6.
@@ -12,7 +13,10 @@ Doc #7 section 20, Doc #9 section 6.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+import math
 from pathlib import Path
+import re
+import time
 from typing import Any, cast
 
 import litellm
@@ -32,29 +36,154 @@ from pred17ator.llm._gateway_types import (
     validate_structured_output,
 )
 from pred17ator.models.base import CostBreakdown, ModelId, StrictModel
-from pred17ator.models.errors import ErrorEnvelope, LLMError
+from pred17ator.models.errors import BudgetExceededError, ErrorEnvelope, LLMError
 
 # Re-export request/response models for backward compatibility.
-__all__ = ["LLMGateway", "LLMRequest", "LLMResponse"]
+__all__ = ["MODEL_PRICING_PER_1M", "LLMGateway", "LLMRequest", "LLMResponse"]
 
 logger = structlog.get_logger(__name__)
 
 _CONFIG_DIR_HINT = "config"
+
+# Verified OpenRouter USD pricing per 1,000,000 tokens: (prompt_usd, completion_usd).
+# Used when OpenRouter omits usage.cost and litellm.completion_cost() lacks the slug.
+MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
+    "google/gemini-4-neon": (3.00, 15.00),
+    "google/gemini-nano-banana-3": (1.50, 7.50),
+    "google/gemini-2.5-flash": (0.30, 2.50),
+    "google/gemini-2.5-pro": (1.25, 10.00),
+    "anthropic/claude-sonnet-4": (3.00, 15.00),
+}
+
+_FALLBACK_RATE_PER_1M: tuple[float, float] = (3.00, 15.00)
+_UNKNOWN_USAGE_FLOOR_USD: float = 0.001
+_CORRECTIVE_ERROR_MAX_CHARS: int = 1000
+
+_PYDANTIC_URL_RE = re.compile(r"\s*For further information visit https?://\S+", re.IGNORECASE)
+_PYDANTIC_INPUT_RE = re.compile(r",?\s*input_value=.*?(?=,\s*input_type=|\])", re.DOTALL)
+
+
+def _clean_validation_error(message: str, *, max_chars: int = _CORRECTIVE_ERROR_MAX_CHARS) -> str:
+    """Strip noisy Pydantic ``input_value`` dumps and help URLs from error text."""
+    cleaned = _PYDANTIC_URL_RE.sub("", message)
+    cleaned = _PYDANTIC_INPUT_RE.sub("", cleaned)
+    cleaned = " ".join(cleaned.split())
+    if len(cleaned) > max_chars:
+        return cleaned[: max_chars - 3].rstrip() + "..."
+    return cleaned
+
+
+def _build_corrective_retry_content(
+    error_message: str,
+    response_schema: type[StrictModel] | None,
+) -> str:
+    """Build an actionable corrective retry prompt with allowed schema keys."""
+    cleaned = _clean_validation_error(error_message)
+    schema_hint = ""
+    if response_schema is not None:
+        allowed_keys = sorted(response_schema.model_fields.keys())
+        required_keys = sorted(
+            name for name, field in response_schema.model_fields.items() if field.is_required()
+        )
+        schema_hint = (
+            f" Allowed top-level JSON keys: {allowed_keys}. Required keys: {required_keys}."
+        )
+    return (
+        f"Your previous reply failed schema validation: {cleaned}."
+        f"{schema_hint} "
+        "Reply again with ONLY valid JSON matching the requested schema — "
+        "no prose, no code fences."
+    )
+
+
+def _as_real_number(value: Any) -> float | None:  # noqa: ANN401
+    """Return *value* as a finite non-negative float, ignoring mocks/booleans."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        fval = float(value)
+        if math.isfinite(fval) and fval >= 0.0:
+            return fval
+    return None
+
+
+def _extract_usage_tokens(response: Any) -> tuple[int, int, int]:  # noqa: ANN401
+    """Extract (prompt_tokens, completion_tokens, reasoning_tokens) safely."""
+    usage = getattr(response, "usage", None)
+    if usage is None:
+        return 0, 0, 0
+
+    def _get(obj: Any, key: str) -> Any:  # noqa: ANN401
+        if isinstance(obj, dict):
+            return obj.get(key)
+        return getattr(obj, key, None)
+
+    p_raw = _as_real_number(_get(usage, "prompt_tokens"))
+    c_raw = _as_real_number(_get(usage, "completion_tokens"))
+    prompt_tokens = int(p_raw) if p_raw is not None else 0
+    completion_tokens = int(c_raw) if c_raw is not None else 0
+
+    reasoning_tokens = 0
+    details = _get(usage, "completion_tokens_details")
+    if details is not None:
+        r_raw = _as_real_number(_get(details, "reasoning_tokens"))
+        if r_raw is not None:
+            reasoning_tokens = int(r_raw)
+
+    return prompt_tokens, completion_tokens, reasoning_tokens
+
+
+def _extract_openrouter_cost(response: Any) -> float | None:  # noqa: ANN401
+    """Read authoritative USD cost returned by OpenRouter ``usage.cost``."""
+    usage = getattr(response, "usage", None)
+    if usage is not None:
+        raw = usage.get("cost") if isinstance(usage, dict) else getattr(usage, "cost", None)
+        cost = _as_real_number(raw)
+        if cost is not None:
+            return cost
+
+    hidden = getattr(response, "_hidden_params", None)
+    if isinstance(hidden, dict):
+        cost = _as_real_number(hidden.get("response_cost"))
+        if cost is not None and cost > 0.0:
+            return cost
+
+    return None
+
+
+def _estimate_cost_from_tokens(
+    model: str,
+    prompt_tokens: int,
+    completion_tokens: int,
+) -> float:
+    """Estimate USD cost from token counts using our local verified table."""
+    canonical = model.removeprefix("openrouter/")
+    in_rate, out_rate = MODEL_PRICING_PER_1M.get(canonical, _FALLBACK_RATE_PER_1M)
+    return (prompt_tokens * in_rate + completion_tokens * out_rate) / 1_000_000.0
 
 
 class LLMGateway:
     """Single entry point for all LLM completions.
 
     Manages model routing, fallback chain traversal, structured-output
-    validation, and cost tracking via LiteLLM.
+    validation, pre-flight budget enforcement, and exact cost tracking.
 
     Args:
         config: ConfigLoader or None (creates default pointing at
             ``config/``).
+        cost_tracker: Optional CostTracker for pre-flight and per-call
+            budget enforcement.
+        thread_id: Optional campaign thread identifier for budget tracking.
     """
 
-    def __init__(self, config: ConfigLoader | None = None) -> None:
-        """Initialise the gateway with a config loader."""
+    def __init__(
+        self,
+        config: ConfigLoader | None = None,
+        *,
+        cost_tracker: Any | None = None,  # noqa: ANN401
+        thread_id: str | None = None,
+    ) -> None:
+        """Initialise the gateway with a config loader and optional tracker."""
         if config is not None:
             self._config = config
         else:
@@ -64,10 +193,8 @@ class LLMGateway:
             )
         self._models_cache: ModelsConfig | None = None
         self._fallback_chain = FallbackChain()
-        # Audit F-53: cost sink — when set, every completion's cost is
-        # recorded so CostTracker/check_budget see real spend.
-        self.cost_tracker: Any | None = None
-        self.thread_id: str | None = None
+        self.cost_tracker: Any | None = cost_tracker
+        self.thread_id: str | None = thread_id
 
     async def complete(
         self,
@@ -75,24 +202,22 @@ class LLMGateway:
         response_schema: type[StrictModel] | None = None,
         fallback_chain: list[str] | None = None,
     ) -> LLMResponse:
-        """Execute an LLM completion with fallback chain.
+        """Execute an LLM completion with fallback chain and budget guard.
 
-        Delegates fallback traversal to :class:`FallbackChain`.
-        On structured-output validation failure, retries once on the
-        same model per Doc #7 section 20.2 before escalating.
+        Pre-flight checks ``cost_tracker.check_budget(thread_id)`` before every
+        network call and records every paid call (including failed retries and
+        exhausted fallbacks) immediately upon return.
 
         Args:
             request: Typed request envelope.
-            response_schema: Optional Pydantic model for structured
-                output.
-            fallback_chain: Optional per-prompt chain (Doc #8 §4,
-                ``PromptFile.fallback_chain``).  Overrides the global
-                default from models.yaml; order is frozen (ADR-0009).
+            response_schema: Optional Pydantic model for structured output.
+            fallback_chain: Optional per-prompt chain overriding models.yaml.
 
         Returns:
             Typed response envelope with cost and fallback metadata.
 
         Raises:
+            BudgetExceededError: Immediately if budget cap is reached.
             LLMError: When all models in the chain fail or structured
                 output validation fails after retries.
         """
@@ -120,16 +245,6 @@ class LLMGateway:
             call_fn=call_fn,
         )
         resp = cast("LLMResponse", result)
-        # Audit F-53: feed the tracker (previously record_call had ZERO
-        # callers — the $20 cap and 80% warning were dead code).
-        if self.cost_tracker is not None and self.thread_id is not None:
-            agent_tag = request.tags[0] if request.tags else "unknown"
-            self.cost_tracker.record_call(
-                thread_id=self.thread_id,
-                agent=agent_tag,
-                cost_usd=resp.cost.total_usd,
-            )
-        # Patch fallback_chain_used with actual models tried.
         return LLMResponse(
             content=resp.content,
             model_used=resp.model_used,
@@ -150,6 +265,45 @@ class LLMGateway:
             return list(prompt_chain)
         return list(self._get_models_config().defaults.fallback_chain)
 
+    def _preflight_budget_check(self) -> None:
+        """Block any paid LLM call before dispatch when budget is exhausted."""
+        if self.cost_tracker is not None and self.thread_id is not None:
+            self.cost_tracker.check_budget(self.thread_id)
+
+    def _record_cost(
+        self,
+        *,
+        agent: str,
+        model: str,
+        cost_usd: float,
+        prompt_tokens: int,
+        completion_tokens: int,
+        latency_ms: int,
+        status: str,
+    ) -> None:
+        """Record a paid LLM call into ``cost_tracker`` (if configured)."""
+        if self.cost_tracker is None or self.thread_id is None:
+            return
+        try:
+            self.cost_tracker.record_call(
+                thread_id=self.thread_id,
+                agent=agent,
+                cost_usd=cost_usd,
+                model=model,
+                modality="text",
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                latency_ms=latency_ms,
+                status=status,
+            )
+        except TypeError:
+            # Backward compatibility for minimal mock cost trackers in tests.
+            self.cost_tracker.record_call(
+                thread_id=self.thread_id,
+                agent=agent,
+                cost_usd=cost_usd,
+            )
+
     async def _call_with_structured_retry(
         self,
         model: ModelId,
@@ -159,8 +313,10 @@ class LLMGateway:
     ) -> LLMResponse:
         """Call a single model, retrying on validation failure.
 
-        Per Doc #7 section 20.2: on validation failure, trigger one
-        corrective re-prompt on the same model before escalating.
+        Per Doc #7 section 20.2: on validation failure, trigger one corrective
+        re-prompt on the same model before escalating. Wasted spend from failed
+        attempts is already recorded in ``cost_tracker`` and folded into the
+        returned ``CostBreakdown``.
         """
         attempts = 0
         wasted_cost_usd = 0.0
@@ -174,9 +330,6 @@ class LLMGateway:
                     response_schema=response_schema,
                 )
                 if wasted_cost_usd > 0.0:
-                    # AT-101..103 (audit F-11): failed validation attempts
-                    # still cost money — fold them into the reported
-                    # breakdown.
                     resp = LLMResponse(
                         content=resp.content,
                         model_used=resp.model_used,
@@ -189,6 +342,8 @@ class LLMGateway:
                         fallback_chain_used=resp.fallback_chain_used,
                     )
                 return resp
+            except BudgetExceededError:
+                raise
             except LLMError as exc:
                 is_validation = hasattr(exc, "envelope") and (
                     exc.envelope.code == "llm.validation_failed"
@@ -196,17 +351,11 @@ class LLMGateway:
                 if is_validation and attempts < max_validation_retries:
                     attempts += 1
                     wasted_cost_usd += getattr(exc, "cost_usd", 0.0) or 0.0
-                    # Doc #7 §20.2 (audit F-33): the retry must be a
-                    # CORRECTIVE re-prompt, not a byte-identical resend
-                    # (which at low temperature deterministically
-                    # reproduces the same invalid output — paid twice).
                     corrective = {
                         "role": "user",
-                        "content": (
-                            "Your previous reply failed schema validation: "
-                            f"{exc.envelope.message[:300]}. "
-                            "Reply again with ONLY valid JSON matching the "
-                            "requested schema — no prose, no code fences."
+                        "content": _build_corrective_retry_content(
+                            exc.envelope.message,
+                            response_schema,
                         ),
                     }
                     current = current.model_copy(
@@ -221,6 +370,7 @@ class LLMGateway:
 
     async def _call_litellm(
         self,
+        *,
         model: ModelId,
         messages: list[dict[str, str]],
         temperature: float,
@@ -229,32 +379,40 @@ class LLMGateway:
         tags: list[str],
         response_schema_name: str | None = None,
         seed: int | None = None,
-    ) -> tuple[Any, float]:
-        """Call litellm.acompletion() and return (response, cost_usd)."""
-        # Prepend "openrouter/" so LiteLLM routes through OpenRouter (ADR-0001).
-        openrouter_model = f"openrouter/{model}"
+        json_mode: bool = False,
+        reasoning_effort: str | None = "low",
+    ) -> tuple[Any, float, int, int, int]:
+        """Call ``litellm.acompletion()`` with pre-flight budget guard.
+
+        Returns:
+            Tuple of ``(response, cost_usd, prompt_tokens, completion_tokens, latency_ms)``.
+        """
+        # Iron-clad pre-flight budget check before every API call.
+        self._preflight_budget_check()
+
+        openrouter_model = model if model.startswith("openrouter/") else f"openrouter/{model}"
         kwargs: dict[str, Any] = {
             "model": openrouter_model,
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
             "timeout": int(timeout_s),
+            "extra_body": {"usage": {"include": True}},
         }
         if tags:
             kwargs["metadata"] = {"tags": tags}
-        # NOTE (audit F-12): response_format / JSON mode intentionally NOT
-        # sent — not all OpenRouter models support it; validation happens
-        # post-hoc via validate_structured_output (Doc #7 §20.2).
+        if json_mode:
+            kwargs["response_format"] = {"type": "json_object"}
+        if reasoning_effort is not None:
+            kwargs["reasoning_effort"] = reasoning_effort
         if seed is not None:
             kwargs["seed"] = seed
 
+        t0 = time.monotonic()
         try:
             response = await litellm.acompletion(**kwargs)
         except Exception as exc:
             code = classify_litellm_error(exc)
-            # Audit F-39: permanent failures must fail fast — auth and
-            # bad-request errors can never succeed on another model behind
-            # the same key, so walking the chain just burns time/money.
             retryable = code not in {
                 "llm.context_too_long",
                 "llm.auth_failed",
@@ -270,19 +428,63 @@ class LLMGateway:
                 )
             ) from exc
 
+        latency_ms = int((time.monotonic() - t0) * 1000)
+        prompt_tokens, completion_tokens, _reasoning_tokens = _extract_usage_tokens(response)
+        cost_usd = self._extract_cost_usd(
+            response=response,
+            model=model,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+        )
+        return response, cost_usd, prompt_tokens, completion_tokens, latency_ms
+
+    @staticmethod
+    def _extract_cost_usd(
+        *,
+        response: Any,  # noqa: ANN401
+        model: str,
+        prompt_tokens: int,
+        completion_tokens: int,
+    ) -> float:
+        """Compute authoritative USD cost, never silently falling back to $0 on real spend."""
+        # 1. Authoritative OpenRouter usage.cost (requested via extra_body).
+        openrouter_cost = _extract_openrouter_cost(response)
+        if openrouter_cost is not None:
+            return openrouter_cost
+
+        # 2. LiteLLM built-in price map (also respects mocked completion_cost in tests).
+        litellm_failed = False
         try:
-            cost_usd = litellm.completion_cost(response)
+            litellm_cost = _as_real_number(litellm.completion_cost(response))
+            if litellm_cost is not None and litellm_cost > 0.0:
+                return litellm_cost
+            if litellm_cost is not None and prompt_tokens == 0 and completion_tokens == 0:
+                return litellm_cost
         except Exception:
-            # Audit F-34: unknown pricing must NOT silently count as
-            # free — the Supervisor's cost-cap guard depends on this
-            # accumulator. Surface it loudly for ops reconciliation.
-            cost_usd = 0.0
-            logger.warning(
-                "llm_cost_unknown",
+            litellm_failed = True
+
+        # 3. Verified local token pricing table (handles google/gemini-4-neon etc.).
+        if prompt_tokens > 0 or completion_tokens > 0:
+            est = _estimate_cost_from_tokens(model, prompt_tokens, completion_tokens)
+            logger.debug(
+                "llm_cost_estimated_from_table",
                 model=model,
-                hint="pricing missing in litellm map; spend under-reported",
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                cost_usd=round(est, 6),
             )
-        return response, cost_usd
+            return est
+
+        # 4. Conservative floor if litellm failed and usage tokens were absent.
+        if litellm_failed:
+            logger.warning(
+                "llm_cost_fallback_floor",
+                model=model,
+                floor_usd=_UNKNOWN_USAGE_FLOOR_USD,
+            )
+            return _UNKNOWN_USAGE_FLOOR_USD
+
+        return 0.0
 
     # -- Private helpers -----------------------------------------------------
 
@@ -302,8 +504,8 @@ class LLMGateway:
         request: LLMRequest,
         response_schema: type[StrictModel] | None,
     ) -> LLMResponse:
-        """Execute a single LiteLLM call and build the response."""
-        response, cost_usd = await self._call_litellm(
+        """Execute a single LiteLLM call, record spend immediately, and validate."""
+        response, cost_usd, prompt_tokens, completion_tokens, latency_ms = await self._call_litellm(
             model=model,
             messages=request.messages,
             temperature=request.temperature,
@@ -312,20 +514,47 @@ class LLMGateway:
             tags=request.tags,
             response_schema_name=request.response_schema_name,
             seed=request.seed,
+            json_mode=response_schema is not None,
+            reasoning_effort=request.reasoning_effort,
         )
 
+        agent_tag = request.tags[0] if request.tags else "unknown"
         raw_content: str = response.choices[0].message.content or ""
         finish_reason_raw: str = response.choices[0].finish_reason or ""
         finish_reason = map_finish_reason(finish_reason_raw)
 
         if response_schema is not None:
-            validated = validate_structured_output(
-                raw_content,
-                response_schema,
-            )
+            try:
+                validated = validate_structured_output(
+                    raw_content,
+                    response_schema,
+                    cost_usd=cost_usd,
+                )
+            except LLMError:
+                # Always record paid call even when structured validation fails.
+                self._record_cost(
+                    agent=agent_tag,
+                    model=model,
+                    cost_usd=cost_usd,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    latency_ms=latency_ms,
+                    status="validation_failed",
+                )
+                raise
             content: str | dict[str, Any] = validated
         else:
             content = raw_content
+
+        self._record_cost(
+            agent=agent_tag,
+            model=model,
+            cost_usd=cost_usd,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            latency_ms=latency_ms,
+            status="ok",
+        )
 
         cost = CostBreakdown(
             llm_usd=cost_usd,

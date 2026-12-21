@@ -1,10 +1,9 @@
 ---
 # config/default.yaml
-# Baseline runtime configuration for the pred17ator system.
-# Every threshold/limit has a PRD anchor comment (R-CFG-01).
+# Baseline runtime configuration for the pred17ator system (X-only, Gemini Neon).
 # Validated at startup against Pydantic StrictModel (R-CFG-02).
 
-cycle_bounds:             # PRD High-Level Architecture; HLD 7; Doc #7 §12.2 (authoritative)
+cycle_bounds:             # PRD High-Level Architecture; Doc #7 §12.2
   editor_critic: 3
   researcher: 2
   human_editor: 5
@@ -12,15 +11,15 @@ cycle_bounds:             # PRD High-Level Architecture; HLD 7; Doc #7 §12.2 (a
 
 thresholds:               # PRD Evaluation; PRD NFRs
   clip_min: 0.85          # PRD Evaluation - CLIP similarity
-  critic_spearman_min: 0.70  # PRD Evaluation - Spearman rho
+  critic_spearman_min: 0.70  # PRD Evaluation - Spearman rho calibration floor
   safety_precision_min: 0.95  # PRD NFRs - Safety precision
   safety_recall_min: 0.95  # PRD NFRs - Safety recall
 
-cost:                     # PRD NFRs; BR-18
-  per_run_cap_usd: 20.0  # PRD NFRs - hard cap
-  warn_pct: 0.80         # BR-18 - 80% warning threshold
-  expected_per_run_min_usd: 6.0  # PRD NFRs - lower bound
-  expected_per_run_max_usd: 12.0  # PRD NFRs - upper bound
+cost:                     # PRD NFRs; strict $5.00 live budget cap
+  per_run_cap_usd: 5.0    # Hard cap per run / global testing ceiling
+  warn_pct: 0.80          # 80% warning threshold
+  expected_per_run_min_usd: 0.10
+  expected_per_run_max_usd: 2.00
 
 human_checkpoint:         # PRD High-Level Architecture; Doc #4 F-08
   escalation_minutes:
@@ -32,12 +31,7 @@ human_checkpoint:         # PRD High-Level Architecture; Doc #4 F-08
     - "discord"
     - "slack"
     - "email"
-  wechat_always_requires_approval: true   # BR-01, FR-08.4
-  notification_sla_seconds: 30            # BR-13
+  notification_sla_seconds: 30
 
-llm_fallback_chain:       # PRD Tech Stack; Doc 4 FR-07
-  - anthropic/claude-fable-5
-  - x-ai/grok-4.3
-  - z-ai/glm-5.2
-  - minimax
-  - deepseek/deepseek-v4-pro
+llm_fallback_chain:       # Unified OpenRouter reasoning model
+  - google/gemini-4-neon

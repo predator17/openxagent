@@ -1,7 +1,6 @@
-"""Writer output contract — platform adaptations and auto-derived word_count.
+"""Writer output contract — X-only content artifact and auto-derived word_count.
 
-Defines the WriterOutput model along with platform-specific adaptation models
-for Medium, WeChat, and X (Twitter) per the contract specifications.
+Defines ``WriterOutput`` and ``XThreadAdaptation`` for X (Twitter) posts and threads.
 
 References:
     - PRD §Data Models
@@ -10,6 +9,8 @@ References:
 """
 
 from __future__ import annotations
+
+from typing import Literal
 
 from pydantic import Field, field_validator, model_validator
 
@@ -24,29 +25,13 @@ from pred17ator.models.base import (
 _X_POST_CHAR_LIMIT = 280
 
 
-class MediumAdaptation(StrictModel):
-    """Platform adaptation payload for Medium publications."""
-
-    title: str
-    subtitle: str
-    tags: list[str] = Field(min_length=1, max_length=5)
-    canonical_url: str | None = None
-
-
-class WeChatAdaptation(StrictModel):
-    """Platform adaptation payload for WeChat articles."""
-
-    title: str
-    summary: str
-    wechat_friendly_hooks: list[str] = Field(min_length=1, max_length=5)
-    censorship_safe: bool
-
-
 class XThreadAdaptation(StrictModel):
-    """Platform adaptation payload for X (Twitter) threads."""
+    """X (Twitter) post or thread payload."""
 
     thread_posts: list[str] = Field(min_length=1, max_length=25)
     media_attachments: list[str] = Field(default_factory=list)
+    hashtags: list[str] = Field(default_factory=list)
+    mode: Literal["thread", "single"] = "thread"
 
     @field_validator("thread_posts")
     @classmethod
@@ -61,14 +46,12 @@ class XThreadAdaptation(StrictModel):
 
 
 class WriterOutput(VersionedModel):
-    """Writer agent output — primary content artifact with multi-platform adaptations."""
+    """Writer agent output — X-native content artifact."""
 
     draft_markdown: str
-    medium: MediumAdaptation
-    wechat: WeChatAdaptation
     x_thread: XThreadAdaptation
     confidence_score: float = Field(ge=0.0, le=1.0)
-    sources: list[str]
+    sources: list[str] = Field(default_factory=list)
     citations: list[Citation] = Field(default_factory=list)
     word_count: int | None = Field(default=None, ge=0)
     primary_language: LangCode = "en"

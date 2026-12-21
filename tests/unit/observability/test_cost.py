@@ -23,6 +23,13 @@ from pred17ator.config.models import CostConfig
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def _isolate_budget_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Isolate unit tests from .env PRED17_*_COST_CAP_USD overrides."""
+    monkeypatch.delenv("PRED17_GLOBAL_COST_CAP_USD", raising=False)
+    monkeypatch.delenv("PRED17_COST_CAP_USD", raising=False)
+
+
 def _default_cost_config(
     *,
     cap_usd: float = 20.0,

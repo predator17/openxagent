@@ -1,39 +1,55 @@
-id: "P-12.writer.partial_regen"
+# P-12 -- Writer/Editor: Partial Section Regeneration (X-only)
+id: P-12.writer.partial_regen
 version: "1.0"
-description: "Writer partial section regeneration — triggered when Critic flags a section as un-fixable via P-08"
+title: "Writer Partial Section Regeneration"
+agent: writer
+purpose: |
+  Regenerate ONLY a specific flagged section/tweet in a WriterOutput draft
+  when the Critic flags a section as unfixable via standard P-08 editing.
+prd_refs:
+  - "PRD US-02 Cycle Bounds"
+feature_refs:
+  - F-04
+pipeline_stage: S-07-edit
+output_schema: WriterOutput
 mode: json
+language: en
+model_route: editor_primary
+fallback_chain:
+  - "google/gemini-4-neon"
 temperature: 0.5
 max_output_tokens: 4096
-fallback_chain:
-  - claude-opus-4-7
-  - grok-4
+allowed_tools: []
 variables:
-  current_draft:
-    type: string
+  - name: current_draft
+    type: str
     required: true
-    description: "Current WriterOutput JSON"
-  section_target:
-    type: string
+    sanitize: strip_control+length_cap
+  - name: section_target
+    type: str
     required: true
-    description: "Section heading that needs regeneration"
-  critic_suggestions:
-    type: string
+    sanitize: strip_control+length_cap
+  - name: critic_suggestions
+    type: str
     required: true
-    description: "CriticOutput suggestions for this section"
-  user_demand:
-    type: string
+    sanitize: strip_control+length_cap
+  - name: user_demand
+    type: str
     required: false
     default: ""
+    sanitize: strip_control+length_cap
 messages:
   - role: system
     content: |
-      You are a partial section regeneration assistant. Regenerate ONLY the section
-      specified by `section_target` in the draft. All other sections must remain
-      byte-identical. Preserve all citations and sources. Return the complete revised
-      WriterOutput JSON with all sections.
+      You are a partial regeneration assistant for an X (Twitter) studio.
+      Regenerate ONLY the section specified by section_target in the draft
+      and its corresponding tweet(s) in x_thread.thread_posts.
+      Keep all other sections and tweets unchanged, preserve all citations
+      and sources, and keep EVERY tweet strictly <= 280 characters.
+      Return ONLY valid WriterOutput JSON.
   - role: user
     content: |
-      Current draft:
+      Current draft (WriterOutput JSON):
       {{ current_draft }}
 
       Regenerate this section: {{ section_target }}
@@ -41,9 +57,12 @@ messages:
       Critic suggestions for this section:
       {{ critic_suggestions }}
       {% if user_demand %}
-
       Original user demand: {{ user_demand }}
       {% endif %}
+
+      Return ONLY the complete revised WriterOutput JSON.
 metadata:
-  cost_target: 0.05
+  owner: "@prompt-eng"
+  cost_target_usd: 0.05
   p95_latency_ms: 5000
+  updated_at: "2026-12-22"

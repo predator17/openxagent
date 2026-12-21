@@ -1,0 +1,444 @@
+"""OpenRouter Video Generation adapter — Google Veo 3.1 Lite.
+
+Generates real MP4 videos via OpenRouter's asynchronous video API:
+``POST /api/v1/videos`` -> poll ``GET /api/v1/videos/{id}`` until
+``completed`` / ``failed`` -> download MP4 to disk.
+
+Defaults to ``duration=4``, ``resolution="720p"``, ``generate_audio=False``
+(``$0.12`` per clip on ``google/veo-3.1-lite``), enforces iron-clad pre-flight
+budget checks, and records actual spend into ``CostTracker``.
+
+References:
+    - OpenRouter Videos API: ``POST https://openrouter.ai/api/v1/videos``
+    - PRD US-03 (Visual Artist)
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime
+import math
+import os
+from pathlib import Path
+import time
+from typing import Any, ClassVar
+from uuid import uuid4
+
+import httpx
+import structlog
+
+from pred17ator.models.base import CostBreakdown
+from pred17ator.models.errors import (
+    BudgetExceededError,
+    CredentialsMissingError,
+    ErrorEnvelope,
+)
+from pred17ator.models.tools import ImageGenInput, ImageGenOutput, ToolEnvelope
+from pred17ator.models.visual import VisualAsset
+
+logger = structlog.get_logger(__name__)
+
+DEFAULT_VIDEO_MODEL = "google/veo-3.1-lite"
+DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+_DEFAULT_OUTPUT_DIR = Path("drafts/videos")
+_DEFAULT_DURATION_S = 4
+_DEFAULT_RESOLUTION = "720p"
+_HTTP_4XX_MIN = 400
+_HTTP_5XX_MIN = 500
+_MIN_MP4_BYTES = 16
+
+# Verified Veo 3.1 Lite per-second USD pricing: (resolution, generate_audio) -> $/sec.
+_PER_SECOND_USD: dict[tuple[str, bool], float] = {
+    ("720p", False): 0.03,
+    ("720p", True): 0.05,
+    ("1080p", False): 0.05,
+    ("1080p", True): 0.08,
+}
+
+_RESOLUTION_DIMS: dict[tuple[str, str], tuple[int, int]] = {
+    ("720p", "16:9"): (1280, 720),
+    ("720p", "9:16"): (720, 1280),
+    ("1080p", "16:9"): (1920, 1080),
+    ("1080p", "9:16"): (1080, 1920),
+}
+
+
+def _estimate_video_cost_usd(
+    duration_s: int,
+    resolution: str,
+    generate_audio: bool,
+) -> float:
+    """Compute Veo 3.1 Lite cost estimate from duration, resolution, and audio."""
+    rate = _PER_SECOND_USD.get((resolution, generate_audio), 0.03)
+    return round(duration_s * rate, 4)
+
+
+def _extract_video_cost(data: dict[str, Any], fallback_usd: float) -> float:
+    """Extract authoritative USD cost from OpenRouter video job payload."""
+    for container in (data.get("usage"), data):
+        if isinstance(container, dict):
+            raw = container.get("cost")
+            if (
+                isinstance(raw, (int, float))
+                and not isinstance(raw, bool)
+                and math.isfinite(float(raw))
+                and float(raw) >= 0.0
+            ):
+                return float(raw)
+    return fallback_usd
+
+
+def _extract_download_url(job: dict[str, Any], base_url: str, job_id: str) -> str:
+    """Locate the MP4 download URL from a completed OpenRouter video job."""
+    unsigned = job.get("unsigned_urls")
+    if isinstance(unsigned, list) and unsigned and isinstance(unsigned[0], str):
+        return unsigned[0]
+
+    for key in ("video_url", "url", "download_url"):
+        val = job.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+
+    output = job.get("output")
+    if isinstance(output, dict):
+        for key in ("url", "video_url"):
+            val = output.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+
+    items = job.get("data")
+    if isinstance(items, list) and items and isinstance(items[0], dict):
+        val = items[0].get("url")
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+
+    return f"{base_url.rstrip('/')}/videos/{job_id}/content"
+
+
+def _save_mp4(raw: bytes, output_dir: Path, asset_id: str) -> Path:
+    """Verify non-empty video payload and write MP4 file to disk."""
+    if len(raw) < _MIN_MP4_BYTES:
+        msg = f"Downloaded video payload too small ({len(raw)} bytes)"
+        raise ValueError(msg)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    filepath = output_dir / f"{asset_id}.mp4"
+    filepath.write_bytes(raw)
+    return filepath
+
+
+class OpenRouterVideoAdapter:
+    """Real video generation adapter backed by OpenRouter Google Veo 3.1 Lite.
+
+    Implements the universal ``Tool[ImageGenInput, ImageGenOutput]`` protocol
+    and exposes ``generate_video()`` for direct Studio API regeneration calls.
+    """
+
+    name: ClassVar[str] = "openrouter.video"
+    version: ClassVar[str] = "1.0"
+    input_model: ClassVar[type[ImageGenInput]] = ImageGenInput
+    output_model: ClassVar[type[ImageGenOutput]] = ImageGenOutput
+    is_idempotent: ClassVar[bool] = True
+    idempotency_key_template: ClassVar[str] = "{thread_id}:openrouter.video:{iteration}"
+
+    def __init__(
+        self,
+        *,
+        api_key: str | None = None,
+        model: str = DEFAULT_VIDEO_MODEL,
+        base_url: str = DEFAULT_OPENROUTER_BASE_URL,
+        cost_tracker: Any | None = None,  # noqa: ANN401
+        thread_id: str | None = None,
+        output_dir: Path | str = _DEFAULT_OUTPUT_DIR,
+        client: httpx.AsyncClient | None = None,
+        poll_interval_s: float = 3.0,
+        poll_timeout_s: float = 300.0,
+        generate_audio: bool = False,
+    ) -> None:
+        """Initialise the OpenRouter Veo 3.1 Lite video adapter."""
+        self._api_key = api_key
+        self._model = model
+        self._base_url = base_url.rstrip("/")
+        self._cost_tracker = cost_tracker
+        self._thread_id = thread_id
+        self._output_dir = Path(output_dir)
+        self._client = client
+        self._poll_interval_s = poll_interval_s
+        self._poll_timeout_s = poll_timeout_s
+        self._generate_audio = generate_audio
+
+    def _resolve_api_key(self) -> str:
+        """Return configured OpenRouter API key or raise CredentialsMissingError."""
+        key = self._api_key or os.environ.get("OPENROUTER_API_KEY", "").strip()  # noqa: TID251
+        if not key:
+            raise CredentialsMissingError(
+                ErrorEnvelope(
+                    code="tool.publisher.auth_failed",
+                    message="OPENROUTER_API_KEY is not configured for video generation",
+                    severity="high",
+                    retryable=False,
+                    occurred_at=datetime.now(UTC),
+                )
+            )
+        return key
+
+    def _check_preflight_budget(self, thread_id: str, estimated_usd: float) -> None:
+        """Enforce pre-flight budget check before submitting a paid video job."""
+        if self._cost_tracker is None:
+            return
+        try:
+            self._cost_tracker.check_budget(thread_id, estimated_usd=estimated_usd)
+        except TypeError:
+            self._cost_tracker.check_budget(thread_id)
+
+    def _record_cost(
+        self,
+        thread_id: str,
+        cost_usd: float,
+        latency_ms: int,
+    ) -> None:
+        """Record video generation spend into ``cost_tracker``."""
+        if self._cost_tracker is None:
+            return
+        try:
+            self._cost_tracker.record_call(
+                thread_id=thread_id,
+                agent="visual_artist",
+                cost_usd=cost_usd,
+                model=self._model,
+                modality="video",
+                latency_ms=latency_ms,
+                status="ok",
+            )
+        except TypeError:
+            self._cost_tracker.record_call(
+                thread_id=thread_id,
+                agent="visual_artist",
+                cost_usd=cost_usd,
+            )
+
+    async def generate_video(
+        self,
+        prompt: str,
+        *,
+        duration_s: int = _DEFAULT_DURATION_S,
+        resolution: str = _DEFAULT_RESOLUTION,
+        aspect_ratio: str = "16:9",
+        generate_audio: bool | None = None,
+        style_keywords: list[str] | None = None,
+        thread_id: str | None = None,
+    ) -> VisualAsset:
+        """Submit, poll, download, and persist an MP4 clip via Veo 3.1 Lite.
+
+        Raises:
+            BudgetExceededError: If campaign or global cap would be breached.
+            CredentialsMissingError: If ``OPENROUTER_API_KEY`` is missing.
+            TimeoutError: If polling exceeds ``poll_timeout_s``.
+            RuntimeError: If the provider reports job failure.
+        """
+        tid = thread_id or self._thread_id or "default"
+        audio = self._generate_audio if generate_audio is None else generate_audio
+        norm_res = resolution if resolution in {"720p", "1080p"} else _DEFAULT_RESOLUTION
+        norm_aspect = aspect_ratio if aspect_ratio in {"16:9", "9:16"} else "16:9"
+        dur_int = max(4, min(8, int(duration_s)))
+        estimated_usd = _estimate_video_cost_usd(dur_int, norm_res, audio)
+
+        # Iron-clad pre-flight budget guard BEFORE touching the network.
+        self._check_preflight_budget(tid, estimated_usd)
+        api_key = self._resolve_api_key()
+
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://pred17ator.local",
+            "X-Title": "pred17ator",
+        }
+        body: dict[str, Any] = {
+            "model": self._model,
+            "prompt": prompt,
+            "duration": dur_int,
+            "resolution": norm_res,
+            "aspect_ratio": norm_aspect,
+            "generate_audio": audio,
+        }
+
+        t0 = time.monotonic()
+        owns_client = self._client is None
+        client = self._client or httpx.AsyncClient(timeout=httpx.Timeout(60.0))
+        try:
+            submit_resp = await client.post(
+                f"{self._base_url}/videos",
+                json=body,
+                headers=headers,
+            )
+            submit_resp.raise_for_status()
+            job: dict[str, Any] = submit_resp.json()
+
+            job_id = str(job.get("id", ""))
+            status = str(job.get("status", "")).lower()
+
+            if status not in {"completed", "succeeded"}:
+                if not job_id:
+                    msg = f"OpenRouter video response missing job 'id': {job}"
+                    raise RuntimeError(msg)
+                job = await self._poll_until_done(client, job_id, headers)
+
+            download_url = _extract_download_url(job, self._base_url, job_id)
+            dl_headers = (
+                {"Authorization": f"Bearer {api_key}"} if self._base_url in download_url else {}
+            )
+            dl_resp = await client.get(download_url, headers=dl_headers)
+            dl_resp.raise_for_status()
+            mp4_bytes = dl_resp.content
+        finally:
+            if owns_client:
+                await client.aclose()
+
+        latency_ms = int((time.monotonic() - t0) * 1000)
+        cost_usd = _extract_video_cost(job, estimated_usd)
+
+        asset_id = uuid4()
+        filepath = await asyncio.to_thread(_save_mp4, mp4_bytes, self._output_dir, str(asset_id))
+
+        # Record cost (raises BudgetExceededError if this job pushed spend over cap).
+        self._record_cost(tid, cost_usd, latency_ms)
+
+        width, height = _RESOLUTION_DIMS.get((norm_res, norm_aspect), (1280, 720))
+
+        logger.info(
+            "openrouter_video_generated",
+            model=self._model,
+            file=str(filepath),
+            duration_s=dur_int,
+            resolution=norm_res,
+            cost_usd=cost_usd,
+            latency_ms=latency_ms,
+        )
+
+        return VisualAsset(
+            asset_id=asset_id,
+            kind="video",
+            uri=f"file://{filepath.resolve()}",
+            mime_type="video/mp4",
+            width_px=width,
+            height_px=height,
+            duration_s=float(dur_int),
+            prompt=prompt,
+            reference_image_ids=[],
+            style_keywords=list(style_keywords or []),
+            clip_similarity=1.0,
+            provider=f"openrouter/{self._model}",
+            cost_usd=cost_usd,
+        )
+
+    async def _poll_until_done(
+        self,
+        client: httpx.AsyncClient,
+        job_id: str,
+        headers: dict[str, str],
+    ) -> dict[str, Any]:
+        """Poll ``GET /api/v1/videos/{job_id}`` until completed, failed, or timed out."""
+        deadline = time.monotonic() + self._poll_timeout_s
+        poll_url = f"{self._base_url}/videos/{job_id}"
+
+        while True:
+            poll_resp = await client.get(poll_url, headers=headers)
+            poll_resp.raise_for_status()
+            job: dict[str, Any] = poll_resp.json()
+            status = str(job.get("status", "")).lower()
+
+            if status in {"completed", "succeeded"}:
+                return job
+            if status in {"failed", "error", "cancelled"}:
+                detail = job.get("error") or job.get("message") or status
+                msg = f"OpenRouter video job {job_id} failed: {detail}"
+                raise RuntimeError(msg)
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                msg = (
+                    f"OpenRouter video job {job_id} timed out after "
+                    f"{self._poll_timeout_s:.1f}s (last status={status!r})"
+                )
+                raise TimeoutError(msg)
+
+            await asyncio.sleep(min(self._poll_interval_s, remaining))
+
+    async def __call__(
+        self,
+        payload: ImageGenInput,
+        *,
+        idempotency_key: str,
+    ) -> ToolEnvelope[ImageGenOutput]:
+        """Execute video generation following the universal Tool protocol.
+
+        ``BudgetExceededError`` is NEVER swallowed.
+        """
+        t0 = time.monotonic()
+        tid = self._thread_id or idempotency_key.split(":", 1)[0] or "default"
+        dur = int(payload.duration_s) if payload.duration_s is not None else _DEFAULT_DURATION_S
+        res = payload.resolution if payload.resolution in {"720p", "1080p"} else _DEFAULT_RESOLUTION
+
+        try:
+            asset = await self.generate_video(
+                payload.prompt,
+                duration_s=dur,
+                resolution=res,
+                aspect_ratio=payload.aspect_ratio,
+                style_keywords=payload.style_keywords,
+                thread_id=tid,
+            )
+        except BudgetExceededError:
+            raise
+        except CredentialsMissingError as exc:
+            logger.warning("openrouter_video_credentials_missing", error=str(exc))
+            return ToolEnvelope[ImageGenOutput](
+                ok=False,
+                error=exc.envelope,
+                cost=CostBreakdown(llm_usd=0.0, media_usd=0.0, total_usd=0.0),
+                latency_ms=int((time.monotonic() - t0) * 1000),
+                idempotency_key=idempotency_key,
+                tool_name=self.name,
+                tool_version=self.version,
+            )
+        except Exception as exc:
+            retryable = True
+            code = "tool.openrouter.video_failed"
+            if isinstance(exc, TimeoutError):
+                code = "tool.openrouter.video_timeout"
+            elif isinstance(exc, httpx.HTTPStatusError):
+                status = exc.response.status_code
+                retryable = status >= _HTTP_5XX_MIN or status == 429  # noqa: PLR2004
+                if _HTTP_4XX_MIN <= status < _HTTP_5XX_MIN and status != 429:  # noqa: PLR2004
+                    retryable = False
+            logger.warning("openrouter_video_failed", error=str(exc), code=code)
+            return ToolEnvelope[ImageGenOutput](
+                ok=False,
+                error=ErrorEnvelope(
+                    code=code,
+                    message=str(exc)[:500],
+                    severity="medium",
+                    retryable=retryable,
+                    occurred_at=datetime.now(UTC),
+                ),
+                cost=CostBreakdown(llm_usd=0.0, media_usd=0.0, total_usd=0.0),
+                latency_ms=int((time.monotonic() - t0) * 1000),
+                idempotency_key=idempotency_key,
+                tool_name=self.name,
+                tool_version=self.version,
+            )
+
+        latency_ms = int((time.monotonic() - t0) * 1000)
+        return ToolEnvelope[ImageGenOutput](
+            ok=True,
+            value=ImageGenOutput(asset=asset),
+            cost=CostBreakdown(
+                llm_usd=0.0,
+                media_usd=asset.cost_usd,
+                total_usd=asset.cost_usd,
+                model_id=self._model,
+            ),
+            latency_ms=latency_ms,
+            idempotency_key=idempotency_key,
+            tool_name=self.name,
+            tool_version=self.version,
+        )

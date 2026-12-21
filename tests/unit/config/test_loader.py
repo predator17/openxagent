@@ -131,8 +131,7 @@ def routing_v2_yaml(config_dir: Path) -> Path:
 @pytest.fixture()
 def changelog_file(config_dir: Path) -> Path:
     """Write a minimal CHANGELOG-config.md to the temp config directory."""
-    content = textwrap.dedent(
-        """\
+    content = textwrap.dedent("""\
         # Changelog
 
         ## [routing-v1.0] - 2026-01-01
@@ -144,8 +143,7 @@ def changelog_file(config_dir: Path) -> Path:
 
         ### Added
         - Initial default config.
-    """
-    )
+    """)
     p = config_dir / "CHANGELOG-config.md"
     p.write_text(content, encoding="utf-8")
     return p
@@ -411,14 +409,14 @@ class TestLoadNonVersionedConfig:
         with pytest.raises(ConfigNotFoundError):
             loader.get_config("nonexistent")
 
-    def test_versioned_requested_but_only_nonversioned_exists(
+    def test_versioned_requested_but_only_nonversioned_exists_raises(
         self,
         loader: ConfigLoader,
         default_yaml: Path,
     ) -> None:
-        """Requesting version for a non-versioned config falls back."""
-        config = loader.get_config("default", version="1.0")
-        assert isinstance(config, DefaultConfig)
+        """Requesting an explicit version that does not exist must not silently fall back."""
+        with pytest.raises(ConfigNotFoundError):
+            loader.get_config("default", version="1.0")
 
 
 # ---------------------------------------------------------------------------

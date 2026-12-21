@@ -58,7 +58,7 @@ def _make_signal(**overrides: object) -> TrendSignal:
         "captured_at": _utc_now(),
     }
     defaults.update(overrides)
-    return TrendSignal(**defaults)  # type: ignore[arg-type]
+    return TrendSignal(**defaults)
 
 
 # ---------------------------------------------------------------------------
@@ -67,10 +67,15 @@ def _make_signal(**overrides: object) -> TrendSignal:
 
 
 class TestTrendSignal:
-    @pytest.mark.parametrize("platform", ["medium", "wechat", "x", "web", "rss"])
-    def test_platform_union_five_values(self, platform: str) -> None:
+    @pytest.mark.parametrize("platform", ["x", "web", "rss"])
+    def test_platform_union_three_values(self, platform: str) -> None:
         ts = _make_signal(platform=platform)
         assert ts.platform == platform
+
+    def test_legacy_platforms_rejected(self) -> None:
+        for bad in ("medium", "wechat"):
+            with pytest.raises(ValidationError, match="literal"):
+                _make_signal(platform=bad)
 
     def test_invalid_platform_rejected(self) -> None:
         with pytest.raises(ValidationError, match="literal"):
@@ -228,7 +233,7 @@ class TestTopicProposal:
             TopicProposal(
                 title="AI Trends",
                 angle="Technical deep dive",
-                target_platform="medium",
+                target_platform="x",
                 rationale="High engagement potential",
                 virality_score=0.7,
                 mood_alignment=0.5,
@@ -340,7 +345,7 @@ class TestTopicProposal:
             TopicProposal(
                 title="Test",
                 angle="Angle",
-                target_platform="instagram",  # type: ignore[arg-type]
+                target_platform="instagram",
                 rationale="Rationale",
                 virality_score=0.5,
                 mood_alignment=0.0,
@@ -353,7 +358,7 @@ class TestTopicProposal:
         tp = TopicProposal(
             title="AI Trends 2026",
             angle="Deep analysis",
-            target_platform="medium",
+            target_platform="x",
             rationale="Timely topic",
             virality_score=0.8,
             mood_alignment=0.6,
@@ -362,7 +367,7 @@ class TestTopicProposal:
             trace=_trace("topic"),
         )
         assert tp.title == "AI Trends 2026"
-        assert tp.target_platform == "medium"
+        assert tp.target_platform == "x"
 
     def test_title_empty_rejected(self) -> None:
         with pytest.raises(ValidationError, match="at least 1"):

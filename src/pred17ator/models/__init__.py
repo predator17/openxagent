@@ -1,6 +1,6 @@
 """pred17ator.models — Pydantic v2 contracts and type aliases.
 
-Re-exports all public names from sub-modules per Doc #7 Appendix A.
+Re-exports all public names from sub-modules per Doc #7 Appendix A (X-only).
 """
 
 from .analyst import AnalyticsReport, EngagementMetrics
@@ -24,17 +24,20 @@ from .base import (
     evolve,
 )
 from .critic import CriticOutput, RubricScore
+from .enums import CampaignStatus, PlatformEnum, PostMode, SafetyActionEnum
 from .errors import (
     ERROR_CODES,
     BudgetExceededError,
     CheckpointReplayError,
     ContractViolation,
+    CredentialsMissingError,
     CycleExhaustedError,
     ErrorEnvelope,
     HumanGateBypassError,
     InjectionBlockedError,
     InjectionGuardUnhealthyError,
     LLMError,
+    PhaseNotImplementedError,
     Pred17atorError,
     RateLimitError,
     SafetyBlockError,
@@ -83,14 +86,9 @@ from .tools import (
     XSearchOutput,
     make_idempotency_key,
 )
-from .user import HumanCheckpointDecision, UserFeedback
+from .user import HumanCheckpointDecision, TopicSelectionDecision, UserFeedback
 from .visual import VisualAsset, VisualOutput
-from .writer import (
-    MediumAdaptation,
-    WeChatAdaptation,
-    WriterOutput,
-    XThreadAdaptation,
-)
+from .writer import WriterOutput, XThreadAdaptation
 
 __all__ = [
     "ARCHIVABLE_FIELDS",
@@ -99,6 +97,7 @@ __all__ = [
     "MEMORY_FIELDS",
     "AnalyticsReport",
     "BudgetExceededError",
+    "CampaignStatus",
     "CheckpointReplayError",
     "ChromaRecord",
     "Citation",
@@ -108,6 +107,7 @@ __all__ = [
     "ContentId",
     "ContractViolation",
     "CostBreakdown",
+    "CredentialsMissingError",
     "CriticOutput",
     "CycleExhaustedError",
     "EngagementMetrics",
@@ -126,14 +126,16 @@ __all__ = [
     "IterationKey",
     "LLMError",
     "LangCode",
-    "MediumAdaptation",
     "MemoryQueryInput",
     "MemoryQueryOutput",
     "MemoryUpsertInput",
     "ModelId",
     "NextNode",
     "Out_",
+    "PhaseNotImplementedError",
     "Platform",
+    "PlatformEnum",
+    "PostMode",
     "Pred17atorError",
     "PublishReceipt",
     "PublishRequest",
@@ -147,6 +149,7 @@ __all__ = [
     "RoutingDecision",
     "RubricScore",
     "SafetyAction",
+    "SafetyActionEnum",
     "SafetyBlockError",
     "SafetyFlag",
     "SafetyModerationInput",
@@ -164,6 +167,7 @@ __all__ = [
     "ToolNotAllowedError",
     "ToolSpec",
     "TopicProposal",
+    "TopicSelectionDecision",
     "TraceMetadata",
     "TrendSignal",
     "UTCDatetime",
@@ -171,7 +175,6 @@ __all__ = [
     "VersionedModel",
     "VisualAsset",
     "VisualOutput",
-    "WeChatAdaptation",
     "WriterOutput",
     "XSearchHit",
     "XSearchInput",

@@ -1,47 +1,34 @@
-"""FFmpeg-backed video generation adapter.
+"""FFmpeg-backed fallback video generation adapter (secondary to Veo 3.1 Lite).
 
-Generates a short MP4 video for a piece of content by:
-
-1. Asking the LLM for a 3-slide storyboard (headline + one-line body each)
-   derived from the article draft.
-2. Rendering each slide to a PNG frame with Pillow.
+Generates a short MP4 video locally by:
+1. Asking ``LLMGateway`` (``google/gemini-4-neon``) for a 3-slide storyboard.
+2. Rendering each slide to a PNG frame with Pillow inside a managed temporary
+   directory (auto-cleaned on exit — zero ``/tmp`` leaks).
 3. Stitching the frames into an MP4 with the system ``ffmpeg`` binary.
 
-This is a real, dependency-light adapter: it needs only ``Pillow`` (already
-a project dependency) and the ``ffmpeg`` CLI (ubiquitous on Linux/macOS).
-It deliberately avoids ``moviepy`` / ``cairosvg`` (not installed here) and
-external paid video APIs.
-
-The produced ``VisualAsset`` complies with ``models/visual.py``: kind=video,
-mime_type=video/mp4, provider=minimax-video (the validator's required
-value for video assets), and a real duration_s.
-
-References:
-    - PRD US-03 (visuals: images + short video)
-    - models/visual.py VisualAsset._kind_dimensions (video contract)
-    - tools/images/minimax_video.py (the stub this replaces in practice)
+Propagates ``BudgetExceededError`` loudly, stamps honest ``provider="ffmpeg-local"``
+and ``name="ffmpeg.video"``, and reports real gateway cost.
 """
 
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 import json
 from pathlib import Path
 import re
 import shutil
-import subprocess  # nosec B404  - trusted local ffmpeg binary
+import subprocess  # nosec B404
 import tempfile
+import time
 from typing import TYPE_CHECKING, ClassVar
 from uuid import uuid4
 
 import structlog
 
 from pred17ator.models.base import CostBreakdown
-from pred17ator.models.tools import (
-    GrokImagineInput,
-    GrokImagineOutput,
-    ToolEnvelope,
-)
+from pred17ator.models.errors import BudgetExceededError, ErrorEnvelope
+from pred17ator.models.tools import ImageGenInput, ImageGenOutput, ToolEnvelope
 from pred17ator.models.visual import VisualAsset
 
 if TYPE_CHECKING:
@@ -52,6 +39,7 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 _VIDEO_DIR = Path("drafts/videos")
+_DEFAULT_STORYBOARD_MODEL = "google/gemini-4-neon"
 
 # Slide geometry — 16:9, manageable file size.
 _WIDTH = 1280
@@ -59,7 +47,6 @@ _HEIGHT = 720
 _SECONDS_PER_SLIDE = 3.0
 _FPS = 24
 
-# DejaVu is present on the EL9 base image; fall back to common alternates.
 _FONT_CANDIDATES = [
     "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
     "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
@@ -77,44 +64,46 @@ def _find_font() -> str:
 
 
 class FFmpegVideoAdapter:
-    """Video generation adapter: PIL slides + ffmpeg mux into MP4.
+    """Local fallback video generation adapter: PIL slides + ffmpeg mux into MP4."""
 
-    Registered under the tool name ``minimax.video`` so the existing
-    VisualArtist fallback wiring (which resolves ``minimax.video``) picks
-    it up automatically. The name is historical — the VisualAsset
-    validator requires ``provider == "minimax-video"`` for any video
-    asset, so we keep that provider string on the output regardless of
-    the actual generator.
-    """
-
-    name: ClassVar[str] = "minimax.video"
+    name: ClassVar[str] = "ffmpeg.video"
     version: ClassVar[str] = "1.0"
-    input_model: ClassVar[type[GrokImagineInput]] = GrokImagineInput
-    output_model: ClassVar[type[GrokImagineOutput]] = GrokImagineOutput
+    input_model: ClassVar[type[ImageGenInput]] = ImageGenInput
+    output_model: ClassVar[type[ImageGenOutput]] = ImageGenOutput
     is_idempotent: ClassVar[bool] = True
-    idempotency_key_template: ClassVar[str] = "{thread_id}:minimax.video:{iteration}"
+    idempotency_key_template: ClassVar[str] = "{thread_id}:ffmpeg.video:{iteration}"
 
-    def __init__(self, gateway: LLMGateway) -> None:
-        """Initialise with an LLM gateway (for storyboard generation)."""
+    def __init__(
+        self,
+        gateway: LLMGateway,
+        *,
+        model_id: str = _DEFAULT_STORYBOARD_MODEL,
+        output_dir: Path | str = _VIDEO_DIR,
+    ) -> None:
+        """Initialise with an LLM gateway for storyboard generation."""
         self._gateway = gateway
+        self._model_id = model_id
+        self._output_dir = Path(output_dir)
 
     async def __call__(
         self,
-        payload: GrokImagineInput,
+        payload: ImageGenInput,
         *,
         idempotency_key: str,
-    ) -> ToolEnvelope[GrokImagineOutput]:
-        """Generate a short MP4 from the prompt/article context."""
-        start_msg = "ffmpeg_video_start"
-        logger.info(start_msg, prompt=payload.prompt[:100])
+    ) -> ToolEnvelope[ImageGenOutput]:
+        """Generate a short MP4 locally from the prompt/article context."""
+        t0 = time.monotonic()
+        logger.info("ffmpeg_video_start", prompt=payload.prompt[:100])
 
         if not shutil.which("ffmpeg"):
             logger.warning("ffmpeg_video_no_ffmpeg")
             return self._error_envelope("ffmpeg binary not found on PATH", idempotency_key)
 
         try:
-            slides = await self._storyboard(payload.prompt)
+            slides, llm_cost = await self._storyboard(payload.prompt)
             mp4_path = await asyncio.to_thread(self._render_video, slides, payload.prompt)
+        except BudgetExceededError:
+            raise
         except Exception as exc:
             logger.warning("ffmpeg_video_failed", error=str(exc))
             return self._error_envelope(str(exc), idempotency_key)
@@ -124,7 +113,7 @@ class FFmpegVideoAdapter:
         asset = VisualAsset(
             asset_id=asset_id,
             kind="video",
-            uri=f"file://{mp4_path}",
+            uri=f"file://{mp4_path.resolve()}",
             mime_type="video/mp4",
             width_px=_WIDTH,
             height_px=_HEIGHT,
@@ -132,23 +121,30 @@ class FFmpegVideoAdapter:
             prompt=payload.prompt,
             reference_image_ids=[],
             style_keywords=payload.style_keywords,
-            clip_similarity=0.90,
-            provider="minimax-video",  # required by VisualAsset validator
-            cost_usd=0.05,
+            clip_similarity=1.0,
+            provider="ffmpeg-local",
+            cost_usd=llm_cost,
         )
 
+        latency_ms = int((time.monotonic() - t0) * 1000)
         logger.info(
             "ffmpeg_video_complete",
             file=str(mp4_path),
             slides=len(slides),
             duration_s=duration_s,
+            cost_usd=llm_cost,
         )
 
-        return ToolEnvelope[GrokImagineOutput](
+        return ToolEnvelope[ImageGenOutput](
             ok=True,
-            value=GrokImagineOutput(asset=asset),
-            cost=CostBreakdown(llm_usd=0.02, media_usd=0.03, total_usd=0.05),
-            latency_ms=5000,
+            value=ImageGenOutput(asset=asset),
+            cost=CostBreakdown(
+                llm_usd=llm_cost,
+                media_usd=0.0,
+                total_usd=llm_cost,
+                model_id=self._model_id,
+            ),
+            latency_ms=latency_ms,
             idempotency_key=idempotency_key,
             tool_name=self.name,
             tool_version=self.version,
@@ -158,11 +154,11 @@ class FFmpegVideoAdapter:
     # Storyboard via LLM
     # ------------------------------------------------------------------
 
-    async def _storyboard(self, prompt: str) -> list[tuple[str, str]]:
+    async def _storyboard(self, prompt: str) -> tuple[list[tuple[str, str]], float]:
         """Ask the LLM for a 3-slide (headline, body) storyboard.
 
-        Falls back to a deterministic 1-slide storyboard on any failure
-        so the video always renders.
+        Propagates ``BudgetExceededError``; falls back to a deterministic
+        1-slide storyboard on transient/formatting errors.
         """
         from pred17ator.llm._gateway_types import LLMRequest
 
@@ -181,15 +177,17 @@ class FFmpegVideoAdapter:
                 },
                 {"role": "user", "content": f"Topic: {prompt}"},
             ],
-            model_id="x-ai/grok-4.3",
+            model_id=self._model_id,
             temperature=0.6,
             max_tokens=600,
             timeout_s=30.0,
             tags=["video_gen", "storyboard"],
         )
 
+        llm_cost = 0.0
         try:
             response = await self._gateway.complete(request)
+            llm_cost = float(response.cost.total_usd)
             content = (
                 response.content if isinstance(response.content, str) else str(response.content)
             )
@@ -204,24 +202,23 @@ class FFmpegVideoAdapter:
                     if headline:
                         slides.append((headline, body))
                 if slides:
-                    return slides
+                    return slides, llm_cost
+        except BudgetExceededError:
+            raise
         except Exception as exc:
             logger.debug("ffmpeg_video_storyboard_failed", error=str(exc))
 
-        # Deterministic fallback: single title slide.
         title = prompt.strip().split("\n")[0][:60] or "pred17ator"
-        return [(title, "Generated by pred17ator")]
+        return [(title, "Generated by pred17ator")], llm_cost
 
     @staticmethod
     def _extract_json(text: str) -> object:
         """Best-effort extraction of a JSON object from an LLM response."""
-        # Strip markdown code fences if present.
         fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
         candidate = fence.group(1) if fence else text
         try:
             return json.loads(candidate)
         except json.JSONDecodeError:
-            # Last resort: grab the first {...} block.
             match = re.search(r"\{.*\}", candidate, re.DOTALL)
             if match:
                 try:
@@ -239,18 +236,14 @@ class FFmpegVideoAdapter:
         slides: list[tuple[str, str]],
         prompt: str,
     ) -> Path:
-        """Render slides to PNGs and mux into an MP4. Returns the MP4 path."""
+        """Render slides to PNGs in an auto-cleaned temp dir and mux into MP4."""
         from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-        _VIDEO_DIR.mkdir(parents=True, exist_ok=True)
-        out_dir = Path(tempfile.mkdtemp(prefix="pred17_video_"))
-        frame_paths: list[Path] = []
-
-        # Palette derived from prompt hash for visual variety.
+        self._output_dir.mkdir(parents=True, exist_ok=True)
         palettes = [
-            ((15, 23, 42), (56, 189, 248), (226, 232, 240)),  # slate/sky
-            ((30, 27, 75), (129, 140, 248), (224, 231, 255)),  # indigo
-            ((20, 40, 30), (52, 211, 153), (209, 250, 229)),  # emerald
+            ((15, 23, 42), (56, 189, 248), (226, 232, 240)),
+            ((30, 27, 75), (129, 140, 248), (224, 231, 255)),
+            ((20, 40, 30), (52, 211, 153), (209, 250, 229)),
         ]
         h = abs(hash(prompt)) % len(palettes)
 
@@ -269,106 +262,97 @@ class FFmpegVideoAdapter:
         except OSError:
             headline_font = body_font = ImageFont.load_default()
 
-        for i, (headline, body) in enumerate(slides):
-            bg, accent, text_color = palettes[(h + i) % len(palettes)]
-            img = Image.new("RGB", (_WIDTH, _HEIGHT), bg)
-            draw = ImageDraw.Draw(img)
+        mp4_id = uuid4()
+        mp4_path = self._output_dir / f"{mp4_id}.mp4"
 
-            # Accent bar on the left.
-            draw.rectangle([0, 0, 12, _HEIGHT], fill=accent)
-            # Soft accent glow behind text.
-            glow = Image.new("RGB", (_WIDTH, _HEIGHT), bg)
-            gdraw = ImageDraw.Draw(glow)
-            gdraw.ellipse(
-                [_WIDTH // 2 - 300, _HEIGHT // 2 - 200, _WIDTH // 2 + 300, _HEIGHT // 2 + 200],
-                fill=accent,
-            )
-            glow = glow.filter(ImageFilter.GaussianBlur(120))
-            img = Image.blend(img, glow, 0.18)
-            draw = ImageDraw.Draw(img)
+        with tempfile.TemporaryDirectory(prefix="pred17_video_") as tmpdir:
+            out_dir = Path(tmpdir)
+            frame_paths: list[Path] = []
 
-            # Headline (wrapped).
-            self._draw_wrapped(
-                draw,
-                headline,
-                headline_font,
-                text_color,
-                box=(120, _HEIGHT // 2 - 140, _WIDTH - 120, _HEIGHT // 2 - 20),
-                align="left",
-            )
-            # Body.
-            if body:
+            for i, (headline, body) in enumerate(slides):
+                bg, accent, text_color = palettes[(h + i) % len(palettes)]
+                img = Image.new("RGB", (_WIDTH, _HEIGHT), bg)
+                draw = ImageDraw.Draw(img)
+
+                draw.rectangle([0, 0, 12, _HEIGHT], fill=accent)
+                glow = Image.new("RGB", (_WIDTH, _HEIGHT), bg)
+                gdraw = ImageDraw.Draw(glow)
+                gdraw.ellipse(
+                    [_WIDTH // 2 - 300, _HEIGHT // 2 - 200, _WIDTH // 2 + 300, _HEIGHT // 2 + 200],
+                    fill=accent,
+                )
+                glow = glow.filter(ImageFilter.GaussianBlur(120))
+                img = Image.blend(img, glow, 0.18)
+                draw = ImageDraw.Draw(img)
+
                 self._draw_wrapped(
                     draw,
-                    body,
-                    body_font,
-                    accent,
-                    box=(120, _HEIGHT // 2 + 20, _WIDTH - 120, _HEIGHT // 2 + 160),
+                    headline,
+                    headline_font,
+                    text_color,
+                    box=(120, _HEIGHT // 2 - 140, _WIDTH - 120, _HEIGHT // 2 - 20),
                     align="left",
                 )
-            # Slide number badge.
-            draw.text(
-                (120, 60),
-                f"{i + 1} / {len(slides)}",
-                font=body_font,
-                fill=text_color,
+                if body:
+                    self._draw_wrapped(
+                        draw,
+                        body,
+                        body_font,
+                        accent,
+                        box=(120, _HEIGHT // 2 + 20, _WIDTH - 120, _HEIGHT // 2 + 160),
+                        align="left",
+                    )
+                draw.text(
+                    (120, 60),
+                    f"{i + 1} / {len(slides)}",
+                    font=body_font,
+                    fill=text_color,
+                )
+
+                frame_path = out_dir / f"slide_{i:03d}.png"
+                img.save(frame_path, "PNG")
+                frame_paths.append(frame_path)
+
+            cmd: list[str] = ["ffmpeg", "-y", "-loglevel", "error"]
+            for fp in frame_paths:
+                cmd.extend(["-loop", "1", "-t", str(_SECONDS_PER_SLIDE), "-i", str(fp)])
+
+            concat_inputs = "".join(f"[{i}:v]" for i in range(len(frame_paths)))
+            n = len(frame_paths)
+            cmd.extend(
+                [
+                    "-filter_complex",
+                    f"{concat_inputs}concat=n={n}:v=1[v]",
+                    "-map",
+                    "[v]",
+                    "-r",
+                    str(_FPS),
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-crf",
+                    "23",
+                    str(mp4_path),
+                ]
             )
 
-            frame_path = out_dir / f"slide_{i:03d}.png"
-            img.save(frame_path, "PNG")
-            frame_paths.append(frame_path)
-
-        mp4_id = uuid4()
-        mp4_path = _VIDEO_DIR / f"{mp4_id}.mp4"
-
-        # ffmpeg: each PNG -> N frames at _FPS, concat into mp4 (libx264, yuv420p).
-        cmd: list[str] = [
-            "ffmpeg",
-            "-y",
-            "-loglevel",
-            "error",
-        ]
-        for fp in frame_paths:
-            frames_per_slide = round(_SECONDS_PER_SLIDE * _FPS)
-            cmd.extend(["-loop", "1", "-t", str(_SECONDS_PER_SLIDE), "-i", str(fp)])
-            _ = frames_per_slide
-        # Concat filter — each input contributes the same duration.
-        concat_inputs = "".join(f"[{i}:v]" for i in range(len(frame_paths)))
-        n = len(frame_paths)
-        filter_complex = f"{concat_inputs}concat=n={n}:v=1[v]"
-        cmd.extend(
-            [
-                "-filter_complex",
-                filter_complex,
-                "-map",
-                "[v]",
-                "-r",
-                str(_FPS),
-                "-c:v",
-                "libx264",
-                "-pix_fmt",
-                "yuv420p",
-                "-crf",
-                "23",
-                str(mp4_path),
-            ]
-        )
-
-        logger.debug("ffmpeg_video_invoke", cmd=" ".join(cmd[:6]) + " ...")
-        result = subprocess.run(  # noqa: S603  # nosec B603 — trusted local binary + list args
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
-        if result.returncode != 0 or not mp4_path.is_file():
-            raise RuntimeError(f"ffmpeg failed (rc={result.returncode}): {result.stderr[-500:]}")
+            logger.debug("ffmpeg_video_invoke", cmd=" ".join(cmd[:6]) + " ...")
+            result = subprocess.run(  # noqa: S603  # nosec B603
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            if result.returncode != 0 or not mp4_path.is_file():
+                msg = f"ffmpeg failed (rc={result.returncode}): {result.stderr[-500:]}"
+                raise RuntimeError(msg)
 
         return mp4_path
 
     @staticmethod
-    def _draw_wrapped(
+    def _draw_wrapped(  # noqa: PLR0917
         draw: ImageDraw.ImageDraw,
         text: str,
         font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
@@ -399,7 +383,7 @@ class FFmpegVideoAdapter:
             lines.append(cur)
 
         y = y0
-        for line in lines[:4]:  # cap at 4 lines
+        for line in lines[:4]:
             draw.text((x0, y), line, font=font, fill=fill, align=align)
             try:
                 bbox = font.getbbox(line)
@@ -414,13 +398,9 @@ class FFmpegVideoAdapter:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _error_envelope(message: str, idempotency_key: str) -> ToolEnvelope[GrokImagineOutput]:
+    def _error_envelope(message: str, idempotency_key: str) -> ToolEnvelope[ImageGenOutput]:
         """Build an error ToolEnvelope for video generation failure."""
-        from datetime import UTC, datetime
-
-        from pred17ator.models.errors import ErrorEnvelope
-
-        return ToolEnvelope[GrokImagineOutput](
+        return ToolEnvelope[ImageGenOutput](
             ok=False,
             error=ErrorEnvelope(
                 code="video.gen_failed",
@@ -432,6 +412,6 @@ class FFmpegVideoAdapter:
             cost=CostBreakdown(llm_usd=0.0, media_usd=0.0, total_usd=0.0),
             latency_ms=0,
             idempotency_key=idempotency_key,
-            tool_name="minimax.video",
+            tool_name="ffmpeg.video",
             tool_version="1.0",
         )

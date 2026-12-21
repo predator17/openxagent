@@ -87,7 +87,7 @@ def _proposal(**kw: Any) -> TopicProposal:
     defaults: dict[str, Any] = {
         "title": "AI Agents Revolution",
         "angle": "How AI agents are reshaping workflows",
-        "target_platform": "medium",
+        "target_platform": "x",
         "rationale": "High engagement potential in tech audience",
         "virality_score": 0.85,
         "mood_alignment": 0.6,
@@ -403,13 +403,15 @@ class TestTopicSelectorSecurity:
 
     @pytest.mark.asyncio
     async def test_result_keys_are_valid_graph_state_fields(self) -> None:
-        """All return keys must be valid GraphState fields."""
+        """All return keys must be valid GraphState fields including topic_alternatives."""
         sel = _selector()
         result = await sel(_state())
         assert set(result.keys()) <= {
             "topic_proposal",
+            "topic_alternatives",
             "messages",
         }
+        assert len(result["topic_alternatives"]) == 3
 
 
 # ---------------------------------------------------------------------------
@@ -459,13 +461,28 @@ class TestTopicSelectorFallback:
 
     @pytest.mark.asyncio
     async def test_fallback_proposal_when_all_llm_calls_fail(self) -> None:
-        """When all LLM calls raise, fallback proposal is generated."""
+        """When all LLM calls raise, fallback X proposal is generated."""
         gw = AsyncMock()
         gw.complete.side_effect = RuntimeError("LLM unavailable")
         sel = _selector(gateway=gw)
         result = await sel(_state())
         assert result["topic_proposal"] is not None
-        assert "Trending:" in result["topic_proposal"].title
+        assert result["topic_proposal"].target_platform == "x"
+        assert "X Take:" in result["topic_proposal"].title
+
+    @pytest.mark.asyncio
+    async def test_empty_scout_signals_fallback_no_index_error_c14(self) -> None:
+        """Audit C-14: ScoutOutput(signals=[]) + LLM failure never raises IndexError."""
+        gw = AsyncMock()
+        gw.complete.side_effect = RuntimeError("LLM unavailable")
+        sel = _selector(gateway=gw)
+        empty_scout = _scout_output(signals=[])
+        result = await sel(_state(scout_output=empty_scout, user_demand="AI coding tools"))
+        top = result["topic_proposal"]
+        assert top is not None
+        assert top.target_platform == "x"
+        assert "AI coding tools" in top.title
+        assert len(top.citations) >= 1
 
     @pytest.mark.asyncio
     async def test_custom_weights_change_ranking(self) -> None:

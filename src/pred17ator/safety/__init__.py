@@ -1,4 +1,4 @@
-"""pred17ator.safety -- prompt injection guard, PII redaction, WeChat policy.
+"""pred17ator.safety -- prompt injection guard and PII redaction.
 
 Re-exports the public API from sub-modules per Doc #6 ss5.
 

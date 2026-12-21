@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -25,6 +25,9 @@ from pred17ator.graph.state import (
     GraphState,
 )
 from pred17ator.models.routing import RoutingDecision
+
+if TYPE_CHECKING:
+    from pred17ator.models.base import NextNode
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -210,6 +213,7 @@ class TestNextNodeLiterals:
         {
             "scout",
             "topic",
+            "topic_checkpoint",
             "researcher",
             "writer",
             "visual",
@@ -348,11 +352,11 @@ class TestIterationCountMutation:
         assert ic["editor_critic"] == 2
 
     @pytest.mark.asyncio
-    async def test_counter_bumped_after_critic_return(
+    async def test_counter_not_bumped_after_critic_return(
         self,
         supervisor: Supervisor,
     ) -> None:
-        """editor_critic counter incremented when last_node was critic."""
+        """Audit C-04: only editor (not critic) bumps editor_critic so 3 real edits run."""
         state = _make_state(
             routing_decision=RoutingDecision(
                 next_node="critic",
@@ -368,7 +372,7 @@ class TestIterationCountMutation:
         )
         result = await supervisor(state)
         ic = result["iteration_count"]
-        assert ic["editor_critic"] == 2
+        assert ic["editor_critic"] == 1
 
     @pytest.mark.asyncio
     async def test_counter_bumped_after_researcher_return(
@@ -418,15 +422,18 @@ class TestCycleExhaustion:
         self,
         supervisor: Supervisor,
     ) -> None:
-        """When editor_critic == 3, override next_node to human."""
+        """When editor_critic == 3 and critic scored below 85, route to human."""
+        low_critic = MagicMock(overall_score=72.0, re_invoke_researcher=False)
         state = _make_state(
+            current_draft=MagicMock(),
+            critic_history=[low_critic],
             routing_decision=RoutingDecision(
                 next_node="critic",
                 reason="test",
                 max_iterations_remaining=47,
             ),
             iteration_count={
-                "editor_critic": 2,
+                "editor_critic": 3,
                 "researcher": 0,
                 "human_editor": 0,
                 "safety": 0,
@@ -435,6 +442,170 @@ class TestCycleExhaustion:
         result = await supervisor(state)
         rd = result["routing_decision"]
         assert rd.next_node == "human"
+
+    @pytest.mark.asyncio
+    async def test_repeated_non_cycle_failure_guard_h05(
+        self,
+        supervisor: Supervisor,
+    ) -> None:
+        """Audit H-05: repeated writer failure redirects to human instead of 50-hop loop."""
+        state = _make_state(
+            research_brief=MagicMock(),
+            routing_decision=RoutingDecision(
+                next_node="writer",
+                reason="previous writer attempt",
+                max_iterations_remaining=40,
+            ),
+            iteration_count={
+                **DEFAULT_ITERATION_COUNT,
+                "_fail_writer": 1,
+            },
+        )
+        result = await supervisor(state)
+        assert result["routing_decision"].next_node == "human"
+        assert "failed 2 consecutive times" in result["routing_decision"].reason
+
+    @pytest.mark.asyncio
+    async def test_repeated_critic_failure_breaks_livelock(
+        self,
+        supervisor: Supervisor,
+    ) -> None:
+        """Consecutive critic failures without progress redirect to human after 2 attempts."""
+        base_state = _make_state(
+            current_draft=MagicMock(),
+            critic_history=[],
+            routing_decision=RoutingDecision(
+                next_node="critic",
+                reason="Draft not yet evaluated -> run quality critic",
+                max_iterations_remaining=45,
+            ),
+        )
+        # Failure #1: allows one retry and records _fail_critic == 1
+        step1 = await supervisor(base_state)
+        assert step1["routing_decision"].next_node == "critic"
+        assert step1["iteration_count"]["_fail_critic"] == 1
+
+        # Failure #2 (critic_history still empty): breaks livelock -> human
+        state2 = _make_state(
+            current_draft=base_state["current_draft"],
+            critic_history=[],
+            routing_decision=step1["routing_decision"],
+            iteration_count=step1["iteration_count"],
+        )
+        step2 = await supervisor(state2)
+        assert step2["routing_decision"].next_node == "human"
+        assert step2["iteration_count"]["_fail_critic"] == 2
+        assert "failed 2 consecutive times" in step2["routing_decision"].reason
+
+    @pytest.mark.parametrize(
+        ("node", "expected_target"),
+        [
+            ("scout", "human"),
+            ("topic", "human"),
+            ("researcher", "human"),
+            ("writer", "human"),
+            ("visual", "human"),
+            ("editor", "human"),
+            ("critic", "human"),
+            ("safety", "human"),
+            ("publisher", "end"),
+            ("analyst", "human"),
+        ],
+    )
+    def test_repeated_failure_guard_covers_all_automated_nodes(
+        self,
+        node: NextNode,
+        expected_target: str,
+    ) -> None:
+        """All 10 automated nodes redirect after 2 consecutive failures and reset on progress."""
+        prev_rd = RoutingDecision(
+            next_node=node,
+            reason="prev",
+            max_iterations_remaining=40,
+        )
+        same_rd = RoutingDecision(
+            next_node=node,
+            reason="same",
+            max_iterations_remaining=39,
+        )
+        ic: dict[str, int] = dict(DEFAULT_ITERATION_COUNT)
+        state = _make_state(routing_decision=prev_rd, iteration_count=ic)
+
+        # 1st consecutive repeat -> allows retry
+        r1 = Supervisor._guard_repeated_node_failure(same_rd, state, ic)
+        assert r1.next_node == node
+        assert ic[f"_fail_{node}"] == 1
+
+        # Progress to a different node resets the failure counter
+        other_node: NextNode = "critic" if node != "critic" else "editor"
+        progressed_rd = RoutingDecision(
+            next_node=other_node,
+            reason="progressed",
+            max_iterations_remaining=38,
+        )
+        r_prog = Supervisor._guard_repeated_node_failure(progressed_rd, state, ic)
+        assert r_prog.next_node == other_node
+        assert f"_fail_{node}" not in ic
+
+        # 2 consecutive repeats from scratch -> redirects to expected_target
+        Supervisor._guard_repeated_node_failure(same_rd, state, ic)
+        r2 = Supervisor._guard_repeated_node_failure(same_rd, state, ic)
+        assert r2.next_node == expected_target
+        assert "failed 2 consecutive times" in r2.reason
+
+    @pytest.mark.asyncio
+    async def test_human_reject_with_high_critic_routes_to_end_c02(
+        self,
+        supervisor: Supervisor,
+    ) -> None:
+        """Audit C-02: explicit human rejection terminates cleanly even if critic >= 85."""
+        high_critic = MagicMock(overall_score=94.0, re_invoke_researcher=False)
+        reject_fb = MagicMock(sentiment="reject")
+        state = _make_state(
+            current_draft=MagicMock(),
+            critic_history=[high_critic],
+            feedback_history=[reject_fb],
+            human_approved=False,
+        )
+        result = await supervisor(state)
+        assert result["routing_decision"].next_node == "end"
+
+    @pytest.mark.asyncio
+    async def test_human_approve_with_low_critic_routes_to_publisher_c02(
+        self,
+        supervisor: Supervisor,
+    ) -> None:
+        """Audit C-02/C-04: human approval reaches publisher even with low critic + 3 edits."""
+        low_critic = MagicMock(overall_score=74.0, re_invoke_researcher=False)
+        state = _make_state(
+            current_draft=MagicMock(),
+            critic_history=[low_critic],
+            human_approved=True,
+            iteration_count={
+                "editor_critic": 3,
+                "researcher": 2,
+                "human_editor": 1,
+                "safety": 2,
+            },
+        )
+        result = await supervisor(state)
+        assert result["routing_decision"].next_node == "publisher"
+
+    @pytest.mark.asyncio
+    async def test_safety_enabled_routes_to_safety_before_human_c05(self) -> None:
+        """Audit C-05: when safety_agent_enabled=True, critic->safety runs before human."""
+        sup = Supervisor(
+            rule_engine=_RuleEngine(ROUTING_YAML),
+            safety_agent_enabled=True,
+        )
+        high_critic = MagicMock(overall_score=90.0, re_invoke_researcher=False)
+        state = _make_state(
+            current_draft=MagicMock(),
+            critic_history=[high_critic],
+            safety_report=None,
+        )
+        result = await sup(state)
+        assert result["routing_decision"].next_node == "safety"
 
     @pytest.mark.asyncio
     async def test_editor_critic_below_limit_normal_routing(

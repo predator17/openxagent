@@ -21,7 +21,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, BaseMessage
 from pydantic import ValidationError
 import pytest
 
@@ -89,7 +89,7 @@ def _proposal(**kw: Any) -> TopicProposal:
     defaults: dict[str, Any] = {
         "title": "AI Agents Revolution",
         "angle": "How AI agents reshape workflows",
-        "target_platform": "medium",
+        "target_platform": "x",
         "rationale": "High engagement in tech audience",
         "virality_score": 0.85,
         "mood_alignment": 0.6,
@@ -325,6 +325,20 @@ class TestResearcherReinvoke:
         assert "P-07" in call_args[0][0]
 
     @pytest.mark.asyncio
+    async def test_p07_falls_back_to_p06_when_existing_brief_is_none_h06(self) -> None:
+        """Audit H-06: researcher retry with research_brief=None runs P-06, not P-07."""
+        loader = _mock_loader()
+        researcher = _researcher(prompt_loader=loader)
+        state = _state(
+            iteration_count={**DEFAULT_ITERATION_COUNT, "researcher": 1},
+            research_brief=None,
+        )
+        result = await researcher(state)
+        assert result["research_brief"] is not None
+        loader.render.assert_called()
+        assert "P-06" in loader.render.call_args[0][0]
+
+    @pytest.mark.asyncio
     async def test_br04_guard_refuses_at_two(self) -> None:
         """iteration_count['researcher']>=2 triggers BR-04 refusal."""
         researcher = _researcher()
@@ -428,6 +442,7 @@ class TestResearcherAgent:
         assert len(result["messages"]) >= 1
         msg = result["messages"][0]
         assert isinstance(msg, AIMessage)
+        assert isinstance(msg.content, str)
         # Should contain valid ResearchBrief JSON
         parsed = ResearchBrief.model_validate_json(msg.content)
         assert parsed.topic_id == _TOPIC_UUID
@@ -721,7 +736,9 @@ class TestExtractCriticFlags:
 
     def test_limits_to_last_three_flags(self) -> None:
         """Only last 3 matching messages are returned."""
-        messages = [AIMessage(content=f"factual issue number {i}") for i in range(6)]
+        messages: list[BaseMessage] = [
+            AIMessage(content=f"factual issue number {i}") for i in range(6)
+        ]
         state: GraphState = {
             "messages": messages,
             "user_demand": "test",

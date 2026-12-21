@@ -1,0 +1,486 @@
+import { useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Circle,
+  Clock,
+  DollarSign,
+  GitCompare,
+  Loader2,
+  X,
+} from 'lucide-react';
+import {
+  computeWordDiff,
+  formatMicroUsd,
+  formatRelativeTime,
+  formatUsd,
+  humanizeNode,
+} from '../api';
+import type { BudgetResponse, CampaignDetail, DraftHistoryEntry, DrawerKind } from '../types';
+
+interface DrawersProps {
+  openDrawer: DrawerKind;
+  onClose: () => void;
+  campaign: CampaignDetail | null;
+  budget: BudgetResponse | null;
+  loadingBudget: boolean;
+}
+
+const PIPELINE_STEPS = [
+  { id: 'scout', label: 'X Trend Scan', model: 'Gemini Neon' },
+  { id: 'topic', label: '3 Angle Proposals', model: 'Gemini Neon' },
+  { id: 'researcher', label: 'Fact & Context Research', model: 'Gemini Neon' },
+  { id: 'writer', label: 'X Thread Draft', model: 'Gemini Neon' },
+  { id: 'visual', label: 'Visuals & Video', model: 'Nano Banana 3 / Veo 3.1' },
+  { id: 'editor', label: 'Editorial Refinement', model: 'Gemini Neon' },
+  { id: 'critic', label: 'Quality Scoring', model: 'Gemini Neon' },
+  { id: 'safety', label: 'Safety Verification', model: 'Gemini Neon' },
+  { id: 'human', label: 'Creator Review', model: 'You' },
+  { id: 'publisher', label: 'Post to X', model: 'X API' },
+];
+
+function extractHistoryText(entry: DraftHistoryEntry | string): string {
+  if (typeof entry === 'string') return entry;
+  if (entry.posts && entry.posts.length > 0) return entry.posts.join('\n\n');
+  return entry.draft_markdown || '';
+}
+
+export function Drawers({
+  openDrawer,
+  onClose,
+  campaign,
+  budget,
+  loadingBudget,
+}: DrawersProps) {
+  const [pipelineTab, setPipelineTab] = useState<'steps' | 'diff'>('steps');
+  const [leftVersion, setLeftVersion] = useState(0);
+  const [rightVersion, setRightVersion] = useState(1);
+
+  const history = campaign?.draft_history ?? [];
+
+  useEffect(() => {
+    if (history.length >= 2) {
+      setLeftVersion(history.length - 2);
+      setRightVersion(history.length - 1);
+    } else {
+      setLeftVersion(0);
+      setRightVersion(0);
+    }
+  }, [history.length, campaign?.thread_id]);
+
+  useEffect(() => {
+    if (!openDrawer) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [openDrawer, onClose]);
+
+  if (!openDrawer) return null;
+
+  const events = campaign?.pipeline_events ?? [];
+  const completedNodes = new Set(
+    events
+      .filter((e) => e.type === 'node_end' || e.status === 'done')
+      .map((e) => (e.node || '').toLowerCase()),
+  );
+  const activeNode = (campaign?.active_node || '').toLowerCase();
+
+  const globalSpend = budget?.global_spend_usd ?? 0;
+  const globalCap = budget?.global_cap_usd ?? 5;
+  const spendPct = globalCap > 0 ? Math.min(100, (globalSpend / globalCap) * 100) : 0;
+
+  const modalityTotals = budget?.by_modality ?? {};
+  const textSpend = modalityTotals.text ?? 0;
+  const imageSpend = modalityTotals.image ?? 0;
+  const videoSpend = modalityTotals.video ?? 0;
+  const modalitySum = Math.max(0.00001, textSpend + imageSpend + videoSpend);
+
+  return (
+    <div className="fixed inset-0 z-50 flex justify-end" role="presentation">
+      {/* Subtle Backdrop */}
+      <div
+        className="fixed inset-0 bg-black/50 backdrop-blur-[2px]"
+        onClick={onClose}
+        aria-hidden="true"
+      />
+
+      {/* Slide-Over Panel */}
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={openDrawer === 'pipeline' ? 'Pipeline Inspector' : 'OpenRouter Cost Ledger'}
+        data-testid={openDrawer === 'pipeline' ? 'pipeline-drawer' : 'budget-drawer'}
+        className="relative z-10 flex h-full w-full max-w-[460px] flex-col border-l border-[var(--border-strong)] bg-[var(--surface-panel)] shadow-2xl"
+      >
+        {/* Drawer Header */}
+        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-4">
+          <div className="flex items-center gap-2">
+            {openDrawer === 'budget' ? (
+              <DollarSign className="h-4 w-4 text-[#1D9BF0]" />
+            ) : (
+              <GitCompare className="h-4 w-4 text-[#1D9BF0]" />
+            )}
+            <h2 className="text-[14.5px] font-semibold text-[var(--text-primary)]">
+              {openDrawer === 'pipeline' ? 'Pipeline Inspector' : 'OpenRouter Cost Ledger'}
+            </h2>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close drawer"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--surface-card)] hover:text-[var(--text-primary)]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* PIPELINE INSPECTOR CONTENT */}
+        {openDrawer === 'pipeline' && (
+          <div className="flex flex-1 flex-col overflow-hidden">
+            {/* Sub-tabs: Steps vs Version Diff */}
+            <div className="flex items-center gap-1 border-b border-[var(--border-subtle)] px-5 py-2.5">
+              <button
+                type="button"
+                onClick={() => setPipelineTab('steps')}
+                className={`rounded-lg px-3 py-1 text-[12.5px] font-medium transition-colors ${
+                  pipelineTab === 'steps'
+                    ? 'bg-[var(--surface-card)] text-[var(--text-primary)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                Steps & Activity
+              </button>
+              <button
+                type="button"
+                onClick={() => setPipelineTab('diff')}
+                className={`rounded-lg px-3 py-1 text-[12.5px] font-medium transition-colors ${
+                  pipelineTab === 'diff'
+                    ? 'bg-[var(--surface-card)] text-[var(--text-primary)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                Version Diff ({history.length})
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5">
+              {!campaign ? (
+                <p className="text-[13px] text-[var(--text-muted)]">
+                  Select or launch an X post to inspect its live progress and revision history.
+                </p>
+              ) : pipelineTab === 'steps' ? (
+                <div className="space-y-5">
+                  {campaign.error && (
+                    <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-[12.5px] text-rose-400">
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                      <div>
+                        <p className="font-medium">Error detail</p>
+                        <p className="mt-0.5 opacity-90">{campaign.error}</p>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Stepper List */}
+                  <ol className="space-y-2">
+                    {PIPELINE_STEPS.map((step) => {
+                      const isActive = campaign.status === 'running' && activeNode === step.id;
+                      const isDone =
+                        completedNodes.has(step.id) ||
+                        (step.id === 'publisher' && campaign.status === 'published') ||
+                        (step.id === 'human' &&
+                          (campaign.status === 'approved' || campaign.status === 'published')) ||
+                        (step.id === 'writer' && Boolean(campaign.x_thread?.posts?.length)) ||
+                        (step.id === 'critic' && Boolean(campaign.critic)) ||
+                        (step.id === 'safety' && Boolean(campaign.safety)) ||
+                        (step.id === 'visual' && (campaign.media?.length ?? 0) > 0);
+
+                      return (
+                        <li
+                          key={step.id}
+                          className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-[13px] ${
+                            isActive
+                              ? 'border-[#1D9BF0]/50 bg-[#1D9BF0]/10'
+                              : 'border-[var(--border-subtle)] bg-[var(--surface-card)]/40'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5">
+                            {isActive ? (
+                              <Loader2 className="h-4 w-4 animate-spin text-[#1D9BF0]" />
+                            ) : isDone ? (
+                              <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+                            ) : (
+                              <Circle className="h-4 w-4 text-[var(--text-muted)]/50" />
+                            )}
+                            <span
+                              className={
+                                isActive || isDone
+                                  ? 'font-medium text-[var(--text-primary)]'
+                                  : 'text-[var(--text-secondary)]'
+                              }
+                            >
+                              {step.label}
+                            </span>
+                          </div>
+                          <span className="text-[11.5px] text-[var(--text-muted)]">
+                            {step.model}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ol>
+
+                  {/* Recent Events Log */}
+                  {events.length > 0 && (
+                    <div>
+                      <h3 className="mb-2 text-[11.5px] font-medium tracking-wider text-[var(--text-muted)] uppercase">
+                        Recent Activity
+                      </h3>
+                      <ul className="space-y-1.5 text-[12px]">
+                        {events
+                          .slice(-12)
+                          .reverse()
+                          .map((ev, idx) => (
+                            <li
+                              key={idx}
+                              className="flex items-start justify-between gap-3 rounded-lg bg-[var(--surface-card)]/50 px-3 py-2"
+                            >
+                              <span className="text-[var(--text-secondary)]">
+                                <span className="font-medium text-[var(--text-primary)]">
+                                  {humanizeNode(ev.node)}
+                                </span>
+                                {ev.message ? ` — ${ev.message}` : ''}
+                              </span>
+                              <span className="shrink-0 text-[11px] text-[var(--text-muted)] tabular-nums">
+                                {formatRelativeTime(ev.timestamp)}
+                              </span>
+                            </li>
+                          ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                /* Word Diff Viewer (v1 <-> v2) */
+                <div className="space-y-4">
+                  {history.length < 2 ? (
+                    <p className="text-[13px] text-[var(--text-muted)]">
+                      Run an AI Polish or edit pass to compare version changes word-by-word.
+                    </p>
+                  ) : (
+                    <>
+                      <div className="flex items-center gap-2 text-[12px]">
+                        <select
+                          value={leftVersion}
+                          onChange={(e) => setLeftVersion(Number(e.target.value))}
+                          aria-label="Compare base version"
+                          className="flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[var(--text-primary)]"
+                        >
+                          {history.map((h, i) => (
+                            <option key={i} value={i}>
+                              v{i + 1}
+                              {typeof h !== 'string' && (h.source || h.label)
+                                ? ` (${h.source || h.label})`
+                                : ''}
+                            </option>
+                          ))}
+                        </select>
+                        <span className="text-[var(--text-muted)]">↔</span>
+                        <select
+                          value={rightVersion}
+                          onChange={(e) => setRightVersion(Number(e.target.value))}
+                          aria-label="Compare target version"
+                          className="flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[var(--text-primary)]"
+                        >
+                          {history.map((h, i) => (
+                            <option key={i} value={i}>
+                              v{i + 1}
+                              {typeof h !== 'string' && (h.source || h.label)
+                                ? ` (${h.source || h.label})`
+                                : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="whitespace-pre-wrap rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-card)] p-4 text-[13.5px] leading-relaxed">
+                        {computeWordDiff(
+                          extractHistoryText(history[leftVersion] ?? ''),
+                          extractHistoryText(history[rightVersion] ?? ''),
+                        ).map((tok, i) => {
+                          if (tok.kind === 'added') {
+                            return (
+                              <ins
+                                key={i}
+                                className="rounded bg-emerald-500/20 px-0.5 text-emerald-300 no-underline"
+                              >
+                                {tok.text}
+                              </ins>
+                            );
+                          }
+                          if (tok.kind === 'removed') {
+                            return (
+                              <del
+                                key={i}
+                                className="rounded bg-rose-500/20 px-0.5 text-rose-300 line-through"
+                              >
+                                {tok.text}
+                              </del>
+                            );
+                          }
+                          return <span key={i}>{tok.text}</span>;
+                        })}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* OPENROUTER COST LEDGER CONTENT */}
+        {openDrawer === 'budget' && (
+          <div className="flex-1 space-y-5 overflow-y-auto p-5">
+            {loadingBudget && !budget ? (
+              <div className="flex items-center justify-center py-12">
+                <Loader2 className="h-5 w-5 animate-spin text-[#1D9BF0]" />
+              </div>
+            ) : (
+              <>
+                {/* Global Budget Gauge */}
+                <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-card)]/60 p-4">
+                  <div className="flex items-baseline justify-between">
+                    <span className="text-[12px] font-medium text-[var(--text-secondary)]">
+                      Global OpenRouter Spend
+                    </span>
+                    <span className="text-[11.5px] text-[var(--text-muted)] tabular-nums">
+                      {spendPct.toFixed(1)}% of cap
+                    </span>
+                  </div>
+                  <div className="mt-1 flex items-baseline gap-1.5 tabular-nums">
+                    <span className="text-[24px] font-semibold text-[var(--text-primary)]">
+                      {formatUsd(globalSpend, 4)}
+                    </span>
+                    <span className="text-[13px] text-[var(--text-muted)]">
+                      / {formatUsd(globalCap, 2)} cap
+                    </span>
+                  </div>
+                  <div className="mt-3 h-2 overflow-hidden rounded-full bg-[var(--surface-panel)]">
+                    <div
+                      className={`h-full rounded-full transition-all ${
+                        spendPct >= 100
+                          ? 'bg-rose-500'
+                          : spendPct >= 80
+                            ? 'bg-amber-400'
+                            : 'bg-[#1D9BF0]'
+                      }`}
+                      style={{ width: `${spendPct}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* Modality Breakdown Bar */}
+                <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-card)]/40 p-4">
+                  <h3 className="text-[12px] font-medium text-[var(--text-secondary)]">
+                    Spend by Modality
+                  </h3>
+                  <div className="mt-2.5 flex h-2 overflow-hidden rounded-full bg-[var(--surface-panel)]">
+                    <div
+                      className="bg-[#1D9BF0]"
+                      style={{ width: `${(textSpend / modalitySum) * 100}%` }}
+                      title={`Text: ${formatMicroUsd(textSpend)}`}
+                    />
+                    <div
+                      className="bg-violet-400"
+                      style={{ width: `${(imageSpend / modalitySum) * 100}%` }}
+                      title={`Images: ${formatMicroUsd(imageSpend)}`}
+                    />
+                    <div
+                      className="bg-emerald-400"
+                      style={{ width: `${(videoSpend / modalitySum) * 100}%` }}
+                      title={`Video: ${formatMicroUsd(videoSpend)}`}
+                    />
+                  </div>
+                  <div className="mt-3 grid grid-cols-3 gap-2 text-[12px] tabular-nums">
+                    <div>
+                      <span className="flex items-center gap-1.5 text-[var(--text-muted)]">
+                        <span className="h-2 w-2 rounded-full bg-[#1D9BF0]" /> Text
+                      </span>
+                      <p className="mt-0.5 font-medium text-[var(--text-primary)]">
+                        {formatMicroUsd(textSpend)}
+                      </p>
+                    </div>
+                    <div>
+                      <span className="flex items-center gap-1.5 text-[var(--text-muted)]">
+                        <span className="h-2 w-2 rounded-full bg-violet-400" /> Images
+                      </span>
+                      <p className="mt-0.5 font-medium text-[var(--text-primary)]">
+                        {formatMicroUsd(imageSpend)}
+                      </p>
+                    </div>
+                    <div>
+                      <span className="flex items-center gap-1.5 text-[var(--text-muted)]">
+                        <span className="h-2 w-2 rounded-full bg-emerald-400" /> Video
+                      </span>
+                      <p className="mt-0.5 font-medium text-[var(--text-primary)]">
+                        {formatMicroUsd(videoSpend)}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 4-Decimal Call Table */}
+                <div>
+                  <h3 className="mb-2.5 text-[11.5px] font-medium tracking-wider text-[var(--text-muted)] uppercase">
+                    Recent API Calls
+                  </h3>
+                  {!budget?.calls || budget.calls.length === 0 ? (
+                    <p className="rounded-xl border border-[var(--border-subtle)] p-4 text-center text-[12.5px] text-[var(--text-muted)]">
+                      No billable OpenRouter calls recorded yet.
+                    </p>
+                  ) : (
+                    <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)]">
+                      <table className="w-full text-left text-[12px]">
+                        <thead className="border-b border-[var(--border-subtle)] bg-[var(--surface-card)]/70 text-[11px] text-[var(--text-muted)]">
+                          <tr>
+                            <th className="px-3 py-2 font-medium">Step</th>
+                            <th className="px-3 py-2 font-medium">Model</th>
+                            <th className="px-3 py-2 text-right font-medium">Cost</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--border-subtle)]">
+                          {budget.calls.slice(0, 40).map((call, idx) => (
+                            <tr key={call.id ?? idx} className="hover:bg-[var(--surface-card)]/40">
+                              <td className="px-3 py-2">
+                                <p className="font-medium text-[var(--text-primary)]">
+                                  {humanizeNode(call.agent)}
+                                </p>
+                                <p className="flex items-center gap-1 text-[10.5px] text-[var(--text-muted)]">
+                                  <Clock className="h-2.5 w-2.5" />
+                                  {formatRelativeTime(call.created_at || call.timestamp)}
+                                </p>
+                              </td>
+                              <td className="max-w-[160px] truncate px-3 py-2 font-mono text-[11px] text-[var(--text-secondary)]">
+                                {(call.model || 'gemini-4-neon').replace(/^google\//, '')}
+                              </td>
+                              <td className="px-3 py-2 text-right font-mono font-medium text-[var(--text-primary)] tabular-nums">
+                                {formatUsd(call.cost_usd, 4)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,22 +1,21 @@
-"""Visual Artist agent -- Grok Imagine reference-image binding (TASK-030).
+"""Visual Artist agent -- OpenRouter Nano Banana 3 (images) + Veo 3.1 Lite (video).
 
-Generates images (and optionally short video) using the Grok Imagine
-reference-image API, preserving character/palette/style consistency from
-Memory-stored reference images. Emits ``VisualOutput`` with image URIs,
-CLIP similarity scores, and style-consistency verdict.
-
-References:
-    - PRD US-03, §Core Mechanisms (Style Consistency)
-    - Doc #4 F-03 (AC-03.1..03.5, EC-03a face guard)
-    - Doc #3 §4.6 (Visual Artist stage)
-    - HLD §4.1/#5, §13.2 (CLIP >= 0.85)
-    - ADR-0004 (CLIP >= 0.85 gate)
-    - Doc #8 P-13 (image_prompt), P-13b (style_lock)
+Fixes audit C-07, H-08, H-09, M-10:
+- Uses real ``P-13.visual_artist.image_prompt`` with ``google/gemini-4-neon``.
+- Cold-start compatible: works with 0 reference images (``reference_uris=[]``)
+  and optional Chroma style references.
+- Resolves real OpenRouter tools: ``openrouter.image`` (fallback ``llm.image_gen``)
+  for images and ``openrouter.video`` (fallback ``ffmpeg.video``) for 4s video.
+- Respects ``generate_images``, ``generate_video``, and ``image_count`` state
+  flags and attaches assets cleanly via ``attached_tweet_index``.
+- Always marks ``visual_attempted=True`` so Supervisor never loops on visual
+  degradation, propagates ``BudgetExceededError``, and records honest cost & latency.
 """
 
 from __future__ import annotations
 
 import json
+import time
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
@@ -24,58 +23,52 @@ from langchain_core.messages import AIMessage
 from pydantic import ValidationError
 import structlog
 
+from pred17ator.agents.base import (
+    DEFAULT_REASONING_MODEL,
+    build_trace_from_response,
+    complete_with_schema,
+    parse_llm_json,
+)
 from pred17ator.config.models import ModelRoutingEntry, ModelsConfig
 from pred17ator.llm._gateway_types import LLMRequest
+from pred17ator.models.base import CostBreakdown, TraceMetadata
+from pred17ator.models.errors import BudgetExceededError
 from pred17ator.models.tools import (
-    GrokImagineInput,
-    GrokImagineOutput,
+    ImageGenInput,
+    ImageGenOutput,
     ToolEnvelope,
 )
 from pred17ator.models.visual import VisualAsset, VisualOutput
+from pred17ator.settings import get_settings
 
 if TYPE_CHECKING:
     from pred17ator.graph.state import GraphState
     from pred17ator.llm.gateway import LLMGateway
     from pred17ator.llm.prompts import PromptLoader
     from pred17ator.memory.chroma_store import MemoryStore
-    from pred17ator.models.base import TraceMetadata
     from pred17ator.safety.injection_guard import InjectionGuard
     from pred17ator.tools.registry import ToolRegistry
 
 logger = structlog.get_logger(__name__)
 
-# Type alias for a callable tool (avoids Any in signatures).
-ToolCallable = Any  # structured tool instance
-
-# PRD §Core Mechanisms: up to 5 reference images (US-03).
 _MAX_REFERENCES = 5
-# CLIP threshold (ADR-0004, hard-coded in VisualOutput validator).
 _CLIP_THRESHOLD = 0.85
-# Default generation count (FR-03.2: N=3 images).
-_DEFAULT_IMAGE_COUNT = 3
+_DEFAULT_IMAGE_COUNT = 2
+_P13_PROMPT_ID = "P-13.visual_artist.image_prompt"
 
 _DEFAULT_AGENT_CONFIG = ModelRoutingEntry(
-    model="anthropic/claude-fable-5",
-    temperature=0.8,
-    max_tokens=4096,
-    timeout_seconds=120,
-    fallback_chain=[],
+    model=DEFAULT_REASONING_MODEL,
+    temperature=0.7,
+    max_tokens=2048,
+    timeout_seconds=60,
+    fallback_chain=[DEFAULT_REASONING_MODEL],
 )
 
 
 class VisualArtist:
-    """Visual Artist agent -- reference-image-locked generation.
+    """Visual Artist agent -- Nano Banana 3 images & Veo 3.1 Lite short clips."""
 
-    Reads ``current_draft`` + reference images from Memory, renders the
-    P-13 image_prompt, calls the LLM gateway to produce image prompts,
-    invokes the ``grok.imagine`` tool, runs a CLIP self-check via
-    ``clip.similarity``, and emits ``VisualOutput``.
-
-    Designed for **mocked** tools in ci-fast (no live calls). The stub
-    tools raise ``NotImplementedError``; the agent handles that gracefully.
-    """
-
-    def __init__(
+    def __init__(  # noqa: PLR0917
         self,
         gateway: LLMGateway,
         memory_store: MemoryStore,
@@ -101,26 +94,27 @@ class VisualArtist:
             return models_config.agents["visual_artist"]
         return _DEFAULT_AGENT_CONFIG
 
-    def _get_image_tool_name(self) -> str:
-        """ADR-0035: resolve the image tool name (user-selectable provider).
+    @staticmethod
+    def _get_image_tool_name() -> str:
+        """Resolve primary image tool name from typed Settings."""
+        try:
+            return get_settings().visual_provider or "openrouter.image"
+        except Exception:
+            return "openrouter.image"
 
-        Reads the ``PRED17_VISUAL_PROVIDER`` env var or defaults to
-        ``google.imagen-3``. The tool name maps to a registered tool in
-        the ToolRegistry.
-        """
-        import os  # noqa: PLC0415
+    @staticmethod
+    def _get_video_tool_name() -> str:
+        """Resolve primary video tool name from typed Settings."""
+        try:
+            return get_settings().video_provider or "openrouter.video"
+        except Exception:
+            return "openrouter.video"
 
-        return os.environ.get("PRED17_VISUAL_PROVIDER", "google.imagen-3")  # noqa: TID251
-
-    async def __call__(self, state: GraphState) -> dict[str, Any]:  # noqa: PLR0911
-        """Execute the Visual Artist pipeline.
-
-        Returns dict with ``visual_assets`` (VisualOutput) and ``messages``
-        keys (BR-02 compliant).
-        """
+    async def __call__(self, state: GraphState) -> dict[str, Any]:
+        """Execute the Visual Artist pipeline (cold-start compatible)."""
         run_uuid = uuid4()
+        start = time.monotonic()
 
-        # Extract the current draft for visual context.
         draft = state.get("current_draft")
         if draft is None:
             logger.warning("visual_artist_no_draft", correlation_id=str(run_uuid))
@@ -128,7 +122,6 @@ class VisualArtist:
 
         draft_text = getattr(draft, "draft_markdown", str(draft))
 
-        # EC-03a: face-of-real-person guard (pre-flight).
         if self._detect_real_person_face(draft_text):
             logger.warning(
                 "visual_artist_face_guard_triggered",
@@ -136,43 +129,75 @@ class VisualArtist:
             )
             return self._face_guard_result(run_uuid)
 
-        # Resolve reference images from Memory.
+        generate_images = state.get("generate_images")
+        if generate_images is None:
+            generate_images = True
+        generate_video = bool(state.get("generate_video") is True)
+        image_count = int(state.get("image_count") or _DEFAULT_IMAGE_COUNT)
+        image_count = max(1, min(image_count, 4)) if generate_images else 0
+
         reference_uris = self._resolve_reference_images(state, draft_text)
-        if not reference_uris:
-            logger.warning(
-                "visual_artist_no_references",
-                correlation_id=str(run_uuid),
+
+        image_prompts, video_prompt, llm_cost_usd = await self._call_p13(
+            draft_text=draft_text,
+            reference_uris=reference_uris,
+            image_count=image_count,
+            include_video=generate_video,
+            run_uuid=run_uuid,
+        )
+
+        assets: list[VisualAsset] = []
+        fallback_used = False
+
+        if generate_images and image_prompts:
+            img_assets, img_fb = await self._generate_images(
+                image_prompts[:image_count],
+                reference_uris,
+                run_uuid,
             )
-            return self._error_result(run_uuid)
+            assets.extend(img_assets)
+            fallback_used = fallback_used or img_fb
 
-        # Render P-13 prompt + call gateway for image prompts.
-        try:
-            image_prompts = await self._call_p13(draft_text, reference_uris, run_uuid)
-        except Exception:
-            logger.warning(
-                "visual_artist_p13_failure",
-                correlation_id=str(run_uuid),
+        if generate_video:
+            vid_prompt = video_prompt or (image_prompts[0] if image_prompts else draft_text[:300])
+            vid_asset, vid_fb = await self._generate_video(
+                vid_prompt,
+                reference_uris,
+                run_uuid,
             )
-            return self._error_result(run_uuid)
-
-        if not image_prompts:
-            return self._error_result(run_uuid)
-
-        # Generate assets via grok_imagine tool + CLIP self-check.
-        assets, fallback_used = await self._generate_assets(image_prompts, reference_uris, run_uuid)
+            if vid_asset is not None:
+                assets.append(vid_asset)
+                fallback_used = fallback_used or vid_fb
 
         if not assets:
             return self._error_result(run_uuid)
 
-        # Build VisualOutput.
         avg_clip = sum(a.clip_similarity for a in assets) / len(assets)
+        media_usd = round(sum(a.cost_usd for a in assets), 8)
+        total_usd = round(llm_cost_usd + media_usd, 8)
+        latency_ms = int((time.monotonic() - start) * 1000)
+
+        trace = TraceMetadata(
+            run_id=run_uuid,
+            node_name="visual_artist",
+            iteration=0,
+            cost=CostBreakdown(
+                llm_usd=llm_cost_usd,
+                media_usd=media_usd,
+                tools_usd=0.0,
+                total_usd=total_usd,
+                model_id=self._agent_config.model,
+            ),
+            latency_ms=latency_ms,
+        )
+
         try:
             visual_output = VisualOutput(
                 assets=assets,
                 avg_clip_similarity=round(avg_clip, 4),
-                style_consistency_passed=avg_clip >= _CLIP_THRESHOLD,
+                style_consistency_passed=(avg_clip >= _CLIP_THRESHOLD) if reference_uris else True,
                 fallback_used=fallback_used,
-                trace=self._make_trace(run_uuid),
+                trace=trace,
             )
         except ValidationError:
             logger.warning(
@@ -186,26 +211,21 @@ class VisualArtist:
             asset_count=len(assets),
             avg_clip=round(avg_clip, 4),
             fallback_used=fallback_used,
+            total_usd=total_usd,
             correlation_id=str(run_uuid),
         )
-
         return {
             "visual_assets": visual_output,
-            "messages": [
-                AIMessage(content=visual_output.model_dump_json()),
-            ],
+            "visual_attempted": True,
+            "messages": [AIMessage(content=visual_output.model_dump_json())],
         }
 
     # ------------------------------------------------------------------
-    # Reference image resolution (Memory)
+    # Reference image resolution (optional — cold start returns [])
     # ------------------------------------------------------------------
 
     def _resolve_reference_images(self, state: GraphState, draft_text: str) -> list[str]:
-        """Retrieve up to 5 reference-image URIs from Memory.
-
-        Queries the ``visual_references`` memory field. Falls back to
-        state-stored references if Memory is empty.
-        """
+        """Retrieve optional reference-image URIs from Memory or state."""
         uris: list[str] = []
         try:
             from pred17ator.models.tools import MemoryQueryInput  # noqa: PLC0415
@@ -226,11 +246,10 @@ class VisualArtist:
         except Exception:
             logger.debug("visual_artist_memory_query_failed")
 
-        # Fallback: check state for pre-loaded references.
         if not uris:
             state_refs = state.get("visual_references") or []
             if isinstance(state_refs, list):
-                uris = [str(r) for r in state_refs[:_MAX_REFERENCES]]
+                uris = [str(r) for r in state_refs[:_MAX_REFERENCES] if r]
 
         return uris[:_MAX_REFERENCES]
 
@@ -240,174 +259,227 @@ class VisualArtist:
 
     async def _call_p13(
         self,
+        *,
         draft_text: str,
         reference_uris: list[str],
+        image_count: int,
+        include_video: bool,
         run_uuid: UUID,  # noqa: ARG002
-    ) -> list[str]:
-        """Render P-13 image_prompt + call gateway -> list of image prompts."""
+    ) -> tuple[list[str], str | None, float]:
+        """Render P-13 image_prompt and call Gemini Neon for visual prompts."""
         try:
             rendered = self._prompt_loader.render(
-                "P-13.visual_artist.image_prompt",
-                draft_text=draft_text[:2000],
+                _P13_PROMPT_ID,
+                draft_text=draft_text[:2500],
+                image_count=max(1, image_count),
+                include_video=include_video,
                 reference_count=len(reference_uris),
-                style_keywords=[],
+                style_keywords="editorial, crisp, high-contrast, modern tech",
             )
         except Exception:
-            logger.debug("visual_artist_p13_render_failed")
-            return self._fallback_prompts(draft_text)
+            logger.warning("visual_artist_p13_render_failed")
+            return self._fallback_prompts(draft_text, max(1, image_count)), None, 0.0
 
-        request = LLMRequest(
-            messages=[{"role": m.role, "content": m.content} for m in rendered.messages],
-            model_id=self._agent_config.model,
-            temperature=self._agent_config.temperature,
-            max_tokens=self._agent_config.max_tokens,
-            timeout_s=float(self._agent_config.timeout_seconds),
-            tags=["visual_artist", "image_prompt"],
-            response_schema_name="VisualOutput",
-        )
-        response = await self._gateway.complete(request)
+        start = time.monotonic()
+        try:
+            request = LLMRequest(
+                messages=[{"role": m.role, "content": m.content} for m in rendered.messages],
+                model_id=self._agent_config.model,
+                temperature=self._agent_config.temperature,
+                max_tokens=self._agent_config.max_tokens,
+                timeout_s=float(self._agent_config.timeout_seconds),
+                tags=["visual_artist", "image_prompt"],
+            )
+            response = await complete_with_schema(
+                self._gateway,
+                request,
+                fallback_chain=self._agent_config.fallback_chain or None,
+            )
+            trace = build_trace_from_response(
+                run_uuid=uuid4(),
+                node_name="visual_artist",
+                response=response,
+                latency_ms=int((time.monotonic() - start) * 1000),
+            )
+            llm_cost = trace.cost.llm_usd
+            parsed = parse_llm_json(response.content)
+        except BudgetExceededError:
+            raise
+        except Exception:
+            logger.warning("visual_artist_p13_llm_failed")
+            return self._fallback_prompts(draft_text, max(1, image_count)), None, 0.0
 
-        # Parse: expect a JSON list of prompt strings.
-        raw = response.content
-        parsed: object = raw
-        if isinstance(raw, str):
-            try:
-                parsed = json.loads(raw)
-            except json.JSONDecodeError:
-                return self._fallback_prompts(draft_text)
-
+        video_prompt: str | None = None
         if isinstance(parsed, list):
-            return [str(p) for p in parsed[:_DEFAULT_IMAGE_COUNT]]
-        if isinstance(parsed, dict) and "prompts" in parsed:
-            return [str(p) for p in parsed["prompts"][:_DEFAULT_IMAGE_COUNT]]
-        return self._fallback_prompts(draft_text)
+            prompts = [str(p) for p in parsed if p]
+        elif isinstance(parsed, dict):
+            raw_prompts = parsed.get("prompts") or []
+            prompts = [str(p) for p in raw_prompts if p] if isinstance(raw_prompts, list) else []
+            vp = parsed.get("video_prompt")
+            video_prompt = str(vp).strip() if isinstance(vp, str) and vp.strip() else None
+        else:
+            prompts = []
+
+        if not prompts:
+            prompts = self._fallback_prompts(draft_text, max(1, image_count))
+        return prompts[: max(1, image_count)], video_prompt, llm_cost
 
     @staticmethod
-    def _fallback_prompts(draft_text: str) -> list[str]:
-        """Generate simple image prompts from draft headings."""
+    def _fallback_prompts(draft_text: str, count: int = _DEFAULT_IMAGE_COUNT) -> list[str]:
+        """Derive clean fallback image prompts from draft headings."""
         headings = [
             line.lstrip("# ").strip() for line in draft_text.split("\n") if line.startswith("#")
         ]
         if not headings:
-            headings = ["AI agents illustration"]
-        return headings[:_DEFAULT_IMAGE_COUNT]
+            first_line = draft_text.strip().split("\n")[0][:120] or "Editorial tech illustration"
+            headings = [first_line]
+        return [f"Clean editorial illustration representing: {h}" for h in headings[:count]]
 
     # ------------------------------------------------------------------
-    # Asset generation (grok_imagine tool + CLIP self-check)
+    # Tool resolution & generation (Nano Banana 3 + Veo 3.1 Lite)
     # ------------------------------------------------------------------
 
-    async def _generate_assets(
+    def _resolve_tool(self, tool_name: str) -> Any | None:  # noqa: ANN401
+        """Resolve a tool from ToolRegistry if registered for visual_artist."""
+        try:
+            return self._tool_registry.resolve(tool_name, agent="visual_artist")
+        except Exception:
+            return None
+
+    async def _generate_images(  # noqa: PLR0912
         self,
         image_prompts: list[str],
         reference_uris: list[str],
         run_uuid: UUID,
     ) -> tuple[list[VisualAsset], bool]:
-        """Generate VisualAssets via grok_imagine (+ MiniMax fallback) + CLIP gate."""
+        """Generate images via openrouter.image (fallback llm.image_gen)."""
+        primary = self._resolve_tool(self._get_image_tool_name()) or self._resolve_tool(
+            "openrouter.image"
+        )
+        fallback = self._resolve_tool("llm.image_gen")
+        if primary is None and fallback is None:
+            logger.warning("visual_artist_no_image_tool_registered")
+            return [], False
+
         assets: list[VisualAsset] = []
         fallback_used = False
 
-        try:
-            tool_name = self._get_image_tool_name()
-            image_tool = self._tool_registry.resolve(tool_name, agent="visual_artist")
-        except Exception:
-            logger.debug("visual_artist_image_tool_unavailable")
-            return [], False
-
-        # TASK-032 (AC-03.3): resolve the MiniMax fallback tool so a Grok
-        # 5xx/503 transparently retries via MiniMax (PRD §Error Handling).
-        fallback_tool = self._resolve_fallback_tool()
-
         for i, prompt in enumerate(image_prompts):
-            asset, used_fallback = await self._generate_single_asset(
-                fallback_tool, image_tool, prompt, reference_uris, run_uuid, i
+            gen_input = ImageGenInput(
+                prompt=prompt,
+                reference_image_uris=reference_uris,
+                style_keywords=[],
+                aspect_ratio="16:9",
+                kind="image",
+                resolution="1K",
             )
-            if asset is not None:
-                assets.append(asset)
-                fallback_used = fallback_used or used_fallback
+            envelope: ToolEnvelope[ImageGenOutput] | None = None
+            used_fb = False
+
+            if primary is not None:
+                try:
+                    envelope = await primary(
+                        gen_input,
+                        idempotency_key=f"{run_uuid}:image:{i}",
+                    )
+                except BudgetExceededError:
+                    raise
+                except Exception as exc:
+                    logger.warning("visual_artist_primary_image_failed", index=i, error=str(exc))
+
+            if (envelope is None or not envelope.ok) and fallback is not None:
+                try:
+                    envelope = await fallback(
+                        gen_input,
+                        idempotency_key=f"{run_uuid}:image_fallback:{i}",
+                    )
+                    if envelope.ok and envelope.value is not None:
+                        used_fb = True
+                except BudgetExceededError:
+                    raise
+                except Exception as exc:
+                    logger.warning("visual_artist_fallback_image_failed", index=i, error=str(exc))
+
+            if envelope is None or not envelope.ok or envelope.value is None:
+                continue
+
+            asset = envelope.value.asset
+            if reference_uris:
+                clip_score, vlm_score = await self._clip_self_check(
+                    asset.uri, reference_uris, run_uuid, i
+                )
+                updates: dict[str, Any] = {"attached_tweet_index": i}
+                if clip_score is not None:
+                    updates["clip_similarity"] = clip_score
+                if vlm_score is not None:
+                    updates["vlm_secondary_score"] = vlm_score
+                asset = asset.model_copy(update=updates)
+            elif asset.attached_tweet_index is None:
+                asset = asset.model_copy(update={"attached_tweet_index": i})
+
+            assets.append(asset)
+            fallback_used = fallback_used or used_fb
 
         return assets, fallback_used
 
-    def _resolve_fallback_tool(self) -> Any:  # noqa: ANN401
-        """Resolve the MiniMax fallback tool (TASK-032).
-
-        Returns the ``minimax.video`` tool when registered; otherwise ``None``
-        (no fallback available — primary-only generation).
-        """
-        try:
-            return self._tool_registry.resolve("minimax.video", agent="visual_artist")
-        except Exception:
-            logger.debug("visual_artist_no_minimax_fallback")
-            return None
-
-    async def _generate_single_asset(
+    async def _generate_video(
         self,
-        fallback_tool: Any,  # noqa: ANN401
-        image_tool: Any,  # noqa: ANN401
         prompt: str,
         reference_uris: list[str],
         run_uuid: UUID,
-        index: int,
     ) -> tuple[VisualAsset | None, bool]:
-        """Generate one asset via grok_imagine (+ MiniMax fallback) + CLIP gate.
+        """Generate a 4s 720p video via openrouter.video (fallback ffmpeg.video)."""
+        primary = self._resolve_tool(self._get_video_tool_name()) or self._resolve_tool(
+            "openrouter.video"
+        )
+        fallback = self._resolve_tool("ffmpeg.video")
+        if primary is None and fallback is None:
+            logger.warning("visual_artist_no_video_tool_registered")
+            return None, False
 
-        Returns ``(asset, fallback_used)``. Tries Grok Imagine first; on
-        failure (5xx/NotImplementedError) retries once via MiniMax when a
-        fallback tool is registered (TASK-032, AC-03.3, PRD §Error Handling).
-        The image asset's ``provider`` stays ``grok-imagine`` per the
-        ``VisualAsset`` validator; ``fallback_used`` on ``VisualOutput``
-        records that MiniMax produced the bytes.
-        """
-        idem_key = f"{run_uuid}:visual:{index}"
-        gen_input = GrokImagineInput(
+        gen_input = ImageGenInput(
             prompt=prompt,
             reference_image_uris=reference_uris,
             style_keywords=[],
-            kind="image",
+            aspect_ratio="16:9",
+            kind="video",
+            duration_s=4.0,
+            resolution="720p",
         )
-        fallback_used = False
-        envelope: ToolEnvelope[GrokImagineOutput] | None = None
-        # Primary: Grok Imagine.
-        try:
-            envelope = await image_tool(gen_input, idempotency_key=idem_key)
-        except NotImplementedError:
-            logger.debug("visual_artist_grok_not_implemented")
-        except Exception:
-            logger.debug("visual_artist_grok_call_failed")
+        envelope: ToolEnvelope[ImageGenOutput] | None = None
+        used_fb = False
 
-        # Fallback: MiniMax (TASK-032) when primary failed and a tool exists.
-        if (envelope is None or not envelope.ok) and fallback_tool is not None:
+        if primary is not None:
             try:
-                # P2-13: use the canonical minimax.video stage key (not a
-                # ``:minimax`` suffix on the Grok key) so the MiniMax side-
-                # effect is deduped in its own namespace (BR-11).
-                minimax_idem = f"{run_uuid}:minimax.video:{index}"
-                fb_envelope: ToolEnvelope[GrokImagineOutput] = await fallback_tool(
-                    gen_input, idempotency_key=minimax_idem
+                envelope = await primary(
+                    gen_input,
+                    idempotency_key=f"{run_uuid}:video:0",
                 )
-                envelope = fb_envelope
-                if fb_envelope.ok and fb_envelope.value is not None:
-                    fallback_used = True
-                    logger.info(
-                        "visual_fallback_succeeded",
-                        provider="minimax-video",
-                        index=index,
-                    )
-            except Exception:
-                logger.debug("visual_artist_minimax_fallback_failed")
+            except BudgetExceededError:
+                raise
+            except Exception as exc:
+                logger.warning("visual_artist_primary_video_failed", error=str(exc))
+
+        if (envelope is None or not envelope.ok) and fallback is not None:
+            try:
+                envelope = await fallback(
+                    gen_input,
+                    idempotency_key=f"{run_uuid}:video_fallback:0",
+                )
+                if envelope.ok and envelope.value is not None:
+                    used_fb = True
+            except BudgetExceededError:
+                raise
+            except Exception as exc:
+                logger.warning("visual_artist_fallback_video_failed", error=str(exc))
 
         if envelope is None or not envelope.ok or envelope.value is None:
-            return None, fallback_used
+            return None, used_fb
 
         asset = envelope.value.asset
-
-        # CLIP self-check via the StyleConsistencyGate (ADR-0004, BR-08) —
-        # the gate wraps clip.similarity and adds an independent VLM
-        # secondary scorer + anti-self-eval guard.
-        clip_score = await self._clip_self_check(asset.uri, reference_uris, run_uuid, index)
-        if clip_score is not None:
-            asset = asset.model_copy(update={"clip_similarity": clip_score})
-
-        return asset, fallback_used
+        if asset.attached_tweet_index is None:
+            asset = asset.model_copy(update={"attached_tweet_index": 0})
+        return asset, used_fb
 
     async def _clip_self_check(
         self,
@@ -415,92 +487,58 @@ class VisualArtist:
         reference_uris: list[str],
         run_uuid: UUID,
         index: int,
-    ) -> float | None:
-        """Run the CLIP style-consistency gate (ADR-0004, BR-08).
-
-        Routes through ``StyleConsistencyGate`` which wraps the
-        ``clip.similarity`` tool, adds an independent VLM secondary scorer
-        (AC-03.2), and rejects generator self-evaluation by design. Returns
-        the CLIP cosine score (``None`` if the gate/tools are unavailable).
-        """
-        try:
-            clip_tool = self._tool_registry.resolve("clip.similarity", agent="visual_artist")
-        except Exception:
-            logger.debug("visual_artist_clip_tool_unavailable")
-            return None
-
+    ) -> tuple[float | None, float | None]:
+        """Run CLIP style-consistency check when reference images exist."""
+        clip_tool = self._resolve_tool("clip.similarity")
+        if clip_tool is None:
+            return None, None
         try:
             from pred17ator.tools.images.clip_similarity import (  # noqa: PLC0415
                 StyleConsistencyGate,
             )
-        except Exception:
-            logger.debug("visual_artist_style_gate_unavailable")
-            return None
 
-        # The gate only requires a callable clip tool; the registry returns a
-        # generic Tool[Any, Any] whose __call__ is structurally compatible.
-        gate = StyleConsistencyGate(clip_tool, threshold=_CLIP_THRESHOLD)  # type: ignore[arg-type]
-        try:
-            passed, clip_score, vlm_score, vlm_disagree = await gate.evaluate(
+            gate = StyleConsistencyGate(clip_tool, threshold=_CLIP_THRESHOLD)
+            _passed, clip_score, vlm_score, vlm_disagree = await gate.evaluate(
                 candidate_uri,
                 reference_uris,
                 idempotency_key=f"{run_uuid}:clip:{index}",
             )
-        except (NotImplementedError, Exception):
-            return None
-
-        if vlm_disagree:
-            # AC-03.2: independent VLM disagrees with CLIP by > 0.15 → flag.
-            logger.warning(
-                "visual_vlm_disagreement",
-                clip_score=clip_score,
-                vlm_score=vlm_score,
-                index=index,
-                correlation_id=str(run_uuid),
-            )
-        _ = passed  # gate decision logged via VisualOutput.style_consistency_passed
-        return clip_score
-
-    # ------------------------------------------------------------------
-    # Guards + helpers
-    # ------------------------------------------------------------------
+        except Exception:
+            return None, None
+        else:
+            if vlm_disagree:
+                logger.warning(
+                    "visual_vlm_disagreement",
+                    clip_score=clip_score,
+                    vlm_score=vlm_score,
+                    index=index,
+                    correlation_id=str(run_uuid),
+                )
+            return clip_score, vlm_score
 
     @staticmethod
     def _detect_real_person_face(text: str) -> bool:
-        """EC-03a: detect if the draft references a real person's face.
-
-        Simple heuristic guard. The full F-09 Safety Agent (TASK-033)
-        provides authoritative face detection; this pre-flight catches
-        obvious cases.
-        """
+        """Pre-flight guard against explicit real-person face requests."""
         lower = text.lower()
         return any(
             indicator in lower for indicator in ("real face", "real person", "celebrity face")
         )
 
     @staticmethod
-    def _make_trace(run_uuid: UUID) -> TraceMetadata:
-        """Build a TraceMetadata for the visual output."""
-        from pred17ator.models.base import CostBreakdown, TraceMetadata  # noqa: PLC0415
-
-        return TraceMetadata(
-            run_id=run_uuid,
-            node_name="visual_artist",
-            iteration=0,
-            cost=CostBreakdown(llm_usd=0.04, media_usd=0.40, tools_usd=0.0, total_usd=0.44),
-            latency_ms=500,
-        )
-
-    @staticmethod
     def _error_result(run_uuid: UUID) -> dict[str, Any]:  # noqa: ARG004
-        """Return error result (visual_assets=None, no crash)."""
-        return {"visual_assets": None, "messages": []}
+        """Return honest error result marking visual_attempted=True."""
+        return {
+            "visual_assets": None,
+            "visual_attempted": True,
+            "messages": [],
+        }
 
     @staticmethod
     def _face_guard_result(run_uuid: UUID) -> dict[str, Any]:  # noqa: ARG004
-        """EC-03a: face-of-real-person guard refused generation."""
+        """Face guard refused generation."""
         return {
             "visual_assets": None,
+            "visual_attempted": True,
             "messages": [
                 AIMessage(
                     content=json.dumps(

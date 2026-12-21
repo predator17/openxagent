@@ -1,256 +1,170 @@
-<!-- Doc version: 1.1 · Last updated: 2026-05-05 · Status: Implementation-ready (Phase 1) · Owner: Lead Engineer · Source of truth: docs/product_requirements_document.md v1.4 + every numbered doc at v1.1 -->
-<!-- v1.1 changelog: PRD bumped to v1.4 and all 12 numbered specs to v1.1; replaced the marketing label "LangGraph 2026" with the precise version "LangGraph 0.6 (the 2026 release line)"; added the no-video p50 (≤ 12 min) and Supervisor decision p95 (≤ 200 ms) NFR rows; pinned `langgraph>=0.6,<0.7` and `pydantic>=2.10`; ADR ledger grew from 20 to 21 with ADR-0027 (WeChat publish gate authority on `SafetyOutput.wechat_policy_safe`). -->
-<!-- v1.2 changelog: LangGraph baseline upgraded from 0.6.x to **1.1.x** (the 2026 stable line; v1.0 GA 2025-10-17 with a no-breaking-changes-until-2.0 commitment; latest stable 1.1.10 on 2026-04-27). Pin updated to `langgraph>=1.1,<2.0`. ADR ledger grows to 22 with ADR-0029 (LangGraph 0.6 → 1.1 baseline upgrade). Affected docs: HLD #2 v1.2, Standards #6 v1.2, Contract Spec #7 v1.2, Prompt Catalog #8 v1.2, Test Plan #9 v1.2, ADRs #10 v1.2, Runbook #11 v1.2. -->
-
 # pred17ator
 
-> **Self-hosted, multi-agent content-creation system** for the solo creator. From a single sentence to a publish-ready, brand-consistent, multi-platform piece — with the human always in the driver's seat.
-
-pred17ator automates the full content pipeline: topic discovery, research, drafting, visual asset generation, quality critique, safety screening, human review, multi-platform publishing, and post-publish performance analytics. It is built on **LangGraph 1.1** (the 2026 stable line) with a deterministic Supervisor, bounded cycles, and strict Pydantic v2.10+ contracts between every agent.
+> **Self-hosted, X-only multi-agent AI content studio** built on **LangGraph 1.3**, **FastAPI + React/TypeScript**, and **OpenRouter**. Go from a single sentence to a researched, visually illustrated, safety-screened, human-approved **X (Twitter) thread or post** — with an iron-clad persistent **`$5.00`** global budget cap.
 
 ---
 
-### System Overview
+## System Overview
 
 ```mermaid
 graph TD
-    User["User Demand / Chat"] --> Supervisor["Supervisor / Orchestrator"]
+    User["Hybrid X Studio (:8000) / CLI"] --> Guard["5-Layer Injection Guard"]
+    Guard --> Supervisor["Deterministic YAML Supervisor"]
     Supervisor --> Scout["Trend & Mood Scout"]
-    Scout --> Topic["Topic Selector"]
-    Topic --> Researcher["Researcher"]
-    Researcher --> Writer["Writer"]
-    Writer --> Visual["Visual Artist"]
-    Visual --> Editor["Editor / Refiner"]
-
-    Editor <--> Critic["Quality Critic"]
-
-    Critic --> Safety["Content Safety Agent"]
-    Safety --> Human{"Human Review Checkpoint"}
-    Human -->|Feedback| Editor
-    Human -->|Approved| Publisher["Publisher Agent"]
+    Supervisor --> Topic["Topic Selector"]
+    Topic --> TopicGate{"Topic Checkpoint (interrupt)"}
+    Supervisor --> Researcher["Researcher"]
+    Supervisor --> Writer["X Thread Writer"]
+    Supervisor --> Visual["Visual Artist (Nano Banana 3 / Veo 3.1 Lite)"]
+    Supervisor --> Critic["Quality Critic (7-dim Rubric)"]
+    Supervisor --> Editor["Editor / Refiner"]
+    Supervisor --> Safety["Content Safety Agent (PII + Injection + Policy)"]
+    Supervisor --> Human{"Human Review Checkpoint (HMAC interrupt)"}
+    Human -->|Revise| Editor
+    Human -->|Approved| Publisher["X Publisher (Tweepy v2 + Dry-Run Gate)"]
     Publisher --> Analyst["Performance Analyst"]
-    Analyst --> Memory["Shared Memory Layer"]
-    Memory --> Supervisor
-    Supervisor -.->|Crash / Re-route| Checkpoint["LangGraph Persistent Checkpoint"]
-
-    style Safety fill:#FF4444,stroke:#FF4444
+    Supervisor -.-> Checkpointer["AsyncSqliteSaver (checkpoints.sqlite)"]
+    Supervisor -.-> Ledger["Persistent CostTracker (cost_ledger.sqlite · $5.00 cap)"]
 ```
 
-**Eleven specialised agents** collaborate over a single typed `GraphState` persisted by LangGraph's checkpointer, with a YAML-driven deterministic Supervisor routing transitions and bounded cycles preventing runaway loops.
+- **100% X (Twitter) focus** — threads (`<= 280` chars per tweet), single posts, hashtags, per-tweet image/video attachments, interactive topic selection, inline tweet editing, Gemini Neon polish, and Tweepy v2 publishing (with Dry-Run safety gate enabled by default).
+- **Unified OpenRouter model stack:**
+  - **Reasoning / Writing / Critique / Safety:** `google/gemini-4-neon` (1M context, structured JSON outputs, capped `reasoning_effort`).
+  - **Image Generation:** `google/gemini-nano-banana-3` via OpenRouter `POST /api/v1/images` (`1K`–`8K`, PNG/WebP Pillow-verified).
+  - **Video Generation:** `google/veo-3.1-lite` via OpenRouter `POST /api/v1/videos` (async submit → poll → MP4 download, `$0.03–$0.08/s`).
+- **Iron-clad `$5.00` global budget guard:** WAL-mode SQLite `cost_ledger.sqlite` persists every LLM, image, and video call across restarts with pre-flight `check_budget()` and authoritative OpenRouter `usage.cost` extraction.
+- **No auto-publish, ever:** Real LangGraph `interrupt()` + `Command(resume=...)` backed by `AsyncSqliteSaver` and HMAC-signed approve/reject tokens.
 
 ---
 
-### Key Capabilities
+## Tech Stack
 
-| # | Capability | Agent(s) | Detail |
-|---|-----------|----------|--------|
-| 1 | **Topic Selection** | Trend & Mood Scout + Topic Selector | 3 ranked proposals with virality/mood scores from X, WeChat, web sources in ≤ 60 s |
-| 2 | **Platform-Optimised Writing** | Researcher + Writer | RAG-grounded drafts with per-platform adaptations (Medium, WeChat, X) |
-| 3 | **Consistent Visual Assets** | Visual Artist | Reference-image-locked generation via Grok Imagine; CLIP ≥ 0.85 gate |
-| 4 | **Iterative Quality Refinement** | Editor ↔ Quality Critic | Bounded cycles (≤ 3 iterations) with 7-dimension rubric scoring |
-| 5 | **Conversational Feedback** | Supervisor + Human Checkpoint | Partial-section regeneration from natural-language demands |
-| 6 | **Post-Publish Insights** | Quality Critic + Performance Analyst | Structured critique + 24 h engagement-vs-baseline reports |
-| 7 | **Continuous Trend Tracking** | Trend & Mood Scout | Scheduled + on-demand listening across social/web/news with sentiment analysis |
-
----
-
-### Tech Stack
-
-| Layer | Technology                                                                        |
-|-------|-----------------------------------------------------------------------------------|
-| Orchestration | LangGraph 1.1.x (`langgraph>=1.1,<2.0`) + LangGraph Studio (the 2026 stable line) |
-| LLM Gateway | OpenRouter (primary) + LiteLLM (fallback proxy)                                   |
-| LLM Providers | Grok-4, Claude Opus, Zhipu GLM, DeepSeek, MiniMax, Gemini                         |
-| Memory / Vector DB | Chroma (MVP; Pinecone migration documented)                                       |
-| Embedding Model | `sentence-transformers/all-MiniLM-L6-v2` (384 dims)                               |
-| Visual Generation | Grok Imagine (primary); MiniMax (fallback)                                        |
-| Frontend | Streamlit (MVP); cyber-noir dark-mode UI                                          |
-| Observability | LangGraph tracing → self-hosted Langfuse (PII-redacted, 10 % sampled)             |
-| Deployment | Docker Compose (local/VPS); optional Kubernetes for >50 daily runs                |
-| Language | Python 3.13 · Pydantic v2.10+ · strict typing (`mypy --strict`)                 |
-| Security | Docker secrets / Doppler / Vault · Prompt-injection defence (5-layer)             |
+| Layer | Technology |
+| :--- | :--- |
+| **Runtime** | **Python 3.14.11** managed by `uv` (`>= 0.14.0`) · strict typing (`mypy --strict`) |
+| **Orchestration** | `langgraph` (`>=1.1,<2.0`) · `AsyncSqliteSaver` (`aiosqlite`) · YAML rule engine |
+| **LLM / Media Gateway** | Unified OpenRouter via `litellm` + `httpx` (`google/gemini-4-neon`, `google/gemini-nano-banana-3`, `google/veo-3.1-lite`) |
+| **Web Studio Backend** | **FastAPI** + **Uvicorn** + **WebSockets** on port `:8000` (REST API, live stream, media `Range` serving, HMAC callbacks) |
+| **Web Studio Frontend** | **React 19 + TypeScript + Vite + Tailwind CSS** SPA (`frontend/studio/`, prebuilt into `src/pred17ator/web/static/`) |
+| **Vector Memory** | **ChromaDB** (`1.5.x`, native Rust HNSW) + `sentence-transformers` (cached singleton) + PII redaction |
+| **Publishing & Search** | **X (Twitter) only** — `tweepy` v2 (`XPublisher`) + `XSearchTool` |
+| **Observability & Safety** | `structlog`, `langfuse` (v5, PII-scrubbed), 5-layer `InjectionGuard`, `PIIScrubber`, SQLite `CostTracker` |
 
 ---
 
-### Non-Functional Requirements
+## Project Structure
 
-| NFR | Target |
-|-----|--------|
-| Full-cycle latency (committed) | ≤ 45 min p50 (text + visuals + video) |
-| Full-cycle latency (no video) | **≤ 12 min p50** (text + visuals only) |
-| Full-cycle latency (stretch) | ≤ 8 min (text + 3 images + 1 short video) |
-| Supervisor decision latency | ≤ 200 ms p95 (deterministic rule path) |
-| Throughput | 5 concurrent sessions; 20 pieces/day on single node |
-| Per-piece cost | $6–12 average; **$20 hard cap** per campaign |
-| Availability | 99.5 % uptime target |
-| Security | API keys encrypted at rest; no persistent user content outside user infra |
-| Style consistency | CLIP cosine ≥ 0.85 across all generated visuals |
-
----
-
-### Architecture North Stars
-
-1. **Determinism over cleverness** — routing rules in versioned YAML; LLM only as fallback.
-2. **Schema-first** — every inter-agent message is a strict Pydantic v2 model; no free-form strings cross node boundaries.
-3. **Bounded cycles, single writer** — `iteration_count` mutated only by the Supervisor.
-4. **No silent failures** — every node wrapped in retry + circuit-breaker.
-5. **No auto-publish, ever** — Human Checkpoint is the only path to the Publisher.
-6. **Cost and safety as first-class citizens** — LiteLLM budget caps + Content Safety Agent gate.
-
----
-
-### Project Structure
-
-```
+```text
 pred17ator/
-├── src/pred17ator/           # The only importable package (src-layout)
-│   ├── agents/               # One module per agent node
-│   ├── graph/                # LangGraph topology, Supervisor, reducers, checkpointer
-│   ├── schemas/              # Pydantic v2 contracts (single source of truth)
-│   ├── tools/                # External side-effects (search, imaging, publishing, memory)
-│   ├── llm/                  # Gateway + fallback chain + budget enforcement
-│   ├── memory/               # Chroma wrapper + retention + backup
-│   ├── safety/               # PII redaction, injection guard, WeChat policy engine
-│   ├── observability/        # structlog, Langfuse exporter, OTel
-│   ├── ui/                   # Streamlit components (cyber-noir theme)
-│   └── utils/                # Dependency-free helpers
-├── prompts/                  # Git-tracked YAML + Jinja2 prompt library (versioned)
-├── config/                   # Runtime configuration (routing rules, thresholds, models)
-├── tests/                    # unit / integration / e2e / eval (mirrors src/)
-├── scripts/                  # Ops one-shots (replay, export, cost report)
-├── docs/                     # Full specification suite (see below)
-├── pyproject.toml            # Tool config + deps + entry-points
-├── uv.lock                   # Committed lock file
-├── Dockerfile
-└── docker-compose.yaml
+├── src/pred17ator/
+│   ├── agents/           # 11 specialised LangGraph nodes + deterministic Supervisor
+│   ├── config/           # Typed YAML loaders, settings, semver/CHANGELOG validation
+│   ├── graph/            # StateGraph topology, AsyncSqliteSaver, cycle bounds, interrupts
+│   ├── llm/              # OpenRouter gateway, fallback chain, JSON fixer, prompt loader
+│   ├── memory/           # ChromaStore, chunking, PII redaction, writeback, backup
+│   ├── models/           # Pydantic v2 contracts (X-only single source of truth)
+│   ├── observability/    # Persistent SQLite CostTracker, structlog, redaction, Langfuse
+│   ├── safety/           # 5-layer prompt-injection guard & PII facade
+│   ├── scripts/          # Checkpoint replay CLI (`pred17ator-replay`)
+│   ├── tools/            # OpenRouter image/video adapters, X search/publish, idempotency
+│   ├── utils/            # Dependency-free ID, time, and retry helpers
+│   ├── web/              # FastAPI REST/WebSocket server, CampaignManager, static SPA
+│   ├── cli.py            # Typer CLI (`pred17ator serve|run|status|budget|doctor`)
+│   └── settings.py       # Pydantic Settings loader
+├── frontend/studio/      # React + TypeScript + Vite + Tailwind X Studio SPA source
+├── config/               # Versioned YAML configs (routing, models, rubric, thresholds)
+├── prompts/v1.0/         # Git-tracked YAML + Jinja2 prompts (SHA-256 locked)
+├── deploy/helm/          # Kubernetes Helm chart (FastAPI :8000, PVC, HPA, Service)
+├── tests/                # unit / integration / e2e / eval / security / meta / ui (Playwright)
+├── docs/                 # Architecture specs & verified forensic audit report
+├── pyproject.toml        # Python 3.14 toolchain, deps, lint/type/import-linter config
+└── uv.lock               # Locked 100% binary-wheel dependency graph (Py 3.14.11)
 ```
 
 ---
 
-### Documentation Suite
+## Getting Started
 
-The `docs/` directory contains 13 inter-linked, implementation-ready specification documents (the PRD plus 12 numbered specs) alongside a master inventory. Every document uses a consistent format: HTML-comment header, scope/fidelity-rule blockquote, numbered sections with reading-order maps, Mermaid diagrams, traceability matrices, and appendices.
+### Prerequisites
 
-| # | Document | Purpose                                                                                                                                            |
-|---|----------|----------------------------------------------------------------------------------------------------------------------------------------------------|
-| 1 | [Product Requirements Document](docs/product_requirements_document.md) | Vision, user stories, data models, NFRs, KPIs, phases                                                                                              |
-| 2 | [System Architecture (HLD)](docs/02_system_architecture_hld.md) | Agent catalogue, LangGraph topology, state contracts, deployment                                                                                   |
-| 3 | [Data Pipeline & Flow Specification](docs/03_data_pipeline_and_flow_specification.md) | End-to-end data flow, 12-stage catalog, checkpointing, replay                                                                                      |
-| 4 | [Detailed Feature Specifications](docs/04_detailed_feature_specifications.md) | 17 features with GWT acceptance criteria, edge cases, MoSCoW priority                                                                              |
-| 5 | [UI/UX Design Specifications & Mockup Deck](docs/05_ui_ux_design_specifications_and_mockup_deck.md) | Dark-mode cyber-noir design system, 14 screens, component library                                                                                  |
-| 6 | [Project Directory Structure & Coding Standards](docs/06_project_directory_structure_and_coding_standards.md) | Repo layout, Python 3.13 toolchain, ruff/black/mypy, pre-commit                                                                                    |
-| 7 | [Interface & Contract Specifications](docs/07_interface_and_contract_specifications.md) | Pydantic v2 strict models, tool signatures, error hierarchy                                                                                        |
-| 8 | [Prompt Library Catalog](docs/08_prompt_library_catalog.md) | YAML + Jinja2 templates, 32 prompts, injection guardrails, promptfoo                                                                               |
-| 9 | [Test Strategy & Acceptance Test Plan](docs/09_test_strategy_and_acceptance_test_plan.md) | 11-layer test pyramid, golden datasets, 110 acceptance tests                                                                                       |
-| 10 | [Architecture Decision Records](docs/10_architecture_decision_records.md) | MADR 4.0 format, 22 accepted ADRs (incl. ADR-0027 WeChat publish gate authority + ADR-0029 LangGraph 0.6→1.1 baseline upgrade), append-only ledger |
-| 11 | [Deployment & Operations Runbook](docs/11_deployment_and_operations_runbook.md) | Docker Compose setup, backup/restore, scaling, monitoring                                                                                          |
-| 12 | [Security & Compliance Specification](docs/12_security_and_compliance_specification.md) | 5-layer injection defence, PII handling, GDPR/PIPL, SOC 2 mapping                                                                                  |
-| 13 | [Evaluation & Monitoring Plan](docs/13_evaluation_and_monitoring_plan.md) | Critic calibration (Spearman ≥ 0.7), Safety P/R ≥ 0.95, drift detection                                                                            |
-| — | [Document Inventory](docs/document_inventory.md) | Master index of all documents with owners, dependencies, priority                                                                                  |
+- **Python 3.14.11** (installed automatically by `uv`)
+- **`uv` ≥ 0.14.0**
+- **Node.js ≥ 22** & `npm` *(only required if rebuilding the React SPA in `frontend/studio/`)*
 
-**Fidelity rule** (applies across all docs): On conflict, the **PRD wins**, then HLD, then Pipeline Spec, then downstream documents in inventory order.
-
----
-
-### Getting Started
-
-> **Prerequisites:** Python 3.13, `uv` ≥ 0.5.0
->
-> **Note:** Docker / Docker Compose is **not required** for the current
-> Phase-1 MVP. The product runs entirely via `uv` + Streamlit. The Docker
-> Compose topology (Chroma, Langfuse, LiteLLM proxy, Caddy) documented in
-> the Deployment Runbook (Doc #11) is a **future-phase** deployment target
-> for production VPS hosting — it is not yet implemented.
-
-#### 1. Install
+### 1. Install dependencies
 
 ```bash
-# Clone
 git clone https://github.com/predator17/pred17ator.git && cd pred17ator
-
-# Bootstrap environment (uv manages Python + all deps automatically)
-uv python install 3.13.13
-uv sync --all-extras --frozen
-uv run pre-commit install --hook-type pre-commit --hook-type commit-msg
+uv python install 3.14.11
+uv sync --all-extras --all-groups --frozen
 ```
 
-#### 2. Configure API keys
+### 2. Configure environment
 
 ```bash
-# Create your .env from the template
 cp .env.example .env
 ```
 
-Edit `.env` and fill in **at minimum**:
+Set at minimum:
 
-| Variable | Required? | Where to get it |
-|----------|-----------|-----------------|
-| `PRED17_OPENROUTER_API_KEY` | ✅ **Required** | https://openrouter.ai/keys |
-| `OPENROUTER_API_KEY` | ✅ **Required** (same value) | Same — LiteLLM reads this env name |
-| `PRED17_X_BEARER_TOKEN` | Optional (trend scanning) | https://developer.x.com → your app → Keys and tokens |
-| `HTTPS_PROXY` / `HTTP_PROXY` | Optional (if `api.x.com` is firewall-blocked) | Your local HTTP proxy URL, e.g. `http://127.0.0.1:8118` |
-| `NO_PROXY` | Optional (exempt OpenRouter from proxy) | `openrouter.ai,localhost,127.0.0.1` |
+| Variable | Required? | Purpose |
+| :--- | :---: | :--- |
+| `PRED17_OPENROUTER_API_KEY` | **Required** | OpenRouter API key for Gemini 4 Neon, Nano Banana 3, and Veo 3.1 Lite |
+| `PRED17_COST_CAP_USD` / `PRED17_GLOBAL_COST_CAP_USD` | Recommended | Hard global spend cap in USD (default `5.0`) |
+| `PRED17_X_BEARER_TOKEN` | Optional | Live X trend search (`XSearchTool`) |
+| `PRED17_X_API_KEY` / `SECRET` / `ACCESS_TOKEN` / `ACCESS_SECRET` | Optional | Live X publishing (`dry_run=True` works without credentials) |
+| `PRED17_HMAC_SECRET` | Production | Secret for HMAC-signed `/approve` & `/reject` callbacks |
 
-```bash
-# Example minimal .env:
-# PRED17_OPENROUTER_API_KEY=sk-or-v1-xxxxx
-# OPENROUTER_API_KEY=sk-or-v1-xxxxx
-```
-
-#### 3. Run the smoke test
+### 3. Verify installation
 
 ```bash
-uv run pytest -q -m "not slow and not live_llm"
+uv run pred17ator doctor
+uv run pytest -m "not slow and not live_llm" -q
 ```
 
-#### 4. Launch the UI
+### 4. Launch Hybrid X Studio (`:8000`)
 
 ```bash
-# Start the Streamlit app (opens at http://localhost:8501)
-uv run streamlit run src/pred17ator/ui/app.py --server.port 8501
+uv run pred17ator serve --host 127.0.0.1 --port 8000
 ```
 
-**That's it.** Open http://localhost:8501 in your browser, go to the
-**New Run** page, type your content demand, and press **Submit**.
+Open **http://127.0.0.1:8000** in your browser to launch campaigns, pick from ranked X topic proposals, watch live WebSocket agent telemetry, edit tweets inline with 280-char counters and word-level diffs, generate/attach Nano Banana 3 images & Veo 3.1 Lite clips, approve via real LangGraph HITL checkpoints, dry-run or publish to X, and audit every cent in the SQLite budget ledger.
 
-#### What you'll see
+### CLI Commands
 
-1. **New Run** — enter a topic, click Submit; the pipeline runs
-   (Scout → Topic → Research → Writer → Editor ↔ Critic → Human Checkpoint)
-   and produces an **article + 3 images + a promo video**, all rendered
-   inline in the browser.
-2. **Cockpit** — live agent status, chat lane, cost meter, cycle meters.
-3. **Review** — critic scores, safety report, approve/revise/reject.
-4. **Publish** — export the finished article as Markdown to `drafts/`.
+```bash
+uv run pred17ator doctor                               # Validate configs, lockfile & prompts
+uv run pred17ator serve --port 8000                    # Start FastAPI + React X Studio
+uv run pred17ator run "AI agents in 2026" --dry-run    # Run an X campaign from CLI
+uv run pred17ator status                               # List SQLite checkpoint threads
+uv run pred17ator budget                               # Inspect persistent SQLite spend vs cap
+uv run pred17ator-replay --db checkpoints.sqlite       # Inspect recorded checkpoint transitions
+```
 
-> **Tip:** If `api.x.com` is unreachable from your network (firewall
-> block), set `HTTPS_PROXY` to your local proxy in `.env`. The
-> `XSearchTool` reads it automatically. See
-> `docs/notes/x-api-firewall-block.md` for details.
+### Rebuilding the React SPA (Optional)
+
+```bash
+cd frontend/studio && npm ci && npm run build
+```
+
+Vite compiles the production bundle directly into `src/pred17ator/web/static/`, served by FastAPI on `:8000`.
 
 ---
 
-### Quality Gates
+## Quality Gates
 
-Every PR must pass the full CI ladder before merge:
-
-| Gate | Tool | Threshold |
-|------|------|-----------|
-| Format | `ruff format` + `black` | Zero diff |
-| Lint | `ruff check` (all families) | Zero violations |
-| Types | `mypy --strict` | Zero errors |
-| Architecture | `import-linter` | Layered deps enforced |
-| Security | `bandit` + `pip-audit` + `detect-secrets` | Zero High findings |
-| Unit tests | `pytest` | ≥ 85 % branch coverage |
-| Contract tests | `pytest` | All node I/O schemas validated |
-| Schema lock | Frozen-anchor tests | PRD-verbatim fields unchanged |
+```bash
+uv run ruff format --check .
+uv run black --check --target-version py314 .
+uv run ruff check .
+uv run mypy --strict --explicit-package-bases src tests
+uv run lint-imports
+uv run bandit -r src -c pyproject.toml
+uv run pytest -m "not slow and not live_llm"
+```
 
 ---
 
-### License
+## License
 
 Proprietary — All rights reserved. Unauthorized copying, modification, distribution, or use of this software is strictly prohibited.
-
----
-
-*pred17ator — from a single sentence to a published piece, deterministically.*

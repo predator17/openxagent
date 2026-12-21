@@ -121,6 +121,14 @@ def compute_verdict(
     * MAD > 12 → warning (returned in reason even if pass)
     """
     per_dim_rhos = per_dim_rhos or {}
+    if math.isnan(rho):
+        return CalibrationVerdict(
+            status="hard_fail",
+            rho=rho,
+            ci_lower=ci_lower,
+            mad=mad,
+            reason="rho is NaN (degenerate or constant predictions — calibration failed)",
+        )
     ci_ok = math.isnan(ci_lower) or ci_lower >= CI_LOWER_FLOOR
     if rho < RHO_HARD_FAIL or any(
         (not math.isnan(v)) and v < RHO_PER_DIM_FLOOR for v in per_dim_rhos.values()

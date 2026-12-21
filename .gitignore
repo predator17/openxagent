@@ -33,8 +33,13 @@ backups/
 # LangGraph
 .langgraph/
 
-# SQLite checkpoints
+# SQLite checkpoints & ledgers
 *.sqlite
+*.sqlite-*
+
+# Frontend SPA (Node deps & Vite cache; built assets live under frontend/studio/dist/ or static/)
+frontend/studio/node_modules/
+frontend/studio/.vite/
 
 # Coverage
 .coverage

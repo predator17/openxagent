@@ -1,16 +1,4 @@
-"""Closed-loop memory writeback tests (TASK-042).
-
-Covers ACs:
-    - PerformanceReport deltas persisted to Memory
-    - Subsequent runs can query prior performance
-    - Typed MemoryFeedbackEvent
-    - PII-redacted before write (BR-06)
-
-References:
-    - HLD §8
-    - PRD §Memory Layer
-    - BR-06
-"""
+"""Closed-loop memory writeback tests (TASK-042 — X-only + real ChromaStore + PII)."""
 
 from __future__ import annotations
 
@@ -20,6 +8,7 @@ from uuid import UUID
 
 import pytest
 
+from pred17ator.memory.chroma_store import ChromaStore
 from pred17ator.memory.writeback import (
     MemoryFeedbackEvent,
     extract_feedback_event,
@@ -28,6 +17,7 @@ from pred17ator.memory.writeback import (
 from pred17ator.models.analyst import AnalyticsReport, EngagementMetrics
 from pred17ator.models.base import CostBreakdown, TraceMetadata
 from pred17ator.models.publisher import PublishReceipt
+from pred17ator.models.tools import MemoryQueryInput
 
 
 def _trace() -> TraceMetadata:
@@ -40,9 +30,12 @@ def _trace() -> TraceMetadata:
     )
 
 
-def _report(delta: float = 0.5) -> AnalyticsReport:
+def _report(
+    delta: float = 0.5,
+    learnings: list[str] | None = None,
+) -> AnalyticsReport:
     receipt = PublishReceipt(
-        platform="medium",
+        platform="x",
         external_id="test-042",
         status="published",
         cost_usd=0.0,
@@ -51,7 +44,7 @@ def _report(delta: float = 0.5) -> AnalyticsReport:
         trace=_trace(),
     )
     metrics = EngagementMetrics(
-        platform="medium",
+        platform="x",
         impressions=1200,
         likes=60,
         comments=8,
@@ -63,7 +56,7 @@ def _report(delta: float = 0.5) -> AnalyticsReport:
         publish_receipts=[receipt],
         metrics=[metrics],
         delta_vs_baseline={"impressions_delta": delta, "likes_delta": delta},
-        learnings=["Good engagement"],
+        learnings=learnings if learnings is not None else ["Good engagement on X hooks"],
         feedback_for_critic_calibration=delta < 0,
         trace=_trace(),
     )
@@ -77,11 +70,13 @@ class TestMemoryFeedbackEvent:
         assert isinstance(event, MemoryFeedbackEvent)
         assert event.content_id == "test-042"
         assert event.engagement_delta == pytest.approx(0.5)
-        assert event.platform == "medium"
+        assert event.platform == "x"
 
-    def test_to_memory_payload(self) -> None:
+    def test_to_memory_payload_includes_non_empty_text(self) -> None:
         event = extract_feedback_event(_report())
         payload = event.to_memory_payload()
+        assert "text" in payload
+        assert isinstance(payload["text"], str) and payload["text"].strip()
         assert "content_id" in payload
         assert "engagement_delta" in payload
         assert isinstance(payload["engagement_delta"], float)
@@ -99,7 +94,7 @@ class TestMemoryFeedbackEvent:
 
 
 class TestWritebackToMemory:
-    """Memory writeback integration."""
+    """Memory writeback integration with mock AND real ChromaStore."""
 
     @pytest.mark.asyncio
     async def test_writeback_succeeds(self) -> None:
@@ -114,7 +109,6 @@ class TestWritebackToMemory:
         store = MagicMock()
         store.upsert.side_effect = RuntimeError("DB down")
         event = await writeback_to_memory(_report(), store)
-        # Should not raise; event still returned.
         assert event.content_id == "test-042"
 
     @pytest.mark.asyncio
@@ -122,9 +116,34 @@ class TestWritebackToMemory:
         store = MagicMock()
         store.upsert = MagicMock()
         await writeback_to_memory(_report(), store)
-        call_args = (
-            store.upsert.call_args[0][0]
-            if store.upsert.call_args[0]
-            else store.upsert.call_args[1]["input"]
-        )
+        call_args = store.upsert.call_args[0][0]
         assert call_args.field == "performance_metrics"
+        assert call_args.payload["text"]
+
+    @pytest.mark.asyncio
+    async def test_writeback_persists_to_real_chroma_store_and_redacts_pii(
+        self, tmp_path: object
+    ) -> None:
+        """Regression test: writeback MUST persist in real ChromaStore AND redact PII."""
+        from pathlib import Path
+
+        store = ChromaStore(persist_directory=str(Path(str(tmp_path)) / "chroma"))
+        report = _report(
+            delta=0.42,
+            learnings=["Thread by alice@example.com drove +42% X impressions"],
+        )
+        event = await writeback_to_memory(report, store)
+        assert "alice@example.com" not in event.learnings[0]
+        assert "[REDACTED:EMAIL]" in event.learnings[0]
+
+        queried = store.query(
+            MemoryQueryInput(
+                field="performance_metrics",
+                query="impressions X thread",
+                k=5,
+            )
+        )
+        assert len(queried.items) == 1
+        doc_text = queried.items[0]["document"]
+        assert "alice@example.com" not in doc_text
+        assert "[REDACTED:EMAIL]" in doc_text

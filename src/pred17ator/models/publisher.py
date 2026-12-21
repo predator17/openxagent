@@ -1,4 +1,4 @@
-"""Publishing contract — PublishRequest, PublishReceipt, PublisherOutput.
+"""Publishing contract — X-only PublishRequest, PublishReceipt, PublisherOutput.
 
 References:
     - Doc #7 §15 (PublishRequest, PublishReceipt, PublisherOutput)
@@ -25,33 +25,30 @@ from pred17ator.models.writer import WriterOutput
 
 
 class PublishRequest(StrictModel):
-    """Payload sent to the Publisher node — safety gate enforced."""
+    """Payload sent to the X Publisher node — safety gate enforced."""
 
-    platform: Platform
+    platform: Platform = "x"
     draft: WriterOutput
-    visuals: VisualOutput | None
+    visuals: VisualOutput | None = None
     safety: SafetyOutput
     idempotency_key: str
-    dry_run: bool = False
+    dry_run: bool = True
 
     @model_validator(mode="after")
     def _safety_gate(self) -> PublishRequest:
         if self.safety.recommended_action != "approve":
             msg = "PublishRequest forbidden when SafetyOutput.recommended_action != 'approve'"
             raise ValueError(msg)
-        if self.platform == "wechat" and not self.safety.wechat_policy_safe:
-            msg = "WeChat publish requires wechat_policy_safe=True"
-            raise ValueError(msg)
         return self
 
 
 class PublishReceipt(VersionedModel):
-    """Outcome of a single platform publish attempt."""
+    """Outcome of a single X publish or dry-run attempt."""
 
-    platform: Platform
+    platform: Platform = "x"
     external_id: str
     url: str | None = None
-    status: Literal["published", "draft_saved", "scheduled", "failed"]
+    status: Literal["published", "dry_run_ok", "draft_saved", "scheduled", "failed"]
     error: ErrorEnvelope | None = None
     cost_usd: float = Field(ge=0.0)
     latency_ms: int = Field(ge=0)
@@ -59,11 +56,11 @@ class PublishReceipt(VersionedModel):
     trace: TraceMetadata
 
 
-_SUCCESS_STATUSES = frozenset({"published", "draft_saved", "scheduled"})
+_SUCCESS_STATUSES = frozenset({"published", "dry_run_ok", "draft_saved", "scheduled"})
 
 
 class PublisherOutput(VersionedModel):
-    """Aggregated result of publishing to one or more platforms."""
+    """Aggregated result of publishing to X."""
 
     receipts: list[PublishReceipt] = Field(min_length=1)
     all_succeeded: bool

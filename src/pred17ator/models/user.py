@@ -1,4 +1,4 @@
-"""User feedback and human-checkpoint contracts — UserFeedback, HumanCheckpointDecision.
+"""User feedback, topic selection, and human-checkpoint contracts.
 
 References:
     - PRD Human Checkpoint
@@ -15,17 +15,20 @@ from pydantic import Field, field_validator, model_validator
 from pred17ator.models.base import UTCDatetime, VersionedModel
 
 
-class UserFeedback(VersionedModel):
-    """Structured feedback captured at the Human Checkpoint interrupt.
+class TopicSelectionDecision(VersionedModel):
+    """Decision record emitted by the Topic Selection checkpoint node.
 
-    Fields:
-        free_text: Raw user comment (max 4 000 chars).
-        section_targets: Sections the feedback applies to.
-        sentiment: Tri-valued user disposition.
-        requested_re_invokes: Agent nodes the user wants re-run.
-        is_pii_redacted: Whether PII scrubbing has been applied.
-        received_at: Timestamp when feedback was received (UTC).
+    Allows the user to choose one of the ranked TopicProposal alternatives
+    and optionally refine the title or angle before Researcher executes.
     """
+
+    selected_index: int = Field(ge=0, default=0)
+    custom_title: str | None = None
+    custom_angle: str | None = None
+
+
+class UserFeedback(VersionedModel):
+    """Structured feedback captured at the Human Checkpoint interrupt."""
 
     free_text: str = Field(min_length=1, max_length=4_000)
     section_targets: list[str] = Field(default_factory=list)
@@ -51,19 +54,19 @@ class HumanCheckpointDecision(VersionedModel):
     Fields:
         approved: Whether the gate is passed.
         feedback: Optional structured feedback payload.
+        edited_posts: Optional inline user-edited X thread posts (<= 280 chars each).
         timeout_tier: Escalation tier (0 = no timeout, 3 = auto-pause).
         auto_paused: True when the system paused due to timeout exhaustion.
         channel: Notification channel used for the checkpoint.
+        hmac_token: HMAC-SHA256 token signing the interrupt idempotency key.
     """
 
     approved: bool
     feedback: UserFeedback | None = None
+    edited_posts: list[str] | None = None
     timeout_tier: Literal[0, 1, 2, 3] = 0
     auto_paused: bool = False
     channel: Literal["telegram", "discord", "slack", "email", "ui"] = "ui"
-    # E-2 (TASK-027): HMAC token signing the resume payload for AC-08.5
-    # tamper-resistance. ``None`` (default) fails verification, so legacy
-    # callers that omit it are rejected.
     hmac_token: str | None = None
 
     @model_validator(mode="after")

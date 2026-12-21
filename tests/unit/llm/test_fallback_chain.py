@@ -1,97 +1,86 @@
-"""Fallback chain orchestration tests (TASK-039).
-
-Verifies ADR-0009 chain order + ADR-0010 high-stakes Claude preference,
-externalized in config/models.yaml.
-
-References:
-    - PRD §Error Handling
-    - ADR-0009 (chain order Grok-4 -> Claude -> Zhipu -> MiniMax -> DeepSeek)
-    - ADR-0010 (high-stakes agents pin to Claude Opus)
-"""
+"""Fallback chain orchestration tests (Gemini 4 Neon unified routing + multi-model fallback)."""
 
 from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime
 
 import pytest
 
 from pred17ator.config.loader import get_config
 from pred17ator.llm._fallback import FallbackChain, FallbackConfig
+from pred17ator.models.errors import BudgetExceededError, ErrorEnvelope
 
-# ADR-0009 chain order (frozen).
-_ADR0009_CHAIN = [
-    "x-ai/grok-4.3",
-    "anthropic/claude-fable-5",
-    "z-ai/glm-5.2",
-    "minimax/abab6.5-chat",
+_MULTI_MODEL_CHAIN = [
+    "google/gemini-4-neon",
+    "anthropic/claude-sonnet-4",
     "deepseek/deepseek-v4-pro",
+    "z-ai/glm-5.2",
 ]
-_HIGH_STAKES_AGENTS = ("supervisor", "critic", "safety")
 
 
 class TestFallbackChainOrder:
-    """ADR-0009: the fallback chain is frozen in the documented order."""
+    """FallbackChain walks left-to-right and never retries BudgetExceededError."""
 
     def test_chain_traverses_in_order(self) -> None:
-        """The chain walks left-to-right; first success wins."""
-        import asyncio
-
         tried: list[str] = []
 
         async def call_fn(model_id: str) -> str:
             tried.append(model_id)
-            if "z-ai" in model_id:
+            if model_id == "deepseek/deepseek-v4-pro":
                 return "success"
             raise TimeoutError(f"{model_id} down")
 
         chain = FallbackChain(FallbackConfig(max_retries=5))
-        result, _models = asyncio.run(chain.execute(_ADR0009_CHAIN, call_fn))
+        result, models = asyncio.run(chain.execute(_MULTI_MODEL_CHAIN, call_fn))
         assert result == "success"
-        assert "x-ai/grok-4.3" in tried
-        assert "anthropic/claude-fable-5" in tried
-        assert "z-ai/glm-5.2" in tried
+        assert tried == [
+            "google/gemini-4-neon",
+            "anthropic/claude-sonnet-4",
+            "deepseek/deepseek-v4-pro",
+        ]
+        assert models == ["google/gemini-4-neon", "anthropic/claude-sonnet-4"]
 
     def test_all_models_fail_raises(self) -> None:
-        import asyncio
-
         async def call_fn(model_id: str) -> str:
             raise TimeoutError(f"{model_id} down")
 
         chain = FallbackChain(FallbackConfig(max_retries=3))
         with pytest.raises(Exception, match="exhausted"):
-            asyncio.run(chain.execute(_ADR0009_CHAIN[:2], call_fn))
+            asyncio.run(chain.execute(_MULTI_MODEL_CHAIN[:2], call_fn))
 
+    def test_budget_exceeded_propagates_without_fallback(self) -> None:
+        tried: list[str] = []
 
-class TestModelsYamlChains:
-    """models.yaml has the full ADR-0009 chain per agent."""
-
-    def test_all_agents_have_fallback_chains(self) -> None:
-        config = get_config("models")
-        for agent_name, entry in config.agents.items():
-            if agent_name == "memory_pii":
-                continue  # not an LLM agent
-            assert len(entry.fallback_chain) >= 2, (
-                f"agent '{agent_name}' should have a multi-model fallback chain; "
-                f"got {entry.fallback_chain}"
+        async def call_fn(model_id: str) -> str:
+            tried.append(model_id)
+            raise BudgetExceededError(
+                ErrorEnvelope(
+                    code="budget.exceeded",
+                    message="$5 cap hit",
+                    severity="high",
+                    retryable=False,
+                    occurred_at=datetime.now(UTC),
+                )
             )
 
-    def test_chains_contain_adr0009_models(self) -> None:
-        config = get_config("models")
-        for agent_name, entry in config.agents.items():
-            if agent_name == "memory_pii":
-                continue
-            chain_set = set(entry.fallback_chain)
-            # Each chain should include at least 3 of the 5 ADR-0009 models.
-            adr_models = set(_ADR0009_CHAIN)
-            overlap = chain_set & adr_models
-            assert len(overlap) >= 3, (
-                f"agent '{agent_name}' chain {entry.fallback_chain} " f"has <3 ADR-0009 models"
-            )
+        chain = FallbackChain()
+        with pytest.raises(BudgetExceededError):
+            asyncio.run(chain.execute(_MULTI_MODEL_CHAIN, call_fn))
+        assert tried == ["google/gemini-4-neon"]
 
-    @pytest.mark.parametrize("agent_name", _HIGH_STAKES_AGENTS)
-    def test_high_stakes_prefers_claude(self, agent_name: str) -> None:
-        """ADR-0010: supervisor/critic/safety pin Claude Opus first."""
+
+class TestModelsYamlUnifiedRouting:
+    """models.yaml pins all reasoning agents to google/gemini-4-neon via OpenRouter."""
+
+    def test_all_agents_use_gemini_4_neon(self) -> None:
+        from pred17ator.config.models import ModelsConfig
+
         config = get_config("models")
-        entry = config.agents[agent_name]
-        assert entry.fallback_chain[0] == "anthropic/claude-fable-5", (
-            f"high-stakes agent '{agent_name}' should prefer Claude Opus; "
-            f"got {entry.fallback_chain[0]}"
-        )
+        assert isinstance(config, ModelsConfig)
+        assert config.defaults.model == "google/gemini-4-neon"
+        assert config.defaults.fallback_chain == ["google/gemini-4-neon"]
+        for agent_name, entry in config.agents.items():
+            msg = f"agent '{agent_name}' should use google/gemini-4-neon; got {entry.model}"
+            assert entry.model == "google/gemini-4-neon", msg
+            assert entry.fallback_chain[0] == "google/gemini-4-neon"

@@ -409,3 +409,67 @@ class TestXSearchToolErrors:
         assert envelope.ok is False
         assert envelope.error is not None
         assert envelope.error.retryable is True
+
+
+class TestXSearchV2APIContractAndQuerySanitizer:
+    """Verify X API v2 params, expansions, rate-limit header, UTC, and query sanitizer."""
+
+    @pytest.mark.asyncio
+    async def test_v2_params_expansions_headers_and_timezone_conversion(
+        self,
+        xsearch_tool: XSearchTool,
+    ) -> None:
+        from datetime import timedelta
+
+        mock_resp = MagicMock(spec=httpx.Response)
+        mock_resp.status_code = 200
+        mock_resp.headers = httpx.Headers({"x-rate-limit-remaining": "177"})
+        mock_resp.raise_for_status = MagicMock()
+        mock_resp.json.return_value = {
+            "data": [
+                {
+                    "id": "999111",
+                    "author_id": "u42",
+                    "text": "Gemini Neon benchmarks",
+                    "created_at": "2026-12-22T10:00:00+08:00",
+                    "public_metrics": {"like_count": 42, "retweet_count": 9},
+                }
+            ],
+            "includes": {"users": [{"id": "u42", "username": "ai_builder"}]},
+        }
+
+        with patch.object(xsearch_tool, "_client") as mock_client:
+            mock_client.get = AsyncMock(return_value=mock_resp)
+            env = await xsearch_tool(
+                XSearchInput(query="Gemini Neon"),
+                idempotency_key="t1:x.search:0",
+            )
+
+        assert env.ok is True
+        assert env.value is not None
+        assert env.value.rate_limit_remaining == 177
+        hit = env.value.hits[0]
+        assert hit.author_handle == "ai_builder"
+        assert hit.likes == 42
+        assert hit.reposts == 9
+        # 10:00+08:00 MUST convert to 02:00 UTC (not 10:00 UTC!).
+        assert hit.captured_at == datetime(2026, 12, 22, 2, 0, tzinfo=UTC)
+        assert hit.captured_at.utcoffset() == timedelta(0)
+
+        sent_params = mock_client.get.call_args.kwargs["params"]
+        assert "public_metrics" in sent_params["tweet.fields"]
+        assert sent_params["expansions"] == "author_id"
+        assert sent_params["user.fields"] == "username"
+
+    def test_sanitise_x_query_strips_operators_before_colons(self) -> None:
+        from pred17ator.tools.search._query_util import sanitise_x_query
+
+        cleaned = sanitise_x_query("from:elonmusk is:retweet AI AND ML OR LLM NOT spam")
+        assert "from" not in cleaned
+        assert "elonmusk" not in cleaned
+        assert "retweet" not in cleaned
+        assert " AND " not in f" {cleaned} "
+        assert " OR " not in f" {cleaned} "
+        assert " NOT " not in f" {cleaned} "
+        assert "AI" in cleaned
+        assert "ML" in cleaned

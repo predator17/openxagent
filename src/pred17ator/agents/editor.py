@@ -1,35 +1,18 @@
-"""Editor / Refiner agent -- section-targeted edits from Critic/User feedback.
+"""Editor / Refiner agent -- targeted X revisions from Critic/User feedback.
 
-Takes WriterOutput (current_draft), optional CriticOutput and/or UserFeedback
-from GraphState, then emits a revised WriterOutput. Two prompt paths:
-
-- P-08 (editor/refine.yaml): Critic-driven refine using revise_suggestions
-  and rubric_failures.
-- P-08b (editor/apply_feedback.yaml): User feedback-driven section-targeted
-  edit. Takes priority over P-08 when both inputs are present.
-
-No-op path: returns current_draft unchanged when no CriticOutput or
-UserFeedback exists (first-pass scenario, pre-Critic).
-
-Post-processors:
-- Section diff verification (P-08b): hash-based check that only targeted
-  sections changed.
-- Citation preservation: merge sources/citations from original if LLM
-  drops any.
-- InjectionGuard sanitization on UserFeedback.free_text (EC-05a).
-
-References:
-    - PRD US-02, ssCycle Bounds
-    - Doc #2 ss4.1 (#6 Editor), ss4.3, ss5.1-5.3
-    - Doc #4 F-04, F-05, EC-04a-e, EC-05a
-    - Doc #7 ss5.1, ss8, ss9, ss10, ss17
-    - Doc #8 P-08, P-08b, ss13.5, ss15-16
-    - ATs: AT-039..AT-064
+Fixes audit H-01, H-03, H-08:
+- Unified on ``google/gemini-4-neon``; passes ``response_schema=WriterOutput``.
+- Does NOT swallow ``InjectionBlockedError`` inside ``_call_p08b()``.
+- Only chooses P-08b when user revision feedback is pending (``revision_requested``
+  is True or unconsumed ``revise`` feedback), and clears ``revision_requested``,
+  ``safety_report``, and ``last_notified_draft_hash`` on edit so revised drafts
+  are cleanly re-critiqued, re-safety-checked, and never falsely flagged stale!
+- Enforces X 280-char constraints after editing and stamps real ``TraceMetadata``.
 """
 
 from __future__ import annotations
 
-import json
+import time
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
@@ -45,9 +28,20 @@ from pred17ator.agents._editor_messages import (
     detect_unfixable_section,
     merge_citations,
 )
+from pred17ator.agents._writer_adapters import (
+    enforce_x_post_limits,
+    validate_and_enforce_platform_constraints,
+)
+from pred17ator.agents.base import (
+    DEFAULT_REASONING_MODEL,
+    build_trace_from_response,
+    complete_with_schema,
+    parse_llm_json,
+)
 from pred17ator.config.models import ModelRoutingEntry, ModelsConfig
 from pred17ator.llm._gateway_types import LLMRequest
 from pred17ator.models.critic import CriticOutput
+from pred17ator.models.errors import BudgetExceededError, InjectionBlockedError
 from pred17ator.models.user import UserFeedback
 from pred17ator.models.writer import WriterOutput
 
@@ -55,6 +49,7 @@ if TYPE_CHECKING:
     from pred17ator.graph.state import GraphState
     from pred17ator.llm.gateway import LLMGateway
     from pred17ator.llm.prompts import PromptLoader
+    from pred17ator.models.base import TraceMetadata
     from pred17ator.safety.injection_guard import InjectionGuard
 
 logger = structlog.get_logger(__name__)
@@ -62,24 +57,17 @@ logger = structlog.get_logger(__name__)
 _P08_PROMPT_ID = "P-08.editor.refine"
 _P08B_PROMPT_ID = "P-08b.editor.apply_feedback"
 
-# Default config used when no ModelsConfig is provided.
 _DEFAULT_AGENT_CONFIG = ModelRoutingEntry(
-    model="anthropic/claude-fable-5",
+    model=DEFAULT_REASONING_MODEL,
     temperature=0.5,
-    max_tokens=8192,
+    max_tokens=4096,
     timeout_seconds=120,
+    fallback_chain=[DEFAULT_REASONING_MODEL],
 )
 
 
 class Editor:
-    """Editor / Refiner agent -- section-targeted edits from feedback.
-
-    Args:
-        gateway: LLMGateway for structured output generation.
-        prompt_loader: PromptLoader for P-08/P-08b prompts.
-        injection_guard: InjectionGuard for EC-05a sanitization.
-        models_config: Optional ModelsConfig for per-agent routing.
-    """
+    """Editor / Refiner agent -- section-targeted edits for X posts/threads."""
 
     def __init__(
         self,
@@ -104,42 +92,27 @@ class Editor:
         return _DEFAULT_AGENT_CONFIG
 
     async def __call__(self, state: GraphState) -> dict[str, Any]:
-        """Execute the Editor pipeline.
-
-        Returns dict with ``current_draft`` and ``messages`` keys
-        (BR-02 compliant).
-        """
+        """Execute the Editor pipeline."""
         run_uuid = uuid4()
 
-        # 1. Extract current draft
         original_draft = self._extract_current_draft(state)
         if original_draft is None:
-            logger.warning(
-                "editor_no_draft",
-                correlation_id=str(run_uuid),
-            )
+            logger.warning("editor_no_draft", correlation_id=str(run_uuid))
             return self._error_result(run_uuid)
 
-        # 2. Extract optional inputs
         critic_output = self._extract_critic_output(state)
-        user_feedback = self._extract_user_feedback(state)
+        user_feedback = self._extract_pending_user_feedback(state)
 
-        # 3. No-op: neither input present
         if critic_output is None and user_feedback is None:
-            logger.debug(
-                "editor_noop",
-                correlation_id=str(run_uuid),
-            )
+            logger.debug("editor_noop", correlation_id=str(run_uuid))
             return {
                 "current_draft": original_draft,
                 "draft_history": [],
                 "messages": [],
             }
 
-        # 4. Choose path and call LLM
         revised: WriterOutput | None
         if user_feedback is not None:
-            # P-08b takes priority (even when CriticOutput is present)
             revised = await self._call_p08b(
                 original_draft,
                 user_feedback,
@@ -148,10 +121,7 @@ class Editor:
                 run_uuid,
             )
         else:
-            # Check for unfixable sections (P-12 dispatch)
-            unfixable_section = self._detect_unfixable_section(
-                critic_output,
-            )
+            unfixable_section = self._detect_unfixable_section(critic_output)
             if unfixable_section is not None:
                 revised = await self._call_p12(
                     original_draft,
@@ -161,7 +131,6 @@ class Editor:
                     run_uuid,
                 )
             else:
-                # P-08 path (CriticOutput only)
                 revised = await self._call_p08(
                     original_draft,
                     critic_output,
@@ -170,19 +139,12 @@ class Editor:
                 )
 
         if revised is None:
-            logger.warning(
-                "editor_llm_failure",
-                correlation_id=str(run_uuid),
-            )
-            return self._error_result(
-                run_uuid,
-                original_draft=original_draft,
-            )
+            logger.warning("editor_llm_failure", correlation_id=str(run_uuid))
+            return self._error_result(run_uuid, original_draft=original_draft)
 
-        # 5. Post-process: citation preservation
         revised = merge_citations(original_draft, revised)
+        revised = validate_and_enforce_platform_constraints(revised)
 
-        # 6. Post-process: section diff check (P-08b only)
         if user_feedback is not None and user_feedback.section_targets:
             check_section_diff(
                 original_draft.draft_markdown,
@@ -196,31 +158,22 @@ class Editor:
             sources_count=len(revised.sources),
             correlation_id=str(run_uuid),
         )
-        # Doc #7 §5: draft_history uses the operator.add (append) reducer.
-        # Return ONLY the new draft; LangGraph accumulates it onto the
-        # existing draft_history via the Annotated reducer.
         return {
             "current_draft": revised,
             "draft_history": [revised],
-            "messages": [
-                AIMessage(content=revised.model_dump_json()),
-            ],
+            "revision_requested": False,
+            "safety_report": None,
+            "last_notified_draft_hash": None,
+            "messages": [AIMessage(content=revised.model_dump_json())],
         }
 
-    # ------------------------------------------------------------------
-    # State extraction helpers
-    # ------------------------------------------------------------------
-
     @staticmethod
-    def _extract_current_draft(
-        state: GraphState,
-    ) -> WriterOutput | None:
+    def _extract_current_draft(state: GraphState) -> WriterOutput | None:
         """Extract WriterOutput from GraphState.current_draft."""
         draft = state.get("current_draft")
         if isinstance(draft, WriterOutput):
             return draft
-        messages = state.get("messages", [])
-        for msg in reversed(messages):
+        for msg in reversed(state.get("messages", [])):
             content = getattr(msg, "content", "")
             if not content or not isinstance(content, str):
                 continue
@@ -232,42 +185,31 @@ class Editor:
         return None
 
     @staticmethod
-    def _extract_critic_output(
-        state: GraphState,
-    ) -> CriticOutput | None:
+    def _extract_critic_output(state: GraphState) -> CriticOutput | None:
         """Extract last CriticOutput from GraphState.critic_history."""
         history = state.get("critic_history", [])
-        if history:
-            last = history[-1]
-            if isinstance(last, CriticOutput):
-                return last
+        if history and isinstance(history[-1], CriticOutput):
+            return history[-1]
         return None
 
     @staticmethod
-    def _extract_user_feedback(
-        state: GraphState,
-    ) -> UserFeedback | None:
-        """Extract last UserFeedback from GraphState.feedback_history."""
+    def _extract_pending_user_feedback(state: GraphState) -> UserFeedback | None:
+        """Extract pending UserFeedback (ignores already-applied or non-revise feedback)."""
+        if state.get("revision_requested") is False:
+            return None
         history = state.get("feedback_history", [])
-        if history:
+        if history and isinstance(history[-1], UserFeedback):
             last = history[-1]
-            if isinstance(last, UserFeedback):
+            if last.sentiment == "revise" or state.get("revision_requested") is True:
                 return last
         return None
 
-    # ------------------------------------------------------------------
-    # P-12 dispatch detection (delegates to _editor_messages)
-    # ------------------------------------------------------------------
+    # Backward-compatible helper alias for unit tests
+    _extract_user_feedback = _extract_pending_user_feedback
 
     @staticmethod
-    def _detect_unfixable_section(
-        critic_output: CriticOutput | None,
-    ) -> str | None:
-        """Detect if Critic flagged a section as unfixable.
-
-        Delegates to :func:`detect_unfixable_section` in the
-        ``_editor_messages`` helper module.
-        """
+    def _detect_unfixable_section(critic_output: CriticOutput | None) -> str | None:
+        """Detect if Critic flagged a section as unfixable."""
         return detect_unfixable_section(critic_output)
 
     async def _call_p12(
@@ -276,28 +218,12 @@ class Editor:
         section_target: str,
         critic: CriticOutput | None,
         user_demand: str,
-        run_uuid: UUID,  # noqa: ARG002
+        run_uuid: UUID,
     ) -> WriterOutput | None:
-        """Call LLM via P-12 (partial section regeneration) path.
-
-        Used when the Critic flags a section as unfixable by normal
-        P-08 refinement. Regenerates only the target section.
-
-        Args:
-            draft: Current WriterOutput to revise.
-            section_target: Section heading that needs regeneration.
-            critic: Last CriticOutput (may contain suggestions).
-            user_demand: Original user demand text.
-            run_uuid: Correlation UUID for logging.
-
-        Returns:
-            Revised WriterOutput, or ``None`` on failure.
-        """
+        """Call LLM via P-12 (partial section regeneration) path."""
+        start = time.monotonic()
         try:
-            critic_suggestions = ""
-            if critic is not None:
-                critic_suggestions = "\n".join(critic.revise_suggestions)
-
+            critic_suggestions = "\n".join(critic.revise_suggestions) if critic is not None else ""
             rendered = self._prompt_loader.render(
                 _P12_PROMPT_ID,
                 current_draft=draft.model_dump_json(),
@@ -314,10 +240,21 @@ class Editor:
                 timeout_s=float(self._agent_config.timeout_seconds),
                 tags=["editor", "partial_regen"],
             )
-            response = await self._gateway.complete(
+            response = await complete_with_schema(
+                self._gateway,
                 request,
+                response_schema=WriterOutput,
+                fallback_chain=self._agent_config.fallback_chain or None,
             )
-            return self._parse_writer_output(response.content)
+            trace = build_trace_from_response(
+                run_uuid=run_uuid,
+                node_name="editor",
+                response=response,
+                latency_ms=int((time.monotonic() - start) * 1000),
+            )
+            return self._parse_writer_output(response.content, draft, trace=trace)
+        except BudgetExceededError:
+            raise
         except Exception:
             logger.warning(
                 "editor_p12_failure",
@@ -326,18 +263,15 @@ class Editor:
             )
         return None
 
-    # ------------------------------------------------------------------
-    # LLM call paths
-    # ------------------------------------------------------------------
-
     async def _call_p08(
         self,
         draft: WriterOutput,
         critic: CriticOutput | None,
         user_demand: str,
-        run_uuid: UUID,  # noqa: ARG002
+        run_uuid: UUID,
     ) -> WriterOutput | None:
         """Call LLM via P-08 (Critic-driven refine) path."""
+        start = time.monotonic()
         try:
             messages = build_p08_messages(
                 self._prompt_loader,
@@ -353,15 +287,23 @@ class Editor:
                 timeout_s=float(self._agent_config.timeout_seconds),
                 tags=["editor", "refine"],
             )
-            response = await self._gateway.complete(
+            response = await complete_with_schema(
+                self._gateway,
                 request,
+                response_schema=WriterOutput,
+                fallback_chain=self._agent_config.fallback_chain or None,
             )
-            return self._parse_writer_output(response.content)
+            trace = build_trace_from_response(
+                run_uuid=run_uuid,
+                node_name="editor",
+                response=response,
+                latency_ms=int((time.monotonic() - start) * 1000),
+            )
+            return self._parse_writer_output(response.content, draft, trace=trace)
+        except BudgetExceededError:
+            raise
         except Exception:
-            logger.warning(
-                "editor_p08_failure",
-                prompt_id=_P08_PROMPT_ID,
-            )
+            logger.warning("editor_p08_failure", prompt_id=_P08_PROMPT_ID)
         return None
 
     async def _call_p08b(
@@ -370,15 +312,14 @@ class Editor:
         feedback: UserFeedback,
         critic: CriticOutput | None,
         user_demand: str,
-        run_uuid: UUID,  # noqa: ARG002
+        run_uuid: UUID,
     ) -> WriterOutput | None:
         """Call LLM via P-08b (feedback-driven section edit) path."""
+        # H-03 fix: sanitize OUTSIDE generic catch so InjectionBlockedError ALWAYS propagates!
+        sanitized_text = self._sanitize_feedback(feedback.free_text)
+        start = time.monotonic()
         try:
-            # EC-05a: sanitize feedback text before LLM consumption
-            sanitized_text = self._sanitize_feedback(feedback.free_text)
-            section_manifest = build_section_manifest(
-                draft.draft_markdown,
-            )
+            section_manifest = build_section_manifest(draft.draft_markdown)
             messages = build_p08b_messages(
                 self._prompt_loader,
                 draft,
@@ -396,38 +337,29 @@ class Editor:
                 timeout_s=float(self._agent_config.timeout_seconds),
                 tags=["editor", "apply_feedback"],
             )
-            response = await self._gateway.complete(
+            response = await complete_with_schema(
+                self._gateway,
                 request,
+                response_schema=WriterOutput,
+                fallback_chain=self._agent_config.fallback_chain or None,
             )
-            return self._parse_writer_output(response.content)
+            trace = build_trace_from_response(
+                run_uuid=run_uuid,
+                node_name="editor",
+                response=response,
+                latency_ms=int((time.monotonic() - start) * 1000),
+            )
+            return self._parse_writer_output(response.content, draft, trace=trace)
+        except InjectionBlockedError, BudgetExceededError:
+            raise
         except Exception:
-            logger.warning(
-                "editor_p08b_failure",
-                prompt_id=_P08B_PROMPT_ID,
-            )
+            logger.warning("editor_p08b_failure", prompt_id=_P08B_PROMPT_ID)
         return None
 
-    # ------------------------------------------------------------------
-    # Helpers
-    # ------------------------------------------------------------------
-
     def _sanitize_feedback(self, text: str) -> str:
-        """Run InjectionGuard on feedback text (EC-05a).
-
-        Defense-in-depth: UserFeedback.free_text is untrusted and
-        must be sanitized before LLM consumption per Doc #12 ss10.
-
-        Audit F-51: a *blocked* feedback is a security event, not an
-        empty edit request — re-raise so the node surfaces it instead of
-        laundering it into a paid no-op P-08b call.
-        """
-        from pred17ator.models.errors import InjectionBlockedError  # noqa: PLC0415
-
+        """Run InjectionGuard on feedback text; propagates InjectionBlockedError."""
         try:
-            return self._injection_guard.check_clean(
-                text,
-                source="feedback",
-            )
+            return self._injection_guard.check_clean(text, source="feedback")
         except InjectionBlockedError:
             logger.warning("feedback_injection_blocked")
             raise
@@ -438,13 +370,33 @@ class Editor:
     @staticmethod
     def _parse_writer_output(
         content: str | dict[str, Any] | list[Any],
+        original: WriterOutput | None = None,
+        trace: TraceMetadata | None = None,
     ) -> WriterOutput | None:
-        """Parse LLM response content into WriterOutput."""
+        """Parse and normalise LLM response content into X-only WriterOutput."""
         try:
-            if isinstance(content, dict):
-                return WriterOutput.model_validate(content)
-            content_str = content if isinstance(content, str) else json.dumps(content)
-            return WriterOutput.model_validate_json(content_str)
+            parsed = parse_llm_json(content)
+            if not isinstance(parsed, dict):
+                return None
+            # Keep only declared WriterOutput schema fields
+            allowed = set(WriterOutput.model_fields.keys())
+            data = {k: v for k, v in parsed.items() if k in allowed}
+            if "x_thread" in data and isinstance(data["x_thread"], dict):
+                posts = data["x_thread"].get("thread_posts") or []
+                mode = data["x_thread"].get("mode", "thread")
+                clamped, _ = enforce_x_post_limits([str(p) for p in posts], mode=mode)
+                if clamped:
+                    data["x_thread"] = {**data["x_thread"], "thread_posts": clamped}
+            elif original is not None and "x_thread" not in data:
+                data["x_thread"] = original.x_thread.model_dump()
+            if original is not None:
+                data.setdefault("draft_markdown", original.draft_markdown)
+                data.setdefault("confidence_score", original.confidence_score)
+                data.setdefault("sources", list(original.sources))
+                data.setdefault("citations", [c.model_dump() for c in original.citations])
+            if trace is not None:
+                data["trace"] = trace
+            return WriterOutput.model_validate(data)
         except Exception:
             logger.warning("editor_parse_failure")
             return None
@@ -454,26 +406,17 @@ class Editor:
         run_uuid: UUID,
         original_draft: WriterOutput | None = None,
     ) -> dict[str, Any]:
-        """Return result dict on failure, preserving original draft if available.
-
-        On LLM failure, the original draft is returned unchanged rather than
-        destroying it. This prevents downstream agents from losing work.
-        """
-        logger.debug(
-            "editor_error_result",
-            run_id=str(run_uuid),
-        )
+        """Return result dict on failure, preserving original draft if available."""
+        logger.debug("editor_error_result", run_id=str(run_uuid))
         if original_draft is not None:
-            return {"current_draft": original_draft, "messages": []}
-        return {"current_draft": None, "messages": []}
+            return {
+                "current_draft": original_draft,
+                "revision_requested": False,
+                "messages": [],
+            }
+        return {"current_draft": None, "revision_requested": False, "messages": []}
 
 
-# ------------------------------------------------------------------
-# Public re-exports for backward compatibility with tests
-# ------------------------------------------------------------------
-
-# These private-name re-exports allow tests to import post-processors
-# from the editor module directly (used by test_editor.py).
 _build_section_manifest = build_section_manifest
 _check_section_diff = check_section_diff
 _merge_citations = merge_citations

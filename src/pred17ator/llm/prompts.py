@@ -1,8 +1,8 @@
 """Prompt loader -- YAML + Jinja2 + structured-output binding.
 
 Loads, validates, caches, and renders prompt YAML files from
-``prompts/v1.0/`` with a 7-stage sanitization pipeline and a
-fail-closed lockfile design.
+``prompts/v1.0/`` with a 7-stage recursive sanitization pipeline and a
+fail-closed lockfile design (version + optional SHA-256 hash pin).
 
 References:
     - PRD Section Prompt Strategy
@@ -13,8 +13,9 @@ References:
 from __future__ import annotations
 
 from datetime import UTC, datetime
+import hashlib
 from pathlib import Path  # noqa: TC003
-from typing import Any, ClassVar
+from typing import Any
 
 import yaml
 
@@ -28,6 +29,7 @@ from pred17ator.llm._registry import (
     _JINJA_ENV,
     PromptNotPinnedError,
     _build_registry,
+    _build_schema_map,
     _resolve_prompt_path,
 )
 from pred17ator.llm._sanitizers import (
@@ -50,6 +52,19 @@ __all__ = [
 ]
 
 
+def _sanitise_value(value: Any, sanitize: str | None) -> Any:  # noqa: ANN401
+    """Recursively apply ``sanitise_pipeline`` to strings inside str/list/dict."""
+    if isinstance(value, str):
+        return sanitise_pipeline(value, sanitize)
+    if isinstance(value, list):
+        return [_sanitise_value(item, sanitize) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_sanitise_value(item, sanitize) for item in value)
+    if isinstance(value, dict):
+        return {k: _sanitise_value(v, sanitize) for k, v in value.items()}
+    return value
+
+
 # ---------------------------------------------------------------------------
 # PromptLoader
 # ---------------------------------------------------------------------------
@@ -59,14 +74,13 @@ class PromptLoader:
     """Loads, validates, caches, and renders prompt YAML files.
 
     Uses a fail-closed lockfile design: every prompt must be pinned in
-    ``config/prompts.lock.yaml`` with a matching version.
+    ``config/prompts.lock.yaml`` with a matching version (and matching
+    SHA-256 hash when ``hashes`` is present in the lockfile).
 
     Args:
         root: Path to ``prompts/v1.0/`` directory.
         lockfile: Path to ``config/prompts.lock.yaml``.
     """
-
-    _CACHE: ClassVar[dict[str, PromptFile]] = {}
 
     def __init__(self, root: Path, lockfile: Path) -> None:
         """Initialise with prompts root and lockfile paths."""
@@ -74,22 +88,34 @@ class PromptLoader:
         self._lockfile = lockfile
         self._cache: dict[str, PromptFile] = {}
         self._locks: dict[str, str] | None = None
+        self._hashes: dict[str, str] = {}
 
     def _load_lockfile(self) -> dict[str, str]:
-        """Load and cache the lockfile contents."""
+        """Load and cache the lockfile contents (versions + optional hashes)."""
         if self._locks is None:
             if not self._lockfile.exists():
                 raise PromptNotPinnedError(
                     "LOCKFILE",
                     f"Lockfile not found: {self._lockfile}",
                 )
-            with self._lockfile.open("r") as f:
+            with self._lockfile.open("r", encoding="utf-8") as f:
                 data = yaml.safe_load(f)
-            self._locks = data.get("locks", {}) if data else {}
+            if isinstance(data, dict):
+                self._locks = dict(data.get("locks") or {})
+                self._hashes = dict(data.get("hashes") or {})
+            else:
+                self._locks = {}
+                self._hashes = {}
         return self._locks
 
-    def _check_pin(self, prompt_id: str, version: str) -> None:
-        """Verify prompt is pinned in lockfile with matching version."""
+    def _check_pin(
+        self,
+        prompt_id: str,
+        version: str,
+        *,
+        raw_bytes: bytes | None = None,
+    ) -> None:
+        """Verify prompt is pinned in lockfile with matching version and hash."""
         locks = self._load_lockfile()
         if prompt_id not in locks:
             raise PromptNotPinnedError(prompt_id, "not present in lockfile")
@@ -98,6 +124,14 @@ class PromptLoader:
                 prompt_id,
                 f"version mismatch: lock={locks[prompt_id]}, file={version}",
             )
+        expected_hash = self._hashes.get(prompt_id)
+        if expected_hash and raw_bytes is not None:
+            actual_hash = f"sha256:{hashlib.sha256(raw_bytes).hexdigest()}"
+            if actual_hash != expected_hash:
+                raise PromptNotPinnedError(
+                    prompt_id,
+                    f"hash mismatch: lock={expected_hash}, file={actual_hash}",
+                )
 
     def load(self, prompt_id: str) -> PromptFile:
         """Load a prompt by ID, checking lockfile pin and caching.
@@ -109,7 +143,7 @@ class PromptLoader:
             Validated PromptFile instance.
 
         Raises:
-            PromptNotPinnedError: If prompt is not in lockfile.
+            PromptNotPinnedError: If prompt is not in lockfile or hash drifts.
             PromptValidationError: If YAML is invalid or file not found.
         """
         if prompt_id in self._cache:
@@ -123,9 +157,9 @@ class PromptLoader:
                 f"Prompt file not found: {path}",
             )
 
+        raw_bytes = path.read_bytes()
         try:
-            with path.open("r") as f:
-                data = yaml.safe_load(f)
+            data = yaml.safe_load(raw_bytes.decode("utf-8"))
         except yaml.YAMLError as exc:
             raise PromptValidationError(
                 prompt_id,
@@ -140,8 +174,8 @@ class PromptLoader:
 
         pf = PromptFile.model_validate(data)
 
-        # Verify lockfile pin
-        self._check_pin(prompt_id, pf.version)
+        # Verify lockfile version and SHA-256 hash pin
+        self._check_pin(prompt_id, pf.version, raw_bytes=raw_bytes)
 
         self._cache[prompt_id] = pf
         return pf
@@ -152,7 +186,7 @@ class PromptLoader:
         tools: list[str] | None = None,
         **vars_: Any,  # noqa: ANN401
     ) -> RenderedPrompt:
-        """Load, validate variables, sanitise, and render a prompt.
+        """Load, validate variables, recursively sanitise, and render a prompt.
 
         Args:
             prompt_id: Dot-delimited prompt identifier.
@@ -198,7 +232,7 @@ class PromptLoader:
                     f"Tools not in allowed_tools whitelist: {disallowed}",
                 )
 
-        # Build render context with defaults
+        # Build render context with defaults and recursive sanitization
         context: dict[str, Any] = {}
         for var in pf.variables:
             if var.name in vars_:
@@ -208,28 +242,23 @@ class PromptLoader:
             else:
                 raw_value = vars_.get(var.name)
 
-            if isinstance(raw_value, str):
-                raw_value = sanitise_pipeline(raw_value, var.sanitize)
-            context[var.name] = raw_value
+            context[var.name] = _sanitise_value(raw_value, var.sanitize)
 
         # Output-model binding
         registry = _build_registry()
+        schema_map = _build_schema_map()
         bound_model: type[Any] | None = None
 
         if pf.mode == "json" and pf.output_schema:
             if prompt_id in registry:
                 bound_model = registry[prompt_id]
+            elif pf.output_schema in schema_map:
+                bound_model = schema_map[pf.output_schema]
             else:
-                for model_cls in registry.values():
-                    if model_cls.__name__ == pf.output_schema:
-                        bound_model = model_cls
-                        break
-                if bound_model is None:
-                    raise PromptValidationError(
-                        prompt_id,
-                        f"Cannot resolve output_schema {pf.output_schema!r}"
-                        f" to a known Pydantic model",
-                    )
+                raise PromptValidationError(
+                    prompt_id,
+                    f"Cannot resolve output_schema {pf.output_schema!r} to a known Pydantic model",
+                )
         elif pf.mode == "json" and prompt_id in registry:
             bound_model = registry[prompt_id]
 
@@ -277,10 +306,10 @@ class PromptLoader:
         if not lockfile.exists():
             return []
 
-        with lockfile.open("r") as f:
+        with lockfile.open("r", encoding="utf-8") as f:
             data = yaml.safe_load(f)
 
-        locks = data.get("locks", {}) if data else {}
+        locks = data.get("locks", {}) if isinstance(data, dict) else {}
         missing: list[str] = []
 
         for prompt_id in locks:

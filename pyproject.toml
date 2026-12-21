@@ -2,29 +2,33 @@
 name            = "pred17ator"
 version         = "0.1.0"
 description     = "Stateful multi-agent content system (LangGraph) — pred17ator."
-requires-python = ">=3.13"
+requires-python = ">=3.14"
 authors         = [{ name = "pred17ator team" }]
 license         = { text = "Proprietary — All rights reserved." }
 readme          = "README.md"
 dependencies = [
   "langgraph>=1.1,<2.0",
   "langgraph-checkpoint-sqlite>=3.0.1",
+  "aiosqlite>=0.20",
   "pydantic>=2.10",
   "pydantic-settings>=2.6",
   "chromadb>=0.5",
   "sentence-transformers>=2.0",
   "langchain-text-splitters>=0.3",
-  "streamlit>=1.40",
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.32",
+  "websockets>=13.0",
+  "python-multipart>=0.0.18",
   "httpx[http2]>=0.27",
   "tenacity>=9.0",
   "structlog>=24.4",
   "python-dotenv>=1.0",
   "pyyaml>=6.0",
   "jinja2>=3.1",
-  "spacy>=3.7",
   "litellm>=1.40",
   "typer>=0.12",
   "orjson>=3.10",
+  "pillow>=11.0",
 ]
 
 [project.optional-dependencies]
@@ -41,7 +45,7 @@ dev = [
 ]
 eval     = ["scikit-learn>=1.5", "scipy>=1.14", "pandas>=2.2"]
 obs      = ["langfuse>=2.0", "opentelemetry-sdk>=1.27", "prometheus-client>=0.21"]
-publish  = ["tweepy>=4.14", "wechatpy>=1.8", "python-telegram-bot>=21.0"]
+publish  = ["tweepy>=4.14"]
 docs     = ["mkdocs-material>=9.5", "mkdocs-mermaid2-plugin>=1.2"]
 
 [project.scripts]
@@ -56,10 +60,13 @@ build-backend = "hatchling.build"
 packages = ["src/pred17ator"]
 
 [tool.ruff]
-target-version = "py313"
+target-version = "py314"
 line-length    = 100
 src            = ["src", "tests", "scripts"]
-extend-exclude = ["docs/images", "backups", ".langgraph"]
+extend-exclude = ["docs/images", "backups", ".langgraph", "*.md"]
+
+[tool.ruff.format]
+exclude = ["*.md"]
 
 [tool.ruff.lint]
 select = [
@@ -68,7 +75,7 @@ select = [
   "I",            # isort
   "N",            # pep8-naming
   "D",            # pydocstyle (Google convention)
-  "UP",           # pyupgrade (forces 3.13 idioms)
+  "UP",           # pyupgrade (forces 3.14 idioms)
   "ANN",          # flake8-annotations
   "ASYNC",        # flake8-async
   "S",            # bandit-lite (security)
@@ -101,8 +108,6 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "tests/**"    = ["S101", "D", "ANN", "PLR2004", "PLC0415", "PLW0108", "ARG002", "TRY003", "TID251", "SIM117"]
 "scripts/**"  = ["T201", "D"]
-"src/pred17ator/ui/**" = ["T201"]
-"src/pred17ator/ui/pages/**" = ["N999"]  # Streamlit multipage: digit-prefixed filenames
 "src/pred17ator/models/**" = ["TC001", "TC003", "TRY003", "PLR2004", "SIM102", "UP046"]
 "src/pred17ator/llm/_registry.py" = ["PLC0415"]
 "src/pred17ator/memory/chroma_store.py" = ["PLC0415"]
@@ -110,31 +115,24 @@ ignore = [
 "src/pred17ator/agents/supervisor.py" = ["PLC0415"]
 "src/pred17ator/agents/_llm_fallback.py" = ["PLC0415", "ANN401"]
 "src/pred17ator/graph/cycle_bounds.py" = ["PLR2004"]
-"src/pred17ator/ui/state_binding.py" = ["ANN401", "PLR2004"]  # TASK-026: generic _get_attr helper uses Any; cycle-guard thresholds are UI constants
 "src/pred17ator/tools/resilience.py" = ["ANN401", "TRY300"]  # TASK-038
-"src/pred17ator/tools/images/minimax_video.py" = ["PLC0415", "TRY300"]  # TASK-032
-"src/pred17ator/tools/publishing/wechat.py" = ["PLC0415", "TRY300"]  # TASK-035; audit F-54: ledger record-then-return
 "src/pred17ator/tools/publishing/x.py" = ["PLC0415", "TRY300"]  # TASK-035; audit F-54: ledger record-then-return
 "src/pred17ator/tools/idempotency.py" = ["ANN401", "D107", "N817", "PLC0415", "TRY003", "TID251"]  # TASK-036; audit F-54: env-gated ledger persist path
 "src/pred17ator/agents/analyst.py" = ["PLC0415", "ARG002"]  # TASK-041
 "src/pred17ator/memory/writeback.py" = ["PLC0415"]  # TASK-042
 "src/pred17ator/graph/postgres_checkpointer.py" = ["TID251", "TRY003", "PLC0415", "TRY300"]  # TASK-044
-"src/pred17ator/safety/cn_toxicity_classifier.py" = ["PLC0415", "TID251", "TRY300", "PLR2004", "S101"]  # TASK-051
-"src/pred17ator/ui/app.py" = ["TID251", "E501"]  # UI entry point
-"src/pred17ator/ui/pages/*.py" = ["TID251", "PLC0415", "TCH001", "TCH002", "TCH003", "RUF005", "RUF012", "UP046", "SIM117", "S110", "FBT001", "FBT002", "ANN401", "TRY300", "PERF401", "RET504", "PLR0913", "PLR0915", "C901", "PLR0912", "PLW0603", "ASYNC240", "E501", "PLR2004", "PLR0911"]  # UI pages
-"src/pred17ator/ui/components/*.py" = ["TID251"]  # UI components
 "src/pred17ator/tools/videos/ffmpeg_video_gen.py" = ["PLC0415", "PLR2004", "TRY003", "ASYNC240"]  # TASK-E2E: LLM storyboard + PIL slides + ffmpeg mux
 "src/pred17ator/tools/images/llm_image_gen.py" = ["PLC0415", "ASYNC240"]  # TASK-E2E: lazy LLM gateway import
 "src/pred17ator/tools/search/x_search.py" = ["TID251"]
-"src/pred17ator/tools/search/_query_util.py" = ["PLR0912", "PLW0108"]  # TASK-QUALITY: X query sanitiser  # TASK-E2E: proxy env var read (HTTPS_PROXY) for egress
+"src/pred17ator/tools/search/_query_util.py" = ["PLR0912", "PLW0108"]  # TASK-QUALITY: X query sanitiser
 "src/pred17ator/memory/_embedding.py" = ["TID251", "PLR2004"]  # TASK-E2E: offline embedder env toggle + n-gram size
-"src/pred17ator/llm/_json_fixer.py" = ["PLC0415", "FURB162", "PLR0912"]  # TASK-E2E: LLM JSON post-processor
-"src/pred17ator/agents/writer.py" = ["PLC0415", "PLR0912", "PLR0915", "E501"]  # TASK-E2E: LLM JSON post-processing + medium adapters
-"src/pred17ator/agents/researcher.py" = ["PLC0415", "PLR0912", "PLR0915", "E501"]  # TASK-E2E: LLM JSON post-processing (citations/trace)
-"src/pred17ator/agents/critic.py" = ["PLC0415", "PLR0912", "PLR0915", "N806", "PERF401", "PLR2004"]  # TASK-E2E: Critic rubric post-processor (dimension aliases, weights)
-"src/pred17ator/agents/topic_selector.py" = ["PLC0415", "PLR0912"]  # TASK-E2E: TopicProposal post-processor  # TASK-E2E: LLM JSON post-processor
-"src/pred17ator/llm/gateway.py" = ["TRY300", "ARG002"]  # audit: F-11 retry success-return; F-12/F-36 legacy response_schema_name param kept
-"src/pred17ator/agents/scout.py" = ["ARG004"]  # audit F-47: honest minimal-output keeps query param for signature stability
+"src/pred17ator/llm/_json_fixer.py" = ["PLC0415", "FURB162", "PLR0912"]  # LLM JSON post-processor
+"src/pred17ator/agents/writer.py" = ["PLC0415", "PLR0912", "PLR0915", "E501"]  # LLM JSON post-processing + X adapters
+"src/pred17ator/agents/researcher.py" = ["PLC0415", "PLR0912", "PLR0915", "E501"]  # LLM JSON post-processing (citations/trace)
+"src/pred17ator/agents/critic.py" = ["PLC0415", "PLR0912", "PLR0915", "N806", "PERF401", "PLR2004"]  # Critic rubric post-processor
+"src/pred17ator/agents/topic_selector.py" = ["PLC0415", "PLR0912"]  # TopicProposal post-processor
+"src/pred17ator/llm/gateway.py" = ["TRY300", "ARG002"]  # retry success-return; response_schema_name compat
+"src/pred17ator/agents/scout.py" = ["ARG004"]  # signature stability
 
 [tool.ruff.lint.isort]
 known-first-party = ["pred17ator"]
@@ -151,11 +149,11 @@ force-sort-within-sections = true
 convention = "google"
 
 [tool.black]
-target-version = ["py313"]
+target-version = ["py314"]
 line-length    = 100
 
 [tool.mypy]
-python_version           = "3.13"
+python_version           = "3.14"
 strict                   = true
 warn_unreachable         = true
 warn_redundant_casts     = true
@@ -164,16 +162,17 @@ disallow_any_generics    = true
 disallow_untyped_defs    = true
 disallow_incomplete_defs = true
 no_implicit_reexport     = true
+explicit_package_bases   = true
 plugins                  = ["pydantic.mypy"]
 mypy_path                = ["src"]
-files                    = ["src", "tests", "scripts"]
+files                    = ["src", "tests"]
 
 [[tool.mypy.overrides]]
 module = ["pred17ator.graph.cycle_graph"]
 warn_unused_ignores = false
 
 [[tool.mypy.overrides]]
-module = ["chromadb.*", "wechatpy.*", "tweepy.*"]
+module = ["chromadb.*", "tweepy.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
@@ -185,7 +184,7 @@ module = ["langgraph.*", "langchain_core.*", "langchain_text_splitters.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = ["structlog.*", "structlog", "langfuse.*", "langfuse", "sentence_transformers.*", "spacy.*", "jsonschema"]
+module = ["structlog.*", "structlog", "langfuse.*", "langfuse", "sentence_transformers.*", "jsonschema"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
@@ -193,7 +192,7 @@ module = ["pydantic_settings", "pydantic_settings.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = ["scipy", "scipy.*", "sklearn", "sklearn.*", "psycopg", "psycopg.*", "langgraph.checkpoint.postgres", "transformers", "transformers.*", "torch", "torch.*", "streamlit", "streamlit.*"]
+module = ["scipy", "scipy.*", "sklearn", "sklearn.*", "psycopg", "psycopg.*", "langgraph.checkpoint.postgres", "transformers", "transformers.*", "torch", "torch.*", "aiosqlite", "aiosqlite.*", "multipart", "multipart.*", "python_multipart", "python_multipart.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
@@ -202,6 +201,7 @@ addopts              = "-ra --strict-markers --strict-config -p no:cacheprovider
 testpaths            = ["tests"]
 pythonpath           = ["."]  # make repo-root `eval/` package importable (Doc #13 §6.2)
 asyncio_mode         = "auto"
+asyncio_default_fixture_loop_scope = "function"
 xfail_strict         = true
 filterwarnings       = [
   "error",
@@ -210,6 +210,8 @@ filterwarnings       = [
   # flag in addopts removes most of these; this filter catches any
   # remaining from pytest-asyncio's own loop management.
   "ignore::pytest.PytestUnraisableExceptionWarning",
+  # Third-party Python 3.14 deprecations (never silences pred17ator warnings).
+  "ignore:.*asyncio\\.iscoroutinefunction.*:DeprecationWarning:chromadb\\..*",
 ]
 markers = [
   "unit", "integration", "e2e", "eval", "ui",
@@ -233,17 +235,19 @@ root_package = "pred17ator"
 name = "Layered architecture (HLD §4)"
 type = "layers"
 layers = [
-  "pred17ator.ui",
+  "pred17ator.web",
   "pred17ator.graph",
   "pred17ator.agents",
   "pred17ator.tools | pred17ator.llm | pred17ator.memory | pred17ator.safety",
   "pred17ator.models | pred17ator.utils",
 ]
-ignore_imports = [
+ignored_imports = [
   # safety/pii.py is a documented facade re-export from memory/pii.py (Doc #12 §18.1)
   "pred17ator.safety.pii -> pred17ator.memory.pii",
   # memory/_llm_moderation.py uses LLMRequest for P-28 moderation (Doc #12 §13.2)
   "pred17ator.memory._llm_moderation -> pred17ator.llm._gateway_types",
+  # BaseAgent + all spoke agents consume GraphState by architectural design (HLD §7)
+  "pred17ator.agents.base -> pred17ator.graph.state",
   # Supervisor consumes GraphState by architectural design (HLD §7 hub-and-spoke router)
   "pred17ator.agents.supervisor -> pred17ator.graph.state",
   # Supervisor delegates cycle-bounds enforcement to graph.cycle_bounds (Doc #7 §12.2)

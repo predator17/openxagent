@@ -3,11 +3,6 @@
 Loads bot tokens, webhook URLs, and SMTP credentials from environment
 variables.  Credentials are accessed via the ``NotificationSettings``
 instance returned by ``load_notification_settings()``.
-
-References:
-    - PRD US-04 (Human Checkpoint)
-    - Doc #4 F-08 (Push Notification Channels)
-    - Doc #12 §15 (Secret Management)
 """
 
 from __future__ import annotations
@@ -24,8 +19,7 @@ class NotificationSettings(StrictModel):
     """Notification channel credentials loaded from environment variables.
 
     All fields are optional — a missing credential means the channel is
-    disabled at runtime.  The ChannelRegistry only registers adapters
-    for channels that have non-empty credentials.
+    disabled at runtime.
     """
 
     telegram_bot_token: str = ""
@@ -53,12 +47,8 @@ def load_notification_settings(
 ) -> NotificationSettings:
     """Load notification credentials from environment variables.
 
-    Args:
-        environ: Optional dict to use instead of ``os.environ``.
-            Primarily used for testing with isolated env vars.
-
-    Returns:
-        Frozen NotificationSettings instance with loaded credentials.
+    Fixes audit C-10: an unset/empty ``PRED17_SMTP_PORT`` keeps the default
+    integer ``587`` instead of passing ``""`` into a ``strict=True`` int field.
     """
     env = environ if environ is not None else dict(os.environ)  # noqa: TID251
     data: dict[str, Any] = {}
@@ -75,9 +65,11 @@ def load_notification_settings(
         "email_to": "PRED17_EMAIL_TO",
     }
     for field_name, env_key in mapping.items():
-        value = env.get(env_key, "")
-        if field_name == "smtp_port" and value:
-            data[field_name] = int(value)
+        value = env.get(env_key, "").strip()
+        if field_name == "smtp_port":
+            if value:
+                data[field_name] = int(value)
+            # Omit when unset/empty so NotificationSettings default (587) applies.
         else:
             data[field_name] = value
     return NotificationSettings(**data)

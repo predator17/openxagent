@@ -1,4 +1,0 @@
-# Coordinator Agent Memory
-
-- [Project-level memory only](feedback_memory_location.md) — Read/write all memory in project `.claude/agent-memory/` only. Never touch global `~/.claude/projects/.../memory/`. CLAUDE.md reference copy at `.claude/CLAUDE.md`.
-- [Project-scoped files only](feedback_project_scoped_only.md) — All files must live under `/mnt/wd_hdd_18t/rd/github/pred17ator/`. Never write outside the project directory.

@@ -93,10 +93,12 @@ class TestSideEffectLedger:
         ledger.clear()
         assert ledger.size == 0
 
-    def test_persist_and_load(self, tmp_path) -> None:
+    def test_persist_and_load(self, tmp_path: object) -> None:
+        from pathlib import Path
+
         ledger = SideEffectLedger()
         ledger.record("key:0", "publisher", {"status": "ok"})
-        path = tmp_path / "ledger.json"
+        path = Path(str(tmp_path)) / "ledger.json"
         ledger.persist_to(path)
         assert path.exists()
 
@@ -104,7 +106,9 @@ class TestSideEffectLedger:
         ledger2 = SideEffectLedger()
         ledger2.load_from(path)
         assert ledger2.has("key:0")
-        assert ledger2.get("key:0").tool_name == "publisher"
+        entry = ledger2.get("key:0")
+        assert entry is not None
+        assert entry.tool_name == "publisher"
 
 
 class TestGlobalLedger:

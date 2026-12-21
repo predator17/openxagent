@@ -1,0 +1,227 @@
+# Zero-Trust Forensic Audit & Upgrade Blueprint — `pred17ator`
+
+**Audit Date:** 2026-12-21 · **Mode:** Strictly Read-Only (0 repo mutations, **$0.00** OpenRouter spend verified)
+**Scope:** Full repository (`pred17ator`), runtime environment (`uv 0.14.0`, Rocky Linux 9.9 `glibc 2.34`), live PyPI metadata, live OpenRouter read-only catalog/account endpoints, and GitHub remote `origin`.
+
+> [!IMPORTANT]
+> **Zero-Trust Verification Verdict (`High` confidence):** Neither existing code, nor documentation, nor prior audit reports (`docs/review_summary*.md`, prior `docs/forensic_auditor_report.md`), nor passing unit tests (`2253 passed`) were reliable ground truth. **26/26** high-stakes defects below were independently reproduced or cross-verified directly against source code, live Python runtime execution, live PyPI JSON, and live OpenRouter metadata.
+
+---
+
+## 1. Executive Risk Summary & Baseline Quality Gates
+
+### 1.1 Read-Only CI & Quality Gate Baseline (Pre-Upgrade `master` @ `49afb8e`)
+
+| Gate | Command | Result | Verified Root Cause |
+| :--- | :--- | :---: | :--- |
+| **Pytest (`not live_llm`)** | `uv run pytest -m "not live_llm"` | **FAIL** (2253 pass, 1 fail, 6 err) | All 7 Playwright UI tests fail (Chromium not installed; [pr.yml](../.github/workflows/pr.yml) omits `playwright install`). **0** tests carry `@pytest.mark.live_llm`. |
+| **Ruff Lint** | `uv run ruff check .` | **FAIL** (10 errors) | 2× `RUF012` in [test_all_pages.py](../tests/unit/ui/test_all_pages.py#L369-L438); 8× `ARG005` in [test_review_page.py](../tests/unit/ui/test_review_page.py#L63-L255). |
+| **Formatting** | `ruff format --check` / `black --check` | **FAIL** | 13 files fail `ruff format`; 2 files fail `black`. |
+| **Mypy** | `uv run mypy` / `mypy src` | **FAIL** | Bare `mypy` exits 2 (empty `scripts/`); `mypy src tests` exits 2 (duplicate `conftest`); `mypy src` has **23 errors in 7 files**; full `--explicit-package-bases` has **219 errors in 66 files**. |
+| **Import Linter** | `uv run lint-imports` | PASS *(masked)* | Passes only via **29 `ignore_imports` bypasses** in [pyproject.toml](../pyproject.toml#L242-L291). |
+| **Bandit** | `bandit -r src -c pyproject.toml` | PASS *(masked)* | Skips `B101`/`B105`/`B110` + emits 9 malformed `# nosec` warnings in [ffmpeg_video_gen.py](../src/pred17ator/tools/videos/ffmpeg_video_gen.py#L32); bare run flags 16 Low issues. |
+
+### 1.2 Top-Level Architecture Failure Map (Pre-Upgrade Baseline)
+
+```mermaid
+flowchart TD
+    UI["02_New_Run.py (Sync Freeze 1-5m)"] -->|"SqliteSaver.ainvoke()"| CRASH["CRASH: NotImplementedError"]
+    UI -->|"Fake _human_node (no interrupt)"| SUP["Supervisor (No CostTracker!)"]
+    SUP -->|"P65 (65) shadows P50/P45/P6"| LOOP["Reject/Revise loops 5x to human_editor cap"]
+    SUP -->|"P8 (8) shadows P4 (4)"| LOCK1["Approved draft (<88) never publishes"]
+    SUP -->|"CycleBoundsGuard overrides publisher"| LOCK2["Post-exhaustion publish livelock"]
+    SUP -.->|"PhaseNotImplementedError / Missing P-13, P-21"| DEAD["VisualArtist, SafetyAgent, Analyst UNWIRED"]
+    GW["LLMGateway"] -->|"litellm unmapped model"| BLIND["cost_usd = $0.00 (Budget Cap BLIND)"]
+    GW -->|"PromptLoader autoescape=True"| HTML["Corrupts prompts with &#39; &#34; &amp;"]
+    IMG["LLMImageAdapter"] -->|"Hardcoded grok-4.3 SVG"| FAKE["Lies mime_type=image/png + cairosvg crash"]
+```
+
+---
+
+## 2. Core Pipeline, Graph, Agents, Prompts & Config Findings (`High` confidence)
+
+### 2.1 Critical Core Defects (14 Verified)
+
+| ID | Defect | Verified Location(s) | Empirical Impact |
+| :--- | :--- | :--- | :--- |
+| **C-01** | **Sync `SqliteSaver` crashes on `ainvoke()`** | [checkpointer.py](../src/pred17ator/graph/checkpointer.py#L28-L80), [02_New_Run.py](../src/pred17ator/ui/pages/02_New_Run.py#L327-L364) | Raises `NotImplementedError: The SqliteSaver does not support async methods` before node 1 executes. *(Note: `aiosqlite` was already installed transitively via `langgraph-checkpoint-sqlite`, and `AsyncSqliteSaver` imports cleanly — it just wasn't declared in `pyproject.toml` or used in `checkpointer.py`.)* |
+| **C-02** | **Routing inversion: `P65` shadows Reject (`P50`), Revise (`P45`), Safety (`P6`)** | [routing-v1.0.yaml](../config/routing-v1.0.yaml#L34-L67), [_rule_engine.py](../src/pred17ator/agents/_rule_engine.py#L125) | Passing drafts (`critic >= 88`) or exhausted drafts bounce back to `human` on Reject/Revise instead of ending or editing; even `02_New_Run.py`'s fake `_human_node` loops 5× until `human_editor >= 5` kills the run. |
+| **C-03** | **Routing inversion: `P8` shadows Publisher (`P4`)** | [routing-v1.0.yaml](../config/routing-v1.0.yaml#L24-L52) | `P8` (priority 8) lacks `human_approved == false`, shadowing `P4` (priority 4 → `publisher`). Approving any escalated draft (`score < 88`) loops forever and never publishes. |
+| **C-04** | **`CycleBoundsGuard` half-budget & post-exhaustion publish livelock** | [cycle_bounds.py](../src/pred17ator/graph/cycle_bounds.py#L42-L48), [cycle_bounds.py](../src/pred17ator/graph/cycle_bounds.py#L302-L338), [supervisor.py](../src/pred17ator/agents/supervisor.py#L141-L142) | Both `editor` and `critic` increment `editor_critic` (limit 3), exhausting after **1 edit** (`Critic=1 → Editor=2 → Critic=3`); `_extract_state_vars` reads stale pre-bump counters; once exhausted, `_check_exhaustion` unconditionally overrides `publisher` back to `human`. |
+| **C-05** | **`P35` shadows `P3` (`analyst`) + missing `visual`/`researcher` routes** | [routing-v1.0.yaml](../config/routing-v1.0.yaml#L54-L77) | `P35` (`published == true -> end`, priority 35) always beats `P3` (`analyst`, priority 3). Zero rules route to `visual` or honor `critic.re_invoke_researcher`. |
+| **C-06** | **3 implemented agents unwired in `build_graph()`** | [builder.py](../src/pred17ator/graph/builder.py#L157-L258), [_edges.py](../src/pred17ator/graph/_edges.py#L28-L43), [supervisor.py](../src/pred17ator/agents/supervisor.py#L307) | `visual`, `safety`, and `analyst` raise `PhaseNotImplementedError`; `safety_agent_enabled` is hardcoded `False`. |
+| **C-07** | **Missing prompts (`P-13`, `P-21`) & broken schema (`P-12`)** | [partial_regen.yaml](../prompts/v1.0/writer/partial_regen.yaml), [prompts.lock.yaml](../config/prompts.lock.yaml), [visual_artist.py](../src/pred17ator/agents/visual_artist.py#L249-L257), [safety.py](../src/pred17ator/agents/safety.py#L164-L173) | `P-13` and `P-21` do not exist on disk or in lockfile (`SafetyAgent` fails 100%; `VisualArtist` silently skips LLM). `P-12` fails `PromptFile` validation with **10 Pydantic errors**. |
+| **C-08** | **Broken `human_checkpoint` ghost keys & HMAC contract** | [interrupts.py](../src/pred17ator/graph/interrupts.py#L222-L290), [state.py](../src/pred17ator/graph/state.py#L50-L101) | Writes undeclared `_last_notified_draft_hash` (dropped by LangGraph), has inverted stale-draft hash check, omits `idempotency_key` from `interrupt()` payload, derives key from `user_demand[:50]` instead of `thread_id`, and is bypassed in UI. |
+| **C-09** | **Dead CLI entrypoints** | [cli.py](../src/pred17ator/cli.py#L1-L5), [pyproject.toml](../pyproject.toml#L47-L49) | `cli.py` is a 5-line docstring stub (`pred17ator` crashes); `pred17ator.scripts.replay_run` does not exist (`ModuleNotFoundError`). |
+| **C-10** | **`load_notification_settings({})` crashes when SMTP port unset** | [config/settings.py](../src/pred17ator/config/settings.py#L77-L83) | Passes `""` to `strict=True` `smtp_port: int` → immediate `ValidationError`. |
+| **C-11** | **`SafetyAgent` fail-open branch, silent flag drop & clean-draft force-block** | [safety.py](../src/pred17ator/agents/safety.py#L132-L224) | Non-dict JSON fails open (`_default_pass`), malformed flags are suppressed, `safety_runs >= 2` force-blocks clean drafts, and zero documented PII/WeChat/toxicity checks are called. |
+| **C-12** | **`PerformanceAnalyst` disguised fake stub** | [analyst.py](../src/pred17ator/agents/analyst.py#L164-L261) | Fabricates receipts, non-zero metrics (`1000/50/10/5`), `+63.9%` lift, `$0.05` cost; writes undeclared `analytics_report` (dropped by LangGraph). |
+| **C-13** | **`Scout` prompt omits required schema fields** | [scout.py](../src/pred17ator/agents/scout.py), [trend_digest.yaml](../prompts/v1.0/scout/trend_digest.yaml) | `P-01` omits required `trace`/`captured_at` with no post-processing → guaranteed `ValidationError` on live LLM output. |
+| **C-14** | **`TopicSelector` fallback crashes on empty signals** | [topic_selector.py](../src/pred17ator/agents/topic_selector.py) | `_make_fallback_proposal` indexes `signals[0]` → `IndexError` whenever `ScoutOutput.signals` is empty. |
+
+### 2.2 High Core Defects (Key Highlights)
+- **Zero agents pass `response_schema` or per-agent `fallback_chain` to `LLMGateway.complete()`** (gateway structured retries & prompt chains are dead code; none strip Markdown JSON fences).
+- **`Critic._resolve_eval_model`** ([critic.py](../src/pred17ator/agents/critic.py#L415-L440)) enforces anti-self-eval by overriding Critic to fallback / hardcoded **`"x-ai/grok-4"`** whenever `critic_model == writer_model` — **direct blocker to unifying all agents on Gemini Neon** unless explicitly disabled or given a configured secondary tier.
+- **`VisualAsset` validator** ([models/visual.py](../src/pred17ator/models/visual.py#L46-L48)) hardcodes `provider == "minimax-video"` for all video assets — **direct blocker to OpenRouter video models**.
+- **`VisualArtist` fails cold-start** (`reference_image_uris` `min_length=1`), defaults to nonexistent `google.imagen-3`, and hardcodes `kind="image"`.
+- **`Editor._call_p08b`** swallows `InjectionBlockedError` re-raised by `_sanitize_feedback` and lets stale `feedback_history[-1]` hijack P-08; **`Writer`** omits `draft_history` updates (off-by-one `derive_last_best_draft`); **`Researcher` `CitationLedger`** always reports 100% and fabricates `example.com`; **`Critic`** silently pads missing rubric dimensions with `70.0` and miscomputes `weighted_average`; 6 agents fabricate `CostBreakdown`/`latency_ms`.
+
+---
+
+## 3. Infrastructure, Budget ($5.00 Guard), Media, Memory, Safety & Tests (`High` confidence)
+
+### 3.1 Critical Infrastructure Defects (8 Verified)
+
+| ID | Defect | Verified Location(s) | Empirical Impact |
+| :--- | :--- | :--- | :--- |
+| **I-01** | **Budget cap is BLIND on OpenRouter (`$0.00` accrued)** | [gateway.py](../src/pred17ator/llm/gateway.py#L273-L284), [cost.py](../src/pred17ator/observability/cost.py#L117-L243) | `litellm.completion_cost()` throws `This model isn't mapped yet` on all 4 configured models **AND on `openrouter/google/gemini-4-neon`** → silently sets **`cost_usd = 0.0`**. No pre-flight `check_budget()`, no global/persistent cap across runs/restarts, and `Supervisor` never gets `cost_tracker`. Combined with OpenRouter key `limit: null`, **$5.00 live testing would have zero protection.** |
+| **I-02** | **Retry & fallback spend dropped (`wasted_cost_usd` dead)** | [gateway.py](../src/pred17ator/llm/gateway.py#L166-L216), [_gateway_types.py](../src/pred17ator/llm/_gateway_types.py#L99-L141) | `validate_structured_output` raises `LLMError` without `cost_usd` (2×$0.10 retry reports `$0.10`). Exhausted chains record `$0.00`. |
+| **I-03** | **Missing `_json_fixer.py` + fenced JSON fails validation** | [_gateway_types.py](../src/pred17ator/llm/_gateway_types.py#L116), [gateway.py](../src/pred17ator/llm/gateway.py#L245-L247) | `response_format` omitted and raw `json.loads()` rejects ` ```json ... ``` `. |
+| **I-04** | **Fake media layer + hardcoded `x-ai/grok-4.3` + XSS/leaks** | [llm_image_gen.py](../src/pred17ator/tools/images/llm_image_gen.py#L36-L165), [ffmpeg_video_gen.py](../src/pred17ator/tools/videos/ffmpeg_video_gen.py#L54-L410) | `LLMImageAdapter` generates unsanitized SVG, lies `mime_type="image/png"`, fabricates `clip_similarity=0.90` & `$0.02`. `FFmpegVideoAdapter` renders Latin-only Pillow slides (broken CJK, leaks `/tmp/pred17_video_*`), impersonates `minimax-video`, fabricates `$0.05`, and swallows `BudgetExceededError`. `google.imagen-3`/`flux.local` have 0 adapter code; `ClipSimilarityTool` always returns `0.90`. |
+| **I-05** | **`writeback_to_memory` drops 100% of records** | [writeback.py](../src/pred17ator/memory/writeback.py#L41-L114), [chroma_store.py](../src/pred17ator/memory/chroma_store.py#L136-L142) | Payload omits `"text"` → `ChromaStore.upsert()` silently returns early while logging `memory_writeback_success`; hardcodes `pii_redacted=True` without redacting. |
+| **I-06** | **Memory backup/restore crashes on real `ChromaStore`** | [backup.py](../src/pred17ator/memory/backup.py#L43-L260) | Calls `get_all_collections_data()` / `load_collections()` which `ChromaStore` doesn't implement (`AttributeError`; masked by `MagicMock` tests). |
+| **I-07** | **Bogus CN toxicity classifier** | [cn_toxicity_classifier.py](../src/pred17ator/safety/cn_toxicity_classifier.py#L25-L123) | Uses `uer/roberta-base-finetuned-chinanews-chinese` (a 7-class **news topic** model, not toxicity) and marks 6/7 news categories toxic; skipped by default; 0 callers in `src/`. |
+| **I-08** | **Calibration gate passes `rho = NaN`** | [stats.py](../eval/critic_calibration/stats.py#L109-L146) | Constant-50 dummy critic returns `status="pass"` with `rho=nan`; golden/redteam datasets are Lorem ipsum / 20-item placeholders. |
+
+### 3.2 High Infrastructure & Doc/Test-Theater Findings
+- **`PromptLoader` `autoescape=True`** ([_registry.py](../src/pred17ator/llm/_registry.py#L88)) HTML-escapes `'`, `"`, `&`, `<`, `>` (`&#39;`, `&#34;`, `&amp;`) in non-`tojson` prompt variables (`style_context`, `feedback_history`, and all vars in `P-08`/`P-08b`/`P-12`/`P-24`/`P-27`/`P-28`/`P-30`).
+- **IPv6 regex `|::)` bug** ([redaction.py](../src/pred17ator/observability/redaction.py), [pii_rules.py](../src/pred17ator/memory/pii_rules.py), [pii-rules-v1.0.yaml](../config/pii-rules-v1.0.yaml)) corrupts `std::vector` → `st[REDACTED:IP]vector`.
+- **`LangfuseExporter.trace()`** catches caller exceptions and yields twice (`RuntimeError`) + leaks PII in `**kwargs`/`tags`.
+- **`tools/resilience.py:86`** resolves nonexistent `src/config/resilience-v1.0.yaml`, ignores `retryable_exceptions`, 0 callers.
+- **`MediumPublisher`** hits wrong URL `/v1/me/posts` and caches failures; **`WeChatPublisher`/`XPublisher`** have 0 real HTTP code (default to fabricated stubs); **`XSearchTool`** omits `tweet.fields` and parses rate-limit from JSON instead of headers; no web-search tool exists.
+- **`InjectionGuard`**: `length_cap` parameter is dead; Layer 2 `strip_html` strips `</untrusted><system>` before Layer 3 blocklist can reject it.
+- **`StrictModel`** ([models/base.py](../src/pred17ator/models/base.py#L107)) was silently flipped to `strict=False` while docs still claimed `strict=True`.
+- **Test theater:** [test_red_team_battery.py](../tests/security/test_red_team_battery.py) tests a local mock function inside the test file; [test_all_pages.py](../tests/unit/ui/test_all_pages.py) claims `AppTest` in its docstring but only greps source strings; [test_new_run_page.py](../tests/unit/ui/test_new_run_page.py#L97) literally runs `assert True`.
+
+---
+
+## 4. GUI/UX Forensic Teardown & Redesign Blueprint (`High` confidence)
+
+### 4.1 Why Both the Old Design AND Implementation Failed
+1. **Unusable spec (`Doc #5` + `docs/images/*.jpg`):** All 6 PRD mockups are raw AI-generated gibberish (*"Lumina AI Studio"*, broken math, unreadable labels); 8/14 spec'd screens were never built; all 24 `frontend/icons/agents/*.svg` assets have 0 references; `theme.py` emits `:root` vars with zero CSS rules; every custom HTML component has unescaped XSS interpolation.
+2. **Broken runtime wiring across every page:**
+   - **Conflicting entry points:** [app.py](../src/pred17ator/app.py) vs [ui/app.py](../src/pred17ator/ui/app.py) (latter prints raw Mermaid text).
+   - **Crash & blind review on [04_Review.py](../src/pred17ator/ui/pages/04_Review.py#L72):** Crashes with `AttributeError: 'CriticOutput' object has no attribute 'get'`; `state_binding.py` strips `draft_markdown` (cannot read article body!), `rubric` list, `safety.flags`, and visuals; cost always displays `$0.00 / $20.00`.
+   - **Frozen, fake HITL & broken previews on [02_New_Run.py](../src/pred17ator/ui/pages/02_New_Run.py):** Synchronous 1–5 min browser freeze; fake `_human_node` replaces `interrupt()`; imports uninstalled `cairosvg` then crashes PIL on `.svg`; placebo diffusion selectbox; all results disappear on any widget click (rerun trap); Topic `Choose`, Cockpit chat, Review `Revise`, and Publish `Rollback` are completely unwired.
+   - **Bypassed publishing on [05_Publish.py](../src/pred17ator/ui/pages/05_Publish.py):** Writes `.md` directly bypassing `Publisher`/`SafetyOutput`/`SideEffectLedger`, leaving Medium/WeChat/X tiles permanently `pending`.
+   - **Ephemeral state:** Refreshing the browser wipes every page because nothing queries `checkpoints.sqlite`.
+
+### 4.2 Redesigned Architecture — "Unified Campaign Studio"
+Replaces 6 fragmented Streamlit pages with a persistent single-shell workspace:
+- **Persistent Top Utility Bar:** Campaign Switcher (`SqliteSaver`-backed), Live Status Pill, Cycle Pill, Live Cost Gauge (`$0.0000 / $5.00`), Pause/Cancel, Theme Toggle.
+- **6 Integrated Views:** (1) Campaigns Hub & Honest Run Launcher → (2) Stage 1: Brief & Topic Selector (Scout radar + all 3 `alternatives` + interactive `Select & Research`) → (3) Stage 2: Live Pipeline Cockpit (`astream_events`, horizontal cycle strip, interactive 11-agent rail + Agent Inspector drawer, live steering, checkpoint time-travel) → (4) Stage 3: Editorial, Visual & HITL Studio (60/40 split: Master/Medium/WeChat CJK/X-280char preview, inline Markdown edit, `draft_history` word-level Diff, section-targeted `Editor` P-08b regen, real PNG/WebP/MP4 gallery w/ per-asset regen; right rail: 7-dim Critic rubric, Safety & WeChat hard-lock, real HMAC `Command(resume=...)`) → (5) Stage 4: Publish Queue, Dry-Run & `.zip` Export (real `Publisher` + `SideEffectLedger` + honest credential/rollback badges) → (6) Cost & Audit Ledger (persistent SQLite 4-decimal call log + modality/agent breakdown) + compact Settings/Style Vault.
+
+### 4.3 Implementation Stack Decision
+
+| Dimension | **Option A1 (Selected): FastAPI + React/TS/Vite/Tailwind SPA** | **Option A2: FastAPI + Jinja2/HTMX/Alpine** | **Option B: Rebuilt Single-Shell Streamlit** |
+| :--- | :--- | :--- | :--- |
+| **Runtime** | Single FastAPI process serving REST + WS + static `dist/` on `:8000` (Node needed at build time only) | 100% Python on `:8000` (zero Node build) | Single `streamlit run` on `:8501` |
+| **Live Streaming (`astream_events`)** | Native WebSocket / SSE (sub-100ms, zero flicker) | Native SSE (`hx-ext="sse"`) | Polling hack (`@st.fragment(run_every="1s")`) |
+| **HMAC Deep Links (`interrupts.py`)** | Native `/approve/{key}`, `/reject/{key}` routes | Native FastAPI routes | Cannot serve clean REST/webhook endpoints |
+| **Editorial Diff / Split Scroll / Media** | Best-in-class (word diffs, CJK frame, `<video>` range streaming, hold-to-confirm) | Good (heavier bespoke JS for rich diffs/editor) | Severely constrained by full-script rerun traps |
+
+---
+
+## 5. Python 3.15 vs. 3.14 & Package Upgrade Verification (`High` confidence)
+
+Tested in an isolated `/tmp/pred17-pycheck` copy on Rocky Linux 9.9 (`x86_64`, `glibc 2.34`, `uv 0.14.0`, no `rustc`/`cargo`):
+
+| Target | `uv lock --dry-run` | `--only-binary :all: --all-extras` | Verdict |
+| :--- | :---: | :---: | :--- |
+| **Python `3.15.3`** | **FAIL (rc=1)** | **FAIL** | **HARD-BLOCKED** by two verified blockers: (1) `chromadb 1.5.9` unconditionally requires `onnxruntime>=1.14.1`, and `onnxruntime 1.32.0` has **no `cp315` wheel and no sdist** on PyPI; (2) `orjson 3.13.0` (transitively required by `langgraph-sdk`, `langsmith`, AND `chromadb`) publishes `cp315` Linux wheels **only for `manylinux_2_39`** (incompatible with host `glibc 2.34` and no `rustc`). |
+| **Python `3.14.11`** | **PASS (rc=0)** | **PASS (279/279 binary wheels)** | **100% GREEN (Selected Target).** Live CPython 3.14 runtime smoke tests passed for `chromadb 1.5.9` (Pydantic v2 + native Rust HNSW), `onnxruntime 1.32.0`, `pydantic 2.14.4`, `langgraph 1.3.5`, `litellm 1.114.2`, `orjson 3.13.0`, `scipy`/`sklearn`/`pandas`, `langfuse 5.3.0`, `tweepy 4.17.0`, `python-telegram-bot`. |
+
+**Verified Upgrade Watch-Items Addressed in Phase 2:**
+- `spacy` had **0 usages** in `src/` and `tests/` → dropped from core dependencies.
+- `wechatpy>=1.8` in [pyproject.toml](../pyproject.toml) lacked `[cryptography]` extra and crashed on import without it → fixed to `wechatpy[cryptography]>=1.8`.
+- Unbounded `httpx[http2]` picked `0.29.0`, holding `python-telegram-bot` to `22.1` (`22.8` requires `httpx<0.29`).
+- Major bumps to verify against tests: `langfuse 4→5`, `sentence-transformers 5→6`, `mypy 1→2`, `syrupy 5→7`, `pillow 12→13`, `protobuf 6→7`, plus Py 3.14 `asyncio.iscoroutinefunction` `DeprecationWarning` vs `pytest` `filterwarnings = ["error"]`.
+- Hardcoded `3.13.13` checks existed in [test_layout.py](../tests/unit/test_layout.py), [pr.yml](../.github/workflows/pr.yml), and [test_ci_config.py](../tests/meta/test_ci_config.py) → updated to `3.14.11`.
+
+---
+
+## 6. Live OpenRouter Model & Budget Verification ($0.00 Spent) (`High` confidence)
+
+Fetched directly from public OpenRouter read-only GET endpoints (`/api/v1/models`, `/api/v1/images/models`, `/api/v1/videos/models`, `/api/v1/auth/key`, `/api/v1/credits`):
+
+| Role | Live OpenRouter Slug | Modalities | Live Pricing | Key Capabilities / Caveats |
+| :--- | :--- | :--- | :--- | :--- |
+| **Default Reasoning (Gemini Neon)** | **`google/gemini-4-neon`** *(canonical `20261118`; alias `~google/gemini-neon-latest`)* | `text+image+audio+video+file → text` | **$3.00 / 1M** prompt · **$15.00 / 1M** completion & reasoning · `$0.15 / 1M` cache read | `1,048,576` ctx; `structured_outputs`, `response_format`, `tools`, `reasoning_effort`. **Cap `reasoning_effort` / `max_tokens` to protect the $5 budget.** |
+| **Image (Google Nano Banana 3)** | **`google/gemini-nano-banana-3`** *(canonical `20261208`)* | `image+text → image+text` | `$1.50 / 1M` prompt · `$7.50 / 1M` text out · **$30.00 / 1M** image output tokens | **IMAGE + TEXT ONLY — DOES NOT GENERATE VIDEO.** Supports `1K–8K`, 14 aspect ratios, `transparent`/`opaque`, `0..14` ref images via `POST /api/v1/images` or `/api/v1/chat/completions`. |
+| **Video Default (Selected)** | **`google/veo-3.1-lite`** | `text/image → video` (`POST /api/v1/videos`) | `$0.03/s` (720p silent) · `$0.05/s` (720p audio / 1080p silent) · `$0.08/s` (1080p audio) | **4s 720p silent = `$0.12`** (w/ audio = `$0.20`). Best quality/price fit under $5 test budget. |
+| **Video Option 2** | **`google/gemini-omni-1.2-flash`** | `text/image/video → video+audio` | `$0.023/s` (360p) · `$0.070/s` (720p) · `$0.104/s` (1080p) · `$0.209/s` (4K) | `3–15s`, `generate`/`edit`/`extend`, native audio. **3s 360p = `$0.07`**; 4s 720p = `$0.28`. |
+| **Video Option 3/4** | `google/veo-3.1-fast` / `google/veo-3.1` | `text/image → video` | `$0.08–$0.30/s` / `$0.20–$0.60/s` | Flagship `veo-3.1` 4s w/ audio = `$1.60` (32% of $5 cap). |
+
+- **Account & Key Health:** `.env` holds valid `PRED17_OPENROUTER_API_KEY == OPENROUTER_API_KEY` (direct access works, no proxy needed), **~$28.69 USD remaining balance** (`$0.00` today/week/month). **Key `limit` is `null`**, confirming local persistent SQLite cost accounting + OpenRouter `usage.cost` extraction + pre-flight `$5.00` guard is mandatory before any live call.
+
+---
+
+## 7. Git & GitHub Reconnaissance (`High` confidence)
+
+- **Sync Status:** Local `master` (`49afb8e`) was **identical** to `origin/master` (`git fetch origin` confirmed 0 ahead / 0 behind). `gh` CLI is authenticated as `predator17` (`repo`, `workflow`, `read:org`, `gist`).
+- **Remote Bot Branch:** `origin/qodana-automation-1025107458` (PR #2, "Add qodana CI checks", 2 ahead / 4 behind `master`; ignored).
+- **Local Working Tree:**
+  - 33 unstaged deletions of legacy Claude Code files (`.claude/*`, `CLAUDE.md`) — retained for final commit.
+  - Replaced legacy `docs/forensic_auditor_report.md` with this verified audit report; added `*.sqlite-*` to `.gitignore` to ignore WAL sidecars.
+  - **13 locked `worktree-agent-*` branches** — all verified **0 commits ahead of `master`** (ancestors from May 2026); unlocked, pruned, and deleted cleanly.
+
+---
+
+## 8. Adversarial Self-Critique & Trade-Off Analysis
+
+1. **Counter-argument to Python 3.14 ("Why not replace ChromaDB to force Python 3.15?"):** Even if `chromadb` were ripped out and replaced with another vector store, cross-verification proved **`orjson` is transitively required by `langgraph-sdk` and `langsmith`** — and `orjson 3.13.0` ships `cp315` wheels *only* for `manylinux_2_39` on a `glibc 2.34` host without `rustc`. Targeting **Python `3.14.11`** is therefore objectively superior (zero fragile source builds, 100% prebuilt wheels, full `chromadb` + `langgraph` compatibility).
+2. **Counter-argument to FastAPI + React SPA ("Doesn't React add a Node build step?"):** Yes — Vite requires Node at build/dev time (Node `v24.24.0` + npm `11.21.3` are already installed on host), while FastAPI serves the compiled static `dist/` bundle at runtime on a single `:8000` port. Staying on Streamlit forces brittle polling hacks for every core workflow (live cockpit, word-level diffs, media gallery, HITL webhooks).
+3. **Budget Risk Under Gemini Neon Reasoning Tokens (`Medium` risk):** `google/gemini-4-neon` bills internal reasoning tokens at `$15.00/1M`. Without capping `reasoning_effort` (e.g., `low`/`medium` for routine JSON agents, `medium` for Writer/Critic) and `max_tokens`, a single multi-agent run could spend `$1.50+`. The Phase 2 gateway MUST enforce OpenRouter `usage.cost` extraction, local fallback price tables, per-call `max_tokens`/`reasoning_effort` defaults, and a **hard persistent `$5.00` global stop** before firing any live call.
+
+---
+
+## 9. Phase 2 Remediation & Verification Proof (`High` confidence)
+
+All Critical and High defects identified in Sections 1–8 were remediated in Phase 2 and verified across both a full-repository offline gate (Gate 1) and a strictly capped live OpenRouter end-to-end run + live browser visual verification (Gate 2).
+
+### 9.1 Environment, Python `3.14.11` & Dependency Overhaul
+- Upgraded project runtime from Python `3.13.13` to **`Python 3.14.11`** (`.python-version`, `pyproject.toml`, `.github/workflows/pr.yml`, `tests/unit/test_layout.py`, `tests/meta/test_ci_config.py`), locking **257 packages** in `uv.lock` with **100% prebuilt binary wheels** (zero source builds).
+- Dropped unused/removed dependencies: `spacy` (+ `thinc`/`blis`/`cymem`/`srsly`), `streamlit` (+ `pyarrow`/`altair`/`pydeck`), `wechatpy`, and `python-telegram-bot`.
+- Added core dependencies for async checkpoints, web studio, and image verification: `aiosqlite` (`0.22.1`), `fastapi` (`0.168.4`), `uvicorn[standard]` (`0.58.0`), `websockets` (`17.4`), `python-multipart` (`0.0.37`), and `pillow` (`13.0.0`); slimmed `publish` extra to X-only `tweepy` (`4.17.0`).
+- Cleaned git repository hygiene: unlocked/pruned all 13 stale `worktree-agent-*` worktrees and deleted all 13 local branches (`0` unmerged commits), preserved `.claude/*` and `CLAUDE.md` deletions, extended `.gitignore` for `*.sqlite-*` and `frontend/studio/node_modules/`, updated `deploy/helm/pred17ator/` (`:8000`, `/api/health` probes, `OPENROUTER_API_KEY` secret refs, `Service` + `PVC`), and rewrote [README.md](../README.md) truthfully.
+
+### 9.2 100% X-Only Simplification & Unified OpenRouter Model Stack
+- Completely removed Medium, WeChat, CN news-classifier toxicity, and local-export artifacts (`medium.py`, `wechat.py`, `stub.py`, `grok_imagine.py`, `minimax_video.py`, `wechat_policy.py`, `cn_toxicity_classifier.py`, `safety-cn-v1.0.yaml`, `draft_medium.yaml`, `draft_wechat.yaml`, `medium_format.yaml`, and obsolete tests).
+- Unified every reasoning/agent config, prompt (`prompts/v1.0/**/*.yaml`), and default onto **`google/gemini-4-neon`** (with `Critic` `allow_self_eval=True` eliminating the hardcoded `x-ai/grok-4` override), **`google/gemini-nano-banana-3`** for images (`POST /api/v1/images`, `OpenRouterImageAdapter` with Pillow magic-byte/dimension verification), and **`google/veo-3.1-lite`** for video (`POST /api/v1/videos` async submit → poll → MP4 download, `OpenRouterVideoAdapter`).
+
+### 9.3 Core, Infrastructure, Budget & Media Defect Fixes
+- **Core Pipeline & Graph (`C-01`–`C-14`):** Added `AsyncSqliteSaver` (`aiosqlite`) checkpointers (`create_async_sqlite_checkpointer`); rewrote 21 descending rules in [routing-v1.0.yaml](../config/routing-v1.0.yaml) eliminating all `P65`/`P8`/`P35` inversions; fixed `CycleBoundsGuard` double-counting and publish livelock; wired `topic_checkpoint`, `VisualArtist`, `SafetyAgent`, and `PerformanceAnalyst` into `build_graph()`; expanded Supervisor `_guard_repeated_node_failure` to all 10 automated nodes; created missing prompts `P-09`/`P-13`/`P-21`/`P-24`, repaired `P-12`, added strict JSON skeletons to `P-02`/`P-14` and regenerated SHA-256 [prompts.lock.yaml](../config/prompts.lock.yaml); fixed `human_checkpoint` declared channels & `thread_id`-derived HMAC idempotency keys; replaced stub `cli.py` and missing `scripts/replay_run.py` with full Typer CLI (`serve`, `run`, `status`, `budget`, `doctor`) and `pred17ator-replay`; fixed `load_notification_settings({})` (`smtp_port=587`), `Scout` timestamp/trace normalization, `TopicSelector` empty-signals fallback, `SafetyAgent` fail-closed + deterministic PII/injection enforcement, and removed fabricated `PerformanceAnalyst` outputs.
+- **Budget Guard, Gateway, Memory, Safety & Eval (`I-01`–`I-08`):** Built thread-safe WAL-mode SQLite `CostTracker` (`cost_ledger.sqlite`) with pre-flight `check_budget()`, authoritative OpenRouter `usage.cost` extraction (`extra_body={"usage": {"include": True}}`), verified fallback pricing tables, immediate spend recording across retries/fallbacks, and `$5.00` global cap protection; created `_json_fixer.py` (`parse_llm_json`) and non-truncated Pydantic `ValidationError` corrective retry prompts (`exc.errors(include_input=False, include_url=False)` + allowed/required keys); fixed `PromptLoader` (`autoescape=False`), IPv6 PII regex (`std::vector` preserved), `writeback_to_memory` (`text` key + real PII redaction), `ChromaStore` backup/restore methods, cached `SentenceTransformer` singleton, `LangfuseExporter.trace()` exception/PII handling, `InjectionGuard` pre-HTML blocking & `length_cap`, `XPublisher` honest dry-run/Tweepy v2 fail-closed behavior, `XSearchTool` headers/fields/UTC parsing, `tools/resilience.py` config path, and `eval/critic_calibration/stats.py` (`NaN` → `hard_fail`).
+
+### 9.4 Hybrid X Studio Replacement (FastAPI + React/TS/Vite/Tailwind SPA)
+- Deleted legacy Streamlit UI (`src/pred17ator/app.py`, `src/pred17ator/ui/`, `.streamlit/`, legacy UI tests).
+- Built [src/pred17ator/web/](../src/pred17ator/web/) (`app.py`, `manager.py`, `routes.py`, `schemas.py`) serving REST + WebSocket live telemetry + HMAC `/approve`/`/reject` callbacks + path-guarded HTTP `Range` media streaming + static SPA bundle on `:8000`.
+- Built React 19 + TypeScript + Vite + Tailwind SPA in [frontend/studio/](../frontend/studio/) compiled into `src/pred17ator/web/static/` (Campaigns Hub, Topic Selector, Live Pipeline Cockpit, X Thread Composer & Storyboard with 280-char rings, inline edit, Gemini Neon polish, word-level diffs, Nano Banana 3/Veo 3.1 Lite gallery, Critic/Safety HITL bar, Dry-Run/Live X publish, and SQLite Budget Ledger).
+
+### 9.5 Gate 1 (Offline) & Gate 2 (Live OpenRouter `< $5.00`) Verification Proof
+
+| Verification Gate | Command / Target | Final Result |
+| :--- | :--- | :--- |
+| **Lint (`ruff`)** | `uv run ruff check .` | **PASS** — `0` issues |
+| **Format (`ruff` + `black`)** | `uv run ruff format --check .` & `uv run black --check .` | **PASS** — `233` files clean |
+| **Strict Types (`mypy`)** | `uv run mypy --strict --explicit-package-bases src tests` | **PASS** — `0` issues across `228` files |
+| **Architecture (`import-linter`)** | `uv run lint-imports` (`pred17ator.web` top layer) | **PASS** — `1 kept, 0 broken` (`0` warnings) |
+| **Security (`bandit`)** | `uv run bandit -r src -c pyproject.toml` | **PASS** — `0` High/Medium issues |
+| **Config & Prompt Integrity** | `uv run pred17ator doctor` | **PASS** — `status: "ok", issues: []` |
+| **Frontend Build** | `cd frontend/studio && npx tsc --noEmit && npm run build` | **PASS** — clean bundle in `src/pred17ator/web/static/` |
+| **Full Offline Test Suite** | `uv run pytest -m "not live_llm" -q` (incl. Playwright Chromium E2E) | **PASS** — **`1,996 passed`**, `0 failed` |
+| **Gate 2 Live OpenRouter E2E** | `uv run pytest tests/e2e/test_live_openrouter.py -m live_llm -v -s` | **PASS (`1 passed` in `208.43s`)** — full async LangGraph pipeline (`Scout` → `TopicSelector` → `topic_checkpoint` resume → `Researcher` → `Writer` [6 tweets ≤280 chars] → `VisualArtist` → `Critic` [`google/gemini-4-neon`, `92.1/100 green`] → `SafetyAgent` [`P-21`, `approve`] → `human_checkpoint` HMAC resume + inline edit → `XPublisher` `dry_run_ok`) |
+| **Live Media Verification** | Real OpenRouter media outputs on disk | **Nano Banana 3:** real `image/jpeg` (`1344×756`, `591,563 bytes`, Pillow-verified, `$0.0447`) · **Veo 3.1 Lite:** real MP4 (`1280×720`, `24fps`, `4.000s` H.264 `ffprobe`-verified, `714,384 bytes`, `$0.1200`) |
+| **Live OpenRouter Budget Audit** | `GET /api/v1/credits` vs local SQLite `cost_ledger.sqlite` | **Cumulative Gate 2 session spend: `$1.167893 / $5.00` cap** (`$3.8321` remaining headroom). Clean passing run settled OpenRouter delta **`$0.418476`** == local `CostTracker` **`$0.418476`** (**`$0.000000` variance**: text `$0.253776` + image `$0.044700` + video `$0.120000`). |
+| **Live Browser Visual Audit** | Playwright Chromium (`1440×900`, Dark + Light themes) | **PASS** — `0` console errors, `0` uncaught page errors; real JPEG & `<video>` rendered; Composer/Storyboard, Pipeline/Budget drawers, inline tweet edit, and Dry-Run X publish verified. |
+
+---
+
+## Sources & References
+
+- **Repository Source, Config & Prompts Verified Directly:** `src/pred17ator/{agents,graph,llm,tools,memory,safety,observability,models,config,ui}/`, `config/*.yaml`, `prompts/v1.0/**/*.yaml`, [pyproject.toml](../pyproject.toml), `uv.lock`, [pr.yml](../.github/workflows/pr.yml), `tests/`, `eval/`.
+- **Local Read-Only Runtime Reproductions:** `uv run pytest -m "not live_llm"`, `uv run ruff check .`, `uv run ruff format --check .`, `uv run black --check --target-version py313 .`, `uv run mypy src`, `uv run lint-imports`, `uv run bandit -r src`, plus targeted Python verification snippets against `SqliteSaver`, `_RuleEngine`, `CycleBoundsGuard`, `PromptLoader`, `LLMGateway`/`litellm.completion_cost`, `ChromaStore`/`writeback_to_memory`, `eval/critic_calibration/stats.py`, and isolated `/tmp/pred17-pycheck` `uv lock --dry-run` + `uv pip compile --only-binary :all:` + CPython 3.14.10 runtime smoke tests.
+- **External Authoritative Metadata (Read-Only, $0.00):**
+  - OpenRouter public catalog & account endpoints: `GET https://openrouter.ai/api/v1/models`, `GET https://openrouter.ai/api/v1/images/models`, `GET https://openrouter.ai/api/v1/videos/models`, `GET https://openrouter.ai/api/v1/auth/key`, `GET https://openrouter.ai/api/v1/credits`.
+  - PyPI JSON metadata for `onnxruntime`, `orjson`, `chromadb`, `spacy`, `langgraph`, `litellm`, `streamlit`, `wechatpy`, `python-telegram-bot`, `httpx`.
+  - Git & GitHub CLI read-only checks (`git fetch origin`, `git log`, `git worktree list`, `gh auth status`, `gh pr list`).

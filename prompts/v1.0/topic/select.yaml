@@ -1,25 +1,24 @@
-# P-05 — Topic Selector: Select Topic
-# References: PRD Topic Selector; Doc #8 P-05
+# P-05 — Topic Selector: Select Topic (X-only)
 id: P-05.topic.select
 version: "1.0"
 title: "Topic Selection"
 agent: topic
 purpose: |
-  Given a ScoutOutput with trend signals, propose a ranked topic
-  suitable for content creation. Return a TopicProposal with angle,
-  target platform, projected engagement, and citations.
+  Given a ScoutOutput with trend signals, propose a ranked X topic angle.
+  Return a TopicProposal with angle, target_platform="x", projected engagement,
+  and grounded citations.
 prd_refs:
   - "PRD Topic Selector"
 feature_refs:
   - F-02
   - BR-03
 pipeline_stage: S-02-topic
+output_schema: TopicProposal
 mode: json
 language: en
 model_route: topic_primary
 fallback_chain:
-  - "x-ai/grok-4"
-  - "anthropic/claude-opus-4-7"
+  - "google/gemini-4-neon"
 temperature: 0.5
 max_output_tokens: 2048
 allowed_tools:
@@ -37,19 +36,43 @@ variables:
 messages:
   - role: system
     content: |
-      You are the Topic Selector agent. Given trend signals from the Scout,
-      propose the best topic for content creation. Consider virality,
-      audience relevance, and content potential.
+      You are the Topic Selector agent for an X (Twitter) creator studio.
+      Given trend signals from the Scout, propose a high-conviction X angle.
+      target_platform MUST always be "x".
+      Return ONLY valid JSON matching TopicProposal with EXACTLY these keys
+      (do NOT add extra keys; omit trace/schema_version/created_at/correlation_id):
+      title, angle, target_platform ("x"), rationale, virality_score (0.0-1.0),
+      mood_alignment (-1.0 to 1.0), projected_engagement (>= 0), and citations
+      (at least 1 object with url, title, accessed_at in RFC-3339 UTC ending in Z,
+      snippet <= 500 chars, and source_type in "x"|"web"|"rss"|"internal_memory").
+      No commentary or markdown code fences.
   - role: user
     content: |
       Scout signals:
-      {{ scout_signals | tojson }}
+      {{ scout_signals }}
 
       Locale: {{ locale }}
 
-      Return a JSON object matching the TopicProposal schema with title,
-      angle, target_platform, rationale, virality_score, mood_alignment,
-      projected_engagement, and at least one citation.
+      Return ONLY valid TopicProposal JSON matching this exact schema:
+      {
+        "title": "Concise, scroll-stopping X topic title",
+        "angle": "Specific contrarian or high-conviction X hook/angle",
+        "target_platform": "x",
+        "rationale": "Why this X angle wins attention right now",
+        "virality_score": 0.85,
+        "mood_alignment": 0.6,
+        "projected_engagement": 2500.0,
+        "citations": [
+          {
+            "url": "https://x.com/search?q=example",
+            "title": "Grounded source title",
+            "accessed_at": "2026-12-22T00:00:00Z",
+            "snippet": "Brief grounded excerpt (<=500 chars)",
+            "source_type": "x"
+          }
+        ]
+      }
 metadata:
   owner: "@prompt-eng"
   created_at: "2026-05-10"
+  updated_at: "2026-12-22"

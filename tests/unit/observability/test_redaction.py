@@ -101,6 +101,17 @@ class TestPIIScrubberIP:
         result = scrubber.scrub("Address 2001:db8::1 is valid")
         assert "[REDACTED:IP]" in result
 
+    def test_double_colon_code_tokens_not_corrupted(self) -> None:
+        """Regression: C++ / pytest :: syntax must NEVER be redacted as IPv6."""
+        scrubber = PIIScrubber()
+        for snippet in (
+            "std::vector<int> values;",
+            "tests/test_app.py::TestSuite::test_ok",
+            "namespace a::b::c",
+            "bare :: separator",
+        ):
+            assert scrubber.scrub(snippet) == snippet
+
 
 class TestPIIScrubberMAC:
     """MAC address redaction — hex octets. Token: ``[REDACTED:IP]``.

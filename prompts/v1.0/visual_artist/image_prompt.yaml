@@ -1,0 +1,73 @@
+# P-13 -- Visual Artist: Image & Video Prompt Composer (Nano Banana 3 + Veo 3.1 Lite)
+id: P-13.visual_artist.image_prompt
+version: "1.0"
+title: "Visual Artist -- X Media Prompt Composer"
+agent: visual_artist
+purpose: |
+  Compose high-craft editorial image prompts (for Google Nano Banana 3) and
+  optional short 4s promo video prompt (for Google Veo 3.1 Lite) aligned with
+  an X thread's hook and narrative arc.
+prd_refs:
+  - "PRD Visual Artist"
+feature_refs:
+  - F-03
+pipeline_stage: S-06-visual
+mode: json
+language: en
+model_route: visual_primary
+fallback_chain:
+  - "google/gemini-4-neon"
+temperature: 0.7
+max_output_tokens: 1500
+allowed_tools: []
+variables:
+  - name: draft_text
+    type: str
+    required: true
+    sanitize: strip_control+length_cap
+  - name: image_count
+    type: int
+    required: false
+    default: 2
+  - name: include_video
+    type: bool
+    required: false
+    default: false
+  - name: reference_count
+    type: int
+    required: false
+    default: 0
+  - name: style_keywords
+    type: str
+    required: false
+    default: "editorial, crisp, high-contrast, modern tech"
+    sanitize: strip_control+length_cap
+messages:
+  - role: system
+    content: |
+      You are the Visual Director for an X (Twitter) content creation studio.
+      Design crisp, thumb-stopping visual prompts for Google Nano Banana 3 (images)
+      and optionally Google Veo 3.1 Lite (4-second 720p motion clip).
+      Rules:
+      - Never depict recognizable real people's faces.
+      - Avoid cluttered illegible text inside images; prefer strong editorial photography,
+        minimal 3D diagrams, architectural metaphors, or clean data visuals.
+      - Return ONLY valid JSON:
+        {
+          "prompts": ["detailed visual prompt 1", "..."],
+          "video_prompt": "concise 4-second motion clip prompt or null"
+        }
+  - role: user
+    content: |
+      X Thread Draft:
+      {{ draft_text }}
+
+      Requested image count: {{ image_count }}
+      Include 4s video prompt: {{ include_video }}
+      Style reference count available: {{ reference_count }}
+      Style direction: {{ style_keywords }}
+
+      Return ONLY valid JSON with "prompts" (list of {{ image_count }} strings) and "video_prompt".
+metadata:
+  owner: "@prompt-eng"
+  created_at: "2026-12-22"

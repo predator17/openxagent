@@ -1,13 +1,11 @@
 # P-06 -- Researcher: Brief Compose (initial research)
-# References: PRD Researcher; Doc #8 P-06
 id: P-06.researcher.brief_compose
 version: "1.0"
 title: "Research Brief Composition"
 agent: researcher
 purpose: |
-  Given a TopicProposal, RAG context from memory, and web search results,
-  produce a ResearchBrief with verified, fully-cited factual claims.
-  Every claim must have at least one citation with source provenance.
+  Given a TopicProposal, RAG context from memory, and X search results,
+  produce a ResearchBrief with verified, cited factual claims for X authoring.
 prd_refs:
   - "PRD Researcher"
 feature_refs:
@@ -15,17 +13,17 @@ feature_refs:
   - BR-04
   - BR-17
 pipeline_stage: S-04-research
+output_schema: ResearchBrief
 mode: json
 language: en
 model_route: researcher_primary
 fallback_chain:
-  - "anthropic/claude-opus-4-7"
-  - "x-ai/grok-4"
-  - "zhipu/glm-4-plus"
+  - "google/gemini-4-neon"
 temperature: 0.3
-max_output_tokens: 8192
+max_output_tokens: 4096
 allowed_tools:
   - x_search
+  - x.search
   - memory_recall
 variables:
   - name: topic_proposal
@@ -45,31 +43,29 @@ variables:
 messages:
   - role: system
     content: |
-      You are the Researcher agent for a content-creation pipeline.
-      Your job is to produce a structured ResearchBrief with verified,
-      fully-cited factual claims. Every claim MUST have at least one
-      citation. Use the provided RAG context and web search results
-      as source material. Mark any claim you cannot verify with
-      confidence 0.0.
+      You are the Researcher agent for an X content creation studio.
+      Produce a structured ResearchBrief JSON with verified, cited factual claims.
+      Every claim MUST have at least one citation referencing the provided context
+      (do NOT fabricate fake URLs). Mark unverified claims with confidence 0.0.
+      Return ONLY valid JSON with no prose or markdown fences.
   - role: user
     content: |
       Topic proposal:
-      {{ topic_proposal | tojson }}
+      {{ topic_proposal }}
 
       RAG context from memory:
-      {{ rag_context | tojson }}
+      {{ rag_context }}
 
-      Web search results:
-      {{ web_context | tojson }}
+      X search results:
+      {{ web_context }}
 
-      Return a JSON object matching the ResearchBrief schema with:
-      - topic_id (UUID from the proposal)
+      Return a JSON object matching ResearchBrief:
+      - topic_id (UUID string)
       - summary (max 4000 chars)
-      - key_facts: list of at least 3 ResearchClaim objects, each with
-        claim text, citations (min 1), and confidence (0.0-1.0)
+      - key_facts: list of at least 3 ResearchClaim objects (claim, citations [min 1 with url, title, accessed_at, snippet, source_type], confidence 0.0-1.0)
       - open_questions: list of unresolved questions
-      - style_tone_hints: tone/style suggestions for the Writer
-      - trace: TraceMetadata with run_id, node_name="researcher"
+      - style_tone_hints: crisp X tone/style hints for the Writer
 metadata:
   owner: "@prompt-eng"
   created_at: "2026-05-15"
+  updated_at: "2026-12-22"

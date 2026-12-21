@@ -1,40 +1,47 @@
-"""Human Checkpoint node — interrupt, notify, handle approval/feedback/reject.
+"""Checkpoint interrupt nodes — topic_checkpoint & human_checkpoint (X-only).
 
-Implements the Human Checkpoint interrupt node that dispatches notifications,
-calls interrupt() for human input, and processes the decision.
-
-References:
-    - PRD US-04, Doc #4 F-08, BR-01, BR-13
-    - Doc #7 §17, EC-08a, EC-08d, AC-08.1, AC-08.4
+Fixes audit C-08:
+1. Declares and uses ``last_notified_draft_hash`` on ``GraphState`` (never
+   dropped by LangGraph); Editor clears it on revision so legitimate post-edit
+   approvals are never rejected as stale.
+2. Includes ``kind`` and ``idempotency_key`` (derived from ``thread_id``) inside
+   the ``interrupt()`` payload so the FastAPI studio can sign HMAC tokens cleanly.
+3. Adds ``topic_checkpoint`` for 3-angle user topic selection.
+4. Supports inline ``edited_posts`` inside ``HumanCheckpointDecision``.
+5. Unifies critic quality target denominator to ``85.0`` and platform to ``"x"``.
 """
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
 import hashlib
-import os
 from typing import TYPE_CHECKING, Any
 
 from langgraph.types import interrupt
 import structlog
 
-from pred17ator.config.loader import get_config
+from pred17ator.models.base import evolve
 from pred17ator.models.tools import make_idempotency_key
-from pred17ator.models.user import HumanCheckpointDecision, UserFeedback
+from pred17ator.models.user import (
+    HumanCheckpointDecision,
+    TopicSelectionDecision,
+    UserFeedback,
+)
+from pred17ator.settings import get_settings
 from pred17ator.tools.notifications import NotificationPayload, verify_hmac_token
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from pred17ator.graph.state import GraphState
+    from pred17ator.models.scout import TopicProposal
+    from pred17ator.models.writer import WriterOutput
     from pred17ator.tools.notifications import ChannelRegistry
 
 logger = structlog.get_logger(__name__)
 
-# Critic rubric quality target (0-100 overall_score). Mirrors the Supervisor
-# default ``critic_quality_min`` (supervisor.py) so the Human Checkpoint
-# notification denominator matches the value actually used for routing.
-_DEFAULT_CRITIC_QUALITY_MIN: float = 88.0
+_DEFAULT_CRITIC_QUALITY_MIN: float = 85.0
+_X_POST_LIMIT = 280
 
 
 def _default_now() -> datetime:
@@ -48,37 +55,25 @@ def _compute_draft_hash(draft_markdown: str) -> str:
 
 
 def _get_critic_target() -> float:
-    """Return the critic quality target used for the routing decision.
-
-    This is the 0-100 rubric ``overall_score`` threshold the Supervisor
-    compares ``CriticOutput.overall_score`` against (``critic_quality_min``,
-    default 88) -- NOT the Spearman rho calibration floor (``critic_spearman_min``,
-    a 0-1 correlation measuring Critic<->human agreement). Conflating the two
-    produced misleading notification text ("Critic Score: 75/70"); the
-    denominator must match the metric actually used for routing.
-
-    Falls back to the Supervisor default (88.0) if config is unavailable.
-    """
-    try:
-        cfg = get_config("default")
-        if hasattr(cfg, "thresholds"):
-            # critic_spearman_min is the Spearman rho floor, NOT the rubric
-            # target — do NOT scale it. Use the routing-quality default.
-            _ = cfg.thresholds.critic_spearman_min
-    except Exception:
-        logger.debug("config_unavailable_using_default_critic_target")
+    """Return the unified 0-100 critic quality target (85.0)."""
     return _DEFAULT_CRITIC_QUALITY_MIN
 
 
-_DEFAULT_BASE_URL = "https://app.pred17ator.local"
-
-
 def _get_base_url() -> str:
-    """Read base URL from environment or config (L-03 fix).
+    """Read studio base URL from typed Settings."""
+    try:
+        return get_settings().base_url
+    except Exception:
+        return "http://localhost:8000"
 
-    Falls back to ``app.pred17ator.local`` if not configured.
-    """
-    return os.environ.get("PRED17_BASE_URL", _DEFAULT_BASE_URL)  # noqa: TID251
+
+def _resolve_thread_id(state: GraphState) -> str:
+    """Return real thread_id from GraphState, falling back to demand prefix."""
+    tid = state.get("thread_id")
+    if tid:
+        return str(tid)
+    raw_demand = state.get("user_demand", "unknown") or "unknown"
+    return raw_demand[:50]
 
 
 def _build_payload(
@@ -86,9 +81,10 @@ def _build_payload(
     draft_text: str,
     draft_hash: str,
     idempotency_key: str,
-    platform: str,
+    platform: str = "x",
 ) -> NotificationPayload:
     """Build NotificationPayload from GraphState."""
+    _ = platform
     critic_history = state.get("critic_history", [])
     critic_score = critic_history[-1].overall_score if critic_history else 0.0
 
@@ -99,19 +95,20 @@ def _build_payload(
         safety_verdict = "Not checked"
 
     ic = state.get("iteration_count", {})
-    base_url = _get_base_url()
+    base_url = _get_base_url().rstrip("/")
+    thread_id = _resolve_thread_id(state)
     return NotificationPayload(
-        thread_id=idempotency_key.split(":", maxsplit=1)[0] if ":" in idempotency_key else "t",
+        thread_id=thread_id,
         draft_summary=draft_text[:200],
         critic_score=critic_score,
         critic_target=_get_critic_target(),
         safety_verdict=safety_verdict,
-        platform=platform,
+        platform="x",
         iteration_count=str(ic) if ic else "{}",
         escalation_tier=0,
-        approve_url=f"{base_url}/approve/{idempotency_key}",
-        reject_url=f"{base_url}/reject/{idempotency_key}",
-        feedback_url=f"{base_url}/feedback/{idempotency_key}",
+        approve_url=f"{base_url}/api/campaigns/{thread_id}/approve?key={idempotency_key}",
+        reject_url=f"{base_url}/api/campaigns/{thread_id}/reject?key={idempotency_key}",
+        feedback_url=f"{base_url}/?campaign={thread_id}",
         draft_hash=draft_hash,
     )
 
@@ -129,14 +126,43 @@ def _make_stale_feedback(now: datetime) -> UserFeedback:
     )
 
 
+def _apply_edited_posts(
+    draft: WriterOutput | None,
+    edited_posts: list[str] | None,
+) -> WriterOutput | None:
+    """Return updated WriterOutput when user submitted inline edited X posts."""
+    if draft is None or not edited_posts:
+        return draft
+    cleaned = [p.strip()[:_X_POST_LIMIT] for p in edited_posts if p and p.strip()]
+    if not cleaned:
+        return draft
+    new_x = evolve(draft.x_thread, thread_posts=cleaned)
+    new_md = "\n\n".join(f"## Post {i + 1}\n{post}" for i, post in enumerate(cleaned))
+    return evolve(
+        draft,
+        x_thread=new_x,
+        draft_markdown=new_md,
+        word_count=len(new_md.split()),
+    )
+
+
 def _process_decision(
     decision: HumanCheckpointDecision,
     now: datetime,
+    draft: WriterOutput | None = None,
 ) -> dict[str, Any]:
     """Process the HumanCheckpointDecision and return partial state."""
-    # EC-08d: approval + feedback = change, not approval
+    updated_draft = _apply_edited_posts(draft, decision.edited_posts)
+    draft_updates: dict[str, Any] = {}
+    if updated_draft is not None and updated_draft is not draft:
+        draft_updates["current_draft"] = updated_draft
+        draft_updates["draft_history"] = [updated_draft]
+        draft_updates["edited_thread_posts"] = list(updated_draft.x_thread.thread_posts)
+
+    # EC-08d: approval + feedback = change request, not immediate approval
     if decision.approved and decision.feedback is not None:
         return {
+            **draft_updates,
             "feedback_history": [
                 UserFeedback(
                     free_text=decision.feedback.free_text,
@@ -148,10 +174,12 @@ def _process_decision(
                 )
             ],
             "human_approved": None,
+            "revision_requested": True,
         }
 
     if decision.approved:
         return {
+            **draft_updates,
             "feedback_history": [
                 UserFeedback(
                     free_text="Approved by user",
@@ -160,9 +188,10 @@ def _process_decision(
                 )
             ],
             "human_approved": True,
+            "revision_requested": False,
         }
 
-    # Auto-pause or revision/rejection
+    # Auto-pause, revision, or explicit rejection
     if decision.auto_paused:
         feedback = decision.feedback or UserFeedback(
             free_text="Auto-paused after timeout",
@@ -178,36 +207,82 @@ def _process_decision(
             received_at=now,
         )
 
+    is_revise = feedback.sentiment == "revise"
     return {
+        **draft_updates,
         "feedback_history": [feedback],
-        "human_approved": None,
+        "human_approved": None if is_revise else False,
+        "revision_requested": is_revise,
     }
 
 
-async def human_checkpoint(
+async def topic_checkpoint(
     state: GraphState,
     *,
-    channel_registry: ChannelRegistry,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    """Pause after TopicSelector so the user can choose 1 of 3 X angles.
+
+    Resumed with ``Command(resume=TopicSelectionDecision(...))`` (or a dict
+    matching ``TopicSelectionDecision``).
+    """
+    alternatives: list[TopicProposal] = list(state.get("topic_alternatives") or [])
+    current_topic = state.get("topic_proposal")
+    if not alternatives and current_topic is not None:
+        alternatives = [current_topic]
+
+    thread_id = _resolve_thread_id(state)
+    idem_key = idempotency_key or make_idempotency_key(thread_id, "topic_checkpoint", 0)
+
+    raw_decision: Any = interrupt(
+        value={
+            "kind": "topic_selection",
+            "idempotency_key": idem_key,
+            "alternatives": [p.model_dump(mode="json") for p in alternatives],
+        }
+    )
+
+    if isinstance(raw_decision, TopicSelectionDecision):
+        decision = raw_decision
+    elif isinstance(raw_decision, dict):
+        decision = TopicSelectionDecision.model_validate(raw_decision)
+    elif isinstance(raw_decision, int):
+        decision = TopicSelectionDecision(selected_index=max(0, raw_decision))
+    else:
+        decision = TopicSelectionDecision(selected_index=0)
+
+    if not alternatives:
+        return {
+            "selected_topic_index": 0,
+            "topic_confirmed": True,
+        }
+
+    idx = min(max(decision.selected_index, 0), len(alternatives) - 1)
+    chosen = alternatives[idx]
+    updates: dict[str, Any] = {}
+    if decision.custom_title and decision.custom_title.strip():
+        updates["title"] = decision.custom_title.strip()
+    if decision.custom_angle and decision.custom_angle.strip():
+        updates["angle"] = decision.custom_angle.strip()
+    if updates:
+        chosen = evolve(chosen, **updates)
+
+    return {
+        "topic_proposal": chosen,
+        "selected_topic_index": idx,
+        "topic_confirmed": True,
+    }
+
+
+async def human_checkpoint(  # noqa: PLR0912
+    state: GraphState,
+    *,
+    channel_registry: ChannelRegistry | None = None,
     now_fn: Callable[[], datetime] | None = None,
     idempotency_key: str | None = None,
-    platform: str = "medium",
+    platform: str = "x",
 ) -> dict[str, Any]:
-    """Execute the Human Checkpoint node.
-
-    Dispatches a notification, calls interrupt() to pause for human
-    input, and processes the decision.  Returns a partial state
-    update to be merged via merge_state(caller="human").
-
-    Args:
-        state: Current GraphState.
-        channel_registry: ChannelRegistry for notification dispatch.
-        now_fn: Injectable clock function (for testing).
-        idempotency_key: Optional pre-computed idempotency key.
-        platform: Target platform (default "medium").
-
-    Returns:
-        Partial state dict with human_approved, feedback_history updates.
-    """
+    """Execute the Human Review Checkpoint interrupt node (X-only)."""
     if now_fn is None:
         now_fn = _default_now
 
@@ -218,45 +293,44 @@ async def human_checkpoint(
         draft_text = draft.draft_markdown
 
     draft_hash = _compute_draft_hash(draft_text) if draft_text else ""
+    last_hash = state.get("last_notified_draft_hash")
 
-    # EC-08a: stale draft detection
-    last_hash = state.get("_last_notified_draft_hash")
-    if last_hash and draft_hash != last_hash:
-        # interrupt still needed to get decision, but we'll reject
-        pass
-
-    # Compute idempotency key
     if idempotency_key is None:
-        raw_demand = state.get("user_demand", "unknown") or "unknown"
-        thread_id = raw_demand[:50]
+        thread_id = _resolve_thread_id(state)
         ic = state.get("iteration_count", {})
         iteration = sum(v for v in ic.values()) if ic else 0
         idempotency_key = make_idempotency_key(thread_id, "human", iteration)
 
     payload = _build_payload(state, draft_text, draft_hash, idempotency_key, platform)
 
-    # Dispatch notification within SLA
-    dispatch_result = await channel_registry.dispatch(payload, idempotency_key=idempotency_key)
-    if not dispatch_result.ok:
-        logger.warning(
-            "notification_dispatch_failed",
-            idempotency_key=idempotency_key,
-        )
+    if channel_registry is not None:
+        dispatch_result = await channel_registry.dispatch(payload, idempotency_key=idempotency_key)
+        if not dispatch_result.ok:
+            logger.warning(
+                "notification_dispatch_failed",
+                idempotency_key=idempotency_key,
+            )
 
-    # Call interrupt to pause for human input
-    decision: HumanCheckpointDecision = interrupt(
+    # Expose idempotency_key & kind so FastAPI studio / callbacks can sign HMAC.
+    raw_decision: Any = interrupt(
         value={
+            "kind": "human_review",
+            "idempotency_key": idempotency_key,
             "draft_hash": draft_hash,
             "critic_score": payload.critic_score,
-            "platform": platform,
+            "platform": "x",
         }
     )
 
-    # E-2 (TASK-027): AC-08.5 tamper-resistance. The resume decision must
-    # carry an HMAC token matching this interrupt's idempotency key. A
-    # missing/tampered token blocks approval (human_approved stays None).
-    # Non-approval decisions (feedback/revise) pass through regardless —
-    # HMAC gates publication, not feedback.
+    if isinstance(raw_decision, HumanCheckpointDecision):
+        decision = raw_decision
+    elif isinstance(raw_decision, dict):
+        decision = HumanCheckpointDecision.model_validate(raw_decision)
+    else:
+        msg = f"Unexpected human_checkpoint resume payload: {type(raw_decision).__name__}"
+        raise TypeError(msg)
+
+    # AC-08.5 tamper-resistance: approval requires valid HMAC token.
     if decision.approved and not verify_hmac_token(idempotency_key, decision.hmac_token):
         logger.warning(
             "human_checkpoint_hmac_verification_failed",
@@ -265,26 +339,22 @@ async def human_checkpoint(
         result: dict[str, Any] = {
             "feedback_history": [],
             "human_approved": None,
+            "revision_requested": False,
         }
         if draft_hash:
-            result["_last_notified_draft_hash"] = draft_hash
+            result["last_notified_draft_hash"] = draft_hash
         return result
 
-    # EC-08a: stale approval rejection
-    if last_hash and draft_hash != last_hash and decision.approved:
+    # EC-08a: stale approval rejection (Editor clears last_notified_draft_hash on edit)
+    if last_hash and draft_hash and draft_hash != last_hash and decision.approved:
         result = {
             "feedback_history": [_make_stale_feedback(now)],
             "human_approved": None,
+            "revision_requested": True,
         }
     else:
-        result = _process_decision(decision, now)
+        result = _process_decision(decision, now, draft=draft)
 
-    # E-1 (TASK-027): persist the notified draft hash so the checkpointer
-    # carries it across interrupt cycles. Without this write-back the
-    # EC-08a stale-draft check above is a no-op (the key was read but
-    # never written — ghost-key bug, TASK-023 L-01). The SqliteSaver
-    # persists this in the checkpoint; the next interrupt cycle reads it
-    # back via state.get("_last_notified_draft_hash").
     if draft_hash:
-        result["_last_notified_draft_hash"] = draft_hash
+        result["last_notified_draft_hash"] = draft_hash
     return result

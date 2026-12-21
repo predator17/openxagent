@@ -5,10 +5,6 @@ parentheses ``()``, colons ``:``, quotes ``""``, ``#``, ``@``, and
 keywords like ``is:``, ``from:``, ``to:``, ``AND``, ``OR``, ``NOT``.
 Passing raw user text or LLM-generated topic titles causes HTTP 400.
 
-This module provides ``sanitise_x_query()`` which strips operators,
-removes stock-exchange notation (``HKG: 0700``, ``(0700.HK)``), and
-truncates to a keyword-rich prefix suitable for X search.
-
 References:
     - X API v2 query operators: https://docs.x.com/x-api/posts-search/api-reference
 """
@@ -25,18 +21,13 @@ def sanitise_x_query(raw: str) -> str:
 
     Strips:
     - Stock-exchange notation: ``(HKG: 0700)``, ``(0700.HK)``, ``NYSE: AAPL``
-    - X query operators: ``()``, ``:``, ``""``, ``#``, ``@``
-    - Reserved keywords: ``is:``, ``from:``, ``to:``, ``AND``, ``OR``, ``NOT``
+    - Operator prefixes: ``is:``, ``from:``, ``to:``, ``lang:``, ``has:``
+    - Boolean operators: standalone uppercase ``AND``, ``OR``, ``NOT``
+    - X punctuation operators: ``()``, ``:``, ``""``, ``#``, ``@``
     - Special punctuation: em-dashes, curly quotes, etc.
     - ``Trending:`` prefix (TopicSelector adds this)
 
     Collapses whitespace and truncates to ``_MAX_QUERY_LEN`` characters.
-
-    Args:
-        raw: A natural-language string (user demand, topic title+angle, etc.)
-
-    Returns:
-        A clean keyword query suitable for ``XSearchInput.query``.
     """
     text = raw.replace("\n", " ")
 
@@ -53,12 +44,15 @@ def sanitise_x_query(raw: str) -> str:
     # Remove standalone exchange:ticker patterns.
     text = re.sub(r"(?i)\b(HKG|HKEX|NYSE|NASDAQ)\s*:\s*\w+", " ", text)
 
-    # Strip X query operators.
+    # Strip colon-qualified X operators BEFORE stripping colons themselves.
+    text = re.sub(r"(?i)\b(is|from|to|lang|has|url|retweets_of)\s*:\s*\S*", " ", text)
+    # Strip standalone uppercase X boolean operators.
+    text = re.sub(r"\b(AND|OR|NOT)\b", " ", text)
+    # Strip remaining X punctuation operators.
     text = re.sub(r'[():"#@]', " ", text)
-    text = re.sub(r"(?i)\b(is|from|to|AND|OR|NOT)\s*:", " ", text)
 
     # Normalise dashes and quotes.
-    text = text.replace("\u2014", " ").replace("\u2013", " ")  # em-dash, en-dash
+    text = text.replace("\u2014", " ").replace("\u2013", " ")
     text = text.replace("'", " ")
     text = text.replace("\u201c", " ").replace("\u201d", " ")
 

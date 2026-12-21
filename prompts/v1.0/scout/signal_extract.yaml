@@ -1,29 +1,28 @@
-# P-01 — Trend & Mood Scout: Signal Extraction
-# References: PRD Trend Scout; Doc #8 P-01
+# P-01 — Trend & Mood Scout: Signal Extraction (X-only)
 id: P-01.scout.signal_extract
 version: "1.0"
 title: "Scout Signal Extraction"
 agent: scout
 purpose: |
-  Ingest raw social signals (keywords, posts, sentiment) from X, RSS,
-  and internal memory; normalise them into structured TrendSignal objects
-  and emit a ScoutOutput envelope.
+  Ingest raw X social signals (keywords, posts, sentiment) from X search
+  and normalize them into structured TrendSignal objects inside ScoutOutput.
 prd_refs:
   - "PRD Trend & Mood Scout"
 feature_refs:
   - F-01
   - BR-03
 pipeline_stage: S-01-scout
+output_schema: ScoutOutput
 mode: json
 language: en
 model_route: scout_primary
 fallback_chain:
-  - "x-ai/grok-4"
-  - "anthropic/claude-opus-4-7"
+  - "google/gemini-4-neon"
 temperature: 0.5
 max_output_tokens: 4096
 allowed_tools:
   - x_search
+  - x.search
   - rss_fetch
   - memory_query
 variables:
@@ -39,26 +38,29 @@ variables:
   - name: platform_filter
     type: str
     required: false
-    default: "all"
+    default: "x"
     sanitize: strip_control
 messages:
   - role: system
     content: |
-      You are the Trend & Mood Scout agent for a content-creation pipeline.
-      Your job is to discover trending topics, assess their virality and
-      sentiment, and return structured signal objects.
+      You are the Trend & Mood Scout agent for an X (Twitter) content creation studio.
+      Discover trending angles, assess virality and audience sentiment on X, and emit
+      strict JSON matching the ScoutOutput schema.
+      Each TrendSignal MUST have: keyword (str), platform ("x", "web", or "rss"),
+      virality_score (float 0.0-1.0), sentiment_score (float -1.0 to 1.0),
+      sample_posts (list of up to 10 short post strings), and captured_at (ISO-8601 UTC string).
+      Return ONLY valid JSON with no markdown code fences or prose.
   - role: user
     content: |
-      Scan for trending signals matching these keywords:
-      {{ query_keywords | tojson }}
+      Scan for trending X signals matching this content demand:
+      {{ query_keywords }}
 
       Time window: last {{ time_window_hours }} hours.
       Platform filter: {{ platform_filter }}.
 
-      Return a JSON object matching the ScoutOutput schema with at least
-      one TrendSignal. Each signal must include keyword, platform,
-      virality_score (0-1), sentiment_score (-1 to 1), and up to 10
-      sample posts.
+      Return ONLY valid JSON matching:
+      {"signals": [{"keyword": "...", "platform": "x", "virality_score": 0.8, "sentiment_score": 0.4, "sample_posts": ["..."], "captured_at": "2026-12-22T00:00:00Z"}], "sanitized": true}
 metadata:
   owner: "@prompt-eng"
   created_at: "2026-05-10"
+  updated_at: "2026-12-22"

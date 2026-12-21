@@ -1,35 +1,21 @@
-"""Quality Critic agent -- rubric scoring with frozen weights (ADR-0017).
+"""Quality Critic agent -- frozen 7-dimension X rubric (Gemini Neon).
 
-Takes WriterOutput (current_draft), optional VisualOutput, ResearchBrief,
-and previous CriticOutput from GraphState, then evaluates the draft against
-the frozen 7-dimension rubric via P-14 and emits a CriticOutput appended
-to critic_history. Optionally calls P-15 for delta explanation.
-
-Two prompt paths:
-- P-14 (critic/rubric_eval.yaml): Full rubric evaluation producing
-  7-dimension CriticOutput with weighted total.
-- P-15 (critic/delta_explain.yaml): Delta explanation after P-14
-  succeeds, producing a delta_summary text.
-
-Post-processors (in _critic_messages.py):
-- compute_delta: delta_vs_previous from critic_history[-1].
-- compute_quality_band: red < 70, amber 70-87, green >= 88.
-- build_rubric_failures: dimensions below targets.
-- set_factual_flags: re_invoke_researcher if factual_accuracy < 100%.
-- Anti-self-eval: fallback to next model when critic == writer model.
-
-References:
-    - PRD Quality Critic Rubric, Cycle Bounds
-    - Doc #2 S4.1 (#7 Critic), S4.3, S5.1-5.3
-    - Doc #4 F-06, EC-04a-e
-    - Doc #7 S5.1, S8, S10
-    - Doc #8 P-14, P-15
-    - ATs: AT-065..AT-078
+Fixes audit H-01, H-07, H-08, M-05:
+- Unified on ``google/gemini-4-neon`` with ``allow_self_eval: bool = True``
+  default (configurable; NEVER secretly falls back to an unconfigured model!).
+- Passes ``response_schema=CriticOutput`` to ``LLMGateway.complete()``.
+- No silent ``70.0`` score padding for missing rubric dimensions — missing
+  dimensions fail parsing so corrective retry fires.
+- Always recomputes ``weighted_average`` from frozen weights after enforcing
+  frozen weights, eliminating ``_matches_rubric_math`` false validation crashes.
+- Unifies quality band threshold to ``green >= 85`` and honors configured
+  ``temperature`` and ``max_tokens``.
+- Stamps honest ``TraceMetadata`` from real ``LLMResponse.cost`` & latency.
 """
 
 from __future__ import annotations
 
-import json
+import time
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
@@ -44,9 +30,17 @@ from pred17ator.agents._critic_messages import (
     compute_quality_band,
     set_factual_flags,
 )
+from pred17ator.agents.base import (
+    DEFAULT_REASONING_MODEL,
+    build_trace_from_response,
+    complete_with_schema,
+    parse_llm_json,
+)
 from pred17ator.config.models import ModelRoutingEntry, ModelsConfig
 from pred17ator.llm._gateway_types import LLMRequest
-from pred17ator.models.critic import CriticOutput
+from pred17ator.models.base import CostBreakdown, TraceMetadata
+from pred17ator.models.critic import _FROZEN_WEIGHTS, CriticOutput
+from pred17ator.models.errors import BudgetExceededError
 from pred17ator.models.research import ResearchBrief
 from pred17ator.models.writer import WriterOutput
 
@@ -58,218 +52,153 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 _P14_PROMPT_ID = "P-14.critic.rubric_eval"
+_P15_MAX_TOKENS = 1024
 
-# The 7 valid rubric dimensions (must match RubricScore.dimension Literal).
-_VALID_DIMENSIONS = (
-    "factual_accuracy",
-    "engagement_potential",
-    "clarity_readability",
-    "emotional_resonance",
-    "trend_mood_alignment",
-    "platform_optimization",
-    "visual_synergy",
-)
+_VALID_DIMENSIONS = tuple(_FROZEN_WEIGHTS.keys())
 
-# Map common LLM dimension name variants to the canonical names.
 _DIMENSION_ALIASES: dict[str, str] = {
-    # factual_accuracy
     "factual": "factual_accuracy",
     "accuracy": "factual_accuracy",
     "factuality": "factual_accuracy",
     "facts": "factual_accuracy",
-    # engagement_potential
     "engagement": "engagement_potential",
     "engagement_potential": "engagement_potential",
     "viral_potential": "engagement_potential",
-    # clarity_readability
     "clarity": "clarity_readability",
     "readability": "clarity_readability",
     "style_tone": "clarity_readability",
     "style": "clarity_readability",
     "writing_quality": "clarity_readability",
-    # emotional_resonance
     "emotion": "emotional_resonance",
     "emotional": "emotional_resonance",
     "resonance": "emotional_resonance",
-    # trend_mood_alignment
     "trend_alignment": "trend_mood_alignment",
     "mood": "trend_mood_alignment",
     "trend": "trend_mood_alignment",
     "relevance": "trend_mood_alignment",
-    # platform_optimization
     "platform": "platform_optimization",
     "format": "platform_optimization",
-    "medium_fit": "platform_optimization",
-    # visual_synergy
+    "x_fit": "platform_optimization",
     "visual": "visual_synergy",
-    # Audit F-49: removed semantically-wrong aliases (originality/
-    # creativity/citation_coverage/citations -> visual_synergy,
-    # compliance -> platform_optimization, depth/depth_analysis ->
-    # trend_mood_alignment). Unknown dimensions must FAIL parsing so the
-    # Doc #7 §20.2 corrective retry fires — silently re-labelling scores
-    # applied ADR-0017's frozen weights to the wrong dimension.
 }
 
 
-def _postprocess_critic_json(data: dict[str, Any]) -> dict[str, Any]:
-    """Fix common LLM JSON mismatches before CriticOutput validation.
+def _postprocess_critic_json(
+    data: dict[str, Any],
+    trace: TraceMetadata | None = None,
+) -> dict[str, Any]:
+    """Normalise LLM Critic JSON strictly (no fake 70.0 padding for missing dims)."""
+    out = dict(data)
+    raw_dimensions = out.pop("dimensions", None)
+    rubric = out.get("rubric") or raw_dimensions or []
 
-    Handles:
-    - Dimension name variants (maps to the 7 canonical names)
-    - Missing/extra rubric entries (pads/truncates to exactly 7)
-    - Missing weighted_average (computed from rubric scores + weights)
-    - Missing trace (replaced with a valid TraceMetadata)
-    - String numeric scores coerced to float
-    """
-    from uuid import uuid4
-
-    from pred17ator.models.base import CostBreakdown, TraceMetadata
-
-    rubric = data.get("rubric") or []
-
-    # Weights MUST match _FROZEN_WEIGHTS in models/critic.py exactly.
-    _DEFAULT_WEIGHTS = {
-        "engagement_potential": 0.25,
-        "clarity_readability": 0.20,
-        "emotional_resonance": 0.20,
-        "trend_mood_alignment": 0.15,
-        "factual_accuracy": 0.10,
-        "platform_optimization": 0.05,
-        "visual_synergy": 0.05,
-    }
-
-    # Normalise each rubric entry.
     normalised: list[dict[str, Any]] = []
     for entry in rubric:
         if not isinstance(entry, dict):
             continue
-        dim = str(entry.get("dimension", "")).strip().lower().replace("-", "_").replace(" ", "_")
+        item = dict(entry)
+        raw_name = item.pop("name", None)
+        raw_dim = item.get("dimension") or raw_name or ""
+        dim = str(raw_dim).strip().lower().replace("-", "_").replace(" ", "_")
         canonical = _DIMENSION_ALIASES.get(dim, dim)
         if canonical not in _VALID_DIMENSIONS:
-            # Try partial match.
-            for valid in _VALID_DIMENSIONS:
-                if valid in dim or dim in valid:
-                    canonical = valid
-                    break
-            else:
-                continue  # skip unrecognised dimensions
-        entry["dimension"] = canonical
-        # Coerce numeric fields.
-        for field in ("weight", "score"):
-            if field in entry and isinstance(entry[field], str):
-                try:
-                    entry[field] = float(entry[field])
-                except ValueError:
-                    entry[field] = 70.0 if field == "score" else 0.15
-        if "rationale" not in entry or not isinstance(entry["rationale"], str):
-            entry["rationale"] = entry.get("rationale", "No rationale provided.")[:600]
-        entry.setdefault("evidence", [])
-        normalised.append(entry)
+            continue
+        item["dimension"] = canonical
+        if "score" in item and isinstance(item["score"], str):
+            item["score"] = float(item["score"])
+        item["score"] = max(0.0, min(100.0, float(item["score"])))
+        # Enforce ADR-0017 frozen weights
+        item["weight"] = _FROZEN_WEIGHTS[canonical]
+        rationale = str(item.get("rationale") or "").strip()
+        if len(rationale) < 10:
+            rationale = f"{canonical.replace('_', ' ')}: {rationale or 'evaluated'}."
+        item["rationale"] = rationale[:600]
+        item.setdefault("evidence", [])
+        normalised.append(item)
 
-    # Deduplicate by dimension, keeping first occurrence.
     seen: set[str] = set()
     deduped: list[dict[str, Any]] = []
     for entry in normalised:
         if entry["dimension"] not in seen:
             seen.add(entry["dimension"])
-            # Force weight to the frozen value (LLMs return arbitrary weights).
-            if entry["dimension"] in _DEFAULT_WEIGHTS:
-                entry["weight"] = _DEFAULT_WEIGHTS[entry["dimension"]]
             deduped.append(entry)
 
-    # Pad missing dimensions with neutral defaults.
-    for dim in _VALID_DIMENSIONS:
-        if dim not in seen:
-            deduped.append(
-                {
-                    "dimension": dim,
-                    "weight": _DEFAULT_WEIGHTS[dim],
-                    "score": 70.0,
-                    "rationale": "No specific evaluation provided for this dimension.",
-                    "evidence": [],
-                }
-            )
+    # Audit H-07: do NOT fabricate fake 70.0 scores when dimensions are missing!
+    if len(deduped) != len(_VALID_DIMENSIONS):
+        missing = sorted(set(_VALID_DIMENSIONS) - seen)
+        msg = f"Critic JSON missing required rubric dimensions: {missing}"
+        raise ValueError(msg)
 
-    data["rubric"] = deduped[:7]
+    out["rubric"] = deduped
 
-    # Compute overall_score if missing.
-    scores = [e.get("score", 70.0) for e in data["rubric"]]
-    if "overall_score" not in data or not isinstance(data["overall_score"], (int, float)):
-        data["overall_score"] = round(sum(scores) / len(scores), 2)
+    # Always recompute weighted_average from frozen weights (H-07 fix)
+    wsum = round(sum(e["weight"] * e["score"] for e in deduped), 2)
+    out["weighted_average"] = wsum
 
-    # Compute weighted_average if missing.
-    if "weighted_average" not in data or not isinstance(data["weighted_average"], (int, float)):
-        weights = [e.get("weight", 0.15) for e in data["rubric"]]
-        wsum = sum(w * s for w, s in zip(weights, scores, strict=False))
-        data["weighted_average"] = round(wsum, 2)
+    if "overall_score" not in out or not isinstance(out["overall_score"], (int, float)):
+        out["overall_score"] = wsum
+    else:
+        out["overall_score"] = max(0.0, min(100.0, float(out["overall_score"])))
 
-    # Coerce factual_accuracy_pct.
-    if "factual_accuracy_pct" not in data:
-        for e in data["rubric"]:
+    if "factual_accuracy_pct" not in out:
+        for e in deduped:
             if e["dimension"] == "factual_accuracy":
-                data["factual_accuracy_pct"] = e.get("score", 70.0)
+                out["factual_accuracy_pct"] = e["score"]
                 break
-        else:
-            data["factual_accuracy_pct"] = 70.0
 
-    # Replace invalid/missing trace.
-    data["trace"] = TraceMetadata(
-        run_id=uuid4(),
-        node_name="critic",
-        iteration=int(data.get("iteration", 0)),
-        cost=CostBreakdown(llm_usd=0.01, total_usd=0.01),
-        latency_ms=500,
-    )
+    out.setdefault("iteration", 0)
+    overall = float(out["overall_score"])
+    out["quality_band"] = "green" if overall >= 85.0 else ("amber" if overall >= 70.0 else "red")
 
-    # Ensure iteration is int.
-    if "iteration" not in data:
-        data["iteration"] = 0
+    if trace is not None:
+        out["trace"] = trace
+    elif "trace" not in out or not isinstance(out.get("trace"), (dict, TraceMetadata)):
+        out["trace"] = TraceMetadata(
+            run_id=uuid4(),
+            node_name="critic",
+            iteration=int(out["iteration"]),
+            cost=CostBreakdown(llm_usd=0.0, total_usd=0.0),
+            latency_ms=0,
+        )
 
-    # Derive quality_band from overall_score (red < 40, amber < 70, green >= 70).
-    if "quality_band" not in data:
-        overall = data.get("overall_score", 70.0)
-        data["quality_band"] = "green" if overall >= 70 else ("amber" if overall >= 40 else "red")
-
-    return data
+    return out
 
 
-# Default config used when no ModelsConfig is provided.
 _DEFAULT_AGENT_CONFIG = ModelRoutingEntry(
-    model="anthropic/claude-fable-5",
+    model=DEFAULT_REASONING_MODEL,
     temperature=0.2,
     max_tokens=4096,
     timeout_seconds=60,
-    fallback_chain=[
-        "anthropic/claude-opus-4-7",
-        "x-ai/grok-4",
-        "deepseek/deepseek-chat",
-    ],
+    fallback_chain=[DEFAULT_REASONING_MODEL],
 )
-
-# P-14 / P-15 token limits from Doc #8.
-_P14_MAX_TOKENS = 1500
-_P15_MAX_TOKENS = 600
 
 
 class Critic:
-    """Quality Critic agent -- rubric scoring with frozen weights.
-
-    Args:
-        gateway: LLMGateway for structured output generation.
-        prompt_loader: PromptLoader for P-14/P-15 prompts.
-        models_config: Optional ModelsConfig for per-agent routing.
-    """
+    """Quality Critic agent -- frozen 7-dimension X rubric scoring."""
 
     def __init__(
         self,
         gateway: LLMGateway,
         prompt_loader: PromptLoader,
         models_config: ModelsConfig | None = None,
+        *,
+        allow_self_eval: bool = True,
     ) -> None:
-        """Initialise Critic with all dependencies."""
+        """Initialise Critic with dependencies.
+
+        Args:
+            gateway: LLMGateway for structured evaluation.
+            prompt_loader: PromptLoader for P-14/P-15 prompts.
+            models_config: Optional per-agent model routing config.
+            allow_self_eval: When ``True`` (default — unified Gemini Neon),
+                Critic uses its configured primary model even when Writer uses
+                the same model. When ``False``, selects a distinct model from
+                ``fallback_chain`` if one is explicitly configured.
+        """
         self._gateway = gateway
         self._prompt_loader = prompt_loader
         self._models_config = models_config
+        self._allow_self_eval = allow_self_eval
         self._agent_config = self._resolve_agent_config(models_config)
 
     @staticmethod
@@ -282,31 +211,20 @@ class Critic:
         return _DEFAULT_AGENT_CONFIG
 
     async def __call__(self, state: GraphState) -> dict[str, Any]:
-        """Execute the Critic pipeline.
-
-        Returns dict with ``critic_history`` and ``messages`` keys
-        (BR-02 compliant).
-        """
+        """Execute the Critic evaluation pipeline."""
         run_uuid = uuid4()
 
-        # 1. Extract current draft
         draft = self._extract_current_draft(state)
         if draft is None:
-            logger.warning(
-                "critic_no_draft",
-                correlation_id=str(run_uuid),
-            )
+            logger.warning("critic_no_draft", correlation_id=str(run_uuid))
             return self._error_result(run_uuid)
 
-        # 2. Extract optional inputs
         previous_critic = self._extract_previous_critic(state)
         research_brief = self._extract_research_brief(state)
         writer_model = self._resolve_writer_model()
-
-        # 3. Resolve model (anti-self-eval)
         model_id = self._resolve_eval_model(writer_model)
+        iteration = len(state.get("critic_history") or [])
 
-        # 4. Call P-14
         critic_output = await self._call_p14(
             draft=draft,
             previous_critic=previous_critic,
@@ -315,22 +233,18 @@ class Critic:
             writer_model=writer_model,
             model_id=model_id,
             run_uuid=run_uuid,
+            iteration=iteration,
         )
 
         if critic_output is None:
-            logger.warning(
-                "critic_p14_failure",
-                correlation_id=str(run_uuid),
-            )
+            logger.warning("critic_p14_failure", correlation_id=str(run_uuid))
             return self._error_result(run_uuid)
 
-        # 5. Post-process: delta, quality band, failures, factual flags
         critic_output = compute_delta(critic_output, previous_critic)
         critic_output = compute_quality_band(critic_output)
         critic_output = build_rubric_failures(critic_output)
         critic_output = set_factual_flags(critic_output)
 
-        # 6. Optional: P-15 delta explanation
         if previous_critic is not None:
             critic_output = await self._call_p15(
                 draft=draft,
@@ -346,30 +260,18 @@ class Critic:
             quality_band=critic_output.quality_band,
             correlation_id=str(run_uuid),
         )
-        # Doc #7 §5: critic_history uses the operator.add (append) reducer.
-        # Return ONLY the new entry; LangGraph accumulates it onto the
-        # existing history via the Annotated reducer.
         return {
             "critic_history": [critic_output],
-            "messages": [
-                AIMessage(content=critic_output.model_dump_json()),
-            ],
+            "messages": [AIMessage(content=critic_output.model_dump_json())],
         }
 
-    # ------------------------------------------------------------------
-    # State extraction helpers
-    # ------------------------------------------------------------------
-
     @staticmethod
-    def _extract_current_draft(
-        state: GraphState,
-    ) -> WriterOutput | None:
+    def _extract_current_draft(state: GraphState) -> WriterOutput | None:
         """Extract WriterOutput from GraphState.current_draft."""
         draft = state.get("current_draft")
         if isinstance(draft, WriterOutput):
             return draft
-        messages = state.get("messages", [])
-        for msg in reversed(messages):
+        for msg in reversed(state.get("messages", [])):
             content = getattr(msg, "content", "")
             if not content or not isinstance(content, str):
                 continue
@@ -381,30 +283,18 @@ class Critic:
         return None
 
     @staticmethod
-    def _extract_previous_critic(
-        state: GraphState,
-    ) -> CriticOutput | None:
+    def _extract_previous_critic(state: GraphState) -> CriticOutput | None:
         """Extract last CriticOutput from GraphState.critic_history."""
         history = state.get("critic_history", [])
-        if history:
-            last = history[-1]
-            if isinstance(last, CriticOutput):
-                return last
+        if history and isinstance(history[-1], CriticOutput):
+            return history[-1]
         return None
 
     @staticmethod
-    def _extract_research_brief(
-        state: GraphState,
-    ) -> ResearchBrief | None:
+    def _extract_research_brief(state: GraphState) -> ResearchBrief | None:
         """Extract ResearchBrief from GraphState.research_brief."""
         brief = state.get("research_brief")
-        if isinstance(brief, ResearchBrief):
-            return brief
-        return None
-
-    # ------------------------------------------------------------------
-    # Model resolution (anti-self-eval)
-    # ------------------------------------------------------------------
+        return brief if isinstance(brief, ResearchBrief) else None
 
     def _resolve_writer_model(self) -> str:
         """Resolve the Writer's model from ModelsConfig."""
@@ -412,38 +302,29 @@ class Critic:
             writer_cfg = self._models_config.agents.get("writer")
             if writer_cfg is not None:
                 return writer_cfg.model
-        return "anthropic/claude-opus-4-7"
+        return DEFAULT_REASONING_MODEL
 
     def _resolve_eval_model(self, writer_model: str) -> str:
-        """Resolve model for evaluation, applying anti-self-eval.
-
-        If the critic model matches the writer model, fall back to
-        the next model in the fallback chain.
-        """
+        """Resolve model for evaluation (honors unified Gemini Neon by default)."""
         critic_model = self._agent_config.model
-        if critic_model == writer_model:
-            chain = self._agent_config.fallback_chain
-            for candidate in chain:
-                if candidate != writer_model:
-                    logger.warning(
-                        "critic_anti_self_eval",
-                        writer_model=writer_model,
-                        fallback_model=candidate,
-                    )
-                    return candidate
-            logger.error(
-                "critic_anti_self_eval_exhausted",
-                writer_model=writer_model,
-                chain=chain,
-            )
-            return "x-ai/grok-4"
+        if self._allow_self_eval or critic_model != writer_model:
+            return critic_model
+        for candidate in self._agent_config.fallback_chain:
+            if candidate != writer_model:
+                logger.info(
+                    "critic_anti_self_eval",
+                    writer_model=writer_model,
+                    fallback_model=candidate,
+                )
+                return candidate
+        # Never secretly switch to an unconfigured fallback model
+        logger.warning(
+            "critic_anti_self_eval_no_distinct_fallback",
+            model=critic_model,
+        )
         return critic_model
 
-    # ------------------------------------------------------------------
-    # LLM call paths
-    # ------------------------------------------------------------------
-
-    async def _call_p14(
+    async def _call_p14(  # noqa: PLR0917
         self,
         draft: WriterOutput,
         previous_critic: CriticOutput | None,
@@ -452,8 +333,10 @@ class Critic:
         writer_model: str,
         model_id: str,
         run_uuid: UUID,
+        iteration: int = 0,
     ) -> CriticOutput | None:
         """Call LLM via P-14 (rubric evaluation) path."""
+        start = time.monotonic()
         try:
             messages = build_p14_messages(
                 self._prompt_loader,
@@ -466,20 +349,34 @@ class Critic:
             request = LLMRequest(
                 messages=messages,
                 model_id=model_id,
-                temperature=0.0,  # P-14 overrides agent default
-                max_tokens=_P14_MAX_TOKENS,
+                temperature=self._agent_config.temperature,
+                max_tokens=self._agent_config.max_tokens,
                 timeout_s=float(self._agent_config.timeout_seconds),
                 tags=["critic", "rubric_eval"],
             )
-            response = await self._gateway.complete(
+            response = await complete_with_schema(
+                self._gateway,
                 request,
+                response_schema=CriticOutput,
+                fallback_chain=self._agent_config.fallback_chain or None,
             )
-            return self._parse_critic_output(response.content)
-        except Exception:
+            latency_ms = int((time.monotonic() - start) * 1000)
+            trace = build_trace_from_response(
+                run_uuid=run_uuid,
+                node_name="critic",
+                response=response,
+                latency_ms=latency_ms,
+                iteration=iteration,
+            )
+            return self._parse_critic_output(response.content, trace=trace)
+        except BudgetExceededError:
+            raise
+        except Exception as exc:
             logger.warning(
                 "critic_p14_exception",
                 prompt_id=_P14_PROMPT_ID,
                 correlation_id=str(run_uuid),
+                error=str(exc),
             )
         return None
 
@@ -491,16 +388,13 @@ class Critic:
         model_id: str,
         run_uuid: UUID,
     ) -> CriticOutput:
-        """Call LLM via P-15 (delta explanation) path.
-
-        P-15 is optional and non-blocking. On failure, the
-        critic_output is returned unchanged (no delta_summary).
-        """
+        """Call LLM via P-15 (delta explanation) path."""
         try:
             messages = build_p15_messages(
                 self._prompt_loader,
                 draft,
                 previous_critic,
+                current_critic=critic_output,
             )
             request = LLMRequest(
                 messages=messages,
@@ -510,54 +404,40 @@ class Critic:
                 timeout_s=float(self._agent_config.timeout_seconds),
                 tags=["critic", "delta_explain"],
             )
-            response = await self._gateway.complete(request)
+            response = await complete_with_schema(
+                self._gateway,
+                request,
+                fallback_chain=self._agent_config.fallback_chain or None,
+            )
             content = response.content
             if isinstance(content, str) and content.strip():
                 return critic_output.model_copy(
                     update={"delta_summary": content.strip()},
                 )
-        except Exception:
-            logger.debug(
-                "critic_p15_failure",
-                correlation_id=str(run_uuid),
-            )
+        except BudgetExceededError:
+            raise
+        except Exception as exc:
+            logger.debug("critic_p15_failure", correlation_id=str(run_uuid), error=str(exc))
         return critic_output
-
-    # ------------------------------------------------------------------
-    # Parsing helpers
-    # ------------------------------------------------------------------
 
     @staticmethod
     def _parse_critic_output(
         content: str | dict[str, Any] | list[Any],
+        trace: TraceMetadata | None = None,
     ) -> CriticOutput | None:
-        """Parse LLM response content into CriticOutput (EC-04a).
-
-        Robust parsing with post-processing of common LLM JSON mismatches
-        (dimension name variants, missing weighted_average/trace, string
-        scores) then model_validate. Returns None on failure.
-        """
+        """Parse LLM response content into CriticOutput cleanly."""
         try:
-            if isinstance(content, dict):
-                data = content
-            else:
-                content_str = content if isinstance(content, str) else json.dumps(content)
-                data = json.loads(content_str)
-            data = _postprocess_critic_json(data)
-            return CriticOutput.model_validate(data)
-        except Exception:
-            logger.warning("critic_parse_failure")
+            parsed = parse_llm_json(content)
+            if not isinstance(parsed, dict):
+                return None
+            processed = _postprocess_critic_json(parsed, trace=trace)
+            return CriticOutput.model_validate(processed)
+        except Exception as exc:
+            logger.warning("critic_parse_failure", error=str(exc))
             return None
 
     @staticmethod
-    def _error_result(
-        run_uuid: UUID,
-    ) -> dict[str, Any]:
+    def _error_result(run_uuid: UUID) -> dict[str, Any]:
         """Return result dict on failure (appends nothing; state unchanged)."""
-        logger.debug(
-            "critic_error_result",
-            run_id=str(run_uuid),
-        )
-        # On failure append nothing (operator.add reducer). Existing
-        # critic_history is preserved in state; we must not re-emit it.
+        logger.debug("critic_error_result", run_id=str(run_uuid))
         return {"critic_history": [], "messages": []}

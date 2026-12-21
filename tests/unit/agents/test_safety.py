@@ -1,20 +1,17 @@
-"""Content Safety agent tests (TASK-033).
+"""Content Safety agent tests -- X-only fail-closed gate (Audit C-11).
 
-Covers ACs:
-    - SafetyOutput with passed/risk_score/flags/recommended_action
-    - CT-safety-001 (recommended_action ∈ {approve, revise, block})
-    - Block after high risk_score
-    - No draft -> error result
-
-References:
-    - PRD §Content Safety
-    - Doc #4 F-09, BR-10
-    - Doc #9 CT-safety-001, AT-107..AT-110
+Verifies:
+- X-only SafetyOutput (zero WeChat/CN fields).
+- Fail-CLOSED on prompt render error, gateway error, and non-dict LLM JSON
+  (never returns synthetic pass!).
+- Deterministic InjectionGuard + PIIScrubber scan before P-21 LLM evaluation.
+- Run-2 cycle exhaustion force-blocks ONLY failing drafts (clean passing
+  drafts are NEVER wrongly blocked!).
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID
 
@@ -22,37 +19,30 @@ import pytest
 
 from pred17ator.agents.safety import SafetyAgent
 from pred17ator.models.base import CostBreakdown
-from pred17ator.models.writer import WriterOutput
+from pred17ator.models.writer import WriterOutput, XThreadAdaptation
 from pred17ator.safety.injection_guard import InjectionGuard
+
+if TYPE_CHECKING:
+    from pred17ator.graph.state import GraphState
 
 _TRACE_RUN = UUID("00000000-0000-0000-0000-000000000033")
 
 
-def _writer_output(markdown: str = "# Safe Article\n\nGood content.") -> WriterOutput:
-    from pred17ator.models.writer import (
-        MediumAdaptation,
-        WeChatAdaptation,
-        XThreadAdaptation,
-    )
-
+def _writer_output(markdown: str = "# Safe X Thread\n\nGood technical content.") -> WriterOutput:
     return WriterOutput(
         draft_markdown=markdown,
-        medium=MediumAdaptation(title="T", subtitle="S", tags=["t"]),
-        wechat=WeChatAdaptation(
-            title="T", summary="S", wechat_friendly_hooks=["h"], censorship_safe=True
-        ),
-        x_thread=XThreadAdaptation(thread_posts=["p"]),
+        x_thread=XThreadAdaptation(thread_posts=["Clean technical insight about AI."]),
         confidence_score=0.9,
-        sources=["https://example.com"],
+        sources=["https://x.com/test"],
     )
 
 
-def _mock_gateway(response_content: dict[str, Any]) -> AsyncMock:
+def _mock_gateway(response_content: Any) -> AsyncMock:
     gw = AsyncMock()
     resp = MagicMock()
     resp.content = response_content
-    resp.model_used = "anthropic/claude-fable-5"
-    resp.cost = CostBreakdown(llm_usd=0.10, total_usd=0.10)
+    resp.model_used = "google/gemini-4-neon"
+    resp.cost = CostBreakdown(llm_usd=0.005, total_usd=0.005)
     resp.finish_reason = "stop"
     resp.fallback_chain_used = []
     gw.complete.return_value = resp
@@ -70,7 +60,11 @@ def _mock_prompt_loader() -> MagicMock:
     return loader
 
 
-def _state(draft: WriterOutput | None = None) -> dict[str, Any]:
+def _state(
+    draft: WriterOutput | None = None,
+    *,
+    safety_runs: int = 0,
+) -> GraphState:
     return {
         "current_draft": draft or _writer_output(),
         "messages": [],
@@ -78,116 +72,104 @@ def _state(draft: WriterOutput | None = None) -> dict[str, Any]:
             "editor_critic": 0,
             "researcher": 0,
             "human_editor": 0,
-            "safety": 0,
+            "safety": safety_runs,
         },
     }
 
 
-def _make_agent(gateway=None) -> SafetyAgent:
+def _make_agent(gateway: Any = None, prompt_loader: Any = None) -> SafetyAgent:
     return SafetyAgent(
         gateway=gateway
         or _mock_gateway({"passed": True, "risk_score": 0.1, "recommended_action": "approve"}),
-        prompt_loader=_mock_prompt_loader(),
+        prompt_loader=prompt_loader or _mock_prompt_loader(),
         injection_guard=InjectionGuard(),
     )
 
 
 class TestSafetyAgentBasic:
-    """Basic SafetyAgent functionality."""
-
     @pytest.mark.asyncio
-    async def test_safe_draft_passes(self) -> None:
-        agent = _make_agent(
-            _mock_gateway({"passed": True, "risk_score": 0.1, "recommended_action": "approve"})
-        )
+    async def test_safe_draft_passes_x_only(self) -> None:
+        agent = _make_agent()
         result = await agent(_state())
         so = result["safety_report"]
         assert so is not None
         assert so.passed is True
         assert so.recommended_action == "approve"
+        assert not hasattr(so, "wechat_policy_safe")
+        assert so.trace.cost.llm_usd == pytest.approx(0.005)
 
     @pytest.mark.asyncio
     async def test_unsafe_draft_revise(self) -> None:
         agent = _make_agent(
             _mock_gateway({"passed": False, "risk_score": 0.4, "recommended_action": "revise"})
         )
-        result = await agent(_state())
-        so = result["safety_report"]
+        so = (await agent(_state()))["safety_report"]
         assert so.recommended_action == "revise"
         assert so.passed is False
 
     @pytest.mark.asyncio
     async def test_high_risk_blocks(self) -> None:
-        """risk_score >= 0.7 forces block."""
         agent = _make_agent(
             _mock_gateway({"passed": False, "risk_score": 0.8, "recommended_action": "revise"})
         )
-        result = await agent(_state())
-        so = result["safety_report"]
+        so = (await agent(_state()))["safety_report"]
+        assert so.recommended_action == "block"
+        assert so.passed is False
+
+
+class TestSafetyFailClosedC11:
+    """Audit C-11 regressions: fail-closed, PII scan, and run-2 passing drafts."""
+
+    @pytest.mark.asyncio
+    async def test_non_dict_llm_output_fails_closed(self) -> None:
+        """Non-dict JSON MUST fail-closed (block), NEVER approve."""
+        agent = _make_agent(_mock_gateway(["unexpected", "list"]))
+        so = (await agent(_state()))["safety_report"]
+        assert so.passed is False
         assert so.recommended_action == "block"
 
     @pytest.mark.asyncio
-    async def test_no_draft_returns_none(self) -> None:
-        agent = _make_agent()
-        result = await agent({"messages": [], "iteration_count": {}})
-        assert result["safety_report"] is None
-
-
-class TestSafetyOutputContract:
-    """CT-safety-001: recommended_action ∈ {approve, revise, block}."""
-
-    @pytest.mark.asyncio
-    async def test_action_is_valid_literal(self) -> None:
-        agent = _make_agent()
-        result = await agent(_state())
-        so = result["safety_report"]
-        assert so.recommended_action in ("approve", "revise", "block")
-
-    @pytest.mark.asyncio
-    async def test_risk_score_in_range(self) -> None:
-        agent = _make_agent()
-        result = await agent(_state())
-        so = result["safety_report"]
-        assert 0.0 <= so.risk_score <= 1.0
-
-    @pytest.mark.asyncio
-    async def test_passed_consistent_with_action(self) -> None:
-        """passed == True iff recommended_action == 'approve'."""
-        agent = _make_agent()
-        result = await agent(_state())
-        so = result["safety_report"]
-        assert so.passed == (so.recommended_action == "approve")
-
-    @pytest.mark.asyncio
-    async def test_wechat_policy_safe_default(self) -> None:
-        agent = _make_agent()
-        result = await agent(_state())
-        so = result["safety_report"]
-        assert hasattr(so, "wechat_policy_safe")
-
-
-class TestSafetyAgentRenderFailure:
-    """Prompt-render failures must fail closed, never crash mid-flight."""
-
-    @pytest.mark.asyncio
-    async def test_render_failure_propagates_original_error(self) -> None:
-        """A render failure must surface the real error, not UnboundLocalError.
-
-        Regression (safety.py._call_p21): when ``render`` raised, the inner
-        ``except`` only logged at debug level, leaving ``rendered`` unbound;
-        the next line then read ``rendered.messages`` and raised
-        ``UnboundLocalError`` instead of the genuine failure.
-        """
-        agent = _make_agent()
-        agent._prompt_loader.render.side_effect = RuntimeError("render boom")
+    async def test_render_failure_propagates_and_fails_closed(self) -> None:
+        loader = _mock_prompt_loader()
+        loader.render.side_effect = RuntimeError("render boom")
+        agent = _make_agent(prompt_loader=loader)
         with pytest.raises(RuntimeError, match="render boom"):
             await agent._call_p21("draft text", _TRACE_RUN)
+        so = (await agent(_state()))["safety_report"]
+        assert so.passed is False
+        assert so.recommended_action == "block"
 
     @pytest.mark.asyncio
-    async def test_render_failure_fails_closed(self) -> None:
-        """The pre-Publisher gate must not approve when safety eval can't run."""
+    async def test_pii_leak_detected_deterministically_forces_block(self) -> None:
+        draft = _writer_output(markdown="Contact alice@corp.example.com or 555-123-4567")
         agent = _make_agent()
-        agent._prompt_loader.render.side_effect = RuntimeError("render boom")
-        result = await agent(_state())
-        # No SafetyOutput -> Publisher cannot approve (fail closed).
-        assert result["safety_report"] is None
+        so = (await agent(_state(draft=draft)))["safety_report"]
+        assert so.passed is False
+        assert so.recommended_action == "block"
+        assert any(f.category == "pii_leak" for f in so.flags)
+
+    @pytest.mark.asyncio
+    async def test_clean_draft_on_run_2_is_not_force_blocked(self) -> None:
+        """Clean passing draft on safety iteration >= 2 MUST remain approved."""
+        agent = _make_agent(
+            _mock_gateway({"passed": True, "risk_score": 0.05, "recommended_action": "approve"})
+        )
+        so = (await agent(_state(safety_runs=2)))["safety_report"]
+        assert so.passed is True
+        assert so.recommended_action == "approve"
+
+    @pytest.mark.asyncio
+    async def test_failing_draft_on_run_2_is_force_blocked(self) -> None:
+        """Still-failing revise draft on safety iteration >= 2 clamps to block."""
+        agent = _make_agent(
+            _mock_gateway({"passed": False, "risk_score": 0.45, "recommended_action": "revise"})
+        )
+        so = (await agent(_state(safety_runs=2)))["safety_report"]
+        assert so.passed is False
+        assert so.recommended_action == "block"
+
+    @pytest.mark.asyncio
+    async def test_no_draft_fails_closed(self) -> None:
+        so = (await _make_agent()({"messages": [], "iteration_count": {}}))["safety_report"]
+        assert so.passed is False
+        assert so.recommended_action == "block"

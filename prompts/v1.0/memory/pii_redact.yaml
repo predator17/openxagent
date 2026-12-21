@@ -1,15 +1,11 @@
 # P-28 — Memory: PII Redaction (LLM moderation pass)
-# References: PRD §Memory Layer, §Security; Doc #8 §13.12; Doc #12 §13.2
 id: P-28.memory.pii_redact
 version: "1.0"
 title: "PII Redaction — LLM Moderation Pass"
 agent: memory
 purpose: |
-  Final-pass PII detection on text that has already been processed by
-  regex and spaCy NER passes. Catches residual ambiguities, contextual
-  PII (e.g., "my office is at the corner of Oak and 5th"), and
-  edge cases missed by deterministic patterns.
-  Returns structured output with redacted text and span annotations.
+  Final-pass PII detection on text after regex redaction. Catches contextual
+  PII and returns structured output with redacted text and span annotations.
 prd_refs:
   - "PRD §Memory Layer — PII Handling"
   - "PRD §Security"
@@ -22,7 +18,7 @@ mode: json
 language: en
 model_route: memory.pii
 fallback_chain:
-  - "x-ai/grok-4.3"
+  - "google/gemini-4-neon"
 temperature: 0.0
 max_output_tokens: 800
 allowed_tools: []
@@ -39,53 +35,22 @@ variables:
 messages:
   - role: system
     content: |
-      {% if language == "zh" %}
-      你是PII检测引擎。你的任务是分析文本，找出所有残留的个人信息（PII）。
-      前置处理（正则表达式和NER）已经处理了明显的模式。你需要捕获上下文敏感的PII。
-
-      PII类型包括：
-      - 电子邮件地址、电话号码
-      - 真实姓名（人名）
-      - 街道地址、城市名称（当用作个人地址时）
-      - IP/MAC地址
-      - 信用卡号
-      - 政府身份证号
-      - 出生日期
-
-      输出JSON格式：
+      You are a PII detection engine. Analyze the text and identify any remaining
+      personally identifiable information (email, phone, real name, street address,
+      IP/MAC, credit card, government ID, date of birth).
+      Output ONLY valid JSON:
       {
-        "text": "已脱敏的文本",
-        "spans": [{"start": int, "end": int, "pii_type": "类型", "original": "原始值"}]
+        "text": "redacted text with PII replaced by [REDACTED:TYPE] tokens",
+        "spans": [{"start": 0, "end": 0, "pii_type": "type", "original": "value"}]
       }
-      {% else %}
-      You are a PII detection engine. Your task is to analyze text
-      and identify any remaining personally identifiable information.
-      Prior passes (regex and NER) have already handled obvious patterns.
-      You must catch contextual PII they may have missed.
-
-      PII types to detect:
-      - Email addresses, phone numbers
-      - Real names (PERSON entities)
-      - Street addresses, city names (when used as personal address)
-      - IP/MAC addresses
-      - Credit card numbers
-      - Government ID numbers
-      - Dates of birth
-
-      Output JSON format:
-      {
-        "text": "redacted text with PII replaced by tokens",
-        "spans": [{"start": int, "end": int, "pii_type": "type", "original": "value"}]
-      }
-      {% endif %}
   - role: user
     content: |
       Analyse this text for any remaining PII after deterministic passes:
 
       {{ text }}
 
-      Return the redacted text with all PII replaced by appropriate
-      [REDACTED:TYPE] tokens, and list all spans where PII was found.
+      Return the redacted text and spans JSON.
 metadata:
   owner: "@prompt-eng"
   created_at: "2026-05-11"
+  updated_at: "2026-12-22"

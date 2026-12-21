@@ -120,7 +120,6 @@ def _injection_guard(value: str) -> str:
                 "sanitiser",
                 f"Injection pattern detected: {pattern!r}",
             )
-    # Unicode tag detection
     for char in value:
         cp = ord(char)
         if _UNICODE_TAG_LO <= cp <= _UNICODE_TAG_HI:
@@ -140,16 +139,21 @@ def _pii_redact(value: str) -> str:
 def sanitise_pipeline(
     value: str,
     sanitize: str | None,
+    *,
+    length_cap: int = _LENGTH_CAP_DEFAULT,
 ) -> str:
     """Apply the 7-stage sanitization pipeline to a string value.
 
-    Baseline stages (always applied): NFKC normalisation + control char stripping.
-    Additional stages are applied based on the ``sanitize`` field.
+    Baseline stages (always applied): NFKC normalisation + control char stripping
+    (including AT-085 Unicode Tag stripping). Additional stages are applied in
+    the order listed in ``sanitize``.
 
     Args:
         value: The raw string to sanitise.
         sanitize: Plus-delimited sanitiser chain (e.g. ``strip_control+pii_redact``),
             or ``None`` for baseline only.
+        length_cap: Maximum allowed length when ``length_cap`` stage runs
+            (default ``32_768``).
 
     Returns:
         Sanitised string.
@@ -165,23 +169,17 @@ def sanitise_pipeline(
     if not sanitize:
         return result
 
-    # Parse sanitiser chain
     filters = [f.strip() for f in sanitize.split("+") if f.strip()]
 
     for filt in filters:
-        if filt == "strip_control":
-            # Already applied in baseline
-            pass
-        elif filt == "nfkc_normalise":
-            # Already applied in baseline (stage 1)
-            pass
-        elif filt == "jinja_escape":
-            # Already applied via SandboxedEnvironment autoescape (stage 4)
+        if filt in {"strip_control", "nfkc_normalise", "jinja_escape"}:
+            # strip_control / nfkc_normalise already applied in baseline;
+            # jinja_escape is handled by Jinja2 SandboxedEnvironment.
             pass
         elif filt == "strip_html":
             result = _strip_html(result)
         elif filt == "length_cap":
-            result = _length_cap(result)
+            result = _length_cap(result, cap=length_cap)
         elif filt == "injection_guard":
             result = _injection_guard(result)
         elif filt == "pii_redact":

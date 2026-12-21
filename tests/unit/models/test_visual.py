@@ -43,7 +43,7 @@ def _make_asset(**overrides: object) -> VisualAsset:
         "cost_usd": 0.02,
     }
     defaults.update(overrides)
-    return VisualAsset(**defaults)  # type: ignore[arg-type]
+    return VisualAsset(**defaults)
 
 
 # ---------------------------------------------------------------------------
@@ -99,10 +99,10 @@ class TestVisualAsset:
         assert va.kind == "video"
         assert va.duration_s == 30.0
 
-    _IMAGE_MIMES = ("image/png", "image/webp", "image/jpeg")
+    _IMAGE_MIMES = ("image/png", "image/webp", "image/jpeg", "image/svg+xml")
 
     @pytest.mark.parametrize("mime_type", _IMAGE_MIMES)
-    def test_image_mime_type_three_values(self, mime_type: str) -> None:
+    def test_image_mime_type_four_values(self, mime_type: str) -> None:
         va = _make_asset(mime_type=mime_type)
         assert va.mime_type == mime_type
 
@@ -223,16 +223,37 @@ class TestVisualAsset:
         )
         assert va.provider == "google.imagen-3"
 
-    def test_video_with_wrong_provider_rejected(self) -> None:
-        with pytest.raises(ValidationError, match="minimax"):
-            _make_asset(
+    def test_video_accepts_any_provider(self) -> None:
+        """Video provider is configurable (OpenRouter Veo 3.1 Lite, ffmpeg.video, etc.)."""
+        for provider in ("openrouter.video", "google/veo-3.1-lite", "ffmpeg.video"):
+            va = _make_asset(
                 kind="video",
                 mime_type="video/mp4",
-                duration_s=10.0,
+                duration_s=4.0,
                 width_px=None,
                 height_px=None,
-                provider="grok-imagine",
+                provider=provider,
             )
+            assert va.provider == provider
+
+    def test_attached_tweet_index_optional(self) -> None:
+        va = _make_asset(attached_tweet_index=2)
+        assert va.attached_tweet_index == 2
+        assert _make_asset().attached_tweet_index is None
+
+    def test_clip_similarity_defaults_to_one(self) -> None:
+        va = VisualAsset(
+            asset_id=uuid4(),
+            kind="image",
+            uri="https://cdn.example.com/img.png",
+            mime_type="image/png",
+            width_px=1024,
+            height_px=576,
+            prompt="Cold start",
+            provider="openrouter.image",
+            cost_usd=0.04,
+        )
+        assert va.clip_similarity == 1.0
 
     def test_prompt_empty_ok(self) -> None:
         """VisualAsset.prompt has no min_length — empty string is valid."""
@@ -321,7 +342,8 @@ class TestVisualOutput:
         assert vo.style_consistency_passed is False
 
     def test_style_consistency_mismatch_rejected(self) -> None:
-        asset = _make_asset(clip_similarity=0.70)
+        """When reference images are supplied, style_consistency_passed must match >= 0.85."""
+        asset = _make_asset(clip_similarity=0.70, reference_image_ids=[uuid4()])
         with pytest.raises(ValidationError, match="style_consistency_passed"):
             VisualOutput(
                 assets=[asset],
@@ -329,6 +351,17 @@ class TestVisualOutput:
                 style_consistency_passed=True,
                 trace=_trace(),
             )
+
+    def test_cold_start_without_reference_images_allows_passed(self) -> None:
+        """Cold-start assets without reference_image_ids do not fail CLIP check."""
+        asset = _make_asset(clip_similarity=0.0, reference_image_ids=[])
+        vo = VisualOutput(
+            assets=[asset],
+            avg_clip_similarity=0.0,
+            style_consistency_passed=True,
+            trace=_trace(),
+        )
+        assert vo.style_consistency_passed is True
 
     def test_fallback_used_default_false(self) -> None:
         asset = _make_asset(clip_similarity=0.90)

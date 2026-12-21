@@ -57,6 +57,13 @@ def _make_state(**overrides: Any) -> GraphState:
     return state
 
 
+@pytest.fixture(autouse=True)
+def _isolate_budget_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Isolate Supervisor cost-cap integration tests from .env global caps."""
+    monkeypatch.delenv("PRED17_GLOBAL_COST_CAP_USD", raising=False)
+    monkeypatch.delenv("PRED17_COST_CAP_USD", raising=False)
+
+
 def _cost_config(
     *,
     cap_usd: float = 20.0,

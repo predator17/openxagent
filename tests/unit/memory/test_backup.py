@@ -701,3 +701,47 @@ class TestGroupByCollection:
         ]
         with pytest.raises(ValueError, match="collection_name"):
             _group_by_collection(docs)
+
+
+class TestRealChromaStoreBackupRoundTrip:
+    """Real ChromaStore <-> backup.py snapshot + export_json + restore round-trip."""
+
+    def test_real_chroma_snapshot_export_and_restore(self, tmp_path: Path) -> None:
+        from pred17ator.memory.chroma_store import ChromaStore
+        from pred17ator.models.tools import MemoryQueryInput, MemoryUpsertInput
+
+        src_store = ChromaStore(persist_directory=str(tmp_path / "src_chroma"))
+        src_store.upsert(
+            MemoryUpsertInput(
+                content_id="draft-1",
+                field="draft_text",
+                payload={"text": "X thread on AI engineering workflows"},
+                pii_redacted=True,
+            )
+        )
+        src_store.upsert(
+            MemoryUpsertInput(
+                content_id="fb-1",
+                field="user_feedback_history",
+                payload={"text": "Feedback from alice@example.com about tone"},
+                pii_redacted=True,
+            )
+        )
+
+        # Weekly JSON export MUST also redact user_feedback_history PII.
+        export_path = tmp_path / "weekly.json"
+        export_json(src_store, export_path)
+        exported_raw = export_path.read_text(encoding="utf-8")
+        assert "alice@example.com" not in exported_raw
+        assert "[REDACTED:EMAIL]" in exported_raw
+
+        # Daily snapshot -> restore into a fresh ChromaStore.
+        snap_path = create_snapshot(src_store, tmp_path / "backups")
+        dst_store = ChromaStore(persist_directory=str(tmp_path / "dst_chroma"))
+        restore_snapshot(dst_store, snap_path)
+
+        res = dst_store.query(
+            MemoryQueryInput(field="draft_text", query="AI engineering workflows", k=5)
+        )
+        assert len(res.items) == 1
+        assert "AI engineering workflows" in res.items[0]["document"]

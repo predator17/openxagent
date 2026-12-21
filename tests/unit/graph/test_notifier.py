@@ -63,7 +63,7 @@ def payload() -> NotificationPayload:
         critic_score=80.0,
         critic_target=80.0,
         safety_verdict="passed",
-        platform="medium",
+        platform="x",
         iteration_count="{}",
         approve_url="https://a.com",
         reject_url="https://r.com",
@@ -90,7 +90,7 @@ class TestNotificationPayload:
             critic_score=85.0,
             critic_target=80.0,
             safety_verdict="passed",
-            platform="medium",
+            platform="x",
             iteration_count="{}",
             escalation_tier=0,
             approve_url="https://app.example.com/approve/abc",
@@ -100,7 +100,7 @@ class TestNotificationPayload:
         )
         assert payload.thread_id == "thread-123"
         assert payload.critic_score == 85.0
-        assert payload.platform == "medium"
+        assert payload.platform == "x"
         assert payload.escalation_tier == 0
         assert payload.draft_hash == "sha256:abc123"
 
@@ -129,7 +129,7 @@ class TestNotificationPayload:
                 critic_score=80.0,
                 critic_target=80.0,
                 safety_verdict="passed",
-                platform="facebook",  # type: ignore[arg-type]
+                platform="facebook",
                 iteration_count="{}",
                 approve_url="https://a.com",
                 reject_url="https://r.com",
@@ -150,9 +150,9 @@ class TestNotificationPayload:
                 critic_score=80.0,
                 critic_target=80.0,
                 safety_verdict="passed",
-                platform="medium",
+                platform="x",
                 iteration_count="{}",
-                escalation_tier=5,  # type: ignore[arg-type]
+                escalation_tier=5,
                 approve_url="https://a.com",
                 reject_url="https://r.com",
                 feedback_url="https://f.com",
@@ -169,7 +169,7 @@ class TestNotificationPayload:
             critic_score=90.0,
             critic_target=80.0,
             safety_verdict="passed",
-            platform="medium",
+            platform="x",
             iteration_count="{}",
             escalation_tier=0,
             approve_url="https://a.com",
@@ -179,7 +179,7 @@ class TestNotificationPayload:
         )
         body = payload.render_body()
         # Must include key content (FR-08.2)
-        assert "MEDIUM" in body
+        assert "X" in body
         assert "90.0" in body
         assert "passed" in body
         assert "AI is transforming everything" in body
@@ -237,7 +237,7 @@ class TestTelegramAdapter:
             critic_score=80.0,
             critic_target=80.0,
             safety_verdict="passed",
-            platform="medium",
+            platform="x",
             iteration_count="{}",
             approve_url="https://a.com",
             reject_url="https://r.com",
@@ -293,7 +293,7 @@ class TestDiscordAdapter:
             critic_score=80.0,
             critic_target=80.0,
             safety_verdict="passed",
-            platform="medium",
+            platform="x",
             iteration_count="{}",
             approve_url="https://a.com",
             reject_url="https://r.com",
@@ -340,7 +340,7 @@ class TestSlackAdapter:
             critic_score=80.0,
             critic_target=80.0,
             safety_verdict="passed",
-            platform="medium",
+            platform="x",
             iteration_count="{}",
             approve_url="https://a.com",
             reject_url="https://r.com",
@@ -385,7 +385,7 @@ class TestEmailAdapter:
             critic_score=80.0,
             critic_target=80.0,
             safety_verdict="passed",
-            platform="medium",
+            platform="x",
             iteration_count="{}",
             approve_url="https://a.com",
             reject_url="https://r.com",
@@ -468,7 +468,7 @@ class TestEmailAdapter:
 class TestHmacSecretFallback:
     """P2-14: the dev HMAC fallback must be loud outside dev/test/ci."""
 
-    def test_dev_fallback_warns_in_dev(self, monkeypatch) -> None:
+    def test_dev_fallback_warns_in_dev(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from pred17ator.tools.notifications import _get_hmac_secret
 
         monkeypatch.delenv("PRED17_HMAC_SECRET", raising=False)
@@ -476,7 +476,11 @@ class TestHmacSecretFallback:
         # Must not raise; returns the dev secret.
         assert _get_hmac_secret()
 
-    def test_dev_fallback_loud_in_production(self, monkeypatch, capsys) -> None:
+    def test_dev_fallback_loud_in_production(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
         """Using the dev secret in a non-dev env emits an error log (AC-08.5)."""
         from pred17ator.tools.notifications import _get_hmac_secret
 
@@ -538,7 +542,7 @@ class TestChannelRegistry:
             critic_score=80.0,
             critic_target=80.0,
             safety_verdict="passed",
-            platform="medium",
+            platform="x",
             iteration_count="{}",
             approve_url="https://a.com",
             reject_url="https://r.com",
@@ -567,7 +571,7 @@ class TestChannelRegistry:
             critic_score=80.0,
             critic_target=80.0,
             safety_verdict="passed",
-            platform="medium",
+            platform="x",
             iteration_count="{}",
             approve_url="https://a.com",
             reject_url="https://r.com",
@@ -605,7 +609,7 @@ class TestChannelRegistry:
             critic_score=80.0,
             critic_target=80.0,
             safety_verdict="passed",
-            platform="medium",
+            platform="x",
             iteration_count="{}",
             approve_url="https://a.com",
             reject_url="https://r.com",
@@ -651,7 +655,7 @@ class TestNotificationIdempotency(TestChannelRegistry):
             critic_score=80.0,
             critic_target=80.0,
             safety_verdict="passed",
-            platform="medium",
+            platform="x",
             iteration_count="{}",
             approve_url="https://a.com",
             reject_url="https://r.com",

@@ -2,7 +2,8 @@
 
 Provides the ``MemoryStore`` Protocol (abstract interface) and
 ``ChromaStore`` (concrete implementation using Chroma in-process or
-persistent mode).
+persistent mode), including ``get_all_collections_data()`` and
+``load_collections()`` for snapshot backup and JSON export/restore.
 
 References:
     - PRD §Memory Layer
@@ -13,7 +14,7 @@ References:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, cast, runtime_checkable
 
 import chromadb
 import structlog
@@ -65,7 +66,7 @@ _pii_redactor = MemoryPIIRedactor(gateway=None)
 class MemoryStore(Protocol):
     """Abstract interface for the memory backend (HLD §8.3).
 
-    Methods mirror Doc #7 §19.6 tool names.  Future ``PineconeStore``
+    Methods mirror Doc #7 §19.6 tool names. Future ``PineconeStore``
     swaps in via dependency injection.
     """
 
@@ -96,17 +97,12 @@ class ChromaStore:
 
     Uses Chroma in-process mode (``chromadb.Client()``) by default or
     persistent mode (``chromadb.PersistentClient()``) when a path is
-    provided.  Embedding is delegated to the injected *embedding_fn*
-    (default: sentence-transformers all-MiniLM-L6-v2).
+    provided. Embedding is delegated to the injected *embedding_fn*.
 
     Args:
         embedding_fn: Callable mapping list[str] -> list[list[float]].
         persist_directory: Optional path for Chroma persistent storage.
             When ``None``, uses ephemeral in-process mode.
-
-    References:
-        - HLD §8.3 (Memory Subsystem Architecture)
-        - ADR-0003 (Chroma as MVP)
     """
 
     def __init__(
@@ -136,23 +132,20 @@ class ChromaStore:
         text = data.payload.get("text", "")
         if not text:
             logger.debug(
-                "Skipping upsert with empty text for content_id=%s",
-                data.content_id,
+                "skipping_empty_upsert",
+                content_id=data.content_id,
             )
             return
 
-        # PII redaction for non-redacted content
         if not data.pii_redacted:
             text = _pii_redactor.redact(text, field=data.field)
 
-        # Embed the text
         try:
             embeddings = self._embedding_fn([text])
         except Exception:
-            logger.exception("Embedding failed for content_id=%s", data.content_id)
+            logger.exception("embedding_failed", content_id=data.content_id)
             return
 
-        # Store in the appropriate collection
         try:
             self._upsert_to_collection(
                 field=data.field,
@@ -161,10 +154,7 @@ class ChromaStore:
                 embedding=embeddings[0],
             )
         except Exception:
-            logger.exception(
-                "Chroma upsert failed for content_id=%s",
-                data.content_id,
-            )
+            logger.exception("chroma_upsert_failed", content_id=data.content_id)
 
     def query(self, query: MemoryQueryInput) -> MemoryQueryOutput:
         """Query similar documents (Doc #7 §19.6 ``memory.query``).
@@ -174,7 +164,7 @@ class ChromaStore:
         try:
             return self._query_collection(query)
         except Exception:
-            logger.exception("Chroma query failed for field=%s", query.field)
+            logger.exception("chroma_query_failed", field=query.field)
             return MemoryQueryOutput(items=[], distances=[])
 
     def migrate(self, old_version: int, new_version: int) -> None:
@@ -189,28 +179,17 @@ class ChromaStore:
             try:
                 old_collection = self._client.get_collection(old_name)
             except Exception:
-                logger.debug(
-                    "Collection %s not found, skipping",
-                    old_name,
-                )
+                logger.debug("collection_not_found_skipping", collection=old_name)
                 continue
 
-            # Get all documents from old collection
             results = old_collection.get(include=["documents", "metadatas"])
-
             if not results["ids"]:
                 continue
 
-            # Create new collection
             new_collection = self._client.get_or_create_collection(new_name)
-
-            # Copy documents with embeddings
             documents = results["documents"] or []
             if documents:
                 embeddings = self._embedding_fn(documents)
-                # Audit F-41: stamp the NEW schema version — copying old
-                # metadatas verbatim left migrated docs tagged v(old)
-                # inside the v(new) collection.
                 metadatas = [
                     {**(m or {}), METADATA_VERSION_KEY: new_version}
                     for m in (results["metadatas"] or [{}] * len(documents))
@@ -218,17 +197,106 @@ class ChromaStore:
                 new_collection.upsert(
                     ids=results["ids"],
                     documents=documents,
-                    embeddings=embeddings,
-                    metadatas=metadatas,
+                    embeddings=cast("Any", embeddings),
+                    metadatas=cast("Any", metadatas),
                 )
 
-        # Update internal version
         self._version = new_version
         self._collections.clear()
 
     def get_version(self) -> int:
         """Return the current schema version."""
         return self._version
+
+    # -- Backup/Restore protocol (_BackupStore in memory/backup.py) ----------
+
+    def get_all_collections_data(self) -> list[dict[str, Any]]:
+        """Export all documents across all ``MEMORY_FIELDS`` for backup/JSON export."""
+        exported: list[dict[str, Any]] = []
+        for field in MEMORY_FIELDS:
+            coll_name = self._get_collection_name(self._version, field)
+            try:
+                collection = self._client.get_collection(coll_name)
+            except Exception:
+                logger.debug("export_collection_missing", collection=coll_name)
+                continue
+
+            results = collection.get(include=["documents", "metadatas", "embeddings"])
+            ids = results.get("ids") or []
+            if not ids:
+                continue
+            documents = results.get("documents") or [""] * len(ids)
+            metadatas = results.get("metadatas") or [{}] * len(ids)
+            raw_embeddings = results.get("embeddings")
+            embeddings_list: list[Any] = (
+                list(raw_embeddings) if raw_embeddings is not None else [None] * len(ids)
+            )
+
+            for doc_id, text, meta, emb in zip(
+                ids, documents, metadatas, embeddings_list, strict=True
+            ):
+                emb_py: list[float] | None = None
+                if emb is not None:
+                    emb_py = [float(x) for x in (emb.tolist() if hasattr(emb, "tolist") else emb)]
+                exported.append(
+                    {
+                        "collection_name": coll_name,
+                        "field": field,
+                        "schema_version": self._version,
+                        "id": str(doc_id),
+                        "text": str(text or ""),
+                        "metadata": dict(meta or {}),
+                        "embedding": emb_py,
+                    }
+                )
+        return exported
+
+    def load_collections(self, data: list[dict[str, Any]]) -> None:
+        """Restore exported documents back into Chroma collections."""
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for doc in data:
+            field = str(doc.get("field") or "draft_text")
+            version = int(doc.get("schema_version") or self._version)
+            coll_name = str(doc.get("collection_name") or self._get_collection_name(version, field))
+            grouped.setdefault(coll_name, []).append(doc)
+
+        for coll_name, docs in grouped.items():
+            collection = self._client.get_or_create_collection(coll_name)
+            self._collections[coll_name] = collection
+
+            ids: list[str] = []
+            texts: list[str] = []
+            embeddings: list[list[float]] = []
+            metadatas: list[dict[str, Any]] = []
+
+            for doc in docs:
+                doc_id = str(doc.get("id", ""))
+                text = str(doc.get("text", ""))
+                if not doc_id:
+                    continue
+                emb = doc.get("embedding")
+                if not emb:
+                    emb = self._embedding_fn([text])[0]
+                meta = dict(doc.get("metadata") or {})
+                if "field" not in meta and doc.get("field"):
+                    meta["field"] = str(doc["field"])
+                meta.setdefault(
+                    METADATA_VERSION_KEY,
+                    int(doc.get("schema_version") or self._version),
+                )
+
+                ids.append(doc_id)
+                texts.append(text)
+                embeddings.append([float(x) for x in emb])
+                metadatas.append(meta)
+
+            if ids:
+                collection.upsert(
+                    ids=ids,
+                    documents=texts,
+                    embeddings=cast("Any", embeddings),
+                    metadatas=cast("Any", metadatas),
+                )
 
     # -- Internal helpers ----------------------------------------------------
 
@@ -244,9 +312,7 @@ class ChromaStore:
         """Get or create a Chroma collection for the given field."""
         name = self._get_collection_name(version, field)
         if name not in self._collections:
-            self._collections[name] = self._client.get_or_create_collection(
-                name,
-            )
+            self._collections[name] = self._client.get_or_create_collection(name)
         return self._collections[name]
 
     def _upsert_to_collection(
@@ -262,22 +328,20 @@ class ChromaStore:
         collection.upsert(
             ids=[content_id],
             documents=[text],
-            embeddings=[embedding],
-            metadatas=[{"field": field, METADATA_VERSION_KEY: self._version}],
+            embeddings=cast("Any", [embedding]),
+            metadatas=cast("Any", [{"field": field, METADATA_VERSION_KEY: self._version}]),
         )
 
     def _query_collection(self, query: MemoryQueryInput) -> MemoryQueryOutput:
         """Execute a similarity query against a Chroma collection."""
         collection = self._get_or_create_collection(self._version, query.field)
-        # Audit F-42: empty collection — return empty instead of asking
-        # Chroma for 1 result from 0 documents (backend-dependent error).
         count = collection.count()
         if count == 0:
             return MemoryQueryOutput(items=[], distances=[])
         query_embedding = self._embedding_fn([query.query])[0]
 
         results = collection.query(
-            query_embeddings=[query_embedding],
+            query_embeddings=cast("Any", [query_embedding]),
             n_results=min(query.k, count),
             include=["documents", "distances", "metadatas"],
         )

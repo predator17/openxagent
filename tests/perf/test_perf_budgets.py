@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import time
+from typing import Any, cast
 
 import yaml
 
@@ -20,8 +21,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 BUDGETS_PATH = REPO_ROOT / "config" / "perf-budgets-v1.0.yaml"
 
 
-def _load_budgets() -> dict:
-    return yaml.safe_load(BUDGETS_PATH.read_text())["budgets"]
+def _load_budgets() -> dict[str, Any]:
+    raw = yaml.safe_load(BUDGETS_PATH.read_text(encoding="utf-8"))
+    return cast("dict[str, Any]", raw["budgets"])
 
 
 class TestPerfBudgets:

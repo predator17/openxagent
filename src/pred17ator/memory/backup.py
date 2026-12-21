@@ -198,12 +198,20 @@ def create_snapshot(
 def export_json(
     store: _BackupStore,
     output_path: Path,
+    *,
+    redactor: MemoryPIIRedactor | None = None,
 ) -> Path:
     """Export all Chroma data to a JSON file.
 
-    Validates the output against ``memory_export.schema.json``.
+    Defense-in-depth: ``user_feedback_history`` documents are PII-redacted
+    before export, matching ``create_snapshot()``. Validates the output
+    against ``memory_export.schema.json``.
     """
+    if redactor is None:
+        redactor = MemoryPIIRedactor()
+
     documents = store.get_all_collections_data()
+    documents = _redact_feedback_docs(documents, redactor)
     collections = _group_by_collection(documents)
 
     export_data = {

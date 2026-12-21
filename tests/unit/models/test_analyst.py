@@ -40,7 +40,7 @@ def _trace() -> TraceMetadata:
 
 def _make_metrics(**overrides: object) -> EngagementMetrics:
     defaults = {
-        "platform": "medium",
+        "platform": "x",
         "impressions": 1000,
         "likes": 50,
         "comments": 10,
@@ -48,12 +48,12 @@ def _make_metrics(**overrides: object) -> EngagementMetrics:
         "captured_at": _utc_now(),
     }
     defaults.update(overrides)
-    return EngagementMetrics(**defaults)  # type: ignore[arg-type]
+    return EngagementMetrics(**defaults)
 
 
 def _make_receipt() -> PublishReceipt:
     return PublishReceipt(
-        platform="medium",
+        platform="x",
         external_id="ext-1",
         status="published",
         cost_usd=0.01,
@@ -77,7 +77,7 @@ def _make_receipt() -> PublishReceipt:
 class TestEngagementMetrics:
     def test_construction(self) -> None:
         m = _make_metrics()
-        assert m.platform == "medium"
+        assert m.platform == "x"
         assert m.impressions == 1000
 
     def test_impressions_non_negative(self) -> None:
@@ -122,9 +122,10 @@ class TestEngagementMetrics:
                 captured_at=datetime(2026, 1, 1, 12, 0, 0),  # noqa: DTZ001
             )
 
-    def test_platform_wechat_ok(self) -> None:
-        m = _make_metrics(platform="wechat")
-        assert m.platform == "wechat"
+    def test_legacy_platforms_rejected(self) -> None:
+        for bad in ("medium", "wechat"):
+            with pytest.raises(ValidationError, match="literal"):
+                _make_metrics(platform=bad)
 
     def test_platform_x_ok(self) -> None:
         m = _make_metrics(platform="x")

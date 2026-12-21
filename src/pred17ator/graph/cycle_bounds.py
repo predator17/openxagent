@@ -1,13 +1,19 @@
 """Cycle-bounds guard — differentiated exhaustion + delta-Critic escalation.
 
-Consumed by the Supervisor to enforce PRD §Cycle Bounds and differentiated
-exhaustion behaviours (Doc #7 §12.2). Extracted from supervisor.py into
-a dedicated, stateless module with typed contracts.
+Fixes audit C-04:
+1. ``NODE_TO_COUNTER`` maps ``editor`` (NOT both ``editor`` and ``critic``) to
+   ``editor_critic``, so a limit of 3 grants 3 completed refinement rounds
+   instead of exhausting after 1 edit.
+2. ``CycleBoundsGuard._check_exhaustion`` scopes each counter to its guarded
+   node set so an exhausted ``editor_critic`` / ``researcher`` / ``safety``
+   counter NEVER overrides ``publisher`` / ``analyst`` / ``end`` once the
+   human approves!
+3. Overridden reasons are safely truncated to <= 400 chars so
+   ``RoutingDecision`` stays schema-valid.
 
 References:
-    - PRD §Cycle Bounds (L80-90); HLD §7.2-7.3; ADR-0007
-    - Doc #4 F-04 §8, F-09 §13, F-12 §16, BR-04 (L129)
-    - Doc #7 §12.2 (L613-622); Doc #9 AT-039 (L614), AT-094 (L617)
+    - PRD §Cycle Bounds; HLD §7.2-7.3; ADR-0007
+    - Doc #7 §12.2; AT-039, AT-094
 """
 
 from __future__ import annotations
@@ -29,7 +35,7 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 # ---------------------------------------------------------------------------
-# Single source of truth — moved from supervisor.py
+# Single source of truth
 # ---------------------------------------------------------------------------
 
 CYCLE_LIMITS: dict[str, int] = {
@@ -39,17 +45,22 @@ CYCLE_LIMITS: dict[str, int] = {
     "safety": 2,
 }
 
+# Only count completed revision rounds (editor -> critic counts 1 cycle on editor).
 NODE_TO_COUNTER: dict[str, str] = {
     "editor": "editor_critic",
-    "critic": "editor_critic",
     "researcher": "researcher",
     "safety": "safety",
     "human": "human_editor",
 }
 
-# Differentiated exhaustion behaviours per Doc #7 §12.2.
-# Each entry maps a cycle counter to the target next_node and the reason
-# signal to embed when that counter exceeds its limit.
+# Nodes guarded by each cycle counter (audit C-04: never hijack publisher/end/analyst).
+_COUNTER_GUARDED_NODES: dict[str, frozenset[str]] = {
+    "editor_critic": frozenset({"editor", "critic"}),
+    "researcher": frozenset({"researcher"}),
+    "human_editor": frozenset({"human", "editor"}),
+    "safety": frozenset({"safety", "editor"}),
+}
+
 CYCLE_EXHAUSTION_BEHAVIORS: dict[str, dict[str, str]] = {
     "editor_critic": {
         "next_node": "human",
@@ -69,10 +80,15 @@ CYCLE_EXHAUSTION_BEHAVIORS: dict[str, dict[str, str]] = {
     },
 }
 
-# Delta-Critic escalation threshold (AT-039).
-# Escalate to human when the improvement between consecutive CriticOutput
-# overall_score values is strictly less than this value.
 _DELTA_CRITIC_THRESHOLD: float = 5.0
+_MAX_REASON_LEN = 400
+
+
+def _clamp_reason(text: str) -> str:
+    """Ensure RoutingDecision.reason respects max_length=400."""
+    if len(text) <= _MAX_REASON_LEN:
+        return text
+    return text[: _MAX_REASON_LEN - 3] + "..."
 
 
 # ---------------------------------------------------------------------------
@@ -83,20 +99,7 @@ _DELTA_CRITIC_THRESHOLD: float = 5.0
 def load_cycle_policy(
     path: Path,
 ) -> dict[str, Any] | None:
-    """Load cycle policy from an external YAML config file.
-
-    Returns a dict with keys ``limits``, ``delta_critic_threshold``,
-    and ``exhaustion_behaviors`` when the file exists and parses
-    successfully.  Returns ``None`` when the file does not exist,
-    allowing callers to fall back to hardcoded defaults.
-
-    Args:
-        path: Path to ``config/cycle-policy-v1.0.yaml``.
-
-    Returns:
-        Dict with ``limits``, ``delta_critic_threshold``,
-        ``exhaustion_behaviors`` keys, or ``None``.
-    """
+    """Load cycle policy from an external YAML config file."""
     if not path.exists():
         return None
 
@@ -114,27 +117,10 @@ def load_cycle_policy(
 
 
 def apply_cycle_policy(path: Path | None = None) -> None:
-    """Apply an external cycle policy, mutating module-level defaults in place.
-
-    When *path* is ``None``, looks for ``config/cycle-policy-v1.0.yaml``
-    relative to the repo root.  When the file is missing, the hardcoded
-    defaults remain in effect.
-
-    Audit F-06/F-35: partial YAML is *merged* over the defaults with
-    in-place mutation.  Rebinding the module globals desyncs consumers
-    that did ``from cycle_bounds import CYCLE_LIMITS`` (the supervisor
-    does exactly this), and wholesale replacement orphans counters
-    iterated by ``CYCLE_EXHAUSTION_BEHAVIORS`` (KeyError on a partial
-    ``limits:`` block).  Only ``_DELTA_CRITIC_THRESHOLD`` is rebound
-    (immutable float) and must be read via the module namespace.
-
-    Args:
-        path: Explicit path to the YAML policy file.
-    """
+    """Apply an external cycle policy, mutating module-level defaults in place."""
     global _DELTA_CRITIC_THRESHOLD  # noqa: PLW0603
 
     if path is None:
-        # Walk up to find config/ directory (repo root).
         path = Path(__file__).resolve()
         for _ in range(10):
             candidate = path / "config" / "cycle-policy-v1.0.yaml"
@@ -161,17 +147,7 @@ def apply_cycle_policy(path: Path | None = None) -> None:
 
 @dataclass(frozen=True)
 class CycleBudget:
-    """Immutable snapshot of cycle iteration counters.
-
-    A plain frozen dataclass (not Pydantic) to avoid over-engineering a
-    simple counter container.
-
-    Attributes:
-        editor_critic: Editor-Critic cycle counter (limit 3).
-        researcher: Researcher cycle counter (limit 2).
-        human_editor: Human-Editor cycle counter (limit 5).
-        safety: Safety cycle counter (limit 2).
-    """
+    """Immutable snapshot of cycle iteration counters."""
 
     editor_critic: int = 0
     researcher: int = 0
@@ -180,17 +156,7 @@ class CycleBudget:
 
     @classmethod
     def from_dict(cls, data: dict[str, int]) -> CycleBudget:
-        """Create a CycleBudget from an iteration_count dict.
-
-        Missing keys default to zero.
-
-        Args:
-            data: Dict with optional ``editor_critic``, ``researcher``,
-                ``human_editor``, ``safety`` integer values.
-
-        Returns:
-            Frozen CycleBudget instance.
-        """
+        """Create a CycleBudget from an iteration_count dict."""
         return cls(
             editor_critic=data.get("editor_critic", 0),
             researcher=data.get("researcher", 0),
@@ -207,17 +173,7 @@ class CycleBudget:
 def compute_critic_delta(
     critic_history: Sequence[CriticOutput],
 ) -> float | None:
-    """Compute the delta between the last two critic overall_score values.
-
-    Returns ``None`` when fewer than two entries exist (delta impossible).
-
-    Args:
-        critic_history: Chronological list of CriticOutput instances.
-
-    Returns:
-        ``last.overall_score - second_last.overall_score``, or ``None``
-        when ``len(critic_history) < 2``.
-    """
+    """Compute the delta between the last two critic overall_score values."""
     if len(critic_history) < 2:
         return None
     last = critic_history[-1].overall_score
@@ -231,12 +187,7 @@ def compute_critic_delta(
 
 
 class CycleBoundsGuard:
-    """Stateless guard that enforces cycle-bounds and delta-Critic escalation.
-
-    All state is passed as arguments; no instance state is held.
-    The ``check`` method evaluates differentiated exhaustion per Doc #7 §12.2
-    and delta-Critic escalation per AT-039.
-    """
+    """Stateless guard that enforces cycle-bounds and delta-Critic escalation."""
 
     @staticmethod
     def check(
@@ -244,35 +195,9 @@ class CycleBoundsGuard:
         iteration_count: dict[str, int],
         critic_history: Sequence[CriticOutput] | None = None,
     ) -> RoutingDecision:
-        """Check cycle bounds and delta-Critic escalation.
-
-        Evaluation order (per HLD §7.3):
-            1. Differentiated cycle exhaustion (Doc #7 §12.2)
-            2. Delta-Critic escalation (AT-039)
-
-        If any cycle counter exceeds its limit, the routing is overridden
-        with the differentiated next_node and reason_signal. Otherwise,
-        if the critic delta is strictly less than 5.0, the routing is
-        escalated to human.
-
-        Terminal nodes (``"human"``, ``"end"``) are never overridden by
-        cycle exhaustion but can still be overridden by a *different*
-        exhaustion path (e.g. human_editor exhaustion overrides a
-        ``"human"`` routing to ``"end"``).
-
-        Args:
-            routing: Current RoutingDecision from rule engine or LLM fallback.
-            iteration_count: Current iteration counters dict.
-            critic_history: Chronological CriticOutput list.  ``None`` or
-                fewer than 2 entries disables delta-Critic escalation.
-
-        Returns:
-            Possibly overridden RoutingDecision.
-        """
-        # Phase 1: Differentiated cycle exhaustion (Doc #7 §12.2)
+        """Check cycle bounds and delta-Critic escalation."""
         routing = CycleBoundsGuard._check_exhaustion(routing, iteration_count)
 
-        # Phase 2: Delta-Critic escalation (AT-039)
         if critic_history is not None:
             routing = CycleBoundsGuard._check_delta_escalation(
                 routing,
@@ -286,19 +211,16 @@ class CycleBoundsGuard:
         routing: RoutingDecision,
         iteration_count: dict[str, int],
     ) -> RoutingDecision:
-        """Check differentiated cycle exhaustion per Doc #7 §12.2.
+        """Check differentiated cycle exhaustion scoped to the target node.
 
-        Each counter has its own limit and target next_node. The first
-        exhausted counter wins. Terminal nodes are only overridden when
-        the exhaustion target differs from the current next_node.
-
-        Args:
-            routing: Current RoutingDecision.
-            iteration_count: Current iteration counters.
-
-        Returns:
-            Possibly overridden RoutingDecision.
+        Audit C-04: never override forward/terminal nodes (``publisher``,
+        ``analyst``, ``end``) due to an earlier exhausted refinement cycle.
         """
+        # Forward post-approval nodes and terminal end are never blocked by
+        # earlier refinement cycle exhaustion.
+        if routing.next_node in {"publisher", "analyst", "end"}:
+            return routing
+
         for counter_key, behavior in CYCLE_EXHAUSTION_BEHAVIORS.items():
             limit = CYCLE_LIMITS[counter_key]
             current_val = iteration_count.get(counter_key, 0)
@@ -306,20 +228,15 @@ class CycleBoundsGuard:
             if current_val < limit:
                 continue
 
+            guarded_nodes = _COUNTER_GUARDED_NODES.get(counter_key, frozenset())
+            if routing.next_node not in guarded_nodes:
+                continue
+
             target_node = behavior["next_node"]
             reason_signal = behavior["reason_signal"]
 
-            # Skip if already at a terminal node, UNLESS this exhaustion
-            # targets a different terminal (e.g. human -> end for human_editor).
-            if routing.next_node in {"human", "end"}:
-                if routing.next_node == target_node:
-                    continue
-                # Allow human_editor exhaustion to override "human" -> "end"
-                # and other cross-terminal overrides per spec.
-                # But for most cases, if already at human/end, skip.
-                # Only override if target is different.
-                if counter_key != "human_editor":
-                    continue
+            if routing.next_node == target_node:
+                continue
 
             logger.info(
                 "cycle_exhausted",
@@ -331,7 +248,7 @@ class CycleBoundsGuard:
             return routing.model_copy(
                 update={
                     "next_node": target_node,
-                    "reason": (f"{reason_signal}. Original: {routing.reason}"),
+                    "reason": _clamp_reason(f"{reason_signal}. Original: {routing.reason}"),
                 },
             )
 
@@ -342,24 +259,7 @@ class CycleBoundsGuard:
         routing: RoutingDecision,
         critic_history: Sequence[CriticOutput],
     ) -> RoutingDecision:
-        """Check delta-Critic escalation per AT-039.
-
-        When the improvement between consecutive critic scores is
-        strictly less than 5.0, escalate to human regardless of iteration
-        count. Only applies when at least 2 critic entries exist.
-
-        Args:
-            routing: Current RoutingDecision (possibly already overridden).
-            critic_history: Chronological CriticOutput list.
-
-        Returns:
-            Possibly overridden RoutingDecision.
-        """
-        # AT-039 scope (audit F-31): delta escalation exists to pre-empt
-        # CONTINUING the editor<->critic cycle on a plateau. It must never
-        # hijack terminal/forward routing (publisher/end/human) — doing so
-        # livelocked the approve->publish path whenever the last refinement
-        # gained < 5 points.
+        """Check delta-Critic escalation per AT-039."""
         if routing.next_node not in {"editor", "critic"}:
             return routing
         delta = compute_critic_delta(critic_history)
@@ -375,7 +275,7 @@ class CycleBoundsGuard:
             return routing.model_copy(
                 update={
                     "next_node": "human",
-                    "reason": (
+                    "reason": _clamp_reason(
                         f"Delta-Critic escalation: improvement {delta:.1f} "
                         f"< {_DELTA_CRITIC_THRESHOLD}. "
                         f"Original: {routing.reason}"
@@ -395,21 +295,7 @@ def derive_last_best_draft(
     critic_history: Sequence[CriticOutput],
     draft_history: Sequence[WriterOutput],
 ) -> WriterOutput | None:
-    """Find the draft with the highest critic score (EC-04d).
-
-    Each entry in ``draft_history`` corresponds to the same index in
-    ``critic_history`` (each edit produces one critic evaluation).
-    Returns the ``draft_history`` entry whose matching
-    ``critic_history`` entry has the highest ``overall_score``.
-
-    Args:
-        critic_history: Chronological CriticOutput list.
-        draft_history: Chronological WriterOutput list.
-
-    Returns:
-        Best-scoring ``WriterOutput`` or ``None`` when insufficient
-        data exists.
-    """
+    """Find the draft with the highest critic score (EC-04d)."""
     if not critic_history or not draft_history:
         return None
 
@@ -430,10 +316,6 @@ def derive_last_best_draft(
 # Auto-load external cycle policy on module import
 # ---------------------------------------------------------------------------
 
-# Audit F-35: import-time policy load failures must be LOUD —
-# contextlib.suppress(Exception) hid malformed change-controlled YAML
-# (the policy silently reverted to hardcoded defaults). Import still
-# survives, but never silently.
 try:
     apply_cycle_policy()
 except Exception:

@@ -2,7 +2,7 @@
 
 References:
     - PRD §Data Models — GraphState
-    - HLD §6.1 (GraphState verbatim)
+    - HLD §6.1
     - BR-02, BR-15
 """
 
@@ -20,15 +20,7 @@ _BAD_RIGHT_TYPE_MSG = "messages reducer expects a list, got {}"
 
 
 def _messages_reducer(left: Any, right: Any) -> Any:  # noqa: ANN401
-    """Thin wrapper around ``add_messages`` with input validation.
-
-    LangGraph's ``add_messages`` requires both arguments to be non-None.
-    In an initial state the left side may be ``None``; coerce to ``[]``.
-
-    The right-hand side must be a list (of BaseMessage or compatible
-    objects).  A bare string or other non-list scalar is rejected with
-    TypeError to catch programming errors early.
-    """
+    """Thin wrapper around ``add_messages`` with input validation."""
     if left is None:
         left = []
     if not isinstance(right, list):
@@ -42,20 +34,35 @@ def _overwrite(_old: Any, new: Any) -> Any:  # noqa: ANN401
 
 
 # REDUCERS maps every GraphState field name to its reducer function.
-# Append fields use _messages_reducer (messages) or operator.add (histories).
-# Overwrite fields use the identity _overwrite function.
 REDUCERS: dict[str, Callable[[Any, Any], Any]] = {
-    # Group A: Conversation & user intent
+    # Group A: Conversation & run configuration
     "messages": _messages_reducer,
     "user_demand": _overwrite,
-    # Group B: Current artefacts (overwrite per pass)
+    "thread_id": _overwrite,
+    "post_mode": _overwrite,
+    # Group B: Current artefacts & control flags (overwrite per pass)
     "topic_proposal": _overwrite,
+    "topic_alternatives": _overwrite,
+    "selected_topic_index": _overwrite,
+    "topic_confirmed": _overwrite,
+    "pause_for_topic_selection": _overwrite,
     "research_brief": _overwrite,
     "current_draft": _overwrite,
+    "edited_thread_posts": _overwrite,
     "visual_assets": _overwrite,
+    "visual_references": _overwrite,
+    "visual_attempted": _overwrite,
+    "generate_images": _overwrite,
+    "generate_video": _overwrite,
+    "image_count": _overwrite,
     "safety_report": _overwrite,
+    "safety_agent_enabled": _overwrite,
     "human_approved": _overwrite,
+    "revision_requested": _overwrite,
+    "last_notified_draft_hash": _overwrite,
+    "dry_run": _overwrite,
     "published": _overwrite,
+    "analytics_report": _overwrite,
     "last_best_draft": _overwrite,
     "phase3_enabled": _overwrite,
     # Group C: Append-only histories

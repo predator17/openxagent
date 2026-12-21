@@ -13,6 +13,7 @@ import pytest
 
 from pred17ator.models.user import (
     HumanCheckpointDecision,
+    TopicSelectionDecision,
     UserFeedback,
 )
 
@@ -32,7 +33,7 @@ def _make_feedback(**overrides: object) -> UserFeedback:
         "received_at": _utc_now(),
     }
     defaults.update(overrides)
-    return UserFeedback(**defaults)  # type: ignore[arg-type]
+    return UserFeedback(**defaults)
 
 
 # ---------------------------------------------------------------------------
@@ -184,21 +185,21 @@ class TestHumanCheckpointDecision:
         with pytest.raises(ValidationError, match="Input should be"):
             HumanCheckpointDecision(
                 approved=True,
-                timeout_tier="0",  # type: ignore[arg-type]
+                timeout_tier="0",
             )
 
     @pytest.mark.parametrize("tier", [0, 1, 2, 3])
     def test_timeout_tier_values(self, tier: int) -> None:
-        hcd = HumanCheckpointDecision(approved=True, timeout_tier=tier)  # type: ignore[arg-type]
+        hcd = HumanCheckpointDecision(approved=True, timeout_tier=tier)
         assert hcd.timeout_tier == tier
 
     def test_timeout_tier_invalid_rejected(self) -> None:
         with pytest.raises(ValidationError, match="literal"):
-            HumanCheckpointDecision(approved=True, timeout_tier=4)  # type: ignore[arg-type]
+            HumanCheckpointDecision(approved=True, timeout_tier=4)
 
     @pytest.mark.parametrize("channel", ["telegram", "discord", "slack", "email", "ui"])
     def test_channel_five_values(self, channel: str) -> None:
-        hcd = HumanCheckpointDecision(approved=True, channel=channel)  # type: ignore[arg-type]
+        hcd = HumanCheckpointDecision(approved=True, channel=channel)
         assert hcd.channel == channel
 
     def test_channel_default_ui(self) -> None:
@@ -234,3 +235,32 @@ class TestHumanCheckpointDecision:
         assert restored.feedback.sentiment == "revise"
         assert restored.auto_paused is False
         assert restored.schema_version == "1.0"
+
+    def test_edited_posts_optional(self) -> None:
+        hcd = HumanCheckpointDecision(
+            approved=True,
+            edited_posts=["Edited hook 1/2", "Edited body 2/2"],
+        )
+        assert hcd.edited_posts == ["Edited hook 1/2", "Edited body 2/2"]
+
+
+class TestTopicSelectionDecision:
+    def test_defaults(self) -> None:
+        d = TopicSelectionDecision()
+        assert d.selected_index == 0
+        assert d.custom_title is None
+        assert d.custom_angle is None
+
+    def test_custom_overrides(self) -> None:
+        d = TopicSelectionDecision(
+            selected_index=2,
+            custom_title="Refined Title",
+            custom_angle="Contrarian X angle",
+        )
+        assert d.selected_index == 2
+        assert d.custom_title == "Refined Title"
+        assert d.custom_angle == "Contrarian X angle"
+
+    def test_negative_index_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="greater than or equal to 0"):
+            TopicSelectionDecision(selected_index=-1)

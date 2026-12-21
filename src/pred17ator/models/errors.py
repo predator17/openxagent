@@ -35,33 +35,27 @@ class ErrorEnvelope(StrictModel):
 
 
 # ---------------------------------------------------------------------------
-# Error code registry (Doc #7 §22.1)
+# Error code registry (Doc #7 §22.1 — X-only)
 # ---------------------------------------------------------------------------
 
 ERROR_CODES: frozenset[str] = frozenset(
     {
         "tool.not_allowed",
-        "tool.publisher.medium.rate_limited",
-        "tool.publisher.wechat.rate_limited",
         "tool.publisher.x.rate_limited",
-        "tool.publisher.wechat.censored",
+        "tool.publisher.x.credentials_missing",
         "tool.publisher.auth_failed",
         "llm.timeout",
         "llm.context_too_long",
         "llm.rate_limited",
         "llm.fallback_exhausted",
         "llm.validation_failed",
-        # Audit F-39: distinct non-retryable codes for permanent failures
-        # (auth, bad request) + a transient catch-all — the former
-        # catch-all "llm.fallback_exhausted" is reserved for actual
-        # chain exhaustion.
         "llm.auth_failed",
         "llm.bad_request",
         "llm.provider_error",
         "safety.prompt_injection",
         "safety.pii_leak",
         "safety.toxicity",
-        "safety.wechat_policy",
+        "safety.x_policy",
         "budget.exceeded",
         "cycle.exhausted",
         "human_gate.bypass",
@@ -99,6 +93,10 @@ class ToolError(Pred17atorError):
 
 class ToolNotAllowedError(ToolError):
     """An attempt was made to call a tool not in the BR-14 whitelist."""
+
+
+class CredentialsMissingError(ToolError):
+    """Required API credentials for an external tool are not configured."""
 
 
 class LLMError(ToolError):
@@ -157,35 +155,13 @@ class InjectionGuardUnhealthyError(Pred17atorError):
 
 
 class PhaseNotImplementedError(Pred17atorError):
-    """Routing targeted a node outside the current implementation phase.
-
-    Raised by the Phase-1 graph builder's route function when the
-    Supervisor's ``RoutingDecision.next_node`` selects a node that
-    belongs to a later phase (visual/safety in Phase 2, analyst in
-    Phase 3) and is therefore not registered as a graph node. This
-    surfaces the misconfiguration loudly rather than letting the graph
-    dead-end or silently route to END.
-
-    References:
-        - PRD §Implementation Phases (Phase 1 node set)
-        - HLD §5.2 (analyst edges marked Phase 3)
-    """
+    """Routing targeted a node that is not registered in the compiled graph."""
 
     def __init__(self, node: str) -> None:
-        """Initialise with the un-routable node name.
-
-        Builds an :class:`ErrorEnvelope` (per Pred17atorError contract)
-        and stores the offending node on ``self.node``.
-        """
-        from datetime import UTC, datetime  # noqa: PLC0415
-
+        """Initialise with the un-routable node name."""
         envelope = ErrorEnvelope(
             code="graph.phase_not_implemented",
-            message=(
-                f"Routing targeted node '{node}' which is not wired in "
-                f"this implementation phase (visual/safety are Phase 2, "
-                f"analyst is Phase 3)."
-            ),
+            message=f"Routing targeted node '{node}' which is not wired in this graph.",
             severity="medium",
             retryable=False,
             occurred_at=datetime.now(UTC),

@@ -1,0 +1,401 @@
+"""OpenRouter Image Generation adapter — Google Nano Banana 3.
+
+Generates real raster images via OpenRouter's ``POST /api/v1/images`` endpoint
+using ``google/gemini-nano-banana-3`` (default), verifies image integrity and
+pixel dimensions with Pillow, enforces pre-flight budget caps, and records exact
+spend into ``CostTracker``.
+
+References:
+    - OpenRouter Images API: ``POST https://openrouter.ai/api/v1/images``
+    - PRD US-03 (Visual Artist)
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+from datetime import UTC, datetime
+import io
+import math
+import os
+from pathlib import Path
+import time
+from typing import Any, ClassVar, Literal
+from uuid import uuid4
+
+import httpx
+from PIL import Image
+import structlog
+
+from pred17ator.models.base import CostBreakdown
+from pred17ator.models.errors import (
+    BudgetExceededError,
+    CredentialsMissingError,
+    ErrorEnvelope,
+)
+from pred17ator.models.tools import ImageGenInput, ImageGenOutput, ToolEnvelope
+from pred17ator.models.visual import VisualAsset
+
+logger = structlog.get_logger(__name__)
+
+DEFAULT_IMAGE_MODEL = "google/gemini-nano-banana-3"
+DEFAULT_OPENROUTER_IMAGES_URL = "https://openrouter.ai/api/v1/images"
+_DEFAULT_OUTPUT_DIR = Path("drafts/images")
+_MAX_REFERENCE_IMAGES = 14
+_HTTP_4XX_MIN = 400
+_HTTP_5XX_MIN = 500
+
+_RESOLUTION_ESTIMATE_USD: dict[str, float] = {
+    "0.5K": 0.015,
+    "1K": 0.025,
+    "2K": 0.050,
+    "4K": 0.080,
+}
+
+_ImageMime = Literal["image/png", "image/webp", "image/jpeg"]
+
+_MIME_TO_EXT: dict[str, str] = {
+    "image/png": "png",
+    "image/webp": "webp",
+    "image/jpeg": "jpg",
+}
+
+
+def _detect_image_mime(raw: bytes) -> _ImageMime:
+    """Inspect magic bytes to determine real raster image MIME type."""
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":  # noqa: PLR2004
+        return "image/webp"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    msg = "Downloaded image payload is not a valid PNG, WEBP, or JPEG image"
+    raise ValueError(msg)
+
+
+def _inspect_and_save_image(
+    raw: bytes,
+    output_dir: Path,
+    asset_id: str,
+) -> tuple[Path, _ImageMime, int, int]:
+    """Verify bytes via Pillow, inspect real dimensions, and persist to disk."""
+    mime = _detect_image_mime(raw)
+    with Image.open(io.BytesIO(raw)) as img:
+        img.verify()
+    with Image.open(io.BytesIO(raw)) as img:
+        width, height = img.size
+
+    if width < 1 or height < 1:
+        msg = f"Invalid decoded image dimensions: {width}x{height}"
+        raise ValueError(msg)
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    ext = _MIME_TO_EXT[mime]
+    filepath = output_dir / f"{asset_id}.{ext}"
+    filepath.write_bytes(raw)
+    return filepath, mime, width, height
+
+
+def _extract_response_cost(data: dict[str, Any], fallback_usd: float) -> float:
+    """Extract authoritative USD cost from OpenRouter response usage."""
+    usage = data.get("usage")
+    if isinstance(usage, dict):
+        raw = usage.get("cost")
+        if (
+            isinstance(raw, (int, float))
+            and not isinstance(raw, bool)
+            and math.isfinite(float(raw))
+            and float(raw) >= 0.0
+        ):
+            return float(raw)
+    return fallback_usd
+
+
+class OpenRouterImageAdapter:
+    """Real image generation adapter backed by OpenRouter Google Nano Banana 3.
+
+    Implements the universal ``Tool[ImageGenInput, ImageGenOutput]`` protocol
+    and exposes ``generate_image()`` for direct Studio API regeneration calls.
+    """
+
+    name: ClassVar[str] = "openrouter.image"
+    version: ClassVar[str] = "1.0"
+    input_model: ClassVar[type[ImageGenInput]] = ImageGenInput
+    output_model: ClassVar[type[ImageGenOutput]] = ImageGenOutput
+    is_idempotent: ClassVar[bool] = True
+    idempotency_key_template: ClassVar[str] = "{thread_id}:openrouter.image:{iteration}"
+
+    def __init__(
+        self,
+        *,
+        api_key: str | None = None,
+        model: str = DEFAULT_IMAGE_MODEL,
+        endpoint: str = DEFAULT_OPENROUTER_IMAGES_URL,
+        cost_tracker: Any | None = None,  # noqa: ANN401
+        thread_id: str | None = None,
+        output_dir: Path | str = _DEFAULT_OUTPUT_DIR,
+        client: httpx.AsyncClient | None = None,
+        timeout_s: float = 120.0,
+    ) -> None:
+        """Initialise the OpenRouter image adapter."""
+        self._api_key = api_key
+        self._model = model
+        self._endpoint = endpoint
+        self._cost_tracker = cost_tracker
+        self._thread_id = thread_id
+        self._output_dir = Path(output_dir)
+        self._client = client
+        self._timeout_s = timeout_s
+
+    def _resolve_api_key(self) -> str:
+        """Return configured OpenRouter API key or raise CredentialsMissingError."""
+        key = self._api_key or os.environ.get("OPENROUTER_API_KEY", "").strip()  # noqa: TID251
+        if not key:
+            raise CredentialsMissingError(
+                ErrorEnvelope(
+                    code="tool.publisher.auth_failed",
+                    message="OPENROUTER_API_KEY is not configured for image generation",
+                    severity="high",
+                    retryable=False,
+                    occurred_at=datetime.now(UTC),
+                )
+            )
+        return key
+
+    def _check_preflight_budget(self, thread_id: str, estimated_usd: float) -> None:
+        """Enforce pre-flight budget check before dispatching paid image call."""
+        if self._cost_tracker is None:
+            return
+        try:
+            self._cost_tracker.check_budget(thread_id, estimated_usd=estimated_usd)
+        except TypeError:
+            self._cost_tracker.check_budget(thread_id)
+
+    def _record_cost(
+        self,
+        thread_id: str,
+        cost_usd: float,
+        latency_ms: int,
+    ) -> None:
+        """Record image generation cost into ``cost_tracker``."""
+        if self._cost_tracker is None:
+            return
+        try:
+            self._cost_tracker.record_call(
+                thread_id=thread_id,
+                agent="visual_artist",
+                cost_usd=cost_usd,
+                model=self._model,
+                modality="image",
+                latency_ms=latency_ms,
+                status="ok",
+            )
+        except TypeError:
+            self._cost_tracker.record_call(
+                thread_id=thread_id,
+                agent="visual_artist",
+                cost_usd=cost_usd,
+            )
+
+    async def generate_image(
+        self,
+        prompt: str,
+        *,
+        aspect_ratio: str = "16:9",
+        resolution: str = "1K",
+        style_keywords: list[str] | None = None,
+        reference_image_uris: list[str] | None = None,
+        thread_id: str | None = None,
+    ) -> VisualAsset:
+        """Generate a raster image via OpenRouter Nano Banana 3 and persist to disk.
+
+        Raises:
+            BudgetExceededError: When campaign or global budget cap is breached.
+            CredentialsMissingError: When ``OPENROUTER_API_KEY`` is missing.
+            RuntimeError / ValueError / httpx.HTTPError: On provider or decode errors.
+        """
+        tid = thread_id or self._thread_id or "default"
+        estimated_usd = _RESOLUTION_ESTIMATE_USD.get(resolution, 0.025)
+
+        # Iron-clad pre-flight budget guard BEFORE touching the network.
+        self._check_preflight_budget(tid, estimated_usd)
+        api_key = self._resolve_api_key()
+
+        body: dict[str, Any] = {
+            "model": self._model,
+            "prompt": prompt,
+            "resolution": resolution,
+            "aspect_ratio": aspect_ratio,
+            "background": "opaque",
+            "response_format": "b64_json",
+        }
+        if reference_image_uris:
+            body["image_references"] = list(reference_image_uris)[:_MAX_REFERENCE_IMAGES]
+
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://pred17ator.local",
+            "X-Title": "pred17ator",
+        }
+
+        t0 = time.monotonic()
+        owns_client = self._client is None
+        client = self._client or httpx.AsyncClient(timeout=httpx.Timeout(self._timeout_s))
+        try:
+            resp = await client.post(self._endpoint, json=body, headers=headers)
+            resp.raise_for_status()
+            resp_json: dict[str, Any] = resp.json()
+            raw_bytes = await self._extract_image_bytes(resp_json, client)
+        finally:
+            if owns_client:
+                await client.aclose()
+
+        latency_ms = int((time.monotonic() - t0) * 1000)
+        cost_usd = _extract_response_cost(resp_json, estimated_usd)
+
+        asset_id = uuid4()
+        filepath, mime, width, height = await asyncio.to_thread(
+            _inspect_and_save_image,
+            raw_bytes,
+            self._output_dir,
+            str(asset_id),
+        )
+
+        # Record cost (may raise BudgetExceededError if this call crossed cap).
+        self._record_cost(tid, cost_usd, latency_ms)
+
+        logger.info(
+            "openrouter_image_generated",
+            model=self._model,
+            file=str(filepath),
+            mime_type=mime,
+            width_px=width,
+            height_px=height,
+            cost_usd=cost_usd,
+            latency_ms=latency_ms,
+        )
+
+        return VisualAsset(
+            asset_id=asset_id,
+            kind="image",
+            uri=f"file://{filepath.resolve()}",
+            mime_type=mime,
+            width_px=width,
+            height_px=height,
+            prompt=prompt,
+            reference_image_ids=[],
+            style_keywords=list(style_keywords or []),
+            clip_similarity=1.0,
+            provider=f"openrouter/{self._model}",
+            cost_usd=cost_usd,
+        )
+
+    @staticmethod
+    async def _extract_image_bytes(
+        resp_json: dict[str, Any],
+        client: httpx.AsyncClient,
+    ) -> bytes:
+        """Decode ``b64_json`` or download ``url`` from OpenRouter image response."""
+        items = resp_json.get("data")
+        if not isinstance(items, list) or not items:
+            msg = f"OpenRouter image response missing 'data' entries: {resp_json}"
+            raise ValueError(msg)
+
+        first = items[0]
+        if not isinstance(first, dict):
+            msg = "OpenRouter image response data[0] must be an object"
+            raise TypeError(msg)
+
+        b64_data = first.get("b64_json")
+        if isinstance(b64_data, str) and b64_data.strip():
+            payload_str = b64_data.strip()
+            if payload_str.startswith("data:") and "," in payload_str:
+                payload_str = payload_str.split(",", 1)[1]
+            return base64.b64decode(payload_str)
+
+        url = first.get("url")
+        if isinstance(url, str) and url.strip():
+            if url.startswith("data:") and "," in url:
+                return base64.b64decode(url.split(",", 1)[1])
+            dl = await client.get(url)
+            dl.raise_for_status()
+            return dl.content
+
+        msg = "OpenRouter image response data[0] contains neither 'b64_json' nor 'url'"
+        raise ValueError(msg)
+
+    async def __call__(
+        self,
+        payload: ImageGenInput,
+        *,
+        idempotency_key: str,
+    ) -> ToolEnvelope[ImageGenOutput]:
+        """Execute image generation following the universal Tool protocol.
+
+        ``BudgetExceededError`` is NEVER swallowed — it propagates loudly so
+        budget ceilings cannot be bypassed.
+        """
+        t0 = time.monotonic()
+        tid = self._thread_id or idempotency_key.split(":", 1)[0] or "default"
+        try:
+            asset = await self.generate_image(
+                payload.prompt,
+                aspect_ratio=payload.aspect_ratio,
+                resolution=payload.resolution,
+                style_keywords=payload.style_keywords,
+                reference_image_uris=payload.reference_image_uris,
+                thread_id=tid,
+            )
+        except BudgetExceededError:
+            raise
+        except CredentialsMissingError as exc:
+            logger.warning("openrouter_image_credentials_missing", error=str(exc))
+            return ToolEnvelope[ImageGenOutput](
+                ok=False,
+                error=exc.envelope,
+                cost=CostBreakdown(llm_usd=0.0, media_usd=0.0, total_usd=0.0),
+                latency_ms=int((time.monotonic() - t0) * 1000),
+                idempotency_key=idempotency_key,
+                tool_name=self.name,
+                tool_version=self.version,
+            )
+        except Exception as exc:
+            retryable = True
+            if isinstance(exc, httpx.HTTPStatusError):
+                status = exc.response.status_code
+                retryable = status >= _HTTP_5XX_MIN or status == 429  # noqa: PLR2004
+                if _HTTP_4XX_MIN <= status < _HTTP_5XX_MIN and status != 429:  # noqa: PLR2004
+                    retryable = False
+            logger.warning("openrouter_image_failed", error=str(exc), retryable=retryable)
+            return ToolEnvelope[ImageGenOutput](
+                ok=False,
+                error=ErrorEnvelope(
+                    code="tool.openrouter.image_failed",
+                    message=str(exc)[:500],
+                    severity="medium",
+                    retryable=retryable,
+                    occurred_at=datetime.now(UTC),
+                ),
+                cost=CostBreakdown(llm_usd=0.0, media_usd=0.0, total_usd=0.0),
+                latency_ms=int((time.monotonic() - t0) * 1000),
+                idempotency_key=idempotency_key,
+                tool_name=self.name,
+                tool_version=self.version,
+            )
+
+        latency_ms = int((time.monotonic() - t0) * 1000)
+        return ToolEnvelope[ImageGenOutput](
+            ok=True,
+            value=ImageGenOutput(asset=asset),
+            cost=CostBreakdown(
+                llm_usd=0.0,
+                media_usd=asset.cost_usd,
+                total_usd=asset.cost_usd,
+                model_id=self._model,
+            ),
+            latency_ms=latency_ms,
+            idempotency_key=idempotency_key,
+            tool_name=self.name,
+            tool_version=self.version,
+        )

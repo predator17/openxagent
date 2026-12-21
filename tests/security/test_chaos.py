@@ -1,31 +1,61 @@
-"""Chaos & resilience tests (TASK-047).
+"""Chaos & resilience tests against real infrastructure components.
 
-Injects failures (LLM 5xx, vector DB outage, publisher timeout, supervisor
-crash) and asserts PRD §Error Handling recovery: graceful degradation,
-replay safety, no auto-publish.
-
-References:
-    - PRD §Error Handling
-    - HLD §15
-    - Doc #9 §16
-    - F-17
+Exercises real ``Resilient``, real ``ChromaStore``, real ``XPublisher``,
+and real SQLite-backed ``CostTracker`` under injected failure modes.
 """
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+if TYPE_CHECKING:
+    from pathlib import Path
+
+from pred17ator.memory.chroma_store import ChromaStore
+from pred17ator.models.errors import (
+    BudgetExceededError,
+    CredentialsMissingError,
+    ErrorEnvelope,
+)
+from pred17ator.models.publisher import PublishRequest
+from pred17ator.models.safety import SafetyOutput
+from pred17ator.models.tools import MemoryQueryInput, PublisherInput
+from pred17ator.models.writer import WriterOutput, XThreadAdaptation
+from pred17ator.observability.cost import CostTracker
+from pred17ator.tools.idempotency import reset_ledger
+from pred17ator.tools.publishing import XPublisher
 from pred17ator.tools.resilience import (
     CircuitBreakerConfig,
+    CircuitOpenError,
     Resilient,
     RetryPolicy,
 )
 
 
-class TestLLMFailure:
-    """CHAOS-grok-down-001: LLM 5xx triggers fallback chain."""
+def _make_publish_request(*, dry_run: bool = False) -> PublishRequest:
+    safety = SafetyOutput(passed=True, risk_score=0.05, recommended_action="approve")
+    draft = WriterOutput(
+        draft_markdown="# Chaos Test",
+        x_thread=XThreadAdaptation(thread_posts=["Chaos test post"]),
+        confidence_score=0.9,
+        sources=[],
+    )
+    return PublishRequest(
+        platform="x",
+        draft=draft,
+        visuals=None,
+        safety=safety,
+        idempotency_key="chaos-test",
+        dry_run=dry_run,
+    )
+
+
+class TestLLMFailureAndBudgetProtection:
+    """LLM 5xx triggers retry/circuit-break; BudgetExceededError is never retried."""
 
     @pytest.mark.asyncio
     async def test_llm_5xx_retried_then_circuit_breaks(self) -> None:
@@ -37,106 +67,113 @@ class TestLLMFailure:
             raise TimeoutError("LLM 5xx")
 
         resilient = Resilient(
-            RetryPolicy(max_attempts=2, initial_delay_ms=1),
-            CircuitBreakerConfig(failure_threshold=3),
+            RetryPolicy(
+                max_attempts=2,
+                initial_delay_ms=1,
+                retryable_exceptions=("TimeoutError",),
+            ),
+            CircuitBreakerConfig(failure_threshold=2, recovery_timeout_ms=60_000),
             node_name="critic",
         )
-        with pytest.raises(TimeoutError):
+        for _ in range(2):
+            with pytest.raises(TimeoutError):
+                await resilient.wrap(failing_fn)()
+
+        assert call_count == 4
+        assert resilient.state == "open"
+        with pytest.raises(CircuitOpenError):
             await resilient.wrap(failing_fn)()
-        assert call_count == 2  # retried once
+
+    @pytest.mark.asyncio
+    async def test_budget_exceeded_never_retried(self) -> None:
+        attempts = 0
+
+        async def budget_failing_fn() -> str:
+            nonlocal attempts
+            attempts += 1
+            raise BudgetExceededError(
+                ErrorEnvelope(
+                    code="budget.exceeded",
+                    message="$5 cap exceeded",
+                    severity="high",
+                    retryable=False,
+                    occurred_at=datetime.now(UTC),
+                )
+            )
+
+        resilient = Resilient(
+            RetryPolicy(max_attempts=3, initial_delay_ms=1),
+            CircuitBreakerConfig(failure_threshold=5),
+            node_name="writer",
+        )
+        with pytest.raises(BudgetExceededError):
+            await resilient.wrap(budget_failing_fn)()
+        assert attempts == 1
 
 
 class TestVectorDBOutage:
-    """CHAOS-vector-down-001: Chroma unreachable → graceful degradation."""
+    """Real ChromaStore degrades gracefully to empty output when backend fails."""
 
-    def test_memory_store_graceful_degradation(self) -> None:
-        from pred17ator.memory.chroma_store import MemoryQueryInput
+    def test_real_chroma_store_graceful_degradation(self) -> None:
+        store = ChromaStore()
+        broken_client = MagicMock()
+        broken_client.get_or_create_collection.side_effect = RuntimeError("Chroma unreachable")
+        store._client = broken_client
+        store._collections.clear()
 
-        store = MagicMock()
-        store.query.side_effect = RuntimeError("Chroma unreachable")
-        # The store should not crash the agent; agents catch + degrade.
-        import contextlib
-
-        with contextlib.suppress(RuntimeError):
-            store.query(MemoryQueryInput(field="draft_text", query="test", k=5))
+        result = store.query(MemoryQueryInput(field="draft_text", query="test", k=5))
+        assert result.items == []
+        assert result.distances == []
 
 
-class TestPublisherTimeout:
-    """CHAOS-publisher-001: publisher failure → rollback + retry once."""
+class TestPublisherChaos:
+    """Real XPublisher timeout handling, fail-closed creds, and dry-run safety."""
 
     @pytest.mark.asyncio
-    async def test_publisher_failure_returns_error_envelope(self) -> None:
-        from pred17ator.models.publisher import PublishRequest
-        from pred17ator.models.safety import SafetyOutput
-        from pred17ator.models.tools import PublisherInput
-        from pred17ator.models.writer import (
-            MediumAdaptation,
-            WeChatAdaptation,
-            WriterOutput,
-            XThreadAdaptation,
-        )
-        from pred17ator.tools.publishing.x import XPublisher
-
+    async def test_publisher_timeout_returns_error_and_allows_retry(self) -> None:
+        reset_ledger()
         pub = XPublisher(post_fn=AsyncMock(side_effect=TimeoutError("X timeout")))
+        req = _make_publish_request(dry_run=False)
 
-        safety = SafetyOutput(
-            passed=True,
-            risk_score=0.1,
-            wechat_policy_safe=True,
-            recommended_action="approve",
-        )
-        draft = WriterOutput(
-            draft_markdown="# test",
-            confidence_score=0.9,
-            sources=[],
-            medium=MediumAdaptation(title="T", subtitle="S", tags=["t"]),
-            wechat=WeChatAdaptation(
-                title="T",
-                summary="S",
-                wechat_friendly_hooks=["h"],
-                censorship_safe=True,
-            ),
-            x_thread=XThreadAdaptation(thread_posts=["p"]),
-        )
-        req = PublishRequest(
-            platform="x",
-            draft=draft,
-            visuals=None,
-            safety=safety,
-            idempotency_key="chaos-test",
-        )
-        result = await pub(PublisherInput(request=req), idempotency_key="chaos-test")
+        result = await pub(PublisherInput(request=req), idempotency_key="chaos-x-0")
         assert result.ok is False
+        assert result.error is not None
+        assert result.error.retryable is True
+        reset_ledger()
+
+    @pytest.mark.asyncio
+    async def test_publisher_live_without_creds_fails_closed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        reset_ledger()
+        for var in (
+            "PRED17_X_API_KEY",
+            "PRED17_X_API_SECRET",
+            "PRED17_X_ACCESS_TOKEN",
+            "PRED17_X_ACCESS_TOKEN_SECRET",
+        ):
+            monkeypatch.delenv(var, raising=False)
+
+        pub = XPublisher()
+        with pytest.raises(CredentialsMissingError):
+            await pub(
+                PublisherInput(request=_make_publish_request(dry_run=False)),
+                idempotency_key="chaos-nocreds",
+            )
+        reset_ledger()
 
 
-class TestSupervisorCrashRecovery:
-    """CHAOS-supervisor-crash-001: checkpoint resume after crash."""
+class TestPersistentBudgetCapChaos:
+    """SQLite $5.00 global cap survives process restarts."""
 
-    @pytest.mark.slow
-    def test_checkpoint_exists_after_crash(self) -> None:
-        """The SqliteSaver checkpointer persists state across process restarts."""
-        # This is covered by TASK-027's test_resume_from_disk_checkpoint.
-        # Here we just verify the factory exists + creates successfully.
-        import tempfile
+    def test_global_cap_persists_across_restarts(self, tmp_path: Path) -> None:
+        db = tmp_path / "cost_ledger.sqlite"
+        t1 = CostTracker(db_path=db, global_cap_usd=5.0)
+        t1.record_call("thread-a", "writer", 3.50, model="google/gemini-4-neon")
 
-        from pred17ator.graph.checkpointer import create_sqlite_checkpointer
+        # Simulate process restart with new CostTracker instance on same SQLite DB.
+        t2 = CostTracker(db_path=db, global_cap_usd=5.0)
+        assert t2.get_global_spend() == pytest.approx(3.50)
 
-        with tempfile.TemporaryDirectory() as td:
-            from pathlib import Path
-
-            saver = create_sqlite_checkpointer(Path(td) / "chaos.db")
-            assert saver is not None
-            saver.conn.close()
-
-
-class TestNoAutoPublish:
-    """No content publishes without explicit human approval (BR-01)."""
-
-    @pytest.mark.slow
-    def test_publisher_requires_human_approved(self) -> None:
-        from pred17ator.agents.publisher import Publisher
-
-        # Publisher raises HumanGateBypassError if human_approved != True.
-        # This is verified in TASK-024's test suite. Here we just confirm
-        # the class exists and the gate is enforced.
-        assert callable(Publisher)
+        with pytest.raises(BudgetExceededError):
+            t2.check_budget("thread-b", estimated_usd=1.60)

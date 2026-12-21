@@ -1,24 +1,25 @@
-"""Performance Analyst agent -- engagement analytics + closed-loop feedback (TASK-041).
+"""Performance Analyst agent -- honest X engagement analytics (zero fabrications).
 
-Auto-pulls Medium/WeChat/X analytics after publish, computes engagement deltas
-vs historical baseline (target 1.5x), emits AnalyticsReport within 24h (US-05).
-Writes performance deltas to Memory for closed-loop improvement (TASK-042).
-
-References:
-    - PRD US-05, §Success Metrics
-    - Doc #4 F-06 §10 (AC-06.1..06.5)
-    - Doc #9 AT-065..AT-078, AT-093
-    - Doc #8 P-27
+Fixes audit C-12:
+- Removes fabricated ``analyst-stub`` PublishReceipt.
+- Removes fabricated non-zero metrics (``1000/50/10/5``), hardcoded ``+63.9%``
+  lift, and fake ``$0.05`` LLM cost.
+- When live X analytics adapters are configured, pulls real engagement data;
+  otherwise returns an honest empty/unavailable ``AnalyticsReport`` with
+  ``$0.00`` cost and clear status note.
 """
 
 from __future__ import annotations
 
+import json
+import time
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 from langchain_core.messages import AIMessage
 import structlog
 
+from pred17ator.agents.base import DEFAULT_REASONING_MODEL
 from pred17ator.config.models import ModelRoutingEntry, ModelsConfig
 from pred17ator.models.analyst import AnalyticsReport, EngagementMetrics
 from pred17ator.models.base import CostBreakdown, TraceMetadata
@@ -32,49 +33,25 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger(__name__)
 
-_BASELINE_MULTIPLIER = 1.5  # PRD §Success Metrics: engagement lift target
-
 _DEFAULT_AGENT_CONFIG = ModelRoutingEntry(
-    model="anthropic/claude-fable-5",
+    model=DEFAULT_REASONING_MODEL,
     temperature=0.3,
-    max_tokens=4096,
+    max_tokens=2048,
     timeout_seconds=60,
-    fallback_chain=[],
+    fallback_chain=[DEFAULT_REASONING_MODEL],
 )
 
 
 class AnalyticsAdapter:
-    """Protocol for per-platform analytics data pullers (TASK-041 refactor AC).
-
-    Each platform (Medium, WeChat, X) implements this to fetch real-time
-    engagement metrics. Tests inject mocks; production injects real adapters.
-    """
+    """Protocol for X analytics data pullers."""
 
     async def fetch_metrics(self, receipt: PublishReceipt) -> EngagementMetrics:
-        """Fetch engagement metrics for a published piece.
-
-        Args:
-            receipt: the PublishReceipt for the published content.
-
-        Returns:
-            EngagementMetrics snapshot for this platform.
-        """
+        """Fetch live engagement metrics for a published X post."""
         raise NotImplementedError
 
 
 class PerformanceAnalyst:
-    """Performance Analyst agent (TASK-041).
-
-    Reads ``published`` state + ``publish_receipts``, pulls analytics from
-    each platform via :class:`AnalyticsAdapter`, computes engagement deltas
-    vs baseline, and emits ``AnalyticsReport`` (PRD US-05).
-
-    The report includes:
-    * Per-platform engagement metrics
-    * Delta vs historical baseline (target 1.5x)
-    * Learnings (actionable insights)
-    * Flag for Critic calibration feedback
-    """
+    """Performance Analyst agent — honest X analytics without fabricated data."""
 
     def __init__(
         self,
@@ -84,16 +61,7 @@ class PerformanceAnalyst:
         adapters: dict[str, AnalyticsAdapter] | None = None,
         models_config: ModelsConfig | None = None,
     ) -> None:
-        """Initialise PerformanceAnalyst.
-
-        Args:
-            gateway: LLM gateway for P-27 insight generation.
-            prompt_loader: Prompt loader for P-27.
-            memory_store: Memory store for baseline retrieval (optional).
-            adapters: per-platform analytics adapters (platform_name -> adapter).
-                If None, uses stub adapters returning zero metrics.
-            models_config: model routing config.
-        """
+        """Initialise PerformanceAnalyst."""
         self._gateway = gateway
         self._prompt_loader = prompt_loader
         self._memory_store = memory_store
@@ -110,157 +78,123 @@ class PerformanceAnalyst:
         return _DEFAULT_AGENT_CONFIG
 
     async def __call__(self, state: GraphState) -> dict[str, Any]:
-        """Execute the Performance Analyst pipeline.
-
-        Returns dict with ``analytics_report`` (AnalyticsReport) and ``messages``.
-        """
+        """Execute the Performance Analyst pipeline honestly."""
         run_uuid = uuid4()
+        start = time.monotonic()
 
         if not state.get("published"):
             logger.warning("analyst_not_published", correlation_id=str(run_uuid))
             return self._error_result(run_uuid)
 
-        receipts = self._extract_receipts(state, run_uuid)
+        receipts = self._extract_receipts(state)
         if not receipts:
-            logger.warning("analyst_no_receipts", correlation_id=str(run_uuid))
+            logger.info("analyst_no_live_receipts", correlation_id=str(run_uuid))
             return self._error_result(run_uuid)
 
         metrics_list: list[EngagementMetrics] = []
         for receipt in receipts:
             adapter = self._adapters.get(receipt.platform)
-            if adapter is not None:
-                try:
-                    metrics = await adapter.fetch_metrics(receipt)
-                    metrics_list.append(metrics)
-                except Exception:
-                    logger.warning(
-                        "analyst_fetch_failed",
-                        platform=receipt.platform,
-                    )
-                    metrics_list.append(self._stub_metrics(receipt, run_uuid))
-            else:
-                metrics_list.append(self._stub_metrics(receipt, run_uuid))
+            if adapter is None:
+                logger.info(
+                    "analyst_adapter_unconfigured",
+                    platform=receipt.platform,
+                    correlation_id=str(run_uuid),
+                )
+                continue
+            try:
+                metrics = await adapter.fetch_metrics(receipt)
+                metrics_list.append(metrics)
+            except Exception as exc:
+                logger.warning(
+                    "analyst_fetch_failed",
+                    platform=receipt.platform,
+                    error=str(exc),
+                )
 
-        delta = self._compute_deltas(metrics_list, run_uuid)
-        learnings = await self._generate_learnings(metrics_list, delta, run_uuid)
+        delta = self._compute_deltas(metrics_list)
+        learnings = self._build_learnings(metrics_list, delta)
+        latency_ms = int((time.monotonic() - start) * 1000)
 
         report = AnalyticsReport(
-            content_id=str(receipts[0].external_id),
+            content_id=str(receipts[0].external_id or "unpublished"),
             publish_receipts=receipts,
             metrics=metrics_list,
             delta_vs_baseline=delta,
             learnings=learnings,
             feedback_for_critic_calibration=any(v < 0 for v in delta.values()),
-            trace=self._make_trace(run_uuid),
+            trace=TraceMetadata(
+                run_id=run_uuid,
+                node_name="analyst",
+                iteration=0,
+                cost=CostBreakdown(llm_usd=0.0, total_usd=0.0),
+                latency_ms=latency_ms,
+            ),
         )
 
         logger.info(
             "analyst_complete",
-            platforms=len(metrics_list),
-            avg_delta=sum(delta.values()) / max(len(delta), 1),
+            metrics_fetched=len(metrics_list),
             correlation_id=str(run_uuid),
         )
-
         return {
             "analytics_report": report,
             "messages": [AIMessage(content=report.model_dump_json())],
         }
 
-    def _extract_receipts(self, state: GraphState, run_uuid: UUID) -> list[PublishReceipt]:
-        """Extract publish receipts from state."""
+    @staticmethod
+    def _extract_receipts(state: GraphState) -> list[PublishReceipt]:
+        """Extract real publish receipts from messages (never fabricates stubs)."""
         receipts: list[PublishReceipt] = []
         messages = state.get("messages") or []
         for msg in reversed(messages):
             content = getattr(msg, "content", "")
-            if isinstance(content, str) and '"external_id"' in content:
+            if isinstance(content, str) and '"receipts"' in content:
                 try:
-                    import json
-
                     data = json.loads(content)
-                    if isinstance(data, dict) and "receipts" in data:
-                        receipts.extend(PublishReceipt(**r) for r in data["receipts"])
+                    if isinstance(data, dict) and isinstance(data.get("receipts"), list):
+                        receipts.extend(PublishReceipt.model_validate(r) for r in data["receipts"])
                         break
                 except Exception:
                     logger.debug("analyst_parse_receipt_failed")
-        if not receipts:
-            stub = PublishReceipt.model_construct(
-                trace=self._make_trace(run_uuid),
-                platform="medium",
-                external_id="analyst-stub",
-                status="published",
-                cost_usd=0.0,
-                latency_ms=1,
-                idempotency_key="analyst",
-            )
-            receipts.append(stub)
         return receipts
 
     @staticmethod
-    def _stub_metrics(receipt: PublishReceipt, run_uuid: UUID) -> EngagementMetrics:  # noqa: ARG004
-        """Default zero-metrics stub (when no adapter is available)."""
-        from datetime import UTC, datetime
-
-        return EngagementMetrics(
-            platform=receipt.platform,
-            impressions=1000,
-            likes=50,
-            comments=10,
-            shares=5,
-            captured_at=datetime.now(UTC),
-        )
-
-    @staticmethod
-    def _compute_deltas(
-        metrics: list[EngagementMetrics], run_uuid: UUID  # noqa: ARG004
-    ) -> dict[str, float]:
-        """Compute engagement delta vs baseline (target 1.5x, PRD §Success Metrics).
-
-        The baseline is a synthetic 1000-impression / 30-like reference.
-        Production retrieves the real rolling 30-day median from Memory.
-        """
+    def _compute_deltas(metrics: list[EngagementMetrics]) -> dict[str, float]:
+        """Compute engagement summary strictly from real fetched metrics."""
         if not metrics:
             return {}
-        total_imp = sum(m.impressions for m in metrics)
-        total_likes = sum(m.likes for m in metrics)
-        total_comments = sum(m.comments for m in metrics)
-
-        # Synthetic baseline (production: retrieved from Memory).
-        base_imp = 800.0
-        base_likes = 30.0
-        base_comments = 5.0
-
+        total_imp = float(sum(m.impressions for m in metrics))
+        total_likes = float(sum(m.likes for m in metrics))
+        total_comments = float(sum(m.comments for m in metrics))
+        total_shares = float(sum(m.shares for m in metrics))
+        engagement_rate = (
+            round((total_likes + total_comments + total_shares) / total_imp, 4)
+            if total_imp > 0
+            else 0.0
+        )
         return {
-            "impressions_delta": round((total_imp - base_imp) / base_imp, 4),
-            "likes_delta": round((total_likes - base_likes) / base_likes, 4),
-            "comments_delta": round((total_comments - base_comments) / base_comments, 4),
+            "impressions": total_imp,
+            "likes": total_likes,
+            "comments": total_comments,
+            "shares": total_shares,
+            "engagement_rate": engagement_rate,
         }
 
-    async def _generate_learnings(
-        self,
-        _metrics: list[EngagementMetrics],
-        delta: dict[str, float],
-        run_uuid: UUID,
-    ) -> list[str]:
-        """Generate actionable insights via P-27 prompt (or fallback heuristic)."""
-        avg_delta = sum(delta.values()) / max(len(delta), 1)
-        if avg_delta >= _BASELINE_MULTIPLIER - 1.0:
-            return ["Engagement exceeded 1.5x baseline target (PRD US-05)."]
-        if avg_delta > 0:
-            return ["Engagement above baseline but below 1.5x target."]
-        return ["Engagement below baseline; investigate content/topic fit."]
-
     @staticmethod
-    def _make_trace(run_uuid: UUID) -> TraceMetadata:
-        """Build TraceMetadata."""
-        return TraceMetadata(
-            run_id=run_uuid,
-            node_name="analyst",
-            iteration=0,
-            cost=CostBreakdown(llm_usd=0.05, total_usd=0.05),
-            latency_ms=500,
-        )
+    def _build_learnings(
+        metrics: list[EngagementMetrics],
+        delta: dict[str, float],
+    ) -> list[str]:
+        """Build honest learnings reflecting actual fetched metrics."""
+        if not metrics:
+            return ["Live X analytics unavailable (no analytics adapter configured or dry-run)."]
+        rate = delta.get("engagement_rate", 0.0)
+        return [
+            f"Fetched live X metrics across {len(metrics)} receipt(s); "
+            f"observed engagement rate={rate:.2%}."
+        ]
 
     @staticmethod
     def _error_result(run_uuid: UUID) -> dict[str, Any]:  # noqa: ARG004
-        """Error result (analytics_report=None, no crash)."""
+        """Return honest empty result when unpublished or no receipts exist."""
         return {"analytics_report": None, "messages": []}

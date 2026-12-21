@@ -3,12 +3,6 @@
 Implements the semver-based config resolution algorithm and CHANGELOG
 validation gate (BR-19).  All config models use ``extra="forbid"``
 (R-CFG-02) and ``frozen=True`` (immutability after load).
-
-References:
-    - PRD Configuration Versioning
-    - Doc #6 sections 16, 18
-    - BR-05, BR-19
-    - ADR-0016
 """
 
 from pred17ator.config.exceptions import (
@@ -23,6 +17,7 @@ from pred17ator.config.loader import (
 )
 from pred17ator.config.models import (
     AnyConfigModel,
+    CheckpointerConfig,
     CostConfig,
     CriticThresholdsConfig,
     CycleBoundsConfig,
@@ -33,23 +28,19 @@ from pred17ator.config.models import (
     ModelsConfig,
     RoutingConfig,
     RoutingRule,
-    SafetyCnComplianceConfig,
-    SafetyCnConfig,
-    SafetyCnKeywordConfig,
-    SafetyCnSentimentConfig,
     SafetyThresholdsConfig,
     ThresholdsConfig,
     TopicSelectorThresholdsConfig,
+    VisualProviderEntry,
+    VisualProvidersConfig,
     VisualThresholdsConfig,
     WriterThresholdsConfig,
 )
 
 __all__ = [
-    # Config models
     "AnyConfigModel",
-    # Loader class
+    "CheckpointerConfig",
     "ConfigLoader",
-    # Exceptions
     "ConfigNotFoundError",
     "ConfigValidationError",
     "CostConfig",
@@ -63,16 +54,13 @@ __all__ = [
     "ModelsConfig",
     "RoutingConfig",
     "RoutingRule",
-    "SafetyCnComplianceConfig",
-    "SafetyCnConfig",
-    "SafetyCnKeywordConfig",
-    "SafetyCnSentimentConfig",
     "SafetyThresholdsConfig",
     "ThresholdsConfig",
     "TopicSelectorThresholdsConfig",
+    "VisualProviderEntry",
+    "VisualProvidersConfig",
     "VisualThresholdsConfig",
     "WriterThresholdsConfig",
-    # Convenience functions
     "get_config",
     "validate_changelog",
 ]

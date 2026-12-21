@@ -43,7 +43,7 @@ class RoutingDecision(VersionedModel):
     rule_id: str | None = None
     fallback_to_llm: bool = False
     cost_so_far_usd: float = Field(ge=0.0, default=0.0)
-    cost_cap_usd: float = Field(ge=0.0, default=20.0)
+    cost_cap_usd: float = Field(ge=0.0, default=5.0)
 
     @field_validator("re_invoke_nodes")
     @classmethod

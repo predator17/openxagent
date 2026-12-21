@@ -74,7 +74,7 @@ class TestInjectionVerdictInvalid:
 
     def test_invalid_verdict(self) -> None:
         with pytest.raises(ValidationError):
-            InjectionVerdict(verdict="maybe", score=0.5)  # type: ignore[arg-type]
+            InjectionVerdict(verdict="maybe", score=0.5)
 
     def test_extra_field_forbidden(self) -> None:
         with pytest.raises(ValidationError):
@@ -85,7 +85,7 @@ class TestInjectionVerdictInvalid:
             InjectionVerdict(
                 verdict="block",
                 score=0.8,
-                categories=("not_a_real_category",),  # type: ignore[arg-type]
+                categories=("not_a_real_category",),
             )
 
 
@@ -97,7 +97,7 @@ class TestInjectionVerdictProperties:
             v = InjectionVerdict(
                 verdict="block",
                 score=0.9,
-                categories=(cat,),  # type: ignore[arg-type]
+                categories=(cat,),
             )
             assert cat in v.categories
 

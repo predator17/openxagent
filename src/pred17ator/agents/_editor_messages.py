@@ -80,7 +80,7 @@ def build_p08_messages(
     return [{"role": m.role, "content": m.content} for m in rendered.messages]
 
 
-def build_p08b_messages(
+def build_p08b_messages(  # noqa: PLR0917
     prompt_loader: PromptLoader,
     draft: WriterOutput,
     sanitized_feedback: str,

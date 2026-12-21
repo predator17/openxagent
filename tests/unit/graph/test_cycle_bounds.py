@@ -222,14 +222,29 @@ class TestCycleExhaustion:
 
     # -- multiple exhausted counters --
 
-    def test_first_exhausted_wins(self) -> None:
-        """When multiple counters are exhausted, the first checked wins."""
-        routing = _make_routing(next_node="writer")
+    def test_first_exhausted_wins_for_matching_cycle(self) -> None:
+        """Exhaustion only applies to the counter guarding next_node (Audit C-04)."""
+        routing = _make_routing(next_node="editor")
         ic = _make_iteration_count(editor_critic=3, researcher=2, safety=2)
         result = CycleBoundsGuard.check(routing, ic)
-        # editor_critic is checked first -> human with editor_critic signal
         assert result.next_node == "human"
         assert "cycle_exhausted_editor_critic" in result.reason
+
+    def test_exhausted_cycles_never_override_publisher_or_analyst(self) -> None:
+        """Audit C-04 regression: exhausted editor/researcher/safety must NEVER hijack publisher."""
+        ic = _make_iteration_count(editor_critic=3, researcher=2, safety=2, human_editor=5)
+        for terminal in ("publisher", "analyst", "end"):
+            routing = _make_routing(next_node=terminal)
+            result = CycleBoundsGuard.check(routing, ic)
+            assert result.next_node == terminal
+
+    def test_long_reason_clamped_to_400_chars(self) -> None:
+        """Override reason never violates RoutingDecision.reason max_length=400."""
+        routing = _make_routing(next_node="editor", reason="r" * 390)
+        ic = _make_iteration_count(editor_critic=3)
+        result = CycleBoundsGuard.check(routing, ic)
+        assert result.next_node == "human"
+        assert len(result.reason) <= 400
 
     # -- no exhaustion --
 
@@ -407,10 +422,9 @@ class TestEdgeCases:
         assert CYCLE_EXHAUSTION_BEHAVIORS["safety"]["next_node"] == "human"
 
     def test_node_to_counter_mapping_complete(self) -> None:
-        """NODE_TO_COUNTER maps all cycle-tracked nodes."""
+        """NODE_TO_COUNTER counts editor (not critic) for editor_critic (Audit C-04)."""
         assert NODE_TO_COUNTER == {
             "editor": "editor_critic",
-            "critic": "editor_critic",
             "researcher": "researcher",
             "safety": "safety",
             "human": "human_editor",

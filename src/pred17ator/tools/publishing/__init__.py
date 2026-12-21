@@ -1,14 +1,15 @@
-"""pred17ator tools publishing package — platform adapters.
+"""pred17ator tools publishing package — X-only publisher adapter.
 
 Public API:
-    MediumPublisher -- Medium API adapter (Phase 1).
-    MediumPublisherStub -- Legacy stub (kept for backward compat).
+    XPublisher -- X (Twitter) API v2 adapter with honest dry-run and fail-closed live posting.
+    CredentialsMissingError -- Raised when live X publishing lacks credentials.
 """
 
-from pred17ator.tools.publishing.medium import MediumPublisher
-from pred17ator.tools.publishing.stub import MediumPublisherStub
+from pred17ator.models.errors import CredentialsMissingError
+from pred17ator.tools.publishing.x import XPublisher, XPublisherStub
 
 __all__ = [
-    "MediumPublisher",
-    "MediumPublisherStub",
+    "CredentialsMissingError",
+    "XPublisher",
+    "XPublisherStub",
 ]

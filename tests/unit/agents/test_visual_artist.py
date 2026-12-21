@@ -1,124 +1,102 @@
-"""Visual Artist agent tests (TASK-030).
+"""Visual Artist agent tests -- Nano Banana 3 (images) + Veo 3.1 Lite (video).
 
-Covers ACs:
-    (a) reference images passed to grok_imagine tool
-    (b) VisualOutput populated with assets + CLIP scores
-    (c) face-of-real-person guard refuses generation (EC-03a)
-    (d) replay returns identical outputs
-
-Mock policy: mocked LLMGateway.complete + mocked grok_imagine/clip tools
-(MagicMock returning canned GrokImagineOutput/ClipSimilarityOutput). No
-live calls.
-
-References:
-    - PRD US-03
-    - Doc #4 F-03 (AC-03.1..03.5, EC-03a)
-    - ADR-0004 (CLIP >= 0.85)
+Verifies:
+- Cold-start compatibility (`reference_uris=[]` succeeds without CLIP refs).
+- Primary `openrouter.image` -> fallback `llm.image_gen` & `openrouter.video` -> `ffmpeg.video`.
+- Real `P-13.visual_artist.image_prompt` rendering with `google/gemini-4-neon`.
+- `attached_tweet_index`, `visual_attempted=True`, `BudgetExceededError` propagation,
+  real cost aggregation, and EC-03a face-of-real-person guard.
 """
 
 from __future__ import annotations
 
-import os
-
-os.environ.pop("PRED17_VISUAL_PROVIDER", None)
-os.environ["PRED17_VISUAL_PROVIDER"] = "grok.imagine"
-
+import json
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
 import pytest
 
 from pred17ator.agents.visual_artist import VisualArtist
-from pred17ator.models.base import CostBreakdown, TraceMetadata
-from pred17ator.models.tools import (  # noqa: F401 -- used in type refs
-    ClipSimilarityOutput,
-    GrokImagineOutput,
-)
+from pred17ator.models.base import CostBreakdown
+from pred17ator.models.errors import BudgetExceededError, ErrorEnvelope
 from pred17ator.models.visual import VisualAsset, VisualOutput
-from pred17ator.models.writer import WriterOutput
+from pred17ator.models.writer import WriterOutput, XThreadAdaptation
 from pred17ator.safety.injection_guard import InjectionGuard
 
-_TRACE = TraceMetadata(
-    run_id=UUID("00000000-0000-0000-0000-000000000030"),
-    node_name="test",
-    iteration=0,
-    cost=CostBreakdown(llm_usd=0.0, total_usd=0.0),
-    latency_ms=1,
-)
-
-
-# ---------------------------------------------------------------------------
-# Fixture helpers
-# ---------------------------------------------------------------------------
+if TYPE_CHECKING:
+    from pred17ator.graph.state import GraphState
 
 
 def _writer_output(markdown: str = "# AI Agents\n\n## Intro\n\nBody.\n") -> WriterOutput:
-    from pred17ator.models.writer import (
-        MediumAdaptation,
-        WeChatAdaptation,
-        XThreadAdaptation,
-    )
-
     return WriterOutput(
         draft_markdown=markdown,
-        medium=MediumAdaptation(title="T", subtitle="S", tags=["ai"]),
-        wechat=WeChatAdaptation(
-            title="T", summary="S", wechat_friendly_hooks=["h"], censorship_safe=True
-        ),
-        x_thread=XThreadAdaptation(thread_posts=["p"]),
+        x_thread=XThreadAdaptation(thread_posts=["Post 1", "Post 2"]),
         confidence_score=0.9,
-        sources=["https://example.com"],
+        sources=["https://x.com/test"],
     )
 
 
-def _visual_asset(
+def _image_asset(
     uri: str = "file:///tmp/img1.png",
     clip: float = 0.90,
     asset_id: UUID | None = None,
+    provider: str = "openrouter.image",
 ) -> VisualAsset:
     return VisualAsset(
         asset_id=asset_id or uuid4(),
         kind="image",
         uri=uri,
         mime_type="image/png",
-        width_px=1024,
-        height_px=1024,
-        prompt="a diagram",
+        width_px=1376,
+        height_px=768,
+        prompt="Editorial diagram",
         clip_similarity=clip,
-        provider="grok-imagine",
+        provider=provider,
         cost_usd=0.04,
     )
 
 
-def _mock_gateway(prompts: list[str] | None = None) -> AsyncMock:
-    """Mock gateway returning a JSON list of image prompts."""
+def _video_asset(
+    uri: str = "file:///tmp/clip.mp4",
+    provider: str = "openrouter.video",
+) -> VisualAsset:
+    return VisualAsset(
+        asset_id=uuid4(),
+        kind="video",
+        uri=uri,
+        mime_type="video/mp4",
+        duration_s=4.0,
+        prompt="4s motion graphic",
+        clip_similarity=1.0,
+        provider=provider,
+        cost_usd=0.12,
+    )
+
+
+def _mock_gateway(prompts: list[str] | None = None, video_prompt: str | None = None) -> AsyncMock:
     gw = AsyncMock()
-    prompts = prompts or ["prompt 1", "prompt 2", "prompt 3"]
+    payload: dict[str, Any] = {"prompts": prompts or ["prompt 1", "prompt 2"]}
+    if video_prompt:
+        payload["video_prompt"] = video_prompt
     resp = MagicMock()
-    resp.content = prompts
-    resp.model_used = "x-ai/grok-4.3"
-    resp.cost = CostBreakdown(llm_usd=0.04, total_usd=0.04)
+    resp.content = json.dumps(payload)
+    resp.model_used = "google/gemini-4-neon"
+    resp.cost = CostBreakdown(llm_usd=0.005, total_usd=0.005)
     resp.finish_reason = "stop"
     resp.fallback_chain_used = []
     gw.complete.return_value = resp
     return gw
 
 
-def _mock_grok_tool(clip_score: float = 0.90) -> AsyncMock:
-    """Mock grok.imagine tool returning a canned VisualAsset."""
+def _mock_tool(asset: VisualAsset) -> AsyncMock:
     tool = AsyncMock()
-    asset = _visual_asset(clip=clip_score)
-    tool.return_value = SimpleNamespace(
-        ok=True,
-        value=SimpleNamespace(asset=asset),
-    )
+    tool.return_value = SimpleNamespace(ok=True, value=SimpleNamespace(asset=asset))
     return tool
 
 
-def _mock_clip_tool(score: float = 0.90) -> AsyncMock:
-    """Mock clip.similarity tool returning a canned score."""
+def _mock_clip_tool(score: float = 0.92) -> AsyncMock:
     tool = AsyncMock()
     tool.return_value = SimpleNamespace(
         ok=True,
@@ -127,34 +105,27 @@ def _mock_clip_tool(score: float = 0.90) -> AsyncMock:
     return tool
 
 
-def _mock_tool_registry(grok: AsyncMock | None = None, clip: AsyncMock | None = None) -> MagicMock:
-    """Mock ToolRegistry resolving grok.imagine + clip.similarity."""
+def _mock_registry(tools: dict[str, Any]) -> MagicMock:
     reg = MagicMock()
-    grok = grok or _mock_grok_tool()
-    clip = clip or _mock_clip_tool()
 
     def resolve(name: str, **kwargs: Any) -> Any:  # noqa: ARG001
-        if name == "grok.imagine":
-            return grok
-        if name == "clip.similarity":
-            return clip
-        raise ValueError("unknown tool")
+        if name in tools:
+            return tools[name]
+        raise ValueError(f"unknown tool: {name}")
 
     reg.resolve = resolve
     return reg
 
 
 def _mock_memory(refs: list[str] | None = None) -> MagicMock:
-    """Mock MemoryStore returning reference image URIs."""
     store = MagicMock()
-    refs = refs or ["file:///ref1.png", "file:///ref2.png"]
     result = MagicMock()
-    result.items = [{"metadata": {"uri": r}, "document": ""} for r in refs]
+    result.items = [{"metadata": {"uri": r}, "document": ""} for r in (refs or [])]
     store.query.return_value = result
     return store
 
 
-def _mock_prompt_loader() -> MagicMock:
+def _mock_loader() -> MagicMock:
     loader = MagicMock()
     rendered = MagicMock()
     rendered.messages = [
@@ -166,194 +137,140 @@ def _mock_prompt_loader() -> MagicMock:
 
 
 def _state(
+    *,
     draft: WriterOutput | None = None,
     references: list[str] | None = None,
-) -> dict[str, Any]:
+    generate_images: bool = True,
+    generate_video: bool = False,
+    image_count: int = 2,
+) -> GraphState:
     return {
         "current_draft": draft or _writer_output(),
-        "visual_references": references,
+        "visual_references": references or [],
+        "generate_images": generate_images,
+        "generate_video": generate_video,
+        "image_count": image_count,
         "messages": [],
-        "iteration_count": {
-            "editor_critic": 0,
-            "researcher": 0,
-            "human_editor": 0,
-            "safety": 0,
-        },
+        "iteration_count": {"editor_critic": 0, "researcher": 0, "human_editor": 0, "safety": 0},
     }
 
 
-os.environ.pop("PRED17_VISUAL_PROVIDER", None)
-os.environ["PRED17_VISUAL_PROVIDER"] = "grok.imagine"
-
-
 def _make_artist(
-    gateway=None,
-    memory=None,
-    tools=None,
-    loader=None,
-    guard=None,
+    *,
+    gateway: Any = None,
+    memory: Any = None,
+    tools: Any = None,
+    loader: Any = None,
 ) -> VisualArtist:
+    default_tools = _mock_registry(
+        {
+            "openrouter.image": _mock_tool(_image_asset()),
+            "clip.similarity": _mock_clip_tool(),
+        }
+    )
     return VisualArtist(
         gateway=gateway or _mock_gateway(),
-        memory_store=memory or _mock_memory(),
-        tool_registry=tools or _mock_tool_registry(),
-        prompt_loader=loader or _mock_prompt_loader(),
-        injection_guard=guard or InjectionGuard(),
+        memory_store=memory or _mock_memory([]),
+        tool_registry=tools or default_tools,
+        prompt_loader=loader or _mock_loader(),
+        injection_guard=InjectionGuard(),
     )
 
 
-# ---------------------------------------------------------------------------
-# AC (a) — reference images passed to grok_imagine
-# ---------------------------------------------------------------------------
-
-
-class TestReferenceImagesPassed:
-    """AC-a: reference images from Memory are passed to the grok tool."""
-
+class TestVisualArtistColdStartAndOpenRouter:
     @pytest.mark.asyncio
-    async def test_reference_uris_passed_to_grok(self) -> None:
-        refs = ["file:///ref1.png", "file:///ref2.png", "file:///ref3.png"]
-        grok = _mock_grok_tool()
-        artist = _make_artist(memory=_mock_memory(refs), tools=_mock_tool_registry(grok=grok))
-        await artist(_state(references=refs))
-        # The grok tool was called with reference_image_uris = refs.
-        assert grok.called
-        call_input = grok.call_args[0][0]
-        assert set(call_input.reference_image_uris) == set(refs)
-
-
-# ---------------------------------------------------------------------------
-# AC (b) — VisualOutput populated
-# ---------------------------------------------------------------------------
-
-
-class TestVisualOutputPopulated:
-    """AC-b: VisualOutput is populated with assets + CLIP scores."""
-
-    @pytest.mark.asyncio
-    async def test_visual_output_has_assets(self) -> None:
-        artist = _make_artist()
-        result = await artist(_state())
-        vo = result.get("visual_assets")
-        assert vo is not None
-        assert isinstance(vo, VisualOutput)
-        assert len(vo.assets) >= 1
-        assert vo.avg_clip_similarity >= 0.0
-
-    @pytest.mark.asyncio
-    async def test_clip_score_from_tool(self) -> None:
-        clip = _mock_clip_tool(score=0.92)
-        artist = _make_artist(tools=_mock_tool_registry(clip=clip))
-        result = await artist(_state())
-        vo = result["visual_assets"]
-        assert vo.assets[0].clip_similarity == pytest.approx(0.92)
-        assert vo.style_consistency_passed is True
-
-    @pytest.mark.asyncio
-    async def test_no_draft_returns_none(self) -> None:
-        artist = _make_artist()
-        result = await artist({"messages": [], "iteration_count": {}})
-        assert result["visual_assets"] is None
-
-
-# ---------------------------------------------------------------------------
-# AC (c) — face-of-real-person guard (EC-03a)
-# ---------------------------------------------------------------------------
-
-
-class TestFaceGuard:
-    """AC-c / EC-03a: face-of-real-person guard refuses generation."""
-
-    @pytest.mark.asyncio
-    async def test_face_guard_triggers(self) -> None:
-        draft = _writer_output(markdown="# Article about a real person face\n\nContent.")
-        artist = _make_artist()
-        result = await artist(_state(draft=draft))
-        assert result["visual_assets"] is None
-        msg = result["messages"][0].content
-        assert "face_guard_triggered" in msg
-
-    @pytest.mark.asyncio
-    async def test_no_face_proceeds(self) -> None:
-        draft = _writer_output(markdown="# AI Agents Overview\n\nNo faces here.")
-        artist = _make_artist()
-        result = await artist(_state(draft=draft))
-        assert result["visual_assets"] is not None
-
-
-# ---------------------------------------------------------------------------
-# AC (d) — replay determinism
-# ---------------------------------------------------------------------------
-
-
-class TestReplayDeterminism:
-    """AC-d: replaying the same state + same mocks → identical outputs."""
-
-    @pytest.mark.asyncio
-    async def test_replay_produces_identical_assets(self) -> None:
-        # Fixed UUIDs + fixed mock returns → deterministic output.
-        fixed_id = UUID("00000000-0000-0000-0000-0000000000aa")
-        grok = _mock_grok_tool()
-        # Override the asset to have a fixed UUID.
-        fixed_asset = _visual_asset(asset_id=fixed_id, clip=0.90)
-        grok.return_value = SimpleNamespace(
-            ok=True,
-            value=SimpleNamespace(asset=fixed_asset),
+    async def test_cold_start_without_reference_images_succeeds(self) -> None:
+        """Audit C-07/H-09: empty Chroma + empty visual_references works cleanly."""
+        img_tool = _mock_tool(_image_asset())
+        loader = _mock_loader()
+        artist = _make_artist(
+            memory=_mock_memory([]),
+            tools=_mock_registry({"openrouter.image": img_tool}),
+            loader=loader,
         )
-        artist1 = _make_artist(tools=_mock_tool_registry(grok=grok))
-        artist2 = _make_artist(tools=_mock_tool_registry(grok=grok))
-        state = _state()
-        r1 = await artist1(state)
-        r2 = await artist2(state)
-        vo1, vo2 = r1["visual_assets"], r2["visual_assets"]
-        assert vo1 is not None and vo2 is not None
-        assert vo1.assets[0].asset_id == vo2.assets[0].asset_id
-        assert vo1.avg_clip_similarity == vo2.avg_clip_similarity
-        assert vo1.assets[0].uri == vo2.assets[0].uri
-
-
-class TestMiniMaxFallbackWiring:
-    """TASK-032 (AC-03.3): Grok->MiniMax fallback is wired into the agent."""
+        result = await artist(_state(references=[]))
+        assert result["visual_attempted"] is True
+        vo = result["visual_assets"]
+        assert isinstance(vo, VisualOutput)
+        assert len(vo.assets) == 2
+        assert vo.style_consistency_passed is True
+        assert vo.assets[0].attached_tweet_index == 0
+        assert vo.assets[1].attached_tweet_index == 1
+        assert vo.trace.cost.llm_usd == pytest.approx(0.005)
+        assert vo.trace.cost.media_usd == pytest.approx(0.08)
+        assert loader.render.call_args[0][0] == "P-13.visual_artist.image_prompt"
 
     @pytest.mark.asyncio
-    async def test_minimax_fallback_used_when_grok_unavailable(self) -> None:
-        """minimax.video registered + Grok fails -> generation falls back to MiniMax."""
-        # Grok raises (simulated 5xx/NotImplementedError) so the agent
-        # falls back to MiniMax (TASK-032, AC-03.3).
-        grok = AsyncMock()
-        grok.side_effect = NotImplementedError("grok unavailable")
-        minimax = AsyncMock()
-        # The fallback produces an image asset (provider stays grok-imagine
-        # per the VisualAsset validator; fallback_used is the signal).
-        minimax_asset = _visual_asset(clip=0.88)
-        minimax.return_value = SimpleNamespace(ok=True, value=SimpleNamespace(asset=minimax_asset))
-        reg = MagicMock()
-
-        def resolve(name: str, **kwargs: Any) -> Any:  # noqa: ARG001
-            if name == "grok.imagine":
-                return grok
-            if name == "clip.similarity":
-                return _mock_clip_tool(0.88)
-            if name == "minimax.video":
-                return minimax
-            raise ValueError("unknown tool")
-
-        reg.resolve = resolve
-        artist = _make_artist(tools=reg)
-        result = await artist(_state())
+    async def test_reference_uris_passed_and_clip_scored(self) -> None:
+        refs = ["file:///ref1.png", "file:///ref2.png"]
+        img_tool = _mock_tool(_image_asset())
+        clip_tool = _mock_clip_tool(0.93)
+        artist = _make_artist(
+            memory=_mock_memory(refs),
+            tools=_mock_registry({"openrouter.image": img_tool, "clip.similarity": clip_tool}),
+        )
+        result = await artist(_state(references=refs))
+        call_input = img_tool.call_args[0][0]
+        assert set(call_input.reference_image_uris) == set(refs)
         vo = result["visual_assets"]
-        # MiniMax produced an asset → fallback_used reflected on the output.
+        assert vo.assets[0].clip_similarity == pytest.approx(0.93)
+
+    @pytest.mark.asyncio
+    async def test_openrouter_video_generated_when_requested(self) -> None:
+        img_tool = _mock_tool(_image_asset())
+        vid_tool = _mock_tool(_video_asset())
+        artist = _make_artist(
+            gateway=_mock_gateway(prompts=["img prompt"], video_prompt="4s animated chart"),
+            tools=_mock_registry({"openrouter.image": img_tool, "openrouter.video": vid_tool}),
+        )
+        result = await artist(_state(generate_images=True, generate_video=True, image_count=1))
+        vo = result["visual_assets"]
+        assert len(vo.assets) == 2
+        assert {a.kind for a in vo.assets} == {"image", "video"}
+        assert vo.trace.cost.media_usd == pytest.approx(0.16)
+
+    @pytest.mark.asyncio
+    async def test_fallback_to_llm_image_gen_when_openrouter_fails(self) -> None:
+        failing = AsyncMock(side_effect=RuntimeError("openrouter 503"))
+        svg_fallback = _mock_tool(_image_asset(provider="llm.image_gen"))
+        artist = _make_artist(
+            tools=_mock_registry({"openrouter.image": failing, "llm.image_gen": svg_fallback}),
+        )
+        result = await artist(_state(image_count=1))
+        vo = result["visual_assets"]
         assert vo is not None
-        assert len(vo.assets) >= 1
         assert vo.fallback_used is True
 
     @pytest.mark.asyncio
-    async def test_no_fallback_when_minimax_not_registered(self) -> None:
-        """Without a minimax.video tool, primary-only generation runs (no orchestrator)."""
-        grok = _mock_grok_tool(0.90)
-        reg = _mock_tool_registry(grok=grok)  # no minimax.video registered
-        artist = _make_artist(tools=reg)
-        result = await artist(_state())
-        vo = result["visual_assets"]
-        assert vo is not None
-        assert vo.fallback_used is False
+    async def test_budget_exceeded_propagates(self) -> None:
+        from datetime import UTC, datetime
+
+        err = BudgetExceededError(
+            ErrorEnvelope(
+                code="budget.exceeded",
+                message="Cap $5.00 reached",
+                severity="high",
+                retryable=False,
+                occurred_at=datetime.now(UTC),
+            )
+        )
+        failing = AsyncMock(side_effect=err)
+        artist = _make_artist(tools=_mock_registry({"openrouter.image": failing}))
+        with pytest.raises(BudgetExceededError):
+            await artist(_state(image_count=1))
+
+
+class TestFaceGuardAndNoDraft:
+    @pytest.mark.asyncio
+    async def test_face_guard_triggers_and_marks_attempted(self) -> None:
+        draft = _writer_output(markdown="# Article about a real person face\n\nContent.")
+        result = await _make_artist()(_state(draft=draft))
+        assert result["visual_assets"] is None
+        assert result["visual_attempted"] is True
+        assert "face_guard_triggered" in result["messages"][0].content
+
+    @pytest.mark.asyncio
+    async def test_no_draft_returns_none_and_marks_attempted(self) -> None:
+        result = await _make_artist()({"messages": [], "iteration_count": {}})
+        assert result["visual_assets"] is None
+        assert result["visual_attempted"] is True

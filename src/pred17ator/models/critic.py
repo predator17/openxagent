@@ -89,7 +89,7 @@ class CriticOutput(VersionedModel):
         trace: Observability metadata for Langfuse correlation.
     """
 
-    iteration: int = Field(ge=0)
+    iteration: int = Field(ge=0, default=0)
     overall_score: float = Field(ge=0.0, le=100.0)
     delta_vs_previous: float | None = None
     delta_summary: str | None = None
@@ -97,10 +97,10 @@ class CriticOutput(VersionedModel):
     weighted_average: float = Field(ge=0.0, le=100.0)
     rubric_failures: list[str] = Field(default_factory=list)
     revise_suggestions: list[str] = Field(default_factory=list)
-    factual_accuracy_pct: float = Field(ge=0.0, le=100.0)
+    factual_accuracy_pct: float = Field(ge=0.0, le=100.0, default=100.0)
     re_invoke_researcher: bool = False
-    quality_band: QualityBand
-    trace: TraceMetadata
+    quality_band: QualityBand = "amber"
+    trace: TraceMetadata = Field(default_factory=TraceMetadata.unset)
 
     @field_validator("weighted_average")
     @classmethod

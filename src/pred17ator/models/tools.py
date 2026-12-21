@@ -79,21 +79,12 @@ class ToolEnvelope(StrictModel, Generic[Out_]):
 
 @runtime_checkable
 class Tool(Protocol, Generic[In_, Out_]):
-    """Universal tool protocol — every external side-effect implements this.
-
-    Attributes:
-        name: Globally unique snake_case identifier.
-        version: SemVer string.
-        input_model: Pydantic model class for validated input.
-        output_model: Pydantic model class for validated output.
-        is_idempotent: True for tools that mutate external state.
-        idempotency_key_template: Format string per Doc #6 §17.
-    """
+    """Universal tool protocol — every external side-effect implements this."""
 
     name: ClassVar[str]
     version: ClassVar[str]
-    input_model: ClassVar[type[In_]]  # type: ignore[misc]
-    output_model: ClassVar[type[Out_]]  # type: ignore[misc]
+    input_model: ClassVar[type[In_]]
+    output_model: ClassVar[type[Out_]]
     is_idempotent: ClassVar[bool]
     idempotency_key_template: ClassVar[str]
 
@@ -166,24 +157,30 @@ class XSearchOutput(StrictModel):
     rate_limit_remaining: int
 
 
-# --- §19.2 Grok Imagine ---
+# --- §19.2 Image & Video Generation (Nano Banana 3 / Veo 3.1 Lite) ---
 
 
-class GrokImagineInput(StrictModel):
-    """Input for Grok Imagine image generation (Doc #7 §19.2)."""
+class ImageGenInput(StrictModel):
+    """Input for image/video generation adapters (cold-start compatible)."""
 
     prompt: str
-    reference_image_uris: list[str] = Field(min_length=1, max_length=5)
+    reference_image_uris: list[str] = Field(default_factory=list, max_length=14)
     style_keywords: list[str] = Field(default_factory=list)
-    aspect_ratio: Literal["1:1", "16:9", "9:16", "4:5"] = "1:1"
+    aspect_ratio: Literal["1:1", "16:9", "9:16", "4:5", "3:4", "4:3"] = "16:9"
     kind: Literal["image", "video"] = "image"
     duration_s: float | None = Field(ge=1.0, le=30.0, default=None)
+    resolution: str = "1K"
 
 
-class GrokImagineOutput(StrictModel):
-    """Output of Grok Imagine image generation (Doc #7 §19.2)."""
+class ImageGenOutput(StrictModel):
+    """Output of image/video generation adapters."""
 
     asset: VisualAsset
+
+
+# Backward-compatible aliases during migration.
+GrokImagineInput = ImageGenInput
+GrokImagineOutput = ImageGenOutput
 
 
 # --- §19.3 Publisher adapters ---
@@ -209,7 +206,7 @@ class SafetyModerationInput(StrictModel):
 
     text: str
     images: list[str] = Field(default_factory=list)  # asset URIs
-    target_platform: Platform
+    target_platform: Platform = "x"
     language: LangCode = "en"
 
 
@@ -220,11 +217,6 @@ class SafetyModerationOutput(StrictModel):
 
 
 # --- §19.5 CLIP Similarity Checker ---
-
-
-# ADR-0035: Generic aliases (GrokImagine names kept for backward compat).
-ImageGenInput = GrokImagineInput
-ImageGenOutput = GrokImagineOutput
 
 
 class ClipSimilarityInput(StrictModel):

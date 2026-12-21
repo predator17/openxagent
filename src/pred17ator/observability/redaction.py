@@ -91,13 +91,16 @@ _RE_IPV4 = re.compile(r"(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)")
 # MAC address — six hex octets separated by colons
 _RE_MAC = re.compile(r"[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}")
 
-# IPv6 — compressed and full forms
+# IPv6 — compressed and full forms (boundary-guarded; never matches C++/Python :: tokens)
 _RE_IPV6 = re.compile(
-    r"(?:(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}"
-    r"|(?:[0-9a-fA-F]{1,4}:){1,7}:"
-    r"|(?:[0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}"
+    r"(?<![0-9a-zA-Z_:])(?:"
+    r"(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}"
+    r"|(?:[0-9a-fA-F]{1,4}:){2,6}:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,4}"
+    r"|(?:[0-9a-fA-F]{1,4}:){2,7}:"
     r"|::(?:[0-9a-fA-F]{1,4}:){0,5}[0-9a-fA-F]{1,4}"
-    r"|::)"
+    r"|(?:[0-9a-fA-F]{1,4}:){1,5}:(?:[0-9a-fA-F]{1,4}:){1,5}[0-9a-fA-F]{1,4}"
+    r"|(?:[0-9a-fA-F]{0,3}[0-9][0-9a-fA-F]{0,3})::(?:[0-9a-fA-F]{1,4}:){0,5}[0-9a-fA-F]{1,4}"
+    r")(?![0-9a-zA-Z_:])"
 )
 
 # Credit card — 13-19 digit sequences

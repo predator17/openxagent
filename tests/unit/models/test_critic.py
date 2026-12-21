@@ -34,7 +34,7 @@ _FROZEN_WEIGHTS = [0.25, 0.20, 0.20, 0.15, 0.10, 0.05, 0.05]
 
 def _make_rubric() -> list[RubricScore]:
     return [
-        RubricScore(dimension=d, weight=w, score=80.0, rationale="x" * 20, evidence=[])  # type: ignore[arg-type]
+        RubricScore(dimension=d, weight=w, score=80.0, rationale="x" * 20, evidence=[])
         for d, w in zip(_FROZEN_DIMENSIONS, _FROZEN_WEIGHTS, strict=True)
     ]
 
@@ -68,13 +68,13 @@ class TestRubricScore:
 
     @pytest.mark.parametrize("dim", _FROZEN_DIMENSIONS)
     def test_dimension_seven_values(self, dim: str) -> None:
-        rs = RubricScore(dimension=dim, weight=0.1, score=50.0, rationale="x" * 20)  # type: ignore[arg-type]
+        rs = RubricScore(dimension=dim, weight=0.1, score=50.0, rationale="x" * 20)
         assert rs.dimension == dim
 
     def test_invalid_dimension_rejected(self) -> None:
         with pytest.raises(ValidationError, match="literal"):
             RubricScore(
-                dimension="invalid_dim",  # type: ignore[arg-type]
+                dimension="invalid_dim",
                 weight=0.1,
                 score=50.0,
                 rationale="x" * 20,
@@ -242,7 +242,7 @@ class TestCriticOutput:
         ]
         rest = [
             RubricScore(
-                dimension=d,  # type: ignore[arg-type]
+                dimension=d,
                 weight=w,
                 score=50.0,
                 rationale="z" * 20,
@@ -390,7 +390,7 @@ class TestCriticOutput:
             weighted_average=wa,
             rubric=rubric,
             factual_accuracy_pct=90.0,
-            quality_band=band,  # type: ignore[arg-type]
+            quality_band=band,
             trace=_trace(),
         )
         assert co.quality_band == band
@@ -405,7 +405,7 @@ class TestCriticOutput:
                 weighted_average=wa,
                 rubric=rubric,
                 factual_accuracy_pct=90.0,
-                quality_band="blue",  # type: ignore[arg-type]
+                quality_band="blue",
                 trace=_trace(),
             )
 
@@ -641,7 +641,7 @@ class TestCriticOutput:
                 factual_accuracy_pct=90.0,
                 quality_band="green",
                 trace=_trace(),
-                delta_summary=42,  # type: ignore[arg-type]
+                delta_summary=42,
             )
 
     def test_delta_summary_in_json_roundtrip(self) -> None:

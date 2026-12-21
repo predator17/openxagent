@@ -1,89 +1,114 @@
 ---
 # config/routing-v1.0.yaml
-# Supervisor deterministic routing rules (FR-12.1).
-# Version: 1.0
-# Source: PRD Supervisor Design; Doc 4 FR-12.1
-# Updated: TASK-022 — cycle-aware Editor-Critic rules (HLD §7.1)
+# Supervisor deterministic routing rules (FR-12.1) — X-only full pipeline.
+# Priority order: higher number wins (strictly descending).
+# Fixes audit C-02/C-03/C-04/C-05 priority inversions and adds visual,
+# safety, topic_checkpoint, and critic->researcher re-invocation rules.
 
 rules:
-  - condition: "has_draft == false and research_complete == true"
-    next_node: "writer"
-    priority: 10
-    description: "Research done, no draft yet -> write"
-
-  - condition: "has_draft == true and last_node == 'critic' and critic_score < critic_spearman_min and editor_iterations < editor_critic_limit and delta_critic_pct >= 5"
-    next_node: "editor"
-    priority: 9
-    description: "Critic scored below target, DeltaCritic >= 5%, editor rounds remaining -> refine"
-
-  - condition: "has_draft == true and last_node == 'editor' and critic_score < critic_spearman_min and editor_iterations < editor_critic_limit"
-    next_node: "critic"
-    priority: 85
-    description: "Editor just ran, draft needs re-evaluation by critic"
-
-  - condition: "has_draft == true and critic_score < critic_spearman_min and critic_has_run == true and (last_node != 'critic' or delta_critic_pct < 5 or editor_iterations >= editor_critic_limit)"
-    next_node: "human"
-    priority: 8
-    description: "Critic below target but can't continue cycle -> human escalation"
-
-  - condition: "has_draft == true and (not critic_has_run or critic_score < critic_spearman_min)"
-    next_node: "critic"
-    priority: 7
-    description: "Draft not yet evaluated or below quality threshold -> critic"
-
-  - condition: "safety_approved == false and safety_checked == false and human_approved == false and safety_agent_enabled == true"
-    next_node: "safety"
-    priority: 6
-    description: "Content not yet safety-checked (Phase 2; gated by safety_agent_enabled — the safety node is un-wired in Phase 1 and routing to it raises PhaseNotImplementedError; audit F-28)"
-
-  - condition: "has_draft and critic_has_run and not safety_checked and not human_approved and (critic_score >= critic_spearman_min or editor_iterations >= editor_critic_limit)"
-    next_node: "human"
-    priority: 65
-    description: "Phase 1: no Safety Agent — route Critic to Human when quality met or cycle exhausted (HLD 5.3). Phase 2 safety_report supersedes."
-
-  - condition: "safety_approved == true and human_approved == false"
-    next_node: "human"
-    priority: 5
-    description: "Safety passed, awaiting human approval"
-
-  - condition: "human_approved == true and published == false"
-    next_node: "publisher"
-    priority: 4
-    description: "Human approved, ready to publish"
+  - condition: "published == true and phase3_enabled == true and analytics_complete == false"
+    next_node: "analyst"
+    priority: 100
+    description: "Published with Phase 3 analytics enabled -> run performance analyst"
 
   - condition: "published == true"
     next_node: "end"
-    priority: 35
-    description: "Phase 1: published — terminate (no Performance Analyst until Phase 3)"
+    priority: 95
+    description: "Published (and analytics done or disabled) -> terminate"
 
-  - condition: "human_reviewed == true and human_approved == false and last_feedback_revise == false"
+  - condition: "human_rejected == true and human_approved == false and last_feedback_revise == false"
     next_node: "end"
-    priority: 50
-    description: "Human reviewed and rejected/paused (not revise) -> terminate run awaiting manual restart (audit F-29 — closes the reject loop that forced UI state fabrication)"
+    priority: 90
+    description: "Human explicitly rejected or auto-paused -> terminate cleanly"
+
+  - condition: "human_approved == true and published == false"
+    next_node: "publisher"
+    priority: 85
+    description: "Human approved -> dispatch to X publisher"
 
   - condition: "has_draft == true and human_approved == false and last_feedback_revise == true and human_editor_iterations < human_editor_limit"
     next_node: "editor"
-    priority: 45
-    description: "Human requested revision — re-enter Editor (HLD §5.3 feedback path)"
+    priority: 80
+    description: "Human requested revision -> apply user feedback in editor"
 
-  - condition: "published == true and phase3_enabled == true"
-    next_node: "analyst"
-    priority: 3
-    description: "Published + Phase 3 enabled -> run performance analysis (gated by phase3_enabled so the higher-priority P35 end rule wins in Phase 1/2)"
+  - condition: "has_draft == true and last_node == 'editor'"
+    next_node: "critic"
+    priority: 75
+    description: "Editor finished revising draft -> re-evaluate with critic"
 
-  - condition: "has_draft == false and research_complete == false and topic_selected == true"
+  - condition: "has_draft == true and visuals_requested == true and has_visuals == false and visual_attempted == false"
+    next_node: "visual"
+    priority: 70
+    description: "Draft ready and visuals requested -> generate images/video"
+
+  - condition: "has_draft == true and last_node == 'critic' and re_invoke_researcher == true and researcher_iterations < researcher_limit"
     next_node: "researcher"
-    priority: 2
-    description: "Topic selected, need research before writing"
+    priority: 65
+    description: "Critic flagged factual inaccuracy -> re-invoke researcher (P-07)"
+
+  - condition: "has_draft == true and last_node == 'researcher'"
+    next_node: "editor"
+    priority: 64
+    description: "Researcher patched citations -> editor incorporates fixes into draft"
+
+  - condition: "has_draft == true and critic_has_run == false"
+    next_node: "critic"
+    priority: 60
+    description: "Draft not yet evaluated -> run quality critic"
+
+  - condition: "has_draft == true and last_node == 'critic' and critic_score < critic_spearman_min and editor_iterations < editor_critic_limit and delta_critic_pct >= 5"
+    next_node: "editor"
+    priority: 55
+    description: "Critic below target with >= 5pt delta and editor rounds remaining -> refine"
+
+  - condition: "has_draft == true and critic_has_run == true and safety_agent_enabled == true and safety_checked == false and human_approved == false"
+    next_node: "safety"
+    priority: 50
+    description: "Draft evaluated by critic -> run X content safety gate"
+
+  - condition: "has_draft == true and safety_checked == true and safety_action == 'revise' and last_node == 'safety' and safety_iterations < safety_limit"
+    next_node: "editor"
+    priority: 48
+    description: "Safety requested revision and safety budget remains -> editor"
+
+  - condition: "has_draft == true and safety_checked == true and safety_action == 'block' and human_approved == false"
+    next_node: "human"
+    priority: 47
+    description: "Safety blocked draft -> escalate to human review"
+
+  - condition: "has_draft == true and critic_has_run == true and human_approved == false and (safety_approved == true or safety_agent_enabled == false)"
+    next_node: "human"
+    priority: 45
+    description: "Safety passed (or disabled) -> human review checkpoint"
+
+  - condition: "has_draft == true and critic_has_run == true and critic_score < critic_spearman_min and human_approved == false"
+    next_node: "human"
+    priority: 40
+    description: "Critic below target and cycle cannot continue -> escalate to human"
+
+  - condition: "has_draft == false and research_complete == true"
+    next_node: "writer"
+    priority: 30
+    description: "Research complete, no draft yet -> write X post/thread"
+
+  - condition: "has_draft == false and research_complete == false and topic_selected == true and (pause_for_topic_selection == false or topic_confirmed == true)"
+    next_node: "researcher"
+    priority: 20
+    description: "Topic confirmed -> run researcher"
+
+  - condition: "topic_selected == true and pause_for_topic_selection == true and topic_confirmed == false"
+    next_node: "topic_checkpoint"
+    priority: 15
+    description: "Topic proposals generated -> pause for user angle selection"
 
   - condition: "topic_selected == false and trends_scanned == true"
     next_node: "topic"
-    priority: 1
-    description: "Trends scanned, no topic selected yet"
+    priority: 10
+    description: "Trends scanned -> generate ranked topic proposals"
 
   - condition: "trends_scanned == false"
     next_node: "scout"
-    priority: 0
-    description: "Trends not yet scanned"
+    priority: 5
+    description: "Trends not yet scanned -> run scout"
 
 default_node: "scout"

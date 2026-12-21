@@ -24,8 +24,6 @@ from pred17ator.models.routing import RoutingDecision
 from pred17ator.models.safety import SafetyOutput
 from pred17ator.models.user import HumanCheckpointDecision, UserFeedback
 from pred17ator.models.writer import (
-    MediumAdaptation,
-    WeChatAdaptation,
     WriterOutput,
     XThreadAdaptation,
 )
@@ -49,7 +47,7 @@ def _rubric_score(dimension: str, score: float) -> RubricScore:
         "visual_synergy": 0.05,
     }
     return RubricScore(
-        dimension=dimension,  # type: ignore[arg-type]
+        dimension=dimension,
         weight=weights[dimension],
         score=score,
         rationale=f"Rationale for {dimension}.",
@@ -83,13 +81,6 @@ def _critic_output(score: float = 85.0) -> CriticOutput:
 def _writer_output() -> WriterOutput:
     return WriterOutput(
         draft_markdown="# Test\n\nContent.\n",
-        medium=MediumAdaptation(title="T", subtitle="S", tags=["t"]),
-        wechat=WeChatAdaptation(
-            title="T",
-            summary="S",
-            wechat_friendly_hooks=["h"],
-            censorship_safe=True,
-        ),
         x_thread=XThreadAdaptation(thread_posts=["Post"]),
         confidence_score=0.85,
         sources=["https://example.com"],
@@ -101,7 +92,6 @@ def _safety_output() -> SafetyOutput:
     return SafetyOutput(
         passed=True,
         risk_score=0.1,
-        wechat_policy_safe=True,
         recommended_action="approve",
         trace=_TRACE,
     )
@@ -135,7 +125,7 @@ def _mock_registry() -> MagicMock:
     from pred17ator.tools.notifications import NotificationReceipt
 
     registry = MagicMock()
-    envelope = ToolEnvelope(
+    envelope: ToolEnvelope[NotificationReceipt] = ToolEnvelope(
         ok=True,
         value=NotificationReceipt(channel="telegram"),
         cost=CostBreakdown(llm_usd=0.0, total_usd=0.0),
@@ -270,25 +260,22 @@ class TestHumanTimeout:
         # NEVER auto-published (BR-01)
         assert not getattr(timer, "auto_approved", False)
 
-    def test_timer_with_wechat_blocks_even_at_tier_3(self) -> None:
-        """WeChat platform always blocks, even at tier 3 timeout."""
+    def test_timer_blocks_even_at_tier_3(self) -> None:
+        """X platform always blocks (auto-pauses) at tier 3 timeout — never auto-approves."""
         from pred17ator.graph.escalation_timer import EscalationTimer
 
         timer = EscalationTimer(
             escalation_minutes=[30, 60, 120],
             now=lambda: _T0,
-            wechat_always_requires_approval=True,
         )
         timer.start(now_fn=lambda: _T0)
 
-        # Full timeout with WeChat
         tier = timer.check_escalation(
             now_fn=lambda: _T0 + timedelta(minutes=120),
-            platform="wechat",
+            platform="x",
         )
 
         assert tier == 3
         assert timer.auto_paused
-        assert timer.wechat_always_requires_approval
         # Never auto-approve
         assert not getattr(timer, "auto_approved", False)

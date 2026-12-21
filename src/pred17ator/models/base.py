@@ -1,6 +1,6 @@
 """Pydantic v2 base classes — StrictModel, VersionedModel, TraceMetadata.
 
-Defines the strict-mode wrappers required by Doc #7 §3 for all domain models.
+Defines the validated immutable wrappers required by Doc #7 §3 for all domain models.
 
 References:
     - PRD §Data Models & Schemas
@@ -53,7 +53,7 @@ UTCDatetime = Annotated[
     AfterValidator(_ensure_utc),
 ]
 
-# Type aliases (Doc #7 §4) -------------------------------------------------
+# Type aliases (Doc #7 §4 — X-only unified platform) -----------------------
 type ContentId = str
 type ThreadId = str
 _ITERATION_KEY_VALUES: tuple[str, str, str, str] = (
@@ -64,12 +64,13 @@ _ITERATION_KEY_VALUES: tuple[str, str, str, str] = (
 )
 
 type IterationKey = Literal["editor_critic", "researcher", "human_editor", "safety"]
-type Platform = Literal["medium", "wechat", "x"]
+type Platform = Literal["x"]
 type Severity = Literal["low", "medium", "high"]
 type SafetyAction = Literal["approve", "revise", "block"]
 type NextNode = Literal[
     "scout",
     "topic",
+    "topic_checkpoint",
     "researcher",
     "writer",
     "visual",
@@ -87,12 +88,14 @@ type QualityBand = Literal["red", "amber", "green"]
 
 
 class StrictModel(BaseModel):
-    """Project-wide Pydantic v2 base.
+    """Project-wide immutable Pydantic v2 base.
 
     Invariants:
       * extra="forbid" — unknown fields raise ValidationError.
       * frozen=True — instances are immutable; updates use evolve().
-      * strict=True — no implicit type coercion.
+      * strict=False — permits safe JSON coercion (e.g., ISO strings -> datetime,
+        UUID strings -> UUID) for LLM and HTTP payloads while still rejecting
+        invalid types and unknown fields.
       * populate_by_name=True — alias-aware deserialisation.
       * validate_assignment=True — catches mutations on unfrozen subclasses.
       * validate_default=True — default values are validated.
@@ -101,9 +104,6 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
-        # strict=False: allow Pydantic to coerce string UUID/datetime to proper
-        # types. LLMs return JSON with string values; strict=True rejects these.
-        # The extra="forbid" constraint still prevents unknown fields.
         strict=False,
         populate_by_name=True,
         validate_assignment=True,
@@ -140,7 +140,7 @@ class VersionedModel(StrictModel):
 
 
 class CostBreakdown(StrictModel):
-    """LiteLLM-tracked cost for a single agent invocation."""
+    """Tracked cost for a single agent or tool invocation."""
 
     llm_usd: float = Field(ge=0)
     media_usd: float = Field(ge=0, default=0.0)
@@ -159,7 +159,7 @@ class CostBreakdown(StrictModel):
 
 
 class TraceMetadata(StrictModel):
-    """Embedded into every agent output for Langfuse correlation (HLD §13)."""
+    """Embedded into every agent output for observability correlation (HLD §13)."""
 
     run_id: UUID
     parent_run_id: UUID | None = None
@@ -185,9 +185,9 @@ class Citation(StrictModel):
 
     url: str
     title: str
-    accessed_at: UTCDatetime
-    snippet: str = Field(max_length=500)
-    source_type: Literal["web", "x", "wechat", "rss", "internal_memory"]
+    accessed_at: UTCDatetime = Field(default_factory=lambda: datetime.now(UTC))
+    snippet: str = Field(default="", max_length=500)
+    source_type: Literal["web", "x", "rss", "internal_memory"] = "x"
 
 
 def evolve[M: StrictModel](model: M, **kwargs: Any) -> M:  # noqa: ANN401

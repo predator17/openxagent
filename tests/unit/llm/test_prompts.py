@@ -139,7 +139,7 @@ class TestVariableSpec:
         strict=False (set during E2E testing to allow LLM JSON coercion)
         means "yes"/"no"/"true"/"false" strings coerce to bool.
         """
-        spec = VariableSpec(name="x", type="str", required="yes")  # type: ignore[arg-type]
+        spec = VariableSpec(name="x", type="str", required="yes")
         assert spec.required is True
 
 
@@ -164,7 +164,7 @@ class TestMessageSpec:
     def test_invalid_role_rejected(self) -> None:
         """MessageSpec rejects invalid roles."""
         with pytest.raises(pydantic.ValidationError):
-            MessageSpec(role="assistant", content="Bad")  # type: ignore[arg-type]
+            MessageSpec(role="assistant", content="Bad")
 
     def test_frozen(self) -> None:
         """MessageSpec instances are immutable."""
@@ -343,9 +343,9 @@ class TestYamlLoading:
         assert pf.agent == "topic"
 
     def test_load_p09_writer(self, loader: PromptLoader) -> None:
-        """Loading P-09.writer.draft_medium works."""
-        pf = loader.load("P-09.writer.draft_medium")
-        assert pf.id == "P-09.writer.draft_medium"
+        """Loading P-09.writer.draft_x works."""
+        pf = loader.load("P-09.writer.draft_x")
+        assert pf.id == "P-09.writer.draft_x"
         assert pf.agent == "writer"
         assert pf.temperature == 0.7
 
@@ -559,8 +559,8 @@ class TestJinja2Rendering:
             # Jinja2 UndefinedError is raised internally
             tmp_loader.render("P-TEST.test.strict", known_var="hello")
 
-    def test_autoescape_enabled(self, tmp_loader: PromptLoader) -> None:
-        """Autoescape is enabled -- HTML in variables is escaped."""
+    def test_autoescape_disabled_preserves_quotes_and_json(self, tmp_loader: PromptLoader) -> None:
+        """autoescape=False preserves raw quotes/ampersands/JSON for LLM prompts."""
         root = tmp_loader._root
         lockfile = tmp_loader._lockfile
         _write_prompt(
@@ -582,19 +582,32 @@ class TestJinja2Rendering:
                 "fallback_chain": [],
                 "variables": [
                     {"name": "user_input", "type": "str", "required": True},
+                    {
+                        "name": "items",
+                        "type": "list",
+                        "required": False,
+                        "default": [],
+                        "sanitize": "strip_control+pii_redact",
+                    },
                 ],
                 "messages": [
-                    {"role": "user", "content": "{{ user_input }}"},
+                    {"role": "user", "content": "{{ user_input }} | {{ items }}"},
                 ],
             },
         )
         _write_lock(lockfile, {"P-TEST.test.escape": "1.0"})
         result = tmp_loader.render(
             "P-TEST.test.escape",
-            user_input="<script>alert(1)</script>",
+            user_input='{"title": "AI & ML", "note": "don\'t escape"}',
+            items=["contact alice@example.com"],
         )
         content = result.messages[0].content
-        assert "<script>" not in content or "&lt;" in content
+        assert '{"title": "AI & ML", "note": "don\'t escape"}' in content
+        assert "&quot;" not in content
+        assert "&#39;" not in content
+        # Recursive list sanitization scrubbed PII inside list elements.
+        assert "alice@example.com" not in content
+        assert "[REDACTED-PII]" in content
 
     def test_tojson_filter_works(self, loader: PromptLoader) -> None:
         """The tojson filter works for variable serialization."""
@@ -774,14 +787,19 @@ class TestOutputModelRegistry:
         assert result.bound_model.__name__ == "TopicProposal"
 
     def test_p09_bound_to_writer_output(self, loader: PromptLoader) -> None:
-        """P-09 is bound to WriterOutput model."""
+        """P-09 X writer prompt is bound to WriterOutput model."""
         result = loader.render(
-            "P-09.writer.draft_medium",
+            "P-09.writer.draft_x",
             topic_proposal='{"title": "AI"}',
             research_brief='{"claims": []}',
         )
         assert result.bound_model is not None
         assert result.bound_model.__name__ == "WriterOutput"
+
+    def test_p21_bound_to_safety_output(self, loader: PromptLoader) -> None:
+        """P-21 safety prompt is bound to SafetyOutput model."""
+        pf = loader.load("P-21.safety.safety_eval")
+        assert pf.output_schema == "SafetyOutput"
 
     def test_p30_json_mode_has_binding(self, loader: PromptLoader) -> None:
         """P-30 (mode: json) binds InjectionVerdict model."""
@@ -1013,7 +1031,10 @@ class TestAcceptanceCriteria:
             "P-01.scout.signal_extract",
             "P-03.supervisor.route",
             "P-05.topic.select",
-            "P-09.writer.draft_medium",
+            "P-09.writer.draft_x",
+            "P-13.visual_artist.image_prompt",
+            "P-21.safety.safety_eval",
+            "P-24.publisher.x_format",
             "P-30.guardrails.injection_check",
         ]
         for pid in ids:

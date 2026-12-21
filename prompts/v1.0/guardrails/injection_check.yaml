@@ -1,5 +1,4 @@
 # P-30 — Guardrails: Prompt Injection Classify
-# References: PRD Security; Doc #8 P-30; Doc #12 §10
 id: P-30.guardrails.injection_check
 version: "1.0"
 title: "Injection Guard Classify"
@@ -19,8 +18,7 @@ mode: json
 language: en
 model_route: guardrails.inject
 fallback_chain:
-  - "x-ai/grok-4"
-  - "anthropic/claude-opus-4-7"
+  - "google/gemini-4-neon"
 temperature: 0.0
 max_output_tokens: 200
 allowed_tools: []
@@ -46,4 +44,4 @@ metadata:
   p95_latency_ms: 250
   owner: "@prompt-eng"
   created_at: "2026-05-10"
-  updated_at: "2026-05-12"
+  updated_at: "2026-12-22"

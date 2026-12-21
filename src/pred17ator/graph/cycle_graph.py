@@ -16,7 +16,7 @@ References:
 from __future__ import annotations
 
 from collections.abc import Callable, Coroutine  # noqa: TC003
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from langgraph.graph import END, StateGraph
 
@@ -139,9 +139,9 @@ def build_cycle_graph(
     graph = StateGraph(GraphState)
 
     # Add nodes with proper async closures.
-    graph.add_node("supervisor", _make_supervisor_node(supervisor))  # type: ignore[call-overload]
-    graph.add_node("editor", _make_editor_node(editor))  # type: ignore[call-overload]
-    graph.add_node("critic", _make_critic_node(critic))  # type: ignore[call-overload]
+    graph.add_node("supervisor", cast("Any", _make_supervisor_node(supervisor)))
+    graph.add_node("editor", cast("Any", _make_editor_node(editor)))
+    graph.add_node("critic", cast("Any", _make_critic_node(critic)))
 
     # Conditional edges from supervisor.
     graph.add_conditional_edges(

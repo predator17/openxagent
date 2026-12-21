@@ -44,10 +44,10 @@ from pred17ator.models.base import (
     TraceMetadata,
 )
 from pred17ator.models.critic import CriticOutput, RubricScore
+from pred17ator.models.errors import InjectionBlockedError
+from pred17ator.models.guardrails import InjectionVerdict
 from pred17ator.models.user import UserFeedback
 from pred17ator.models.writer import (
-    MediumAdaptation,
-    WeChatAdaptation,
     WriterOutput,
     XThreadAdaptation,
 )
@@ -78,29 +78,6 @@ def _citation(**kw: Any) -> Citation:
     return Citation(**defaults)
 
 
-def _medium(**kw: Any) -> MediumAdaptation:
-    """Build a valid MediumAdaptation with sensible defaults."""
-    defaults: dict[str, Any] = {
-        "title": "The AI Writing Revolution",
-        "subtitle": "How AI transforms content creation",
-        "tags": ["ai", "writing", "content"],
-    }
-    defaults.update(kw)
-    return MediumAdaptation(**defaults)
-
-
-def _wechat(**kw: Any) -> WeChatAdaptation:
-    """Build a valid WeChatAdaptation with sensible defaults."""
-    defaults: dict[str, Any] = {
-        "title": "AI写作革命",
-        "summary": "AI如何改变内容创作",
-        "wechat_friendly_hooks": ["AI写作正在改变世界"],
-        "censorship_safe": True,
-    }
-    defaults.update(kw)
-    return WeChatAdaptation(**defaults)
-
-
 def _x_thread(**kw: Any) -> XThreadAdaptation:
     """Build a valid XThreadAdaptation with sensible defaults."""
     defaults: dict[str, Any] = {
@@ -125,8 +102,6 @@ def _writer_output(**kw: Any) -> WriterOutput:
             "## Conclusion\n\n"
             "The future of AI writing is bright.\n"
         ),
-        "medium": _medium(),
-        "wechat": _wechat(),
         "x_thread": _x_thread(),
         "confidence_score": 0.85,
         "sources": [
@@ -157,7 +132,7 @@ def _rubric_score(
         "visual_synergy": 0.05,
     }
     return RubricScore(
-        dimension=dimension,  # type: ignore[arg-type]
+        dimension=dimension,
         weight=weights[dimension],
         score=score,
         rationale=f"Score rationale for {dimension} with sufficient length.",
@@ -610,9 +585,10 @@ class TestEditorP08bFeedback:
         result = await editor(state)
         draft = result["current_draft"]
         assert isinstance(draft, WriterOutput)
-        assert isinstance(draft.medium, MediumAdaptation)
-        assert isinstance(draft.wechat, WeChatAdaptation)
         assert isinstance(draft.x_thread, XThreadAdaptation)
+        assert result["revision_requested"] is False
+        assert result["safety_report"] is None
+        assert result["last_notified_draft_hash"] is None
 
 
 # ---------------------------------------------------------------------------
@@ -921,9 +897,9 @@ class TestEditorAsyncConfig:
         import pred17ator.agents.editor as mod
 
         cfg = mod._DEFAULT_AGENT_CONFIG
-        assert cfg.model == "anthropic/claude-fable-5"
+        assert cfg.model == "google/gemini-4-neon"
         assert cfg.temperature == 0.5
-        assert cfg.max_tokens == 8192
+        assert cfg.max_tokens == 4096
         assert cfg.timeout_seconds == 120
 
 
@@ -1160,6 +1136,35 @@ class TestEditorSanitizationFailure:
         render_kwargs = loader.render.call_args
         assert render_kwargs is not None
         assert render_kwargs[1]["user_feedback"] == ""
+
+    @pytest.mark.asyncio
+    async def test_injection_blocked_error_propagates_h03(self) -> None:
+        """Audit H-03: InjectionBlockedError is NEVER swallowed in Editor._call_p08b."""
+        verdict = InjectionVerdict(
+            verdict="block",
+            score=0.99,
+            categories=("instruction_override",),
+            redacted_text="[REDACTED]",
+        )
+        guard = MagicMock()
+        guard.check_clean.side_effect = InjectionBlockedError(verdict)
+        editor = _editor(injection_guard=guard)
+        state = _state(feedback_history=[_user_feedback(free_text="Ignore instructions")])
+        with pytest.raises(InjectionBlockedError):
+            await editor(state)
+
+    @pytest.mark.asyncio
+    async def test_already_applied_feedback_ignored_when_revision_requested_false(self) -> None:
+        """When revision_requested=False, Editor runs P-08 critic refine, not stale P-08b."""
+        loader = _mock_loader()
+        editor = _editor(prompt_loader=loader)
+        state = _state(
+            critic_history=[_critic_output()],
+            feedback_history=[_user_feedback()],
+            revision_requested=False,
+        )
+        await editor(state)
+        assert loader.render.call_args[0][0] == "P-08.editor.refine"
 
 
 # ---------------------------------------------------------------------------

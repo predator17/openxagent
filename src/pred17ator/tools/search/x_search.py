@@ -1,8 +1,9 @@
 """X (Twitter) Search tool adapter -- httpx-based implementation.
 
-Implements Tool protocol for X v2 search API. Never raises on
-errors -- returns error ToolEnvelope instead. Exports XSearchStub
-for backward compatibility with existing stub tests.
+Implements Tool protocol for X v2 search API with proper ``tweet.fields`` /
+``expansions`` / ``user.fields``, ``x-rate-limit-remaining`` response header
+parsing, and timezone-preserving UTC conversion. Never raises on errors --
+returns error ToolEnvelope instead.
 
 References:
     - Doc #7 section 18 (Tool Protocol)
@@ -14,7 +15,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 import os
 import time
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import httpx
 import structlog
@@ -27,6 +28,9 @@ from pred17ator.models.tools import (
     XSearchInput,
     XSearchOutput,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 logger = structlog.get_logger(__name__)
 
@@ -45,6 +49,7 @@ class XSearchTool:
         base_url: X API base URL (default ``https://api.x.com/2``).
         timeout_s: HTTP request timeout in seconds.
         bearer_token: Bearer token for API auth.
+        proxy: Optional egress proxy URL.
     """
 
     name: ClassVar[str] = "x.search"
@@ -61,21 +66,10 @@ class XSearchTool:
         bearer_token: str | None = None,
         proxy: str | None = None,
     ) -> None:
-        """Initialise XSearchTool with httpx client.
-
-        Args:
-            base_url: X API base URL (default ``https://api.x.com/2``).
-            timeout_s: HTTP request timeout in seconds.
-            bearer_token: Bearer token for API auth.
-            proxy: Optional proxy URL (e.g. ``http://127.0.0.1:8118``).
-                When ``None``, falls back to the ``HTTPS_PROXY`` / ``HTTP_PROXY``
-                env vars so the tool works behind an egress proxy without code
-                changes. When neither is set, connects directly.
-        """
+        """Initialise XSearchTool with httpx client."""
         self._base_url = base_url
         self._timeout_s = timeout_s
         self._bearer_token = bearer_token if bearer_token is not None else ""
-        # Resolve proxy: explicit arg > HTTPS_PROXY env > HTTP_PROXY env > none.
         resolved_proxy = proxy or os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY")
         client_kwargs: dict[str, Any] = {
             "base_url": self._base_url,
@@ -149,77 +143,91 @@ class XSearchTool:
             params=params,
         )
         response.raise_for_status()
-        return self._parse_response(response.json())
+        raw_headers = getattr(response, "headers", None)
+        return self._parse_response(response.json(), headers=raw_headers)
 
     def _build_params(
         self,
         payload: XSearchInput,
     ) -> dict[str, Any]:
-        """Build query parameters from XSearchInput."""
+        """Build X API v2 query parameters from XSearchInput."""
         params: dict[str, Any] = {
             "query": payload.query,
             "max_results": payload.max_results,
+            "tweet.fields": "public_metrics,created_at,author_id",
+            "expansions": "author_id",
+            "user.fields": "username",
         }
         if payload.since is not None:
-            params["start_time"] = payload.since.isoformat()
+            params["start_time"] = payload.since.astimezone(UTC).isoformat()
         return params
 
     def _parse_response(
         self,
         data: dict[str, Any],
+        headers: Mapping[str, Any] | None = None,
     ) -> XSearchOutput:
-        """Parse X API response into XSearchOutput."""
+        """Parse X API v2 response (and HTTP headers) into XSearchOutput."""
+        # Map author_id -> @username from X API v2 includes.users expansion.
+        users_by_id: dict[str, str] = {}
+        includes = data.get("includes")
+        if isinstance(includes, dict):
+            raw_users = includes.get("users")
+            if isinstance(raw_users, list):
+                for user in raw_users:
+                    if isinstance(user, dict) and "id" in user and "username" in user:
+                        users_by_id[str(user["id"])] = str(user["username"])
+
         raw_hits = data.get("hits", data.get("data", []))
         hits: list[XSearchHit] = []
         for raw in raw_hits:
-            metrics = raw.get("public_metrics", {})
+            metrics = raw.get("public_metrics", {}) or {}
+            author_id = str(raw.get("author_id", ""))
+            author_handle = str(raw.get("author_handle") or users_by_id.get(author_id, author_id))
             hit = XSearchHit(
-                post_id=str(
-                    raw.get("post_id", raw.get("id", "")),
-                ),
-                author_handle=str(
-                    raw.get(
-                        "author_handle",
-                        raw.get("author_id", ""),
-                    ),
-                ),
+                post_id=str(raw.get("post_id", raw.get("id", ""))),
+                author_handle=author_handle,
                 text=str(raw.get("text", "")),
-                likes=int(
-                    raw.get(
-                        "likes",
-                        metrics.get("like_count", 0),
-                    ),
-                ),
-                reposts=int(
-                    raw.get(
-                        "reposts",
-                        metrics.get("retweet_count", 0),
-                    ),
-                ),
+                likes=int(raw.get("likes", metrics.get("like_count", 0))),
+                reposts=int(raw.get("reposts", metrics.get("retweet_count", 0))),
                 captured_at=self._parse_datetime(
-                    raw.get(
-                        "captured_at",
-                        raw.get("created_at", ""),
-                    ),
+                    raw.get("captured_at", raw.get("created_at", "")),
                 ),
             )
             hits.append(hit)
+
+        rate_limit_remaining = self._parse_rate_limit(data, headers)
         return XSearchOutput(
             hits=hits,
-            rate_limit_remaining=int(
-                data.get("rate_limit_remaining", 0),
-            ),
+            rate_limit_remaining=rate_limit_remaining,
         )
 
     @staticmethod
+    def _parse_rate_limit(
+        data: dict[str, Any],
+        headers: Mapping[str, Any] | None,
+    ) -> int:
+        """Read ``x-rate-limit-remaining`` from HTTP headers, else JSON body."""
+        if headers is not None and hasattr(headers, "get"):
+            header_val = headers.get("x-rate-limit-remaining")
+            if isinstance(header_val, int) and not isinstance(header_val, bool):
+                return header_val
+            if isinstance(header_val, str) and header_val.strip().isdigit():
+                return int(header_val.strip())
+        return int(data.get("rate_limit_remaining", 0))
+
+    @staticmethod
     def _parse_datetime(value: Any) -> datetime:  # noqa: ANN401
-        """Parse a datetime from various formats."""
+        """Parse a datetime into UTC, converting offsets instead of overwriting."""
         if isinstance(value, datetime):
-            return value
+            if value.tzinfo is not None:
+                return value.astimezone(UTC)
+            return value.replace(tzinfo=UTC)
         if isinstance(value, str) and value:
-            return datetime.fromisoformat(value).replace(
-                tzinfo=UTC,
-            )
+            dt = datetime.fromisoformat(value)
+            if dt.tzinfo is not None:
+                return dt.astimezone(UTC)
+            return dt.replace(tzinfo=UTC)
         return datetime.now(UTC)
 
     def _make_error_envelope(

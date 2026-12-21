@@ -115,3 +115,14 @@ class TestCitationLedger:
         assert entry.paywalled is True
         # Paywalled entries are still counted as verified
         assert ledger.coverage_percent() == 100.0
+
+    def test_placeholder_example_com_flagged_unverified(self) -> None:
+        """Honest CitationLedger flags example.com placeholder URLs as unverified."""
+        c1 = _citation(url="https://example.com/fake")
+        c2 = _citation(url="https://x.com/real/status/123")
+        claim = _claim(citations=[c1, c2])
+        ledger = CitationLedger()
+        ledger.track([claim])
+        assert ledger.entries["https://example.com/fake"].verified is False
+        assert ledger.entries["https://x.com/real/status/123"].verified is True
+        assert ledger.coverage_percent() == 50.0

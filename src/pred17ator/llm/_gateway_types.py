@@ -1,7 +1,7 @@
 """LLM Gateway request/response models (Doc #7 section 20).
 
 Typed envelopes for LLM calls with strict validation, cost tracking,
-and fallback-chain metadata.  Also provides the structured-output
+and fallback-chain metadata. Also provides the structured-output
 validation helper extracted from the gateway.
 
 References:
@@ -15,10 +15,20 @@ from datetime import UTC, datetime
 import json
 from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, ValidationError
 
+from pred17ator.llm._json_fixer import extract_and_fix_json, parse_llm_json
 from pred17ator.models.base import CostBreakdown, ModelId, StrictModel
 from pred17ator.models.errors import ErrorEnvelope, LLMError
+
+__all__ = [
+    "LLMRequest",
+    "LLMResponse",
+    "extract_and_fix_json",
+    "map_finish_reason",
+    "parse_llm_json",
+    "validate_structured_output",
+]
 
 
 class LLMRequest(StrictModel):
@@ -26,13 +36,16 @@ class LLMRequest(StrictModel):
 
     Attributes:
         messages: Chat messages as role/content dicts.
-        model_id: Primary model slug (e.g. ``"x-ai/grok-4"``).
+        model_id: Primary model slug (e.g. ``"google/gemini-4-neon"``).
         temperature: Sampling temperature, clamped to [0.0, 2.0].
         max_tokens: Maximum tokens in the response.
         timeout_s: Per-request timeout in seconds.
         tags: LiteLLM cost attribution tags.
         response_schema_name: Class name string for structured output
             (not a type field -- Pydantic strict can't serialize type objects).
+        seed: Optional deterministic sampling seed.
+        reasoning_effort: Reasoning effort level forwarded to OpenRouter
+            reasoning models (``"low"`` by default; ``None`` omits parameter).
     """
 
     messages: list[dict[str, str]] = Field(min_length=1)
@@ -43,6 +56,7 @@ class LLMRequest(StrictModel):
     tags: list[str] = Field(default_factory=list)
     response_schema_name: str | None = None
     seed: int | None = None
+    reasoning_effort: Literal["none", "minimal", "low", "medium", "high"] | None = "low"
 
 
 class LLMResponse(StrictModel):
@@ -53,7 +67,7 @@ class LLMResponse(StrictModel):
         model_used: The model that actually responded (may differ from
             request due to fallback).
         tool_calls: Any tool calls in the response.
-        cost: Detailed cost breakdown from LiteLLM.
+        cost: Detailed cost breakdown from OpenRouter/LiteLLM.
         finish_reason: Why the model stopped generating.
         fallback_chain_used: Models attempted before the successful one.
     """
@@ -99,23 +113,32 @@ def map_finish_reason(
 def validate_structured_output(
     content: str,
     schema: type[StrictModel],
+    *,
+    cost_usd: float = 0.0,
 ) -> dict[str, Any]:
     """Validate parsed JSON against a Pydantic model.
+
+    Applies resilient JSON extraction (stripping markdown fences, surrounding
+    prose, and trailing commas) before strict Pydantic validation. Attaches
+    ``cost_usd`` to raised ``LLMError`` instances so retry loops can account
+    for wasted spend.
 
     Args:
         content: Raw JSON string from LLM response.
         schema: Pydantic StrictModel class for validation.
+        cost_usd: Spend already incurred by this failed attempt.
 
     Returns:
         Validated model as a dict.
 
     Raises:
-        LLMError: On JSON parse or schema validation failure.
+        LLMError: On JSON parse or schema validation failure (with
+            ``err.cost_usd`` attached).
     """
     try:
-        parsed = json.loads(content)
+        parsed = parse_llm_json(content)
     except json.JSONDecodeError as exc:
-        raise LLMError(
+        err = LLMError(
             ErrorEnvelope(
                 code="llm.validation_failed",
                 message=f"Invalid JSON in structured output: {exc}",
@@ -123,12 +146,33 @@ def validate_structured_output(
                 retryable=True,
                 occurred_at=datetime.now(UTC),
             )
-        ) from exc
+        )
+        err.cost_usd = cost_usd  # type: ignore[attr-defined]
+        raise err from exc
 
     try:
         instance = schema.model_validate(parsed)
+    except ValidationError as exc:
+        parts: list[str] = []
+        for item in exc.errors(include_url=False, include_input=False):
+            loc = ".".join(str(seg) for seg in item.get("loc", ())) or "<root>"
+            err_msg = str(item.get("msg", "invalid value"))
+            err_type = str(item.get("type", ""))
+            parts.append(f"{loc}: {err_msg} ({err_type})" if err_type else f"{loc}: {err_msg}")
+        summary = "; ".join(parts) if parts else str(exc)
+        err = LLMError(
+            ErrorEnvelope(
+                code="llm.validation_failed",
+                message=f"Schema validation failed: {summary}",
+                severity="high",
+                retryable=True,
+                occurred_at=datetime.now(UTC),
+            )
+        )
+        err.cost_usd = cost_usd  # type: ignore[attr-defined]
+        raise err from exc
     except Exception as exc:
-        raise LLMError(
+        err = LLMError(
             ErrorEnvelope(
                 code="llm.validation_failed",
                 message=f"Schema validation failed: {exc}",
@@ -136,6 +180,8 @@ def validate_structured_output(
                 retryable=True,
                 occurred_at=datetime.now(UTC),
             )
-        ) from exc
+        )
+        err.cost_usd = cost_usd  # type: ignore[attr-defined]
+        raise err from exc
 
     return instance.model_dump()

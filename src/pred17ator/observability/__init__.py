@@ -22,7 +22,7 @@ References:
 
 from __future__ import annotations
 
-from pred17ator.observability.cost import CampaignBudget, CostTracker
+from pred17ator.observability.cost import DEFAULT_CAP_USD, CampaignBudget, CostTracker
 from pred17ator.observability.langfuse_exporter import (
     CostTags,
     LangfuseExporter,
@@ -40,6 +40,7 @@ from pred17ator.observability.redaction import (
 )
 
 __all__ = [
+    "DEFAULT_CAP_USD",
     "CampaignBudget",
     "CostTags",
     "CostTracker",

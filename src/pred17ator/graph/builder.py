@@ -1,43 +1,33 @@
-"""Full Phase-1 graph builder — hub-and-spoke StateGraph (HLD §5.2).
+"""Full X-only hub-and-spoke StateGraph builder (HLD §5.2).
 
-Wires every Phase-1 node (Supervisor + 8 specialised agents + Guard +
-Human Checkpoint interrupt) into a single ``StateGraph`` with the
-hub-and-spoke topology mandated by HLD §5.2: the Supervisor is the sole
-router, every spoke returns to the Supervisor, and the Human Checkpoint
-is an ``interrupt()`` node that resumes through the Supervisor (no
-direct HUM->PUB edge, per the HLD v1.1 changelog).
+Wires Guard, Supervisor, Scout, TopicSelector, Topic Selection Checkpoint,
+Researcher, Writer, VisualArtist, Editor, Critic, SafetyAgent, Human Checkpoint,
+X Publisher, and optional PerformanceAnalyst into a single LangGraph StateGraph
+backed by ``AsyncSqliteSaver`` (or any injected ``BaseCheckpointSaver``).
 
-The checkpointer is injected (ADR-0008) so callers control the backend
-(SqliteSaver for MVP, Postgres for prod). When omitted the graph is
-still runnable but cannot resume across process boundaries.
-
-``build_cycle_graph`` (the 3-node Editor<->Critic micro-graph) is
-re-exported unchanged for backward compatibility with existing tests.
-
-References:
-    - HLD §5.2 (implementation view — authoritative topology)
-    - HLD §5.2 v1.1 changelog (HUM->PUB via SUP, not direct)
-    - PRD §Implementation Phases (Phase-1 node set)
-    - ADR-0001 / ADR-0029 (LangGraph 1.1 baseline)
-    - ADR-0008 (SqliteSaver -> Postgres checkpointer)
-    - Doc #7 §12 (RoutingDecision / Supervisor I/O contract)
+Fixes audit C-06: ``visual``, ``safety``, ``analyst``, and ``topic_checkpoint``
+are first-class wired nodes rather than dead code raising
+``PhaseNotImplementedError``.
 """
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any
+from collections.abc import Awaitable, Callable, Coroutine
+from typing import TYPE_CHECKING, Any, cast
 
 from langgraph.graph import END, StateGraph
 
 from pred17ator.graph._edges import (
+    ALL_SPOKE_NODES,
+    CORE_SPOKE_NODES,
     GUARD_NODE,
+    OPTIONAL_SPOKE_NODES,
     PHASE1_SPOKE_NODES,
     PHASE2_3_NODES,
     SUPERVISOR_NODE,
-    UNCONDITIONAL_EDGES,
 )
 from pred17ator.graph.cycle_graph import build_cycle_graph
+from pred17ator.graph.interrupts import topic_checkpoint
 from pred17ator.graph.state import GraphState
 from pred17ator.models.errors import PhaseNotImplementedError
 
@@ -47,20 +37,19 @@ if TYPE_CHECKING:
 
     from pred17ator.safety.injection_guard import InjectionGuard
 
-__all__ = ["build_cycle_graph", "build_graph"]
-
-# Re-export the edge-table constants for tests and consumers that need
-# to introspect the declared Phase-1 topology (AC a/b tests use these).
-__all__ += [
+__all__ = [
+    "ALL_SPOKE_NODES",
+    "CORE_SPOKE_NODES",
     "GUARD_NODE",
+    "OPTIONAL_SPOKE_NODES",
     "PHASE1_SPOKE_NODES",
     "PHASE2_3_NODES",
     "SUPERVISOR_NODE",
+    "build_cycle_graph",
+    "build_graph",
 ]
 
-
-# Type alias for an async graph node (state -> partial state delta).
-_NodeFn = Callable[[GraphState], Awaitable[dict[str, Any]]]
+_NodeFn = Callable[[GraphState], Coroutine[Any, Any, dict[str, Any]]]
 
 
 # ---------------------------------------------------------------------------
@@ -71,23 +60,10 @@ _NodeFn = Callable[[GraphState], Awaitable[dict[str, Any]]]
 def _make_guard_node(
     guard: InjectionGuard,
 ) -> _NodeFn:
-    """Wrap an ``InjectionGuard.check`` callable as a LangGraph node.
-
-    The guard's native API takes a raw string and returns a sanitised
-    string (raising ``InjectionBlockedError`` on detection); it is not
-    shaped as a graph node. This adapter reads ``state['user_demand']``,
-    runs the guard, and returns the sanitised demand as a state delta.
-
-    Per HLD §15.1 a blocked input rejects the demand; the raised
-    ``InjectionBlockedError`` propagates through LangGraph (the graph is
-    not expected to route around a blocked input).
-    """
+    """Wrap ``InjectionGuard.check`` as the entry LangGraph node."""
 
     async def _node(state: GraphState) -> dict[str, Any]:
         demand = state.get("user_demand") or ""
-        # Run the full 5-layer guard, returning CLEAN text (no
-        # <untrusted> wrapper) so the provenance tags never leak into
-        # agent outputs, topic titles, or idempotency keys.
         from pred17ator.safety.injection_guard import strip_untrusted_wrapper  # noqa: PLC0415
 
         clean = strip_untrusted_wrapper(guard.check(demand, source="user_input"))
@@ -100,15 +76,7 @@ def _make_agent_node(
     agent: Callable[[GraphState], Awaitable[dict[str, Any]]],
     node_name: str | None = None,
 ) -> _NodeFn:
-    """Wrap an agent instance (``async __call__(state)``) as a node.
-
-    All Phase-1 agents share the ``async def __call__(self, state) ->
-    dict`` contract, so the instance is directly callable. This wrapper
-    preserves the async signature LangGraph expects and, when
-    *node_name* is provided and is not the Supervisor, enforces BR-02
-    at runtime on the native-reducer path (audit F-19/F-27): only the
-    Supervisor may write ``routing_decision`` / ``iteration_count``.
-    """
+    """Wrap an async agent/checkpoint callable with runtime BR-02 enforcement."""
     from pred17ator.graph.state import _PROTECTED_FIELDS  # noqa: PLC0415
 
     async def _node(state: GraphState) -> dict[str, Any]:
@@ -131,39 +99,29 @@ def _make_agent_node(
 # ---------------------------------------------------------------------------
 
 
+def _make_route_fn(wired_spokes: frozenset[str]) -> Callable[[GraphState], str]:
+    """Build conditional-edge router aware of the actually wired spoke set."""
+
+    def _route_after_supervisor(state: GraphState) -> str:
+        routing = state.get("routing_decision")
+        if routing is None:
+            return str(END)
+
+        node = routing.next_node
+        if node == "end":
+            return str(END)
+        if node in wired_spokes:
+            return node
+        if node in OPTIONAL_SPOKE_NODES:
+            raise PhaseNotImplementedError(node)
+        return str(END)
+
+    return _route_after_supervisor
+
+
 def _route_after_supervisor(state: GraphState) -> str:
-    """Conditional-edge router mapping ``routing_decision.next_node``.
-
-    Phase-1 spokes map to themselves; ``"end"`` maps to ``END``. Phase-2/3
-    targets (visual/safety/analyst) are not wired and raise
-    ``PhaseNotImplementedError`` so the misconfiguration surfaces loudly
-    rather than dead-ending the graph.
-
-    Args:
-        state: GraphState after the Supervisor has set routing_decision.
-
-    Returns:
-        Node name for LangGraph's conditional edge (or ``END``).
-
-    Raises:
-        PhaseNotImplementedError: If next_node targets an un-wired
-            Phase-2/3 node.
-    """
-    routing = state.get("routing_decision")
-    if routing is None:
-        return str(END)
-
-    node = routing.next_node
-    if node in PHASE2_3_NODES:
-        raise PhaseNotImplementedError(node)
-    if node == "end":
-        return str(END)
-    # Phase-1 spokes route to themselves; any other value is treated as
-    # terminal (defensive — the RoutingDecision Literal is already
-    # constrained to the 12 valid values).
-    if node in PHASE1_SPOKE_NODES:
-        return node
-    return str(END)
+    """Default router over core spoke nodes (preserved for unit test imports)."""
+    return _make_route_fn(CORE_SPOKE_NODES)(state)
 
 
 # ---------------------------------------------------------------------------
@@ -183,76 +141,57 @@ def build_graph(
     publisher: Callable[[GraphState], Awaitable[dict[str, Any]]],
     guard: InjectionGuard,
     human_checkpoint_fn: Callable[[GraphState], Awaitable[dict[str, Any]]],
-    checkpointer: BaseCheckpointSaver | None = None,
-) -> CompiledStateGraph:
-    """Build the full Phase-1 hub-and-spoke StateGraph (HLD §5.2).
+    visual_artist: Callable[[GraphState], Awaitable[dict[str, Any]]] | None = None,
+    safety: Callable[[GraphState], Awaitable[dict[str, Any]]] | None = None,
+    analyst: Callable[[GraphState], Awaitable[dict[str, Any]]] | None = None,
+    topic_checkpoint_fn: Callable[[GraphState], Awaitable[dict[str, Any]]] | None = None,
+    checkpointer: BaseCheckpointSaver[Any] | None = None,
+) -> CompiledStateGraph[Any, Any, Any, Any]:
+    """Build the hub-and-spoke X pipeline StateGraph.
 
-    Topology (HLD §5.2 implementation view)::
-
-        __start__ -> guard -> supervisor
-        supervisor -- conditional (route_fn) --> each Phase-1 spoke + END
-        each spoke --> supervisor (unconditional return)
-        human --> supervisor (via Command(resume=...) after interrupt)
-
-    The Supervisor is the sole conditional router (AC b). Phase-2/3
-    nodes (visual/safety/analyst) are NOT registered; routing to them
-    raises ``PhaseNotImplementedError``.
-
-    Args:
-        supervisor: Supervisor agent instance (sole writer of
-            routing_decision / iteration_count, BR-02).
-        scout: Scout agent instance (async ``(state) -> partial dict``).
-        topic_selector: Topic Selector agent instance.
-        researcher: Researcher agent instance.
-        writer: Writer agent instance.
-        editor: Editor/Refiner agent instance.
-        critic: Quality Critic agent instance.
-        publisher: Publisher agent instance.
-        guard: ``InjectionGuard`` instance (wrapped by the guard adapter
-            node).
-        human_checkpoint_fn: async Human Checkpoint node function (the
-            ``interrupt()`` caller). Passed as a pre-bound callable so
-            the caller controls the ``channel_registry`` dependency.
-        checkpointer: Optional ``BaseCheckpointSaver`` (SqliteSaver for
-            MVP). When provided, the graph supports resume across
-            process boundaries (AC c). When ``None`` the graph runs
-            in-memory only.
-
-    Returns:
-        A compiled LangGraph ready for ``invoke`` / ``ainvoke``.
-
-    References:
-        - HLD §5.2 (authoritative topology)
-        - PRD §Implementation Phases (Phase-1 node set)
+    Core nodes (guard, supervisor, scout, topic, topic_checkpoint, researcher,
+    writer, editor, critic, human, publisher) are always registered. Optional
+    agents (``visual_artist``, ``safety``, ``analyst``) are wired whenever
+    supplied; routing to an omitted optional node raises
+    ``PhaseNotImplementedError`` loudly.
     """
     graph = StateGraph(GraphState)
 
-    # --- Nodes ---
-    graph.add_node(GUARD_NODE, _make_guard_node(guard))
-    graph.add_node(SUPERVISOR_NODE, _make_agent_node(supervisor, SUPERVISOR_NODE))
-    graph.add_node("scout", _make_agent_node(scout, "scout"))
-    graph.add_node("topic", _make_agent_node(topic_selector, "topic"))
-    graph.add_node("researcher", _make_agent_node(researcher, "researcher"))
-    graph.add_node("writer", _make_agent_node(writer, "writer"))
-    graph.add_node("editor", _make_agent_node(editor, "editor"))
-    graph.add_node("critic", _make_agent_node(critic, "critic"))
-    graph.add_node("publisher", _make_agent_node(publisher, "publisher"))
-    graph.add_node("human", _make_agent_node(human_checkpoint_fn, "human"))
+    # --- Core nodes ---
+    graph.add_node(GUARD_NODE, cast("Any", _make_guard_node(guard)))
+    graph.add_node(SUPERVISOR_NODE, cast("Any", _make_agent_node(supervisor, SUPERVISOR_NODE)))
 
-    # --- Entry: __start__ -> guard -> supervisor ---
+    topic_cp = topic_checkpoint_fn or topic_checkpoint
+    spokes: dict[str, Callable[[GraphState], Awaitable[dict[str, Any]]]] = {
+        "scout": scout,
+        "topic": topic_selector,
+        "topic_checkpoint": topic_cp,
+        "researcher": researcher,
+        "writer": writer,
+        "editor": editor,
+        "critic": critic,
+        "publisher": publisher,
+        "human": human_checkpoint_fn,
+    }
+    if visual_artist is not None:
+        spokes["visual"] = visual_artist
+    if safety is not None:
+        spokes["safety"] = safety
+    if analyst is not None:
+        spokes["analyst"] = analyst
+
+    for name, fn in spokes.items():
+        graph.add_node(name, cast("Any", _make_agent_node(fn, name)))
+
+    # --- Entry & hub-and-spoke edges ---
     graph.set_entry_point(GUARD_NODE)
+    graph.add_edge(GUARD_NODE, SUPERVISOR_NODE)
+    for name in sorted(spokes):
+        graph.add_edge(name, SUPERVISOR_NODE)
 
-    # --- Edges from the externalised table (_edges.py) ---
-    # AC (a): every HLD §5.2 Phase-1 edge is declared in one place.
-    # AC (b): the Supervisor is the only conditional router.
-    for src, dst in UNCONDITIONAL_EDGES:
-        graph.add_edge(src, dst)
-
-    # Supervisor conditional routing to every spoke + END. The route_map
-    # mixes str keys with END (a sentinel) so its inferred key type widens
-    # to object/Hashable, matching add_conditional_edges' signature.
-    route_map: dict[object, str] = {node: node for node in PHASE1_SPOKE_NODES}
+    wired = frozenset(spokes.keys())
+    route_map: dict[Any, str] = {name: name for name in wired}
     route_map[END] = str(END)
-    graph.add_conditional_edges(SUPERVISOR_NODE, _route_after_supervisor, route_map)
+    graph.add_conditional_edges(SUPERVISOR_NODE, _make_route_fn(wired), route_map)
 
     return graph.compile(checkpointer=checkpointer)

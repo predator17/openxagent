@@ -1,13 +1,8 @@
-"""Research contracts — ResearchClaim and ResearchBrief (Doc #7 §13).
-
-References:
-    - Doc #7 §13 (Discovery & research contracts)
-    - PRD §Researcher
-"""
+"""Research contracts — ResearchClaim and ResearchBrief (Doc #7 §13)."""
 
 from __future__ import annotations
 
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from pydantic import Field
 
@@ -28,15 +23,11 @@ class ResearchClaim(StrictModel):
 
 
 class ResearchBrief(VersionedModel):
-    """Structured output of the Researcher node (Doc #7 §13.2).
+    """Structured output of the Researcher node (Doc #7 §13.2)."""
 
-    Aggregates verified claims, open questions, and style hints for
-    the Writer node to consume via GraphState.
-    """
-
-    topic_id: UUID
+    topic_id: UUID = Field(default_factory=uuid4)
     summary: str = Field(max_length=4_000)
     key_facts: list[ResearchClaim] = Field(min_length=3)
     open_questions: list[str] = Field(default_factory=list)
     style_tone_hints: list[str] = Field(default_factory=list)
-    trace: TraceMetadata
+    trace: TraceMetadata = Field(default_factory=TraceMetadata.unset)

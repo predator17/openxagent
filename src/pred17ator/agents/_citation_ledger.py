@@ -1,12 +1,7 @@
-"""CitationLedger -- tracks citation verification status.
+"""CitationLedger -- tracks citation verification status honestly.
 
-Used by the Researcher to ensure every claim has at least one
-verifiable citation. Unverified claims get ``confidence=0.0``
-per TASK-018 ss2.7 Decision 3.
-
-References:
-    - Doc #7 ss13 (Citation schema)
-    - Doc #8 ss13.4 (unverified claim convention)
+Flags placeholder or non-URL citations (e.g., ``example.com``) as unverified
+instead of blindly defaulting everything to 100% verified.
 """
 
 from __future__ import annotations
@@ -17,26 +12,35 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from pred17ator.models.research import ResearchClaim
 
+_UNVERIFIED_MARKERS: tuple[str, ...] = (
+    "example.com",
+    "example.org",
+    "placeholder",
+    "localhost",
+)
+
+
+def _is_plausible_source_url(url: str) -> bool:
+    """Return True only when *url* looks like a real external/memory source."""
+    cleaned = url.strip().lower()
+    if not cleaned:
+        return False
+    if any(marker in cleaned for marker in _UNVERIFIED_MARKERS):
+        return False
+    return cleaned.startswith(("http://", "https://", "memory://"))
+
 
 @dataclass
 class _LedgerEntry:
     """Internal tracking for a single citation URL."""
 
-    verified: bool = True
+    verified: bool = False
     paywalled: bool = False
     claim_text: str = ""
 
 
 class CitationLedger:
-    """Track citation coverage and verification status.
-
-    Used internally by the Researcher to ensure every claim has at
-    least one verifiable citation. Unverified claims get
-    ``confidence=0.0`` per TASK-018 ss2.7 Decision 3.
-
-    Attributes:
-        entries: Mapping of citation URL to _LedgerEntry.
-    """
+    """Track citation coverage and verification status."""
 
     def __init__(self) -> None:
         """Initialise with empty entries."""
@@ -48,6 +52,7 @@ class CitationLedger:
             for citation in claim.citations:
                 if citation.url not in self.entries:
                     self.entries[citation.url] = _LedgerEntry(
+                        verified=_is_plausible_source_url(citation.url),
                         claim_text=claim.claim,
                     )
 
@@ -71,6 +76,6 @@ class CitationLedger:
     def coverage_percent(self) -> float:
         """Return percentage of citations that are verified."""
         if not self.entries:
-            return 100.0
+            return 0.0
         verified = sum(1 for e in self.entries.values() if e.verified)
         return (verified / len(self.entries)) * 100.0

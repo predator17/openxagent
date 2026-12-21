@@ -198,7 +198,8 @@ def assert_no_generator_self_eval(generator_model: str, clip_model: str) -> None
     anti-circularity invariant at construction time.
 
     Args:
-        generator_model: the model that generated the image (e.g. "grok-4").
+        generator_model: the model that generated the image
+            (e.g. "google/gemini-nano-banana-3").
         clip_model: the model used for CLIP/VLM scoring.
 
     Raises:

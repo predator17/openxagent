@@ -48,7 +48,7 @@ class TestHumanCheckpointConfig:
         assert isinstance(hc, HumanCheckpointConfig)
         assert hc.escalation_minutes == [30, 60, 120]
         assert len(hc.channels) >= 1
-        assert hc.wechat_always_requires_approval is True
+        assert not hasattr(hc, "wechat_always_requires_approval")
         assert hc.notification_sla_seconds == 30
 
     def test_config_channel_order_matches_priority(self) -> None:

@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from typing import Literal
 
+from pydantic import Field
+
 from pred17ator.models.base import StrictModel
 
 # ---------------------------------------------------------------------------
@@ -21,16 +23,7 @@ from pred17ator.models.base import StrictModel
 
 
 class CycleBoundsConfig(StrictModel):
-    """Cycle-bound limits per Doc #7 §12.2 (authoritative frozen keys).
-
-    Keys mirror the runtime ``IterationKey`` Literal (``editor_critic,
-    researcher, human_editor, safety``) and the limits in
-    ``config/cycle-policy-v1.0.yaml``.
-
-    References:
-        - Doc #7 §12.2 (authoritative — overrides Doc #6 §18.1)
-        - PRD §Cycle Bounds
-    """
+    """Cycle-bound limits per Doc #7 §12.2 (authoritative frozen keys)."""
 
     editor_critic: int
     researcher: int
@@ -39,12 +32,7 @@ class CycleBoundsConfig(StrictModel):
 
 
 class ThresholdsConfig(StrictModel):
-    """Quality thresholds for CLIP, Spearman, Safety precision/recall.
-
-    References:
-        - Doc #6 section 18.1
-        - PRD NFRs
-    """
+    """Quality thresholds for CLIP, Spearman, Safety precision/recall."""
 
     clip_min: float
     critic_spearman_min: float
@@ -53,12 +41,7 @@ class ThresholdsConfig(StrictModel):
 
 
 class CostConfig(StrictModel):
-    """Cost control thresholds.
-
-    References:
-        - Doc #6 section 18.1
-        - BR-18 ($20 cap)
-    """
+    """Cost control thresholds."""
 
     per_run_cap_usd: float
     warn_pct: float
@@ -67,28 +50,15 @@ class CostConfig(StrictModel):
 
 
 class HumanCheckpointConfig(StrictModel):
-    """Human checkpoint escalation configuration.
-
-    References:
-        - Doc #6 section 18.1
-        - PRD High-Level Architecture
-        - Doc #4 F-08 (BR-01, BR-13)
-    """
+    """Human checkpoint escalation configuration."""
 
     escalation_minutes: list[int]
     channels: list[str]
-    wechat_always_requires_approval: bool = True
     notification_sla_seconds: int = 30
 
 
 class DefaultConfig(StrictModel):
-    """Aggregated default runtime configuration.
-
-    Validates the full structure of ``config/default.yaml``.
-
-    References:
-        - Doc #6 section 18.1
-    """
+    """Aggregated default runtime configuration (``config/default.yaml``)."""
 
     cycle_bounds: CycleBoundsConfig
     thresholds: ThresholdsConfig
@@ -103,11 +73,7 @@ class DefaultConfig(StrictModel):
 
 
 class RoutingRule(StrictModel):
-    """A single deterministic routing rule for the Supervisor.
-
-    References:
-        - Doc #4 FR-12.1
-    """
+    """A single deterministic routing rule for the Supervisor."""
 
     condition: str
     next_node: str
@@ -116,12 +82,7 @@ class RoutingRule(StrictModel):
 
 
 class RoutingConfig(StrictModel):
-    """Supervisor routing rules configuration.
-
-    References:
-        - Doc #4 FR-12.1
-        - PRD Supervisor Design
-    """
+    """Supervisor routing rules configuration."""
 
     rules: list[RoutingRule]
     default_node: str
@@ -133,12 +94,7 @@ class RoutingConfig(StrictModel):
 
 
 class VisualThresholdsConfig(StrictModel):
-    """Image-visual quality thresholds.
-
-    References:
-        - PRD Evaluation
-        - PRD NFRs
-    """
+    """Image-visual quality thresholds."""
 
     clip_min: float
     aesthetic_score_min: float
@@ -146,11 +102,7 @@ class VisualThresholdsConfig(StrictModel):
 
 
 class CriticThresholdsConfig(StrictModel):
-    """Critic evaluation thresholds.
-
-    References:
-        - PRD Evaluation
-    """
+    """Critic evaluation thresholds."""
 
     spearman_min: float
     min_coherence_score: float
@@ -158,11 +110,7 @@ class CriticThresholdsConfig(StrictModel):
 
 
 class SafetyThresholdsConfig(StrictModel):
-    """Safety evaluation thresholds.
-
-    References:
-        - PRD NFRs
-    """
+    """Safety evaluation thresholds."""
 
     precision_min: float
     recall_min: float
@@ -171,11 +119,7 @@ class SafetyThresholdsConfig(StrictModel):
 
 
 class WriterThresholdsConfig(StrictModel):
-    """Writer quality thresholds.
-
-    References:
-        - PRD NFRs
-    """
+    """Writer quality thresholds."""
 
     min_readability_score: float
     max_repetition_ratio: float
@@ -184,12 +128,7 @@ class WriterThresholdsConfig(StrictModel):
 
 
 class TopicSelectorThresholdsConfig(StrictModel):
-    """Topic Selector ranking weights.
-
-    References:
-        - Doc #4 FR-01.4
-        - PRD US-01
-    """
+    """Topic Selector ranking weights."""
 
     weight_virality: float
     weight_mood_alignment: float
@@ -199,14 +138,7 @@ class TopicSelectorThresholdsConfig(StrictModel):
 
 
 class FullThresholdsConfig(StrictModel):
-    """Quality thresholds for all evaluation stages.
-
-    Validates the full structure of ``config/thresholds.yaml``.
-
-    References:
-        - Doc #6 section 18.1
-        - PRD NFRs
-    """
+    """Quality thresholds for all evaluation stages (``config/thresholds.yaml``)."""
 
     visual: VisualThresholdsConfig
     critic: CriticThresholdsConfig
@@ -221,111 +153,55 @@ class FullThresholdsConfig(StrictModel):
 
 
 class ModelRoutingEntry(StrictModel):
-    """Per-agent model routing entry.
-
-    References:
-        - Doc #8 section 15
-        - ADR-0009 (fallback chain)
-    """
+    """Per-agent model routing entry."""
 
     model: str
     temperature: float
     max_tokens: int
     timeout_seconds: int
-    fallback_chain: list[str] = []  # noqa: RUF012
+    fallback_chain: list[str] = Field(default_factory=list)
 
 
 class ModelsConfig(StrictModel):
-    """Per-agent model routing configuration.
-
-    Validates the full structure of ``config/models.yaml``.
-
-    References:
-        - Doc #8 section 15
-        - PRD Tech Stack
-    """
+    """Per-agent model routing configuration (``config/models.yaml``)."""
 
     defaults: ModelRoutingEntry
     agents: dict[str, ModelRoutingEntry]
 
 
 # ---------------------------------------------------------------------------
-# safety-cn-v*.yaml models
+# visual-providers.yaml models
 # ---------------------------------------------------------------------------
 
 
-class SafetyCnKeywordConfig(StrictModel):
-    """Keyword detection thresholds for China/WeChat safety.
+class VisualProviderEntry(StrictModel):
+    """A single image/video generation provider entry."""
 
-    References:
-        - Doc #4 AC-09.4
-    """
-
-    match_threshold: float
-    max_false_positive_rate: float
-
-
-class SafetyCnSentimentConfig(StrictModel):
-    """Sentiment guardrails for China/WeChat safety.
-
-    References:
-        - Doc #4 AC-09.4
-    """
-
-    max_negative_score: float
-    require_neutral_or_positive: bool
+    id: str
+    label: str
+    model: str
+    kind: Literal["image", "video"]
+    api_type: str
+    default: bool = False
 
 
-class SafetyCnComplianceConfig(StrictModel):
-    """Regulatory compliance for China/WeChat safety.
+class VisualProvidersConfig(StrictModel):
+    """Configured visual/video providers (``config/visual-providers.yaml``)."""
 
-    References:
-        - PRD AC-09.4
-    """
-
-    require_real_name_attribution: bool
-    max_content_length_chars: int
-    require_source_citation: bool
-
-
-class SafetyCnConfig(StrictModel):
-    """WeChat/China-specific safety thresholds.
-
-    Validates the full structure of
-    ``config/safety-cn-v1.0.yaml``.
-
-    References:
-        - Doc #4 AC-09.4
-    """
-
-    blocked_categories: list[str]
-    keyword_detection: SafetyCnKeywordConfig
-    sentiment: SafetyCnSentimentConfig
-    compliance: SafetyCnComplianceConfig
+    version: str
+    providers: list[VisualProviderEntry]
 
 
 # ---------------------------------------------------------------------------
-# checkpointer configuration (TASK-027, ADR-0008)
+# checkpointer configuration (ADR-0008)
 # ---------------------------------------------------------------------------
 
 
 class CheckpointerConfig(StrictModel):
-    """Persistent checkpoint backend selection.
-
-    MVP uses the sqlite backend (``SqliteSaver``); production migrates to
-    Postgres (``AsyncPostgresSaver``, TASK-044). Both implement
-    ``BaseCheckpointSaver``, so the switch is config-only (ADR-0008).
-
-    References:
-        - ADR-0008 (SqliteSaver MVP -> Postgres prod)
-        - ADR-0029 / ADR-0034 (langgraph + langgraph-checkpoint-sqlite pins)
-        - HLD §16.2 (SqliteSaver checkpoints for resume tests)
-    """
+    """Persistent checkpoint backend selection."""
 
     backend: Literal["sqlite", "postgres"] = "sqlite"
     sqlite_path: str = "checkpoints.sqlite"
-    # Postgres connection string; used only when backend == "postgres"
-    # (Phase 2 / TASK-044). Optional in Phase 1.
     postgres_dsn: str | None = None
 
 
@@ -334,5 +210,5 @@ class CheckpointerConfig(StrictModel):
 # ---------------------------------------------------------------------------
 
 AnyConfigModel = (
-    DefaultConfig | RoutingConfig | FullThresholdsConfig | ModelsConfig | SafetyCnConfig
+    DefaultConfig | RoutingConfig | FullThresholdsConfig | ModelsConfig | VisualProvidersConfig
 )

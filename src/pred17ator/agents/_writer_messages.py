@@ -1,11 +1,4 @@
-"""Writer message builders -- P-09 LLM message assembly.
-
-Builds the LLM message list for Writer draft composition (P-09).
-Extracted from writer.py to keep file sizes within Doc #6 limits.
-
-References:
-    - Doc #8 P-09
-"""
+"""Writer message builders -- P-09 X post/thread LLM message assembly."""
 
 from __future__ import annotations
 
@@ -20,7 +13,7 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger(__name__)
 
-_P09_PROMPT_ID = "P-09.writer.draft_medium"
+_P09_PROMPT_ID = "P-09.writer.draft_x"
 
 
 def build_p09_messages(
@@ -29,30 +22,20 @@ def build_p09_messages(
     research_brief: ResearchBrief,
     style_context: str,
     feedback_history: str,
+    *,
+    post_mode: str = "thread",
+    locale: str = "en",
 ) -> list[dict[str, str]]:
-    """Build P-09 LLM message list for Writer draft composition.
-
-    Args:
-        prompt_loader: PromptLoader for rendering P-09 prompt.
-        proposal: TopicProposal from GraphState.
-        research_brief: ResearchBrief from Researcher.
-        style_context: RAG-retrieved style guide context.
-        feedback_history: RAG-retrieved user feedback history.
-
-    Returns:
-        List of message dicts with role/content keys.
-
-    Raises:
-        Exception: Re-raises if prompt rendering fails.
-    """
+    """Build P-09 LLM message list for X draft composition."""
     try:
         rendered = prompt_loader.render(
             _P09_PROMPT_ID,
             topic_proposal=proposal.model_dump_json(),
             research_brief=research_brief.model_dump_json(),
+            post_mode=post_mode,
             style_context=style_context,
             feedback_history=feedback_history,
-            locale="en",
+            locale=locale,
         )
     except Exception:
         logger.warning(

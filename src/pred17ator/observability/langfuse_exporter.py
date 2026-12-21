@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager, suppress
 import hashlib
+import os
 from typing import Any, TypedDict
 
 import structlog
@@ -169,7 +170,7 @@ class LangfuseExporter:
         self._scrubber: PIIScrubber = PIIScrubber()
         self._sampler: TraceSampler = TraceSampler()
         self._client: Any = None
-        if _LANGFUSE_AVAILABLE:
+        if _LANGFUSE_AVAILABLE and os.environ.get("LANGFUSE_PUBLIC_KEY"):  # noqa: TID251
             with suppress(Exception):
                 self._client = langfuse.Langfuse()
 
@@ -219,11 +220,12 @@ class LangfuseExporter:
             yield None
             return
 
-        # Scrub any PII from tags before export
-        # Doc #12 §18.1: failure to redact → drop span + alert
+        # Scrub any PII from name, nested tags, and **kwargs before export.
+        # Doc #12 §18.1: failure to redact → drop span + alert.
         try:
             safe_tags = self._scrub_tags(tags) if tags else {}
             safe_name = self._scrubber.scrub(name)
+            safe_kwargs = self._scrub_tags(kwargs) if kwargs else {}
         except Exception:
             logger.warning(
                 "RedactionFailed",
@@ -233,32 +235,50 @@ class LangfuseExporter:
             yield None
             return
 
+        # Keep trace creation isolated from ``yield`` so caller exceptions
+        # propagate cleanly (never re-yield inside except -> RuntimeError).
+        trace_obj: Any = None
+        needs_end = False
         try:
-            trace_obj = self._client.trace(
-                name=safe_name,
-                metadata=safe_tags,
-                **kwargs,
-            )
-            yield trace_obj
+            if hasattr(self._client, "trace"):
+                trace_obj = self._client.trace(
+                    name=safe_name,
+                    metadata=safe_tags,
+                    **safe_kwargs,
+                )
+            elif hasattr(self._client, "start_observation"):
+                trace_obj = self._client.start_observation(
+                    name=safe_name,
+                    metadata=safe_tags,
+                    **safe_kwargs,
+                )
+                needs_end = hasattr(trace_obj, "end")
         except Exception:
-            yield None
+            logger.warning("langfuse_trace_create_failed", span_name=safe_name)
+            trace_obj = None
+
+        try:
+            yield trace_obj
+        finally:
+            if needs_end and trace_obj is not None:
+                with suppress(Exception):
+                    trace_obj.end()
+
+    def _scrub_value(self, value: Any) -> Any:  # noqa: ANN401
+        """Recursively scrub PII from strings inside dicts, lists, and tuples."""
+        if isinstance(value, str):
+            return self._scrubber.scrub(value)
+        if isinstance(value, dict):
+            return {k: self._scrub_value(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self._scrub_value(item) for item in value]
+        if isinstance(value, tuple):
+            return tuple(self._scrub_value(item) for item in value)
+        return value
 
     def _scrub_tags(self, tags: dict[str, Any]) -> dict[str, Any]:
-        """Scrub PII from tag values before export.
-
-        Args:
-            tags: Dictionary of tag key-value pairs.
-
-        Returns:
-            Dictionary with PII redacted from string values.
-        """
-        safe: dict[str, Any] = {}
-        for key, value in tags.items():
-            if isinstance(value, str):
-                safe[key] = self._scrubber.scrub(value)
-            else:
-                safe[key] = value
-        return safe
+        """Recursively scrub PII from tag and kwarg values before export."""
+        return {key: self._scrub_value(value) for key, value in tags.items()}
 
 
 # ---------------------------------------------------------------------------

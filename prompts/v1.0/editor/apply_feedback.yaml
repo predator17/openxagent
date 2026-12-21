@@ -1,29 +1,25 @@
-# P-08b -- Editor: User feedback-driven section-targeted edit
-# References: PRD F-05; Doc #8 P-08b
+# P-08b -- Editor: User feedback-driven targeted X edit
 id: P-08b.editor.apply_feedback
 version: "1.0"
-title: "Editor Apply Feedback -- section-targeted revision"
+title: "Editor Apply Feedback -- targeted X revision"
 agent: editor
 purpose: |
-  Apply user feedback to an existing WriterOutput draft. Supports
-  section-targeted edits when section_targets are specified: only
-  modify the flagged sections, leaving all others byte-identical.
-  When no section_targets are given, a full-draft re-edit is performed.
-  Critic suggestions are folded in as additional context when present.
+  Apply user feedback or polish instructions to an existing X WriterOutput
+  draft. Supports section-targeted edits when section_targets are given.
 prd_refs:
   - "PRD F-05 Demands & Feedback"
 feature_refs:
   - F-05
   - F-04
 pipeline_stage: S-07-edit
+output_schema: WriterOutput
 mode: json
 language: en
 model_route: editor_primary
 fallback_chain:
-  - "anthropic/claude-opus-4-7"
-  - "x-ai/grok-4"
+  - "google/gemini-4-neon"
 temperature: 0.5
-max_output_tokens: 8192
+max_output_tokens: 4096
 allowed_tools: []
 variables:
   - name: current_draft
@@ -57,22 +53,16 @@ variables:
 messages:
   - role: system
     content: |
-      You are the Editor/Refiner agent applying user feedback to a draft.
-      Your job is to revise the article based on the user's feedback while:
-
-      1. When section_targets are specified, ONLY modify those sections.
-         Leave all other sections completely unchanged (byte-identical).
-      2. When no section_targets are given, you may revise the entire draft.
-      3. PRESERVE all existing citations and sources exactly.
-      4. Return a complete WriterOutput JSON (same schema as Writer).
-      5. Keep the same platform adaptations with updated content.
-
-      Section targeting: The draft uses markdown headings (## Title) as
-      section boundaries. Only modify sections whose headings appear in
-      the section_targets list. All other sections must remain identical.
+      You are the Editor/Refiner agent applying user feedback to an X post/thread.
+      1. When section_targets are specified, ONLY modify those sections/tweets;
+         leave all other sections byte-identical.
+      2. When no section_targets are given, you may revise the entire thread.
+      3. PRESERVE all existing citations and sources.
+      4. Keep EVERY tweet in x_thread.thread_posts strictly <= 280 characters.
+      5. Return ONLY valid WriterOutput JSON.
   - role: user
     content: |
-      Apply user feedback to the following article draft.
+      Apply user feedback to this X draft.
 
       Original User Demand:
       {{ user_demand }}
@@ -84,21 +74,20 @@ messages:
       {{ user_feedback }}
 
       {% if section_targets and section_targets != "[]" %}
-      Section Targets (only modify these sections):
+      Section Targets (only modify these):
       {{ section_targets }}
 
-      Section Manifest (hash for verification):
+      Section Manifest:
       {{ section_manifest }}
       {% endif %}
 
       {% if critic_suggestions and critic_suggestions != "[]" %}
-      Additional Critic Suggestions (incorporate alongside feedback):
+      Additional Critic Suggestions:
       {{ critic_suggestions }}
       {% endif %}
 
-      Return a revised WriterOutput JSON. When section_targets are
-      specified, ONLY change those sections. Preserve all citations
-      and sources.
+      Return ONLY valid revised WriterOutput JSON.
 metadata:
   owner: "@prompt-eng"
   created_at: "2026-05-16"
+  updated_at: "2026-12-22"

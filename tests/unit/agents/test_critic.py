@@ -47,8 +47,6 @@ from pred17ator.models.base import (
 from pred17ator.models.critic import CriticOutput, RubricScore
 from pred17ator.models.research import ResearchBrief, ResearchClaim
 from pred17ator.models.writer import (
-    MediumAdaptation,
-    WeChatAdaptation,
     WriterOutput,
     XThreadAdaptation,
 )
@@ -108,29 +106,6 @@ def _citation(**kw: Any) -> Citation:
     return Citation(**defaults)
 
 
-def _medium(**kw: Any) -> MediumAdaptation:
-    """Build a valid MediumAdaptation with sensible defaults."""
-    defaults: dict[str, Any] = {
-        "title": "The AI Writing Revolution",
-        "subtitle": "How AI transforms content creation",
-        "tags": ["ai", "writing"],
-    }
-    defaults.update(kw)
-    return MediumAdaptation(**defaults)
-
-
-def _wechat(**kw: Any) -> WeChatAdaptation:
-    """Build a valid WeChatAdaptation with sensible defaults."""
-    defaults: dict[str, Any] = {
-        "title": "AI写作革命",
-        "summary": "AI如何改变内容创作",
-        "wechat_friendly_hooks": ["AI写作正在改变世界"],
-        "censorship_safe": True,
-    }
-    defaults.update(kw)
-    return WeChatAdaptation(**defaults)
-
-
 def _x_thread(**kw: Any) -> XThreadAdaptation:
     """Build a valid XThreadAdaptation with sensible defaults."""
     defaults: dict[str, Any] = {
@@ -152,8 +127,6 @@ def _writer_output(**kw: Any) -> WriterOutput:
             "## Conclusion\n\n"
             "The future is bright.\n"
         ),
-        "medium": _medium(),
-        "wechat": _wechat(),
         "x_thread": _x_thread(),
         "confidence_score": 0.85,
         "sources": ["https://example.com/research/critic-ai"],
@@ -170,14 +143,14 @@ def _rubric_score(
 ) -> RubricScore:
     """Build a valid RubricScore for the given dimension."""
     return RubricScore(
-        dimension=dimension,  # type: ignore[arg-type]
+        dimension=dimension,
         weight=_WEIGHTS[dimension],
         score=score,
         rationale=(f"Score rationale for {dimension} with sufficient length."),
     )
 
 
-def _make_full_rubric(
+def _make_full_rubric(  # noqa: PLR0917
     engagement: float = 80.0,
     clarity: float = 80.0,
     emotional: float = 80.0,
@@ -418,6 +391,7 @@ def _critic(**kw: Any) -> Critic:
         gateway=kw.pop("gateway", _mock_gateway_critic()),
         prompt_loader=kw.pop("prompt_loader", _mock_loader()),
         models_config=kw.pop("models_config", None),
+        **kw,
     )
 
 
@@ -813,14 +787,14 @@ class TestCriticQualityBand:
         assert co.quality_band == "red"
 
     @pytest.mark.asyncio
-    async def test_green_band_at_exact_88(
+    async def test_green_band_at_exact_85(
         self,
     ) -> None:
-        """Green band at exact boundary overall_score == 88.0."""
+        """Unified green band at exact boundary overall_score == 85.0 (Audit H-07)."""
         rubric = _make_full_rubric()
         wa = _compute_weighted_average(rubric)
         output = _critic_output(
-            overall_score=88.0,
+            overall_score=85.0,
             weighted_average=wa,
             rubric=rubric,
             quality_band="red",
@@ -833,14 +807,14 @@ class TestCriticQualityBand:
         assert co.quality_band == "green"
 
     @pytest.mark.asyncio
-    async def test_amber_band_at_87_99(
+    async def test_amber_band_at_84_99(
         self,
     ) -> None:
-        """Amber band just below green boundary at 87.99."""
+        """Amber band just below unified green boundary at 84.99."""
         rubric = _make_full_rubric()
         wa = _compute_weighted_average(rubric)
         output = _critic_output(
-            overall_score=87.99,
+            overall_score=84.99,
             weighted_average=wa,
             rubric=rubric,
             quality_band="green",
@@ -1054,64 +1028,95 @@ class TestCriticFactualAccuracy:
 
 
 class TestCriticAntiSelfEval:
-    """Verify anti-self-eval enforcement (writer != critic model)."""
+    """Verify unified self-eval default (allow_self_eval=True) and explicit opt-out."""
 
     @pytest.mark.asyncio
-    async def test_warning_and_fallback_when_models_match(
+    async def test_default_allows_unified_gemini_neon_self_eval(
         self,
     ) -> None:
-        """Warning + model fallback when writer == critic model."""
+        """Default allow_self_eval=True keeps unified google/gemini-4-neon (never grok-4)."""
         rubric = _make_full_rubric()
-        wa = _compute_weighted_average(rubric)
         output = _critic_output(
             overall_score=80.0,
-            weighted_average=wa,
+            weighted_average=_compute_weighted_average(rubric),
             rubric=rubric,
         )
         gw = _mock_gateway_critic(output=output)
         critic = _critic(
             gateway=gw,
             models_config=_models_config(
-                writer_model="anthropic/claude-fable-5",
-                critic_model="anthropic/claude-fable-5",
+                writer_model="google/gemini-4-neon",
+                critic_model="google/gemini-4-neon",
             ),
         )
-        state = _state()
-        result = await critic(state)
-        # Verify LLM was called with fallback model (not same as writer)
-        gw.complete.assert_called()
+        result = await critic(_state())
         req_arg = gw.complete.call_args[0][0]
-        # Should use fallback model since writer == critic
-        assert req_arg.model_id != "anthropic/claude-fable-5"
-        # Critic should still produce valid output
+        assert req_arg.model_id == "google/gemini-4-neon"
         assert result["critic_history"][-1] is not None
 
     @pytest.mark.asyncio
-    async def test_no_fallback_when_models_differ(
+    async def test_explicit_anti_self_eval_uses_configured_fallback(
         self,
     ) -> None:
-        """No fallback when writer != critic model."""
+        """When allow_self_eval=False and models match, selects configured fallback."""
         rubric = _make_full_rubric()
-        wa = _compute_weighted_average(rubric)
         output = _critic_output(
             overall_score=80.0,
-            weighted_average=wa,
+            weighted_average=_compute_weighted_average(rubric),
             rubric=rubric,
         )
         gw = _mock_gateway_critic(output=output)
         critic = _critic(
             gateway=gw,
             models_config=_models_config(
-                writer_model="anthropic/claude-fable-5",
-                critic_model="x-ai/grok-4.3",
+                writer_model="google/gemini-4-neon",
+                critic_model="google/gemini-4-neon",
             ),
+            allow_self_eval=False,
         )
-        state = _state()
-        await critic(state)
-        gw.complete.assert_called()
+        await critic(_state())
         req_arg = gw.complete.call_args[0][0]
-        # Should use critic model as-is since writer != critic
-        assert req_arg.model_id == "x-ai/grok-4.3"
+        assert req_arg.model_id != "google/gemini-4-neon"
+
+    @pytest.mark.asyncio
+    async def test_missing_rubric_dimension_rejected_no_70_padding_h07(self) -> None:
+        """Audit H-07: incomplete rubric fails parsing rather than fabricating 70.0."""
+        partial_rubric = _make_full_rubric()[:5]
+        gw = AsyncMock()
+        gw.complete.return_value = MagicMock(
+            content={
+                "overall_score": 80.0,
+                "rubric": [r.model_dump() for r in partial_rubric],
+            },
+            model_used="google/gemini-4-neon",
+            cost=CostBreakdown(llm_usd=0.01, total_usd=0.01),
+            finish_reason="stop",
+            fallback_chain_used=[],
+        )
+        result = await _critic(gateway=gw)(_state())
+        assert result["critic_history"] == []
+
+    @pytest.mark.asyncio
+    async def test_weighted_average_recomputed_from_frozen_weights_h07(self) -> None:
+        """Audit H-07: wrong weighted_average from LLM is deterministically recomputed."""
+        rubric = _make_full_rubric(engagement=90.0, clarity=80.0)
+        expected_wa = round(_compute_weighted_average(rubric), 2)
+        gw = AsyncMock()
+        gw.complete.return_value = MagicMock(
+            content={
+                "overall_score": 85.0,
+                "weighted_average": 12.34,  # intentionally wrong LLM arithmetic
+                "rubric": [r.model_dump() for r in rubric],
+                "factual_accuracy_pct": 80.0,
+            },
+            model_used="google/gemini-4-neon",
+            cost=CostBreakdown(llm_usd=0.01, total_usd=0.01),
+            finish_reason="stop",
+            fallback_chain_used=[],
+        )
+        result = await _critic(gateway=gw)(_state())
+        co = result["critic_history"][-1]
+        assert co.weighted_average == pytest.approx(expected_wa, abs=0.01)
 
 
 # ---------------------------------------------------------------------------
@@ -1202,17 +1207,16 @@ class TestCriticConfig:
         )
         gw = _mock_gateway_critic(output=output)
         models = _models_config(
-            writer_model="x-ai/grok-4.3",
-            critic_model="anthropic/claude-fable-5",
+            writer_model="google/gemini-4-neon",
+            critic_model="google/gemini-4-neon",
         )
         critic = _critic(gateway=gw, models_config=models)
         state = _state()
         await critic(state)
         gw.complete.assert_called()
         req_arg = gw.complete.call_args[0][0]
-        assert req_arg.model_id == "anthropic/claude-fable-5"
-        # P-14 overrides temperature to 0.0
-        assert req_arg.temperature == 0.0
+        assert req_arg.model_id == "google/gemini-4-neon"
+        assert req_arg.temperature == 0.2
 
 
 # ---------------------------------------------------------------------------
@@ -1303,10 +1307,11 @@ class TestCriticAsyncConfig:
         import pred17ator.agents.critic as mod
 
         cfg = mod._DEFAULT_AGENT_CONFIG
-        assert cfg.model == "anthropic/claude-fable-5"
+        assert cfg.model == "google/gemini-4-neon"
         assert cfg.temperature == 0.2
         assert cfg.max_tokens == 4096
         assert cfg.timeout_seconds == 60
+        assert mod._P15_MAX_TOKENS == 1024
 
     @pytest.mark.asyncio
     async def test_llm_failure_graceful_degradation(
@@ -1319,3 +1324,128 @@ class TestCriticAsyncConfig:
         result = await critic(state)
         assert result["critic_history"] == []
         assert result["messages"] == []
+
+    @pytest.mark.asyncio
+    async def test_postprocess_accepts_dimensions_and_name_aliases(self) -> None:
+        """Accept live Gemini Neon `dimensions`/`name` aliases cleanly."""
+        alias_payload: dict[str, Any] = {
+            "dimensions": [
+                {
+                    "name": "engagement_potential",
+                    "weight": 0.25,
+                    "score": 92,
+                    "rationale": "Strong scroll-stopping hook for X feed.",
+                },
+                {
+                    "name": "clarity_readability",
+                    "weight": 0.20,
+                    "score": 90,
+                    "rationale": "Crisp, scannable prose across all posts.",
+                },
+                {
+                    "name": "emotional_resonance",
+                    "weight": 0.20,
+                    "score": 88,
+                    "rationale": "Compelling narrative tension and clear voice.",
+                },
+                {
+                    "name": "trend_mood_alignment",
+                    "weight": 0.15,
+                    "score": 91,
+                    "rationale": "Fits the current X builder conversation well.",
+                },
+                {
+                    "name": "factual_accuracy",
+                    "weight": 0.10,
+                    "score": 100,
+                    "rationale": "Every claim matches the cited research brief.",
+                },
+                {
+                    "name": "platform_optimization",
+                    "weight": 0.05,
+                    "score": 96,
+                    "rationale": "Every tweet is comfortably under 280 chars.",
+                },
+                {
+                    "name": "visual_synergy",
+                    "weight": 0.05,
+                    "score": 100,
+                    "rationale": "Visual assets complement the thread hook.",
+                },
+            ],
+            "weighted_average": 92.45,
+            "overall_score": 92.45,
+            "revise_suggestions": ["Tighten closing CTA."],
+        }
+        gw = AsyncMock()
+        gw.complete.return_value = MagicMock(
+            content=alias_payload,
+            model_used="google/gemini-4-neon",
+            cost=CostBreakdown(llm_usd=0.01, total_usd=0.01),
+            finish_reason="stop",
+            fallback_chain_used=[],
+        )
+        result = await _critic(gateway=gw)(_state())
+        co = result["critic_history"][-1]
+        assert isinstance(co, CriticOutput)
+        assert len(co.rubric) == 7
+        assert co.quality_band == "green"
+        assert co.weighted_average == pytest.approx(92.05, abs=0.01)
+
+    @pytest.mark.asyncio
+    async def test_p14_exception_logs_error_detail(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """critic_p14_exception warning includes error=str(exc)."""
+        import pred17ator.agents.critic as mod
+
+        mock_logger = MagicMock()
+        monkeypatch.setattr(mod, "logger", mock_logger)
+        gw = AsyncMock()
+        gw.complete.side_effect = RuntimeError("schema_boom_42")
+        result = await _critic(gateway=gw)(_state())
+        assert result["critic_history"] == []
+        p14_calls = [
+            call
+            for call in mock_logger.warning.call_args_list
+            if call.args and call.args[0] == "critic_p14_exception"
+        ]
+        assert len(p14_calls) == 1
+        assert p14_calls[0].kwargs.get("error") == "schema_boom_42"
+
+    def test_p14_and_p05_prompt_skeletons_validate_against_models(self) -> None:
+        """Real P-14 and P-05 prompts load under lockfile and embed valid JSON skeletons."""
+        from pathlib import Path
+
+        from pred17ator.agents.base import parse_llm_json
+        from pred17ator.llm.prompts import PromptLoader
+        from pred17ator.models.scout import TopicProposal
+
+        repo_root = Path(__file__).resolve().parents[3]
+        loader = PromptLoader(
+            root=repo_root / "prompts" / "v1.0",
+            lockfile=repo_root / "config" / "prompts.lock.yaml",
+        )
+
+        p14 = loader.load("P-14.critic.rubric_eval")
+        assert p14.max_output_tokens == 4096
+        p14_rendered = loader.render(
+            "P-14.critic.rubric_eval",
+            current_draft="draft",
+            research_brief="brief",
+            writer_model="google/gemini-4-neon",
+        )
+        p14_user = p14_rendered.messages[-1].content
+        p14_json = p14_user[p14_user.index("{") : p14_user.rindex("}") + 1]
+        validated_critic = CriticOutput.model_validate(parse_llm_json(p14_json))
+        assert len(validated_critic.rubric) == 7
+
+        p15 = loader.load("P-15.critic.delta_explain")
+        assert p15.max_output_tokens == 1024
+
+        p05_rendered = loader.render("P-05.topic.select", scout_signals="signals")
+        p05_user = p05_rendered.messages[-1].content
+        p05_json = p05_user[p05_user.index("{") : p05_user.rindex("}") + 1]
+        validated_topic = TopicProposal.model_validate(parse_llm_json(p05_json))
+        assert validated_topic.target_platform == "x"

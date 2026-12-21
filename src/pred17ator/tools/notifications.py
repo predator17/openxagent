@@ -14,6 +14,7 @@ References:
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from email.message import EmailMessage
 import hashlib
@@ -147,8 +148,8 @@ def verify_hmac_token(idempotency_key: str, token: str | None) -> bool:
     return hmac.compare_digest(expected, token)
 
 
-# Type aliases
-_Platform = Literal["medium", "wechat", "x"]
+# Type aliases (100% X-only)
+_Platform = Literal["x"]
 _EscalationTier = Literal[0, 1, 2, 3]
 
 
@@ -270,7 +271,7 @@ class Notifier(Protocol):
 # ---------------------------------------------------------------------------
 
 
-def _build_envelope(
+def _build_envelope(  # noqa: PLR0917
     ok: bool,
     adapter_name: str,
     ikey: str,
@@ -311,6 +312,8 @@ def _build_envelope(
 
 _DRAFT_PREVIEW_LENGTH = 200
 _HTTP_5XX_THRESHOLD = 500
+_HTTP_TIMEOUT_S = 15.0
+_SMTP_TIMEOUT_S = 15.0
 
 
 async def _http_send(
@@ -323,7 +326,7 @@ async def _http_send(
     """Send an HTTP POST and return ToolEnvelope based on response."""
     start = datetime.now(UTC)
     try:
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(_HTTP_TIMEOUT_S)) as client:
             resp = await client.post(url, json=data)
         latency = int((datetime.now(UTC) - start).total_seconds() * 1000)
         if resp.status_code in success_codes:
@@ -449,7 +452,7 @@ class EmailAdapter:
 
     adapter_name: str = "email"
 
-    def __init__(
+    def __init__(  # noqa: PLR0917
         self,
         smtp_host: str,
         smtp_port: int,
@@ -483,12 +486,36 @@ class EmailAdapter:
         # starttls() would fail; only STARTTLS on opportunistic-TLS ports.
         self._use_starttls = smtp_port != _SMTPS_PORT if use_starttls is None else use_starttls
 
+    def _send_smtp_sync(self, msg: EmailMessage) -> None:
+        """Deliver *msg* via implicit TLS (SMTP_SSL on 465) or STARTTLS."""
+        if self._smtp_port == _SMTPS_PORT:
+            with smtplib.SMTP_SSL(
+                self._smtp_host,
+                self._smtp_port,
+                timeout=_SMTP_TIMEOUT_S,
+            ) as smtp:
+                if self._smtp_user and self._smtp_password:
+                    smtp.login(self._smtp_user, self._smtp_password)
+                smtp.send_message(msg)
+            return
+
+        with smtplib.SMTP(
+            self._smtp_host,
+            self._smtp_port,
+            timeout=_SMTP_TIMEOUT_S,
+        ) as smtp:
+            if self._use_starttls:
+                smtp.starttls()
+            if self._smtp_user and self._smtp_password:
+                smtp.login(self._smtp_user, self._smtp_password)
+            smtp.send_message(msg)
+
     async def send(
         self,
         payload: NotificationPayload,
         **kw: Any,  # noqa: ANN401
     ) -> ToolEnvelope:  # type: ignore[type-arg]
-        """Send via SMTP email."""
+        """Send via SMTP email without blocking the asyncio event loop."""
         ikey = kw.get("idempotency_key", f"em:{payload.thread_id}")
         msg = EmailMessage()
         msg["From"] = self._email_from
@@ -497,12 +524,7 @@ class EmailAdapter:
         msg.set_content(payload.render_body())
         start = datetime.now(UTC)
         try:
-            with smtplib.SMTP(self._smtp_host, self._smtp_port) as smtp:
-                if self._use_starttls:
-                    smtp.starttls()
-                if self._smtp_user and self._smtp_password:
-                    smtp.login(self._smtp_user, self._smtp_password)
-                smtp.send_message(msg)
+            await asyncio.to_thread(self._send_smtp_sync, msg)
             latency = int((datetime.now(UTC) - start).total_seconds() * 1000)
             return _build_envelope(True, self.adapter_name, ikey, latency)
         except Exception as exc:

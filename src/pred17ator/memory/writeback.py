@@ -1,7 +1,9 @@
 """Closed-loop memory writeback (TASK-042).
 
 Persists PerformanceReport deltas + style outcomes into Memory; exposes
-to Supervisor as a feedback signal per HLD §8. PII-redacted before write (BR-06).
+to Supervisor as a feedback signal per HLD §8. Runs real PII redaction
+via ``MemoryPIIRedactor`` before writing and includes a non-empty ``text``
+field so ``ChromaStore.upsert()`` actually indexes every feedback entry.
 
 References:
     - HLD §8 (Memory Layer feedback loop)
@@ -17,11 +19,15 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from pred17ator.memory.pii import MemoryPIIRedactor
+
 if TYPE_CHECKING:
     from pred17ator.memory.chroma_store import MemoryStore
     from pred17ator.models.analyst import AnalyticsReport
 
 logger = structlog.get_logger(__name__)
+
+_writeback_redactor = MemoryPIIRedactor(gateway=None)
 
 
 @dataclass(frozen=True)
@@ -39,11 +45,18 @@ class MemoryFeedbackEvent:
     platform: str
 
     def to_memory_payload(self) -> dict[str, Any]:
-        """Convert to a Memory-storable dict (PII-safe)."""
+        """Convert to a Memory-storable dict with required ``text`` field."""
+        delta_rounded = round(self.engagement_delta, 4)
+        summary_body = "; ".join(self.learnings) if self.learnings else "no learnings recorded"
+        text = (
+            f"platform={self.platform} content_id={self.content_id} "
+            f"engagement_delta={delta_rounded:+.4f} learnings: {summary_body}"
+        )
         return {
+            "text": text,
             "content_id": self.content_id,
-            "engagement_delta": round(self.engagement_delta, 4),
-            "learnings": self.learnings,
+            "engagement_delta": delta_rounded,
+            "learnings": list(self.learnings),
             "critic_calibration_flag": self.critic_calibration_flag,
             "platform": self.platform,
         }
@@ -67,7 +80,7 @@ def extract_feedback_event(report: AnalyticsReport) -> MemoryFeedbackEvent:
     return MemoryFeedbackEvent(
         content_id=report.content_id,
         engagement_delta=avg_delta,
-        learnings=report.learnings,
+        learnings=list(report.learnings),
         critic_calibration_flag=report.feedback_for_critic_calibration,
         platform=platform,
     )
@@ -76,24 +89,40 @@ def extract_feedback_event(report: AnalyticsReport) -> MemoryFeedbackEvent:
 async def writeback_to_memory(
     report: AnalyticsReport,
     memory_store: MemoryStore,
+    *,
+    redactor: MemoryPIIRedactor | None = None,
 ) -> MemoryFeedbackEvent:
-    """Write performance feedback to Memory for closed-loop improvement.
+    """Redact PII and write performance feedback to Memory for closed-loop learning.
 
-    Persists the feedback event as a `performance_metrics` memory entry
-    (PII-redacted, BR-06). Subsequent runs can query these to re-rank
-    topics using prior performance (HLD §8).
+    Persists the feedback event as a ``performance_metrics`` memory entry
+    after running real PII redaction (BR-06) and ensuring the payload carries
+    a non-empty ``text`` field so ``ChromaStore.upsert()`` persists it.
 
     Args:
         report: the AnalyticsReport to write back.
         memory_store: the Memory store.
+        redactor: optional ``MemoryPIIRedactor`` override (defaults to
+            module-level regex+NER redactor).
 
     Returns:
-        The MemoryFeedbackEvent that was written.
+        The PII-redacted MemoryFeedbackEvent that was written.
     """
     from pred17ator.models.tools import MemoryUpsertInput
 
-    event = extract_feedback_event(report)
+    active_redactor = redactor or _writeback_redactor
+    raw_event = extract_feedback_event(report)
+    redacted_learnings = [
+        active_redactor.redact(item, field="performance_metrics") for item in raw_event.learnings
+    ]
+    event = MemoryFeedbackEvent(
+        content_id=raw_event.content_id,
+        engagement_delta=raw_event.engagement_delta,
+        learnings=redacted_learnings,
+        critic_calibration_flag=raw_event.critic_calibration_flag,
+        platform=raw_event.platform,
+    )
     payload = event.to_memory_payload()
+    payload["text"] = active_redactor.redact(payload["text"], field="performance_metrics")
 
     try:
         memory_store.upsert(

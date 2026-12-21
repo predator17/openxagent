@@ -1,0 +1,522 @@
+"""FastAPI REST, HMAC callback, media streaming, and WebSocket routes."""
+
+import asyncio
+from contextlib import suppress
+from http import HTTPStatus
+import mimetypes
+from pathlib import Path
+from typing import TYPE_CHECKING, Annotated
+
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    WebSocket,
+    WebSocketDisconnect,
+)
+from fastapi.responses import StreamingResponse
+
+from pred17ator.web.manager import (
+    CampaignBudgetError,
+    CampaignConflictError,
+    CampaignManager,
+    CampaignNotFoundError,
+    CampaignValidationError,
+    HmacVerificationError,
+    MediaGenerationError,
+    PublishExecutionError,
+)
+from pred17ator.web.schemas import (
+    BudgetResponse,
+    CampaignDetail,
+    CampaignListResponse,
+    CreateCampaignRequest,
+    CreateCampaignResponse,
+    DeleteCampaignResponse,
+    HealthResponse,
+    HmacDecisionResponse,
+    PatchThreadRequest,
+    PipelineEventItem,
+    PolishRequest,
+    PublishCampaignRequest,
+    RegenerateMediaRequest,
+    RegenerateMediaResponse,
+    ReviewRequest,
+    SelectTopicRequest,
+    utc_now_iso,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+api_router = APIRouter(prefix="/api", tags=["pred17ator-studio"])
+
+_MEDIA_KIND_MAP: dict[str, str] = {
+    "image": "images",
+    "images": "images",
+    "video": "videos",
+    "videos": "videos",
+}
+_MIME_OVERRIDES: dict[str, str] = {
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".svg": "image/svg+xml",
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+}
+_STREAM_CHUNK_BYTES = 65_536
+_WS_CLOSE_NOT_FOUND = 4404
+
+
+def get_manager(request: Request) -> CampaignManager:
+    """Retrieve the application-scoped ``CampaignManager`` from FastAPI app state."""
+    manager: CampaignManager = request.app.state.campaign_manager
+    return manager
+
+
+ManagerDep = Annotated[CampaignManager, Depends(get_manager)]
+KeyQuery = Annotated[str, Query(min_length=1, description="Checkpoint idempotency key")]
+TokenQuery = Annotated[str, Query(min_length=1, description="HMAC-SHA256 signature token")]
+
+
+def _raise_http(exc: Exception) -> None:
+    """Map domain exceptions from ``CampaignManager`` onto clean HTTP status codes."""
+    if isinstance(exc, CampaignNotFoundError):
+        raise HTTPException(status_code=HTTPStatus.NOT_FOUND, detail=str(exc)) from exc
+    if isinstance(exc, CampaignConflictError):
+        raise HTTPException(status_code=HTTPStatus.CONFLICT, detail=str(exc)) from exc
+    if isinstance(exc, CampaignValidationError):
+        raise HTTPException(status_code=HTTPStatus.UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    if isinstance(exc, HmacVerificationError):
+        raise HTTPException(status_code=HTTPStatus.FORBIDDEN, detail=str(exc)) from exc
+    if isinstance(exc, CampaignBudgetError):
+        raise HTTPException(status_code=HTTPStatus.PAYMENT_REQUIRED, detail=str(exc)) from exc
+    if isinstance(exc, MediaGenerationError):
+        raise HTTPException(status_code=HTTPStatus.BAD_GATEWAY, detail=str(exc)) from exc
+    if isinstance(exc, PublishExecutionError):
+        status = (
+            HTTPStatus.BAD_REQUEST if exc.code == "credentials_missing" else HTTPStatus.BAD_GATEWAY
+        )
+        raise HTTPException(
+            status_code=status,
+            detail={"code": exc.code, "message": str(exc)},
+        ) from exc
+    raise exc
+
+
+# ---------------------------------------------------------------------------
+# Health & Budget
+# ---------------------------------------------------------------------------
+
+
+@api_router.get("/health", response_model=HealthResponse)
+async def health_check(manager: ManagerDep) -> HealthResponse:
+    """Return runtime health, configured OpenRouter models, and credential status."""
+    return await manager.get_health()
+
+
+@api_router.get("/budget", response_model=BudgetResponse)
+async def get_budget(manager: ManagerDep) -> BudgetResponse:
+    """Return cumulative global spend, cap, modality/model breakdowns, and call ledger."""
+    return await manager.get_budget()
+
+
+# ---------------------------------------------------------------------------
+# Campaigns CRUD & Workflow Actions
+# ---------------------------------------------------------------------------
+
+
+@api_router.get("/campaigns", response_model=CampaignListResponse)
+async def list_campaigns(manager: ManagerDep) -> CampaignListResponse:
+    """List durable campaigns ordered newest-first alongside global budget totals."""
+    return await manager.list_campaigns()
+
+
+@api_router.post(
+    "/campaigns",
+    response_model=CreateCampaignResponse,
+    status_code=HTTPStatus.CREATED,
+)
+async def create_campaign(
+    body: CreateCampaignRequest,
+    manager: ManagerDep,
+) -> CreateCampaignResponse:
+    """Create a new X campaign and launch its async LangGraph pipeline."""
+    try:
+        return await manager.create_campaign(body)
+    except Exception as exc:
+        _raise_http(exc)
+        raise
+
+
+@api_router.get("/campaigns/{thread_id}", response_model=CampaignDetail)
+async def get_campaign(thread_id: str, manager: ManagerDep) -> CampaignDetail:
+    """Return the complete campaign workspace state for ``thread_id``."""
+    try:
+        return await manager.get_campaign(thread_id)
+    except Exception as exc:
+        _raise_http(exc)
+        raise
+
+
+@api_router.post("/campaigns/{thread_id}/select-topic", response_model=CampaignDetail)
+async def select_topic(
+    thread_id: str,
+    body: SelectTopicRequest,
+    manager: ManagerDep,
+) -> CampaignDetail:
+    """Choose one of the proposed angles and resume the LangGraph topic interrupt."""
+    try:
+        return await manager.select_topic(thread_id, body)
+    except Exception as exc:
+        _raise_http(exc)
+        raise
+
+
+@api_router.patch("/campaigns/{thread_id}/thread", response_model=CampaignDetail)
+async def patch_thread(
+    thread_id: str,
+    body: PatchThreadRequest,
+    manager: ManagerDep,
+) -> CampaignDetail:
+    """Save inline user edits to X thread posts and tweet-to-media attachments."""
+    try:
+        return await manager.patch_thread(thread_id, body)
+    except Exception as exc:
+        _raise_http(exc)
+        raise
+
+
+@api_router.post("/campaigns/{thread_id}/polish", response_model=CampaignDetail)
+async def polish_thread(
+    thread_id: str,
+    body: PolishRequest,
+    manager: ManagerDep,
+) -> CampaignDetail:
+    """Polish the full X thread or a targeted tweet with Gemini Neon."""
+    try:
+        return await manager.polish_thread(thread_id, body)
+    except Exception as exc:
+        _raise_http(exc)
+        raise
+
+
+@api_router.post(
+    "/campaigns/{thread_id}/media/regenerate",
+    response_model=RegenerateMediaResponse,
+)
+async def regenerate_media(
+    thread_id: str,
+    body: RegenerateMediaRequest,
+    manager: ManagerDep,
+) -> RegenerateMediaResponse:
+    """Generate or regenerate a Nano Banana 3 image or Veo 3.1 Lite video."""
+    try:
+        return await manager.regenerate_media(thread_id, body)
+    except Exception as exc:
+        _raise_http(exc)
+        raise
+
+
+@api_router.post("/campaigns/{thread_id}/review", response_model=CampaignDetail)
+async def review_campaign(
+    thread_id: str,
+    body: ReviewRequest,
+    manager: ManagerDep,
+) -> CampaignDetail:
+    """Approve, request revision, or reject a draft via server-signed HMAC resume."""
+    try:
+        return await manager.submit_review(thread_id, body)
+    except Exception as exc:
+        _raise_http(exc)
+        raise
+
+
+@api_router.get("/campaigns/{thread_id}/approve", response_model=HmacDecisionResponse)
+async def approve_campaign_hmac(
+    thread_id: str,
+    key: KeyQuery,
+    token: TokenQuery,
+    manager: ManagerDep,
+) -> HmacDecisionResponse:
+    """Verify an HMAC approval link and resume the campaign's human checkpoint."""
+    try:
+        return await manager.handle_hmac_decision(thread_id, "approve", key, token)
+    except Exception as exc:
+        _raise_http(exc)
+        raise
+
+
+@api_router.get("/campaigns/{thread_id}/reject", response_model=HmacDecisionResponse)
+async def reject_campaign_hmac(
+    thread_id: str,
+    key: KeyQuery,
+    token: TokenQuery,
+    manager: ManagerDep,
+) -> HmacDecisionResponse:
+    """Verify an HMAC rejection link and resume the campaign's human checkpoint."""
+    try:
+        return await manager.handle_hmac_decision(thread_id, "reject", key, token)
+    except Exception as exc:
+        _raise_http(exc)
+        raise
+
+
+@api_router.post("/campaigns/{thread_id}/publish", response_model=CampaignDetail)
+async def publish_campaign(
+    thread_id: str,
+    body: PublishCampaignRequest,
+    manager: ManagerDep,
+) -> CampaignDetail:
+    """Run X Dry-Run verification or Live X publish after safety & approval gates."""
+    try:
+        return await manager.publish_campaign(thread_id, body)
+    except Exception as exc:
+        _raise_http(exc)
+        raise
+
+
+@api_router.delete("/campaigns/{thread_id}", response_model=DeleteCampaignResponse)
+async def delete_campaign(
+    thread_id: str,
+    manager: ManagerDep,
+) -> DeleteCampaignResponse:
+    """Delete a campaign record and cancel any running background task."""
+    try:
+        return await manager.delete_campaign(thread_id)
+    except Exception as exc:
+        _raise_http(exc)
+        raise
+
+
+# ---------------------------------------------------------------------------
+# Safe Media Serving with HTTP Range Support (for PNG/WebP/SVG/MP4)
+# ---------------------------------------------------------------------------
+
+
+def _resolve_safe_media_path(drafts_dir: Path, kind: str, filename: str) -> Path:
+    """Resolve and strictly confine a media file path within ``drafts/{subdir}``."""
+    subdir = _MEDIA_KIND_MAP.get(kind.lower())
+    if subdir is None:
+        raise HTTPException(
+            status_code=HTTPStatus.BAD_REQUEST,
+            detail="Invalid media kind; expected 'images' or 'videos'",
+        )
+
+    if (
+        not filename
+        or "/" in filename
+        or "\\" in filename
+        or ".." in filename
+        or "\x00" in filename
+        or filename.startswith(".")
+        or Path(filename).name != filename
+    ):
+        raise HTTPException(
+            status_code=HTTPStatus.BAD_REQUEST,
+            detail="Invalid media filename",
+        )
+
+    allowed_root = (drafts_dir / subdir).resolve()
+    candidate = (allowed_root / filename).resolve()
+    if not candidate.is_relative_to(allowed_root) or candidate == allowed_root:
+        raise HTTPException(
+            status_code=HTTPStatus.BAD_REQUEST,
+            detail="Path traversal rejected",
+        )
+    if not candidate.exists() or not candidate.is_file():
+        raise HTTPException(
+            status_code=HTTPStatus.NOT_FOUND,
+            detail="Media file not found",
+        )
+    return candidate
+
+
+def _parse_byte_range(range_header: str, file_size: int) -> tuple[int, int] | None:
+    """Parse a single HTTP ``Range: bytes=...`` header into inclusive ``(start, end)``."""
+    header = range_header.strip()
+    if not header.lower().startswith("bytes="):
+        return None
+    spec = header[6:].split(",", maxsplit=1)[0].strip()
+    if "-" not in spec:
+        return None
+    start_str, end_str = spec.split("-", maxsplit=1)
+    if not start_str and not end_str:
+        return None
+    if not start_str:
+        suffix = int(end_str)
+        if suffix <= 0:
+            return None
+        start = max(0, file_size - suffix)
+        end = file_size - 1
+    else:
+        start = int(start_str)
+        end = int(end_str) if end_str else file_size - 1
+        end = min(end, file_size - 1)
+    if start < 0 or start >= file_size or end < start:
+        return None
+    return start, end
+
+
+def _iter_file_slice(path: Path, start: int, end: int) -> Iterator[bytes]:
+    """Stream bytes ``[start, end]`` inclusive from ``path`` in bounded chunks."""
+    remaining = end - start + 1
+    with path.open("rb") as handle:
+        handle.seek(start)
+        while remaining > 0:
+            chunk = handle.read(min(_STREAM_CHUNK_BYTES, remaining))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+            yield chunk
+
+
+def _detect_mime_type(path: Path) -> str:
+    """Return an explicit safe MIME type for a media file."""
+    suffix = path.suffix.lower()
+    if suffix in _MIME_OVERRIDES:
+        return _MIME_OVERRIDES[suffix]
+    guessed, _ = mimetypes.guess_type(path.name)
+    return guessed or "application/octet-stream"
+
+
+@api_router.get("/media/{kind}/{filename:path}")
+def serve_media(
+    kind: str,
+    filename: str,
+    request: Request,
+    manager: ManagerDep,
+) -> Response:
+    """Serve generated image/video media with path-traversal guards and HTTP Range support."""
+    media_path = _resolve_safe_media_path(manager.drafts_dir, kind, filename)
+    file_size = media_path.stat().st_size
+    mime_type = _detect_mime_type(media_path)
+
+    base_headers: dict[str, str] = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "public, max-age=300",
+        "X-Content-Type-Options": "nosniff",
+    }
+    if mime_type == "image/svg+xml":
+        base_headers["Content-Security-Policy"] = "sandbox"
+
+    range_header = request.headers.get("range")
+    if range_header and file_size > 0:
+        try:
+            byte_range = _parse_byte_range(range_header, file_size)
+        except ValueError:
+            byte_range = None
+        if byte_range is None:
+            return Response(
+                status_code=HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE,
+                headers={"Content-Range": f"bytes */{file_size}", **base_headers},
+            )
+        start, end = byte_range
+        content_length = end - start + 1
+        return StreamingResponse(
+            _iter_file_slice(media_path, start, end),
+            status_code=HTTPStatus.PARTIAL_CONTENT,
+            media_type=mime_type,
+            headers={
+                "Content-Range": f"bytes {start}-{end}/{file_size}",
+                "Content-Length": str(content_length),
+                **base_headers,
+            },
+        )
+
+    if file_size == 0:
+        return Response(
+            content=b"",
+            status_code=HTTPStatus.OK,
+            media_type=mime_type,
+            headers={"Content-Length": "0", **base_headers},
+        )
+
+    return StreamingResponse(
+        _iter_file_slice(media_path, 0, file_size - 1),
+        status_code=HTTPStatus.OK,
+        media_type=mime_type,
+        headers={"Content-Length": str(file_size), **base_headers},
+    )
+
+
+# ---------------------------------------------------------------------------
+# WebSocket Live Pipeline Stream
+# ---------------------------------------------------------------------------
+
+
+@api_router.websocket("/campaigns/{thread_id}/stream")
+async def stream_campaign(websocket: WebSocket, thread_id: str) -> None:
+    """Stream live JSON pipeline events (``node_start``, ``interrupt``, ``done``, etc.)."""
+    await websocket.accept()
+    manager: CampaignManager = websocket.app.state.campaign_manager
+
+    try:
+        campaign = await manager.get_campaign(thread_id)
+        queue = manager.subscribe(thread_id)
+    except CampaignNotFoundError as exc:
+        await websocket.send_json(
+            PipelineEventItem(
+                type="error",
+                message=str(exc),
+                timestamp=utc_now_iso(),
+            ).model_dump(mode="json")
+        )
+        await websocket.close(code=_WS_CLOSE_NOT_FOUND)
+        return
+
+    try:
+        # Send immediate current-state snapshot so reconnecting clients sync cleanly.
+        snapshot_event = PipelineEventItem(
+            type="state_update",
+            node=campaign.active_node,
+            message=f"Connected (status={campaign.status})",
+            timestamp=utc_now_iso(),
+            data={
+                "status": campaign.status,
+                "active_node": campaign.active_node,
+                "cost_usd": campaign.cost.total_usd,
+            },
+        )
+        await websocket.send_json(snapshot_event.model_dump(mode="json"))
+
+        async def _send_events() -> None:
+            while True:
+                event = await queue.get()
+                await websocket.send_json(event.model_dump(mode="json"))
+
+        async def _watch_disconnect() -> None:
+            while True:
+                message = await websocket.receive()
+                if message.get("type") == "websocket.disconnect":
+                    return
+
+        send_task = asyncio.create_task(_send_events())
+        recv_task = asyncio.create_task(_watch_disconnect())
+        try:
+            done, pending = await asyncio.wait(
+                {send_task, recv_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for task in pending:
+                task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await task
+            for task in done:
+                with suppress(WebSocketDisconnect, asyncio.CancelledError):
+                    task.result()
+        finally:
+            for task in (send_task, recv_task):
+                if not task.done():
+                    task.cancel()
+                    with suppress(asyncio.CancelledError, Exception):
+                        await task
+    except WebSocketDisconnect:
+        return
+    finally:
+        manager.unsubscribe(thread_id, queue)

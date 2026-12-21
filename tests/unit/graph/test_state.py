@@ -36,8 +36,6 @@ from pred17ator.models.scout import TopicProposal
 from pred17ator.models.user import UserFeedback
 from pred17ator.models.visual import VisualAsset, VisualOutput
 from pred17ator.models.writer import (
-    MediumAdaptation,
-    WeChatAdaptation,
     WriterOutput,
     XThreadAdaptation,
 )
@@ -65,10 +63,10 @@ def _make_routing_decision(**overrides: object) -> RoutingDecision:
         "reason": "Test routing decision",
         "max_iterations_remaining": 10,
         "cost_so_far_usd": 0.5,
-        "cost_cap_usd": 20.0,
+        "cost_cap_usd": 5.0,
     }
     defaults.update(overrides)
-    return RoutingDecision(**defaults)  # type: ignore[arg-type]
+    return RoutingDecision(**defaults)
 
 
 def _make_rubric_score(
@@ -78,7 +76,7 @@ def _make_rubric_score(
 ) -> RubricScore:
     """Build a valid RubricScore with sensible defaults."""
     return RubricScore(
-        dimension=dimension,  # type: ignore[arg-type]
+        dimension=dimension,
         weight=weight,
         score=score,
         rationale="Test rationale for the dimension score.",
@@ -108,24 +106,13 @@ def _make_critic_output(**overrides: object) -> CriticOutput:
         "trace": _trace("critic"),
     }
     defaults.update(overrides)
-    return CriticOutput(**defaults)  # type: ignore[arg-type]
+    return CriticOutput(**defaults)
 
 
 def _make_writer_output(**overrides: object) -> WriterOutput:
     """Build a valid WriterOutput with sensible defaults."""
     defaults: dict[str, object] = {
         "draft_markdown": "# Test Article\n\nThis is a test article.",
-        "medium": MediumAdaptation(
-            title="Test Title",
-            subtitle="Test Subtitle",
-            tags=["test"],
-        ),
-        "wechat": WeChatAdaptation(
-            title="Test Title",
-            summary="Test summary",
-            wechat_friendly_hooks=["hook1"],
-            censorship_safe=True,
-        ),
         "x_thread": XThreadAdaptation(
             thread_posts=["Test post"],
         ),
@@ -134,7 +121,7 @@ def _make_writer_output(**overrides: object) -> WriterOutput:
         "trace": _trace("writer"),
     }
     defaults.update(overrides)
-    return WriterOutput(**defaults)  # type: ignore[arg-type]
+    return WriterOutput(**defaults)
 
 
 def _make_feedback(**overrides: object) -> UserFeedback:
@@ -145,7 +132,7 @@ def _make_feedback(**overrides: object) -> UserFeedback:
         "received_at": datetime.now(UTC),
     }
     defaults.update(overrides)
-    return UserFeedback(**defaults)  # type: ignore[arg-type]
+    return UserFeedback(**defaults)
 
 
 def _make_topic_proposal(**overrides: object) -> TopicProposal:
@@ -153,7 +140,7 @@ def _make_topic_proposal(**overrides: object) -> TopicProposal:
     defaults: dict[str, object] = {
         "title": "Test Topic",
         "angle": "Test angle for the topic proposal.",
-        "target_platform": "medium",
+        "target_platform": "x",
         "rationale": "Test rationale for why this topic matters.",
         "virality_score": 0.7,
         "mood_alignment": 0.5,
@@ -170,7 +157,7 @@ def _make_topic_proposal(**overrides: object) -> TopicProposal:
         "trace": _trace("topic"),
     }
     defaults.update(overrides)
-    return TopicProposal(**defaults)  # type: ignore[arg-type]
+    return TopicProposal(**defaults)
 
 
 def _default_iteration_count() -> dict[str, int]:
@@ -239,13 +226,29 @@ class TestGraphStateStructure:
         """draft_history field must be present on GraphState."""
         assert "draft_history" in GraphState.__annotations__
 
-    def test_total_fields_is_16(self) -> None:
-        """GraphState must define exactly 16 fields.
-
-        HLD §6.1 + draft_history + human_approved + published, plus the
-        audit additions last_best_draft (F-25) and phase3_enabled (F-26).
-        """
-        assert len(GraphState.__annotations__) == 16
+    def test_total_fields_is_33(self) -> None:
+        """GraphState declares all 33 X-studio checkpointed channels (zero ghost keys)."""
+        assert len(GraphState.__annotations__) == 33
+        for required_channel in (
+            "thread_id",
+            "post_mode",
+            "topic_alternatives",
+            "selected_topic_index",
+            "topic_confirmed",
+            "pause_for_topic_selection",
+            "edited_thread_posts",
+            "visual_references",
+            "visual_attempted",
+            "generate_images",
+            "generate_video",
+            "image_count",
+            "safety_agent_enabled",
+            "revision_requested",
+            "last_notified_draft_hash",
+            "dry_run",
+            "analytics_report",
+        ):
+            assert required_channel in GraphState.__annotations__
 
     def test_empty_dict_is_valid_state(self) -> None:
         """Initial empty state {} is valid (total=False TypedDict).
@@ -564,7 +567,7 @@ class TestOverwriteSemantics:
             height_px=768,
             prompt="test prompt",
             clip_similarity=0.9,
-            provider="grok-imagine",
+            provider="openrouter.image",
             cost_usd=0.01,
         )
         vo1 = VisualOutput(
@@ -588,14 +591,12 @@ class TestOverwriteSemantics:
         sr1 = SafetyOutput(
             passed=True,
             risk_score=0.1,
-            wechat_policy_safe=True,
             recommended_action="approve",
             trace=_trace("safety"),
         )
         sr2 = SafetyOutput(
             passed=False,
             risk_score=0.5,
-            wechat_policy_safe=False,
             recommended_action="revise",
             trace=_trace("safety"),
         )
@@ -1001,6 +1002,5 @@ class TestAnnotatedReducersMatchDoc7:
         for field, expected_reducer in expected.items():
             meta = get_args(hints[field])
             assert len(meta) >= 2, f"{field} must be Annotated; got bare {hints[field]!r}"
-            assert (
-                meta[1] is expected_reducer
-            ), f"{field} reducer is {meta[1]!r}, expected {expected_reducer!r}"
+            red_msg = f"{field} reducer is {meta[1]!r}, expected {expected_reducer!r}"
+            assert meta[1] is expected_reducer, red_msg

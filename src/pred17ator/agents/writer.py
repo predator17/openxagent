@@ -1,27 +1,18 @@
-"""Writer agent -- platform-adapted drafts (Medium/WeChat/X).
+"""Writer agent -- X-only single post and thread authoring (Gemini Neon).
 
-Takes TopicProposal + ResearchBrief from GraphState, queries MemoryStore
-for style_keywords and user_feedback_history (RAG per Doc #3 ss4.5),
-assembles LLMRequest via PromptLoader (P-09), and produces a WriterOutput
-with draft_markdown plus three platform adaptations (Medium, WeChat, X).
-
-Single LLM call produces all adaptations per approved TASK-019 design
-decision #1. Post-processor validates/enforces platform constraints
-with confidence penalty on truncation (Doc #8 ss13.6).
-
-References:
-    - PRD ssData Models, ssMemory Layer, ssWeChat Policy Engine
-    - Doc #2 ss4.1 (agent #4), ss5.2, ss6.3
-    - Doc #3 ss4.5, ss9
-    - Doc #4 F-02 ss6 (AC-02.1-AC-02.5)
-    - Doc #7 ss9 (WriterOutput), ss8 (Agent I/O Matrix)
-    - Doc #8 P-09, ss13.6, ss15-16
-    - ATs: AT-011..AT-025
+Fixes audit H-01, H-04, H-08, M-04:
+- 100% X-only (``P-09.writer.draft_x``).
+- Appends ``[output]`` to ``draft_history`` so ``derive_last_best_draft``
+  indexes align 1:1 with ``critic_history`` (fixes H-04 off-by-one bug!).
+- Unified on ``google/gemini-4-neon``; passes ``response_schema=WriterOutput``.
+- Enforces X 280-char post limit BEFORE validation so truncation + confidence
+  penalty actually works on over-length LLM tweets.
+- Stamps honest ``TraceMetadata`` from real ``LLMResponse.cost`` & latency.
 """
 
 from __future__ import annotations
 
-import json
+import time
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
@@ -29,11 +20,19 @@ from langchain_core.messages import AIMessage
 import structlog
 
 from pred17ator.agents._writer_adapters import (
+    enforce_x_post_limits,
     validate_and_enforce_platform_constraints,
 )
 from pred17ator.agents._writer_messages import build_p09_messages
+from pred17ator.agents.base import (
+    DEFAULT_REASONING_MODEL,
+    build_trace_from_response,
+    complete_with_schema,
+    parse_llm_json,
+)
 from pred17ator.config.models import ModelRoutingEntry, ModelsConfig
 from pred17ator.llm._gateway_types import LLMRequest
+from pred17ator.models.errors import BudgetExceededError
 from pred17ator.models.research import ResearchBrief
 from pred17ator.models.scout import TopicProposal
 from pred17ator.models.tools import MemoryQueryInput
@@ -48,34 +47,21 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger(__name__)
 
-_P09_PROMPT_ID = "P-09.writer.draft_medium"
-
-# RAG fields per Doc #3 ss4.5 (style_keywords + user_feedback_history).
-_RAG_FIELDS: tuple[str, ...] = (
-    "style_keywords",
-    "user_feedback_history",
-)
+_P09_PROMPT_ID = "P-09.writer.draft_x"
+_RAG_FIELDS: tuple[str, ...] = ("style_keywords", "user_feedback_history")
 _RAG_TOP_K = 5
 
-# Default config used when no ModelsConfig is provided.
 _DEFAULT_AGENT_CONFIG = ModelRoutingEntry(
-    model="anthropic/claude-fable-5",
+    model=DEFAULT_REASONING_MODEL,
     temperature=0.7,
-    max_tokens=8192,
-    timeout_seconds=180,
+    max_tokens=4096,
+    timeout_seconds=120,
+    fallback_chain=[DEFAULT_REASONING_MODEL],
 )
 
 
 class Writer:
-    """Writer agent -- platform-adapted drafts (Medium/WeChat/X).
-
-    Args:
-        gateway: LLMGateway for structured output generation.
-        memory_store: MemoryStore for RAG retrieval.
-        prompt_loader: PromptLoader for P-09 prompt.
-        injection_guard: InjectionGuard for L1-L5 sanitization.
-        models_config: Optional ModelsConfig for per-agent routing.
-    """
+    """Writer agent -- X-native single post and connected thread authoring."""
 
     def __init__(
         self,
@@ -90,9 +76,7 @@ class Writer:
         self._memory_store = memory_store
         self._prompt_loader = prompt_loader
         self._injection_guard = injection_guard
-        self._agent_config = self._resolve_agent_config(
-            models_config,
-        )
+        self._agent_config = self._resolve_agent_config(models_config)
 
     @staticmethod
     def _resolve_agent_config(
@@ -104,89 +88,66 @@ class Writer:
         return _DEFAULT_AGENT_CONFIG
 
     async def __call__(self, state: GraphState) -> dict[str, Any]:
-        """Execute the Writer pipeline.
-
-        Returns dict with ``current_draft`` and ``messages`` keys
-        (BR-02 compliant).
-        """
+        """Execute the Writer pipeline (X-only)."""
         run_uuid = uuid4()
 
-        # Extract TopicProposal
         proposal = self._extract_topic_proposal(state)
         if proposal is None:
-            logger.warning(
-                "writer_no_topic_proposal",
-                correlation_id=str(run_uuid),
-            )
+            logger.warning("writer_no_topic_proposal", correlation_id=str(run_uuid))
             return self._error_result(run_uuid)
 
-        # Extract ResearchBrief
         brief = self._extract_research_brief(state)
         if brief is None:
-            logger.warning(
-                "writer_no_research_brief",
-                correlation_id=str(run_uuid),
-            )
+            logger.warning("writer_no_research_brief", correlation_id=str(run_uuid))
             return self._error_result(run_uuid)
 
-        # RAG retrieval for style context and feedback history
+        post_mode = state.get("post_mode") or "thread"
         rag_context = self._call_rag(proposal)
-        style_context, feedback_history = _split_rag_context(
-            rag_context,
-        )
+        style_context, feedback_history = _split_rag_context(rag_context)
 
-        # Defense-in-depth: sanitize RAG context before LLM (F-4)
         if style_context:
             style_context = self._sanitize_rag(style_context)
         if feedback_history:
             feedback_history = self._sanitize_rag(feedback_history)
 
-        # Build messages and call LLM
-        output = await self._call_llm(
+        output, was_truncated = await self._call_llm(
             proposal,
             brief,
             style_context,
             feedback_history,
             run_uuid,
+            post_mode=post_mode,
         )
 
         if output is None:
-            logger.warning(
-                "writer_llm_fallback",
-                correlation_id=str(run_uuid),
-            )
+            logger.warning("writer_llm_fallback", correlation_id=str(run_uuid))
             return self._error_result(run_uuid)
 
-        # Post-process: enforce platform constraints
-        output = _build_platform_output(output)
+        output = validate_and_enforce_platform_constraints(
+            output,
+            already_truncated=was_truncated,
+        )
 
         logger.debug(
             "writer_complete",
             word_count=output.word_count,
+            tweets=len(output.x_thread.thread_posts),
             confidence=output.confidence_score,
             correlation_id=str(run_uuid),
         )
         return {
             "current_draft": output,
-            "messages": [
-                AIMessage(content=output.model_dump_json()),
-            ],
+            "draft_history": [output],
+            "messages": [AIMessage(content=output.model_dump_json())],
         }
 
-    # ------------------------------------------------------------------
-    # State extraction helpers
-    # ------------------------------------------------------------------
-
     @staticmethod
-    def _extract_topic_proposal(
-        state: GraphState,
-    ) -> TopicProposal | None:
+    def _extract_topic_proposal(state: GraphState) -> TopicProposal | None:
         """Extract TopicProposal from GraphState.topic_proposal."""
         proposal = state.get("topic_proposal")
         if isinstance(proposal, TopicProposal):
             return proposal
-        messages = state.get("messages", [])
-        for msg in reversed(messages):
+        for msg in reversed(state.get("messages", [])):
             content = getattr(msg, "content", "")
             if not content or not isinstance(content, str):
                 continue
@@ -198,15 +159,12 @@ class Writer:
         return None
 
     @staticmethod
-    def _extract_research_brief(
-        state: GraphState,
-    ) -> ResearchBrief | None:
+    def _extract_research_brief(state: GraphState) -> ResearchBrief | None:
         """Extract ResearchBrief from GraphState.research_brief."""
         brief = state.get("research_brief")
         if isinstance(brief, ResearchBrief):
             return brief
-        messages = state.get("messages", [])
-        for msg in reversed(messages):
+        for msg in reversed(state.get("messages", [])):
             content = getattr(msg, "content", "")
             if not content or not isinstance(content, str):
                 continue
@@ -217,42 +175,22 @@ class Writer:
                 continue
         return None
 
-    # ------------------------------------------------------------------
-    # RAG retrieval
-    # ------------------------------------------------------------------
-
     def _sanitize_rag(self, text: str) -> str:
-        """Defense-in-depth sanitization of RAG context (F-4).
-
-        The pre-Supervisor injection guard (P-30) sanitizes user input,
-        but RAG-retrieved content from MemoryStore could contain residual
-        injection patterns. This is a belt-and-suspenders check.
-        """
+        """Defense-in-depth sanitization of RAG context."""
         try:
-            return self._injection_guard.check_clean(
-                text,
-                source="rag_context",
-            )
+            return self._injection_guard.check_clean(text, source="rag_context")
         except Exception:
             logger.warning("rag_sanitization_failed")
             return ""
 
     def _call_rag(self, proposal: TopicProposal) -> str:
-        """Query MemoryStore for style_keywords and user_feedback_history.
-
-        Returns concatenated context string. Graceful degradation
-        on any error.
-        """
+        """Query MemoryStore for style_keywords and user_feedback_history."""
         parts: list[str] = []
         query_text = f"{proposal.title} {proposal.angle}"
         for field_name in _RAG_FIELDS:
             try:
                 result = self._memory_store.query(
-                    MemoryQueryInput(
-                        field=field_name,
-                        query=query_text,
-                        k=_RAG_TOP_K,
-                    ),
+                    MemoryQueryInput(field=field_name, query=query_text, k=_RAG_TOP_K),
                 )
                 if result.items:
                     docs = [
@@ -261,15 +199,8 @@ class Writer:
                     if docs:
                         parts.append(f"[{field_name}]: " + " | ".join(docs[:3]))
             except Exception:
-                logger.debug(
-                    "rag_query_failed",
-                    field=field_name,
-                )
+                logger.debug("rag_query_failed", field=field_name)
         return "\n".join(parts)
-
-    # ------------------------------------------------------------------
-    # LLM call
-    # ------------------------------------------------------------------
 
     async def _call_llm(
         self,
@@ -278,8 +209,11 @@ class Writer:
         style_context: str,
         feedback_history: str,
         run_uuid: UUID,
-    ) -> WriterOutput | None:
-        """Call LLMGateway; parse WriterOutput from response."""
+        *,
+        post_mode: str = "thread",
+    ) -> tuple[WriterOutput | None, bool]:
+        """Call LLMGateway; normalise and validate X-only WriterOutput."""
+        start = time.monotonic()
         try:
             messages = build_p09_messages(
                 self._prompt_loader,
@@ -287,6 +221,7 @@ class Writer:
                 brief,
                 style_context,
                 feedback_history,
+                post_mode=post_mode,
             )
             request = LLMRequest(
                 messages=messages,
@@ -294,28 +229,30 @@ class Writer:
                 temperature=self._agent_config.temperature,
                 max_tokens=self._agent_config.max_tokens,
                 timeout_s=float(self._agent_config.timeout_seconds),
-                tags=["writer", "draft_medium"],
+                tags=["writer", "draft_x"],
             )
-            response = await self._gateway.complete(
+            response = await complete_with_schema(
+                self._gateway,
                 request,
+                response_schema=WriterOutput,
+                fallback_chain=self._agent_config.fallback_chain or None,
             )
-            content: object = response.content
-            if isinstance(content, str):
-                data = json.loads(content)
-            elif isinstance(content, dict):
-                data = content
-            else:
-                data = json.loads(json.dumps(content))
+            latency_ms = int((time.monotonic() - start) * 1000)
+            trace = build_trace_from_response(
+                run_uuid=run_uuid,
+                node_name="writer",
+                response=response,
+                latency_ms=latency_ms,
+            )
+            data = parse_llm_json(response.content)
+            if not isinstance(data, dict):
+                return None, False
 
-            # Post-process LLM JSON to match WriterOutput schema
-            from pred17ator.models.base import CostBreakdown, TraceMetadata
-
-            # Map common LLM field name variants to schema field names
+            # Map common LLM key aliases to X-only WriterOutput schema
             field_map = {
-                "medium_adaptation": "medium",
-                "wechat_adaptation": "wechat",
                 "x_thread_adaptation": "x_thread",
                 "x_thread_posts": "x_thread",
+                "posts": "x_thread",
                 "draft": "draft_markdown",
                 "article": "draft_markdown",
                 "content": "draft_markdown",
@@ -327,11 +264,8 @@ class Writer:
                 elif old_key in data:
                     data.pop(old_key)
 
-            # Remove any extra fields not in WriterOutput schema
             allowed_keys = {
                 "draft_markdown",
-                "medium",
-                "wechat",
                 "x_thread",
                 "confidence_score",
                 "sources",
@@ -347,114 +281,68 @@ class Writer:
                 if key not in allowed_keys:
                     data.pop(key)
 
-            # Extract draft_markdown (may be under different keys)
-            md = (
-                data.get("draft_markdown")
-                or data.get("draft")
-                or data.get("content")
-                or data.get("article")
-                or ""
-            )
-            if not md and isinstance(data.get("body"), str):
-                md = data["body"]
-            data["draft_markdown"] = md
+            md = str(data.get("draft_markdown") or "").strip()
 
-            # Build platform adaptations with defaults if missing
-            medium_data = data.get("medium") or {}
-            if isinstance(medium_data, str):
-                medium_data = {"title": medium_data[:200], "subtitle": "", "tags": []}
-            data["medium"] = {
-                "title": medium_data.get("title", md[:100].split("\n")[0] if md else "Untitled"),
-                "subtitle": medium_data.get("subtitle", ""),
-                "tags": medium_data.get("tags", ["ai", "finance"]),
-            }
-
-            wechat_data = data.get("wechat") or {}
-            if isinstance(wechat_data, str):
-                wechat_data = {"title": wechat_data[:200]}
-            data["wechat"] = {
-                "title": wechat_data.get("title", data["medium"]["title"]),
-                "summary": wechat_data.get("summary", ""),
-                "wechat_friendly_hooks": wechat_data.get("wechat_friendly_hooks") or ["hook"],
-                "censorship_safe": wechat_data.get("censorship_safe", True),
-            }
-
-            x_data = data.get("x_thread") or data.get("x") or []
-            if isinstance(x_data, list):
-                # Already a list of posts
-                posts = [str(p)[:280] for p in x_data] if x_data else []
-            elif isinstance(x_data, str):
-                posts = [x_data[:280]]
-            elif isinstance(x_data, dict):
-                posts = x_data.get("thread_posts") or x_data.get("posts") or []
+            raw_x = data.get("x_thread")
+            hashtags: list[str] = []
+            media_attachments: list[str] = []
+            mode_val = "single" if post_mode == "single" else "thread"
+            if isinstance(raw_x, list):
+                raw_posts = [str(p) for p in raw_x if p]
+            elif isinstance(raw_x, str):
+                raw_posts = [raw_x]
+            elif isinstance(raw_x, dict):
+                raw_posts = [
+                    str(p) for p in (raw_x.get("thread_posts") or raw_x.get("posts") or []) if p
+                ]
+                hashtags = [str(h) for h in (raw_x.get("hashtags") or []) if h]
+                media_attachments = [str(m) for m in (raw_x.get("media_attachments") or []) if m]
+                if raw_x.get("mode") in ("thread", "single"):
+                    mode_val = str(raw_x["mode"])
             else:
-                posts = []
-            if not posts:
-                first_para = md[:280] if md else "Check out our latest article"
-                posts = [first_para]
-            data["x_thread"] = {"thread_posts": posts}
+                raw_posts = []
 
-            # Ensure required scalars
-            data.setdefault("confidence_score", 0.8)
-            data.setdefault("sources", [])
+            if not raw_posts:
+                fallback_post = md.split("\n\n")[0].strip() if md else proposal.title
+                raw_posts = [fallback_post]
+
+            clamped_posts, was_truncated = enforce_x_post_limits(raw_posts, mode=mode_val)
+            if not md:
+                md = "\n\n".join(f"## Post {i + 1}\n{p}" for i, p in enumerate(clamped_posts))
+
+            data["draft_markdown"] = md
+            data["x_thread"] = {
+                "thread_posts": clamped_posts,
+                "media_attachments": media_attachments,
+                "hashtags": hashtags,
+                "mode": mode_val,
+            }
+            data.setdefault("confidence_score", 0.85)
+            data.setdefault("sources", [c.url for f in brief.key_facts for c in f.citations][:10])
             data.setdefault("citations", [])
+            data["trace"] = trace
 
-            # Audit F-48: only synthesise trace when the LLM omitted it —
-            # and keep the REAL run_id (correlation) with zero claimed cost
-            # (actual cost is accounted by the gateway/CostTracker, not
-            # invented here; the former hardcoded 0.01 fabricated spend).
-            if "trace" not in data or not data["trace"]:
-                data["trace"] = TraceMetadata(
-                    run_id=run_uuid,
-                    node_name="writer",
-                    iteration=0,
-                    cost=CostBreakdown(llm_usd=0.0, total_usd=0.0),
-                    latency_ms=0,
-                )
-
-            return WriterOutput.model_validate(data)
-        except Exception as _e:
+            return WriterOutput.model_validate(data), was_truncated
+        except BudgetExceededError:
+            raise
+        except Exception as exc:
             logger.warning(
                 "writer_llm_failure",
-                error=str(_e),
+                error=str(exc),
                 prompt_id=_P09_PROMPT_ID,
                 correlation_id=str(run_uuid),
             )
-        return None
-
-    # ------------------------------------------------------------------
-    # Error result
-    # ------------------------------------------------------------------
+        return None, False
 
     @staticmethod
     def _error_result(run_uuid: UUID) -> dict[str, Any]:
         """Return empty result dict on failure (no crash)."""
-        logger.debug(
-            "writer_error_result",
-            run_id=str(run_uuid),
-        )
-        return {
-            "current_draft": None,
-            "messages": [],
-        }
+        logger.debug("writer_error_result", run_id=str(run_uuid))
+        return {"current_draft": None, "messages": []}
 
 
-# ------------------------------------------------------------------
-# Module-level helpers
-# ------------------------------------------------------------------
-
-
-def _split_rag_context(
-    rag_context: str,
-) -> tuple[str, str]:
-    """Split RAG context into style_context and feedback_history.
-
-    Args:
-        rag_context: Concatenated RAG context from MemoryStore.
-
-    Returns:
-        Tuple of (style_context, feedback_history) strings.
-    """
+def _split_rag_context(rag_context: str) -> tuple[str, str]:
+    """Split RAG context into style_context and feedback_history."""
     style_parts: list[str] = []
     feedback_parts: list[str] = []
     for line in rag_context.split("\n"):
@@ -462,18 +350,9 @@ def _split_rag_context(
             style_parts.append(line.replace("[style_keywords]:", "").strip())
         elif line.startswith("[user_feedback_history]:"):
             feedback_parts.append(line.replace("[user_feedback_history]:", "").strip())
-    return (
-        " | ".join(style_parts),
-        " | ".join(feedback_parts),
-    )
+    return (" | ".join(style_parts), " | ".join(feedback_parts))
 
 
-def _build_platform_output(
-    output: WriterOutput,
-) -> WriterOutput:
-    """Post-process WriterOutput for platform constraints.
-
-    Delegates to validate_and_enforce_platform_constraints
-    from _writer_adapters module.
-    """
+def _build_platform_output(output: WriterOutput) -> WriterOutput:
+    """Post-process WriterOutput for X constraints."""
     return validate_and_enforce_platform_constraints(output)

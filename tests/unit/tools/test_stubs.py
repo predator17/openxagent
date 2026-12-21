@@ -1,16 +1,4 @@
-"""Tests for tool stub adapters — all 7 stubs.
-
-TDD RED phase: these tests import from stub modules that don't yet exist.
-Each stub MUST:
-1. Implement the Tool protocol (name, version, input_model, output_model,
-   is_idempotent, idempotency_key_template).
-2. Raise NotImplementedError from async __call__.
-
-References:
-    - Doc #7 §18 (Tool Protocol)
-    - Doc #7 §19 (Tool Signature Catalog)
-    - TASK-009 acceptance criterion (f)
-"""
+"""Tests for Tool protocol conformance across active X-only tools and stubs."""
 
 from __future__ import annotations
 
@@ -20,23 +8,19 @@ import pytest
 
 from pred17ator.models.tools import (
     ClipSimilarityInput,
-    GrokImagineInput,
-    PublisherInput,
     SafetyModerationInput,
     Tool,
     XSearchInput,
 )
-from pred17ator.tools.images.clip_similarity import ClipSimilarityStub
-from pred17ator.tools.images.grok_imagine import GrokImagineStub
-from pred17ator.tools.publishing.stub import MediumPublisherStub
-from pred17ator.tools.publishing.wechat import WeChatPublisherStub
-from pred17ator.tools.publishing.x import XPublisherStub
+from pred17ator.tools.images import (
+    ClipSimilarityStub,
+    LLMImageAdapter,
+    OpenRouterImageAdapter,
+)
+from pred17ator.tools.publishing import XPublisher
 from pred17ator.tools.safety import SafetyModerationStub
 from pred17ator.tools.search.x_search import XSearchStub
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
+from pred17ator.tools.videos import FFmpegVideoAdapter, OpenRouterVideoAdapter
 
 
 def _assert_is_tool(instance: object) -> None:
@@ -44,212 +28,78 @@ def _assert_is_tool(instance: object) -> None:
     assert isinstance(instance, Tool), f"{type(instance).__name__} is not a Tool"
 
 
-# ---------------------------------------------------------------------------
-# X Search Stub
-# ---------------------------------------------------------------------------
-
-
 class TestXSearchStub:
     def test_is_tool(self) -> None:
         stub = XSearchStub()
         _assert_is_tool(stub)
-
-    def test_name_and_version(self) -> None:
-        stub = XSearchStub()
         assert stub.name == "x.search"
         assert stub.version == "1.0"
-
-    def test_idempotent(self) -> None:
-        stub = XSearchStub()
         assert stub.is_idempotent is True
 
     def test_call_raises_not_implemented(self) -> None:
         stub = XSearchStub()
-
         with pytest.raises(NotImplementedError, match=r"not yet implemented"):
-            asyncio.run(
-                stub(
-                    XSearchInput(query="test"),
-                    idempotency_key="t:s:0",
-                )
-            )
+            asyncio.run(stub(XSearchInput(query="test"), idempotency_key="t:s:0"))
 
 
-# ---------------------------------------------------------------------------
-# Grok Imagine Stub
-# ---------------------------------------------------------------------------
+class TestOpenRouterMediaAdaptersProtocol:
+    def test_openrouter_image_is_tool(self) -> None:
+        adapter = OpenRouterImageAdapter(api_key="test-key")
+        _assert_is_tool(adapter)
+        assert adapter.name == "openrouter.image"
+        assert adapter.version == "1.0"
+        assert adapter.is_idempotent is True
+
+    def test_openrouter_video_is_tool(self) -> None:
+        adapter = OpenRouterVideoAdapter(api_key="test-key")
+        _assert_is_tool(adapter)
+        assert adapter.name == "openrouter.video"
+        assert adapter.version == "1.0"
+        assert adapter.is_idempotent is True
+
+    def test_fallback_media_adapters_protocol(self) -> None:
+        assert LLMImageAdapter.name == "llm.image_gen"
+        assert FFmpegVideoAdapter.name == "ffmpeg.video"
 
 
-class TestGrokImagineStub:
+class TestXPublisherProtocol:
     def test_is_tool(self) -> None:
-        stub = GrokImagineStub()
-        _assert_is_tool(stub)
-
-    def test_name_and_version(self) -> None:
-        stub = GrokImagineStub()
-        assert stub.name == "grok.imagine"
-        assert stub.version == "1.0"
-
-    def test_idempotent(self) -> None:
-        stub = GrokImagineStub()
-        assert stub.is_idempotent is True
-
-    def test_call_raises_not_implemented(self) -> None:
-        stub = GrokImagineStub()
-
-        with pytest.raises(NotImplementedError, match=r"not yet implemented"):
-            asyncio.run(
-                stub(
-                    GrokImagineInput(
-                        prompt="test",
-                        reference_image_uris=["https://example.com/img.png"],
-                    ),
-                    idempotency_key="t:s:0",
-                )
-            )
-
-
-# ---------------------------------------------------------------------------
-# Medium Publisher Stub
-# ---------------------------------------------------------------------------
-
-
-class TestMediumPublisherStub:
-    def test_is_tool(self) -> None:
-        stub = MediumPublisherStub()
-        _assert_is_tool(stub)
-
-    def test_name_and_version(self) -> None:
-        stub = MediumPublisherStub()
-        assert stub.name == "publisher.medium"
-        assert stub.version == "1.0"
-
-    def test_idempotent(self) -> None:
-        stub = MediumPublisherStub()
-        assert stub.is_idempotent is True
-
-    def test_call_raises_not_implemented(self) -> None:
-        stub = MediumPublisherStub()
-
-        with pytest.raises(NotImplementedError, match=r"not yet implemented"):
-            asyncio.run(
-                stub(
-                    PublisherInput.model_construct({}),  # type: ignore[arg-type,call-arg]
-                    idempotency_key="t:s:0",
-                )
-            )
-
-
-# ---------------------------------------------------------------------------
-# WeChat Publisher Stub
-# ---------------------------------------------------------------------------
-
-
-class TestWeChatPublisherStub:
-    def test_is_tool(self) -> None:
-        stub = WeChatPublisherStub()
-        _assert_is_tool(stub)
-
-    def test_name_and_version(self) -> None:
-        stub = WeChatPublisherStub()
-        assert stub.name == "publisher.wechat"
-        assert stub.version == "1.0"
-
-    def test_idempotent(self) -> None:
-        stub = WeChatPublisherStub()
-        assert stub.is_idempotent is True
-
-    def test_call_returns_envelope(self) -> None:
-        """TASK-035: WeChatPublisherStub is now a real adapter."""
-        stub = WeChatPublisherStub()
-        # The stub uses the internal _stub_receipt (no post_fn injected).
-        assert stub.name == "publisher.wechat"
-
-
-# ---------------------------------------------------------------------------
-# X Publisher Stub
-# ---------------------------------------------------------------------------
-
-
-class TestXPublisherStub:
-    def test_is_tool(self) -> None:
-        stub = XPublisherStub()
-        _assert_is_tool(stub)
-
-    def test_name_and_version(self) -> None:
-        stub = XPublisherStub()
-        assert stub.name == "publisher.x"
-        assert stub.version == "1.0"
-
-    def test_idempotent(self) -> None:
-        stub = XPublisherStub()
-        assert stub.is_idempotent is True
-
-    def test_call_returns_envelope(self) -> None:
-        """TASK-035: XPublisherStub is now a real adapter."""
-        stub = XPublisherStub()
-        assert stub.name == "publisher.x"
-
-
-# ---------------------------------------------------------------------------
-# Safety Moderation Stub
-# ---------------------------------------------------------------------------
+        pub = XPublisher()
+        _assert_is_tool(pub)
+        assert pub.name == "publisher.x"
+        assert pub.version == "1.0"
+        assert pub.is_idempotent is True
 
 
 class TestSafetyModerationStub:
     def test_is_tool(self) -> None:
         stub = SafetyModerationStub()
         _assert_is_tool(stub)
-
-    def test_name_and_version(self) -> None:
-        stub = SafetyModerationStub()
         assert stub.name == "safety.moderate"
         assert stub.version == "1.0"
-
-    def test_idempotent(self) -> None:
-        stub = SafetyModerationStub()
         assert stub.is_idempotent is True
 
     def test_call_raises_not_implemented(self) -> None:
         stub = SafetyModerationStub()
-
         with pytest.raises(NotImplementedError, match=r"not yet implemented"):
             asyncio.run(
                 stub(
-                    SafetyModerationInput(
-                        text="test",
-                        target_platform="medium",
-                    ),
+                    SafetyModerationInput(text="test", target_platform="x"),
                     idempotency_key="t:s:0",
                 )
             )
-
-
-# ---------------------------------------------------------------------------
-# CLIP Similarity Stub
-# ---------------------------------------------------------------------------
 
 
 class TestClipSimilarityStub:
     def test_is_tool(self) -> None:
         stub = ClipSimilarityStub()
         _assert_is_tool(stub)
-
-    def test_name_and_version(self) -> None:
-        stub = ClipSimilarityStub()
         assert stub.name == "clip.similarity"
         assert stub.version == "1.0"
-
-    def test_idempotent(self) -> None:
-        stub = ClipSimilarityStub()
         assert stub.is_idempotent is True
 
     def test_call_returns_envelope(self) -> None:
-        """TASK-031: ClipSimilarityStub (now ClipSimilarityTool) returns a
-        ToolEnvelope instead of raising (the tool has a real impl with an
-        injectable scorer)."""
         stub = ClipSimilarityStub()
-
         result = asyncio.run(
             stub(
                 ClipSimilarityInput(

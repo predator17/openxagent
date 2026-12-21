@@ -202,11 +202,14 @@ _FALLBACK_PATTERNS: list[tuple[re.Pattern[str], str, Any]] = [
     ),
     (
         re.compile(
-            r"(?:(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}"
-            r"|(?:[0-9a-fA-F]{1,4}:){1,7}:"
-            r"|(?:[0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}"
+            r"(?<![0-9a-zA-Z_:])(?:"
+            r"(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}"
+            r"|(?:[0-9a-fA-F]{1,4}:){2,6}:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,4}"
+            r"|(?:[0-9a-fA-F]{1,4}:){2,7}:"
             r"|::(?:[0-9a-fA-F]{1,4}:){0,5}[0-9a-fA-F]{1,4}"
-            r"|::)"
+            r"|(?:[0-9a-fA-F]{1,4}:){1,5}:(?:[0-9a-fA-F]{1,4}:){1,5}[0-9a-fA-F]{1,4}"
+            r"|(?:[0-9a-fA-F]{0,3}[0-9][0-9a-fA-F]{0,3})::(?:[0-9a-fA-F]{1,4}:){0,5}[0-9a-fA-F]{1,4}"
+            r")(?![0-9a-zA-Z_:])"
         ),
         TOKEN_IP,
         None,
@@ -235,7 +238,7 @@ def get_rules() -> list[tuple[re.Pattern[str], str, Any]]:
     """
     try:
         return _load_rules_from_config()
-    except (FileNotFoundError, ValueError, yaml.YAMLError):
+    except FileNotFoundError, ValueError, yaml.YAMLError:
         return list(_FALLBACK_PATTERNS)
 
 

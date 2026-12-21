@@ -1,9 +1,10 @@
-"""pred17ator.llm -- LLM gateway and prompt loading.
+"""pred17ator.llm -- LLM gateway, JSON repair, and prompt loading.
 
 Re-exports public names from sub-modules per Doc #6.
 """
 
 from pred17ator.llm._fallback import FallbackChain, FallbackConfig
+from pred17ator.llm._json_fixer import extract_and_fix_json, parse_llm_json
 from pred17ator.llm._sanitizers import (
     PromptValidationError,
     UnknownSanitiserError,
@@ -33,5 +34,7 @@ __all__ = [
     "RenderedPrompt",
     "UnknownSanitiserError",
     "VariableSpec",
+    "extract_and_fix_json",
+    "parse_llm_json",
     "sanitise_pipeline",
 ]

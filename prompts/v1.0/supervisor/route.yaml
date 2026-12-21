@@ -1,13 +1,11 @@
 # P-03 — Supervisor: Route Decision
-# References: PRD Supervisor Design; Doc #8 P-03
 id: P-03.supervisor.route
 version: "1.0"
 title: "Supervisor Routing Decision"
 agent: supervisor
 purpose: |
   Given the current GraphState, determine the next agent node to invoke.
-  This prompt is used only when the deterministic YAML rule engine returns
-  "ambiguous" and the LLM fallback path is activated.
+  Used only when the deterministic YAML rule engine returns ambiguous.
 prd_refs:
   - "PRD Supervisor Design"
 feature_refs:
@@ -15,13 +13,13 @@ feature_refs:
   - BR-01
   - BR-02
 pipeline_stage: S-00-supervise
+output_schema: RoutingDecision
 mode: json
 language: en
 model_route: supervisor_fallback
 fallback_chain:
-  - "x-ai/grok-4"
-  - "anthropic/claude-opus-4-7"
-temperature: 0.1
+  - "google/gemini-4-neon"
+temperature: 0.0
 max_output_tokens: 1024
 allowed_tools: []
 variables:
@@ -41,20 +39,19 @@ variables:
 messages:
   - role: system
     content: |
-      You are the Supervisor agent in a multi-agent content-creation system.
-      Your task is to determine the next node in the pipeline based on the
-      current state. You must return a RoutingDecision with one of these
-      next_node values: scout, topic, researcher, writer, visual, editor,
+      You are the Supervisor agent in an X content creation system.
+      Return ONLY valid JSON matching RoutingDecision with next_node in:
+      scout, topic, topic_checkpoint, researcher, writer, visual, editor,
       critic, safety, publisher, analyst, human, end.
+      Include reason (3-400 chars) and max_iterations_remaining (int >= 0).
   - role: user
     content: |
-      Current node: {{ current_node | tojson }}
-      Iteration counters: {{ iteration_count | tojson }}
+      Current node: {{ current_node }}
+      Iteration counters: {{ iteration_count }}
       Last output summary: {{ last_output_summary }}
 
-      Determine the next routing decision. Return a JSON object matching
-      the RoutingDecision schema with next_node, reason, and
-      max_iterations_remaining.
+      Return ONLY valid RoutingDecision JSON.
 metadata:
   owner: "@prompt-eng"
   created_at: "2026-05-10"
+  updated_at: "2026-12-22"

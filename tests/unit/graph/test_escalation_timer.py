@@ -35,7 +35,7 @@ def _payload(**kw: Any) -> NotificationPayload:
         "critic_score": 80.0,
         "critic_target": 80.0,
         "safety_verdict": "passed",
-        "platform": "medium",
+        "platform": "x",
         "iteration_count": "{}",
         "approve_url": "https://a.com",
         "reject_url": "https://r.com",
@@ -156,25 +156,21 @@ class TestEscalationTimer:
         assert not hasattr(timer, "should_publish") or not getattr(timer, "should_publish", False)
         assert not getattr(timer, "auto_approved", False)
 
-    def test_timer_wechat_always_blocks(self) -> None:
-        """Test 18: Platform=wechat → always requires approval (FR-08.4)."""
+    def test_timer_x_always_auto_pauses_never_approves(self) -> None:
+        """Platform=x auto-pauses at tier 3 and never auto-approves (BR-01)."""
         from pred17ator.graph.escalation_timer import EscalationTimer
 
         timer = EscalationTimer(
             escalation_minutes=[30, 60, 120],
             now=lambda: _T0,
-            wechat_always_requires_approval=True,
         )
         timer.start(now_fn=lambda: _T0)
         tier = timer.check_escalation(
             now_fn=lambda: _T0 + timedelta(minutes=TIER_3_MINUTES),
-            platform="wechat",
+            platform="x",
         )
-        # WeChat should block even at tier 3
         assert tier == 3
         assert timer.auto_paused
-        assert timer.wechat_always_requires_approval
-        # Even at tier 3, wechat cannot auto-approve
         assert not getattr(timer, "auto_approved", False)
 
     def test_timer_tier_progression_sequential(self) -> None:

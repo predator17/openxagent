@@ -1,18 +1,21 @@
-"""Agent modules -- one module per LangGraph node.
+"""Agent modules -- one module per LangGraph node (X-only, Gemini Neon).
 
 Public API:
     Supervisor -- deterministic YAML routing + LLM fallback (BR-02).
-    Scout -- Trend & Mood Scout agent (signal extraction).
-    TopicSelector -- 3 ranked TopicProposals from ScoutOutput signals.
-    Researcher -- RAG over Memory with 100% cited claims (P-06/P-07).
+    Scout -- Trend & Mood Scout agent (X signal extraction).
+    TopicSelector -- 3 ranked X TopicProposals from ScoutOutput signals.
+    Researcher -- RAG over Memory with verified cited claims (P-06/P-07).
+    Writer -- X-native single post / thread drafts (P-09).
+    VisualArtist -- Google Nano Banana 3 images & Veo 3.1 Lite video (P-13).
+    Editor -- targeted X edits from Critic/User feedback (P-08/P-08b/P-12).
     Critic -- 7-dimension rubric scoring with frozen weights (P-14/P-15).
-    Editor -- section-targeted edits from Critic/User feedback (P-08/P-08b).
-    Writer -- platform-adapted drafts (Medium/WeChat/X, P-09).
-    Publisher -- platform adapters with rollback (P-24, Phase 1 Medium).
-VisualArtist -- Grok Imagine reference-image binding (P-13, Phase 2).
+    SafetyAgent -- fail-closed X safety & PII gate (P-21).
+    Publisher -- X-only publisher with Dry-Run + live API v2 (P-24).
+    PerformanceAnalyst -- honest X engagement analytics.
 """
 
 from pred17ator.agents.analyst import PerformanceAnalyst
+from pred17ator.agents.base import DEFAULT_REASONING_MODEL, AgentProtocol
 from pred17ator.agents.critic import Critic
 from pred17ator.agents.editor import Editor
 from pred17ator.agents.publisher import Publisher
@@ -25,6 +28,8 @@ from pred17ator.agents.visual_artist import VisualArtist
 from pred17ator.agents.writer import Writer
 
 __all__ = [
+    "DEFAULT_REASONING_MODEL",
+    "AgentProtocol",
     "Critic",
     "Editor",
     "PerformanceAnalyst",

@@ -1,26 +1,29 @@
 # config/visual-providers.yaml
-# ADR-0035: Available diffusion model providers (user-selectable via UI).
-# Each provider has a tool name (registered in ToolRegistry) + display label.
+# Unified OpenRouter media providers for X visual studio.
 version: "1.0"
 
 providers:
-  - id: "google.imagen-3"
-    label: "Google Imagen 3 (Banana 2 Pro)"
+  - id: "openrouter.image"
+    label: "Google Nano Banana 3 (OpenRouter)"
+    model: "google/gemini-nano-banana-3"
     kind: "image"
-    api_type: "google_imagen"
+    api_type: "openrouter_images"
     default: true
-  - id: "grok.imagine"
-    label: "Grok Imagine"
-    kind: "image"
-    api_type: "grok_imagine"
-    default: false
-  - id: "flux.local"
-    label: "Flux (local)"
-    kind: "image"
-    api_type: "flux"
-    default: false
-  - id: "minimax.video"
-    label: "MiniMax Video (fallback)"
+  - id: "openrouter.video"
+    label: "Google Veo 3.1 Lite (OpenRouter)"
+    model: "google/veo-3.1-lite"
     kind: "video"
-    api_type: "minimax"
+    api_type: "openrouter_videos"
+    default: true
+  - id: "llm.image_gen"
+    label: "Offline SVG Fallback"
+    model: "google/gemini-4-neon"
+    kind: "image"
+    api_type: "svg_fallback"
+    default: false
+  - id: "ffmpeg.video"
+    label: "Local FFmpeg Fallback"
+    model: "google/gemini-4-neon"
+    kind: "video"
+    api_type: "ffmpeg_local"
     default: false

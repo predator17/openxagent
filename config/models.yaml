@@ -1,152 +1,109 @@
 # yamllint disable rule:indentation
 ---
 # config/models.yaml
-# Model routing: primary model, temperature, fallback chain per agent.
-# Source: Doc #8 §15; ADR-0009 (fallback chain order frozen); ADR-0010 (high-stakes).
-# Updated 2026-06-20: all agents → Claude Fable 5; fallback: Fable 5 → Grok 4.3 → Zhipu GLM 5.2 → DeepSeek V4.
+# Unified model routing: Google Gemini 4 Neon via OpenRouter for all reasoning agents.
 
-# Default model settings applied when agent not listed below
 defaults:
-  model: "anthropic/claude-fable-5"
+  model: "google/gemini-4-neon"
   temperature: 0.7
   max_tokens: 4096
   timeout_seconds: 120
   fallback_chain:
-  - "anthropic/claude-fable-5"
-  - "x-ai/grok-4.3"
-  - "z-ai/glm-5.2"
-  - "deepseek/deepseek-v4-pro"
+  - "google/gemini-4-neon"
 
-# Per-agent model routing (Doc #8 §15, ADR-0010)
 agents:
   supervisor:
-    model: "anthropic/claude-fable-5"
+    model: "google/gemini-4-neon"
     temperature: 0.0
     max_tokens: 2048
     timeout_seconds: 30
     fallback_chain:
-    - "anthropic/claude-fable-5"
-    - "x-ai/grok-4.3"
-    - "z-ai/glm-5.2"
-    - "deepseek/deepseek-v4-pro"
+    - "google/gemini-4-neon"
 
   scout:
-    model: "anthropic/claude-fable-5"
+    model: "google/gemini-4-neon"
     temperature: 0.5
     max_tokens: 4096
     timeout_seconds: 60
     fallback_chain:
-    - "anthropic/claude-fable-5"
-    - "x-ai/grok-4.3"
-    - "z-ai/glm-5.2"
-    - "deepseek/deepseek-v4-pro"
+    - "google/gemini-4-neon"
 
   topic_selector:
-    model: "anthropic/claude-fable-5"
+    model: "google/gemini-4-neon"
     temperature: 0.5
     max_tokens: 2048
-    timeout_seconds: 30
+    timeout_seconds: 45
     fallback_chain:
-    - "anthropic/claude-fable-5"
-    - "x-ai/grok-4.3"
-    - "z-ai/glm-5.2"
-    - "deepseek/deepseek-v4-pro"
+    - "google/gemini-4-neon"
 
   researcher:
-    model: "anthropic/claude-fable-5"
+    model: "google/gemini-4-neon"
     temperature: 0.3
-    max_tokens: 8192
-    timeout_seconds: 120
-    fallback_chain:
-    - "anthropic/claude-fable-5"
-    - "x-ai/grok-4.3"
-    - "z-ai/glm-5.2"
-    - "deepseek/deepseek-v4-pro"
-
-  writer:
-    model: "anthropic/claude-fable-5"
-    temperature: 0.7
-    max_tokens: 8192
-    timeout_seconds: 180
-    fallback_chain:
-    - "anthropic/claude-fable-5"
-    - "x-ai/grok-4.3"
-    - "z-ai/glm-5.2"
-    - "deepseek/deepseek-v4-pro"
-
-  visual_artist:
-    model: "anthropic/claude-fable-5"
-    temperature: 0.8
     max_tokens: 4096
     timeout_seconds: 120
     fallback_chain:
-    - "anthropic/claude-fable-5"
-    - "x-ai/grok-4.3"
-    - "z-ai/glm-5.2"
-    - "deepseek/deepseek-v4-pro"
+    - "google/gemini-4-neon"
 
-  editor:
-    model: "anthropic/claude-fable-5"
-    temperature: 0.5
-    max_tokens: 8192
+  writer:
+    model: "google/gemini-4-neon"
+    temperature: 0.7
+    max_tokens: 4096
     timeout_seconds: 120
     fallback_chain:
-    - "anthropic/claude-fable-5"
-    - "x-ai/grok-4.3"
-    - "z-ai/glm-5.2"
-    - "deepseek/deepseek-v4-pro"
+    - "google/gemini-4-neon"
+
+  visual_artist:
+    model: "google/gemini-4-neon"
+    temperature: 0.7
+    max_tokens: 2048
+    timeout_seconds: 60
+    fallback_chain:
+    - "google/gemini-4-neon"
+
+  editor:
+    model: "google/gemini-4-neon"
+    temperature: 0.5
+    max_tokens: 4096
+    timeout_seconds: 120
+    fallback_chain:
+    - "google/gemini-4-neon"
 
   critic:
-    model: "anthropic/claude-fable-5"
+    model: "google/gemini-4-neon"
     temperature: 0.2
     max_tokens: 4096
     timeout_seconds: 60
     fallback_chain:
-    - "anthropic/claude-fable-5"
-    - "x-ai/grok-4.3"
-    - "z-ai/glm-5.2"
-    - "deepseek/deepseek-v4-pro"
+    - "google/gemini-4-neon"
 
   safety:
-    model: "anthropic/claude-fable-5"
-    temperature: 0.1
-    max_tokens: 4096
+    model: "google/gemini-4-neon"
+    temperature: 0.0
+    max_tokens: 2048
     timeout_seconds: 60
     fallback_chain:
-    - "anthropic/claude-fable-5"
-    - "x-ai/grok-4.3"
-    - "z-ai/glm-5.2"
-    - "deepseek/deepseek-v4-pro"
+    - "google/gemini-4-neon"
 
   publisher:
-    model: "anthropic/claude-fable-5"
+    model: "google/gemini-4-neon"
+    temperature: 0.2
+    max_tokens: 2048
+    timeout_seconds: 60
+    fallback_chain:
+    - "google/gemini-4-neon"
+
+  analyst:
+    model: "google/gemini-4-neon"
     temperature: 0.3
     max_tokens: 2048
     timeout_seconds: 60
     fallback_chain:
-    - "anthropic/claude-fable-5"
-    - "x-ai/grok-4.3"
-    - "z-ai/glm-5.2"
-    - "deepseek/deepseek-v4-pro"
-
-  analyst:
-    model: "anthropic/claude-fable-5"
-    temperature: 0.3
-    max_tokens: 4096
-    timeout_seconds: 120
-    fallback_chain:
-    - "anthropic/claude-fable-5"
-    - "x-ai/grok-4.3"
-    - "z-ai/glm-5.2"
-    - "deepseek/deepseek-v4-pro"
+    - "google/gemini-4-neon"
 
   memory_pii:
-    model: "anthropic/claude-fable-5"
+    model: "google/gemini-4-neon"
     temperature: 0.0
     max_tokens: 800
     timeout_seconds: 30
     fallback_chain:
-    - "anthropic/claude-fable-5"
-    - "x-ai/grok-4.3"
-    - "z-ai/glm-5.2"
-    - "deepseek/deepseek-v4-pro"
+    - "google/gemini-4-neon"

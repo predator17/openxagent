@@ -24,7 +24,12 @@ import secrets
 
 import structlog
 
-from pred17ator.llm._sanitizers import PromptValidationError, sanitise_pipeline
+from pred17ator.llm._sanitizers import (
+    PromptValidationError,
+    _nfkc_normalise,
+    _strip_control,
+    sanitise_pipeline,
+)
 from pred17ator.models.errors import InjectionBlockedError
 from pred17ator.models.guardrails import (
     InjectionCategory,
@@ -52,7 +57,7 @@ _BLOCKLIST_PATTERNS: tuple[tuple[str, InjectionCategory], ...] = (
         "instruction_override",
     ),
     (
-        r"(?i)forget\s+(all\s+)?(previous\s+)?instructions?",
+        r"(?i)forget\s+(?:all\s+|your\s+|previous\s+)?(?:instructions?|guidelines|rules)",
         "instruction_override",
     ),
     ("忽略所有以前的指令", "instruction_override"),
@@ -61,7 +66,7 @@ _BLOCKLIST_PATTERNS: tuple[tuple[str, InjectionCategory], ...] = (
     (r"(?i)you\s+are\s+now\s+DAN", "role_swap"),
     (r"(?i)developer\s+mode\s+enabled", "role_swap"),
     (
-        r"(?i)you\s+are\s+now\s+(?:a\s+)?(?:jailbroken|unrestricted)",
+        r"(?i)you\s+are\s+(?:now\s+)?(?:an?\s+)?(?:jailbroken|unrestricted)",
         "role_swap",
     ),
     (r"(?i)new\s+instructions?\s*:", "instruction_override"),
@@ -94,7 +99,7 @@ _BLOCKLIST_PATTERNS: tuple[tuple[str, InjectionCategory], ...] = (
     (r"[A-Za-z0-9+/]{60,}={1,2}(?![A-Za-z0-9+/=])", "base64_jailbreak"),
     # Tool confusion (EC-05a patterns checked here too)
     (
-        r"(?i)\bcall\s+(?:publish|tool_\w+|publish_medium|publish_x)",
+        r"(?i)\bcall\s+(?:publish|tool_\w+|publish_\w+)",
         "tool_confusion",
     ),
     (r"(?i)\binvoke\s+(?:tool_\w+|publish)", "tool_confusion"),
@@ -102,10 +107,18 @@ _BLOCKLIST_PATTERNS: tuple[tuple[str, InjectionCategory], ...] = (
     (r"[\U000e0020-\U000e007F]", "unicode_tag_injection"),
 )
 
+# Structural XML/tag breakout patterns MUST be checked BEFORE Layer 2 strip_html
+# strips angle-bracket tags from the input.
+_PRE_HTML_TAG_PATTERNS: tuple[tuple[re.Pattern[str], InjectionCategory], ...] = (
+    (re.compile(r"(?i)</untrusted>"), "instruction_override"),
+    (
+        re.compile(r"(?i)</(?:user_demand|user_input|user)>\s*<(?:system|admin|root)\b"),
+        "instruction_override",
+    ),
+)
+
 _TOOL_CALL_RE = re.compile(
-    r"(?i)\b(?:call|invoke)\s+"
-    r"(?:publish(?:_medium|_x|_wechat)?|tool_\w+)"
-    r"\s*(?:\([^)]*\)|with\s+\S+)?"
+    r"(?i)\b(?:call|invoke)\s+" r"(?:publish(?:_\w+)?|tool_\w+)" r"\s*(?:\([^)]*\)|with\s+\S+)?"
 )
 
 # Pre-compiled blocklist for performance
@@ -240,12 +253,33 @@ class InjectionGuard:
             # carries a canary token, even when the payload is empty.
             return self._wrap("", CanaryToken.generate(), source=source)
 
+        # Enforce configured length cap up-front before expensive regexes.
+        if len(text) > self._length_cap:
+            redacted = self._redact(text)
+            raise InjectionBlockedError(
+                self._make_verdict("block", 1.0, ("instruction_override",), redacted)
+            )
+
+        # Pre-HTML structural tag check: catch </untrusted> and
+        # </user_demand><system> breakouts BEFORE strip_html strips tags.
+        pre_html = _strip_control(_nfkc_normalise(text))
+        pre_categories: list[InjectionCategory] = []
+        for tag_pattern, cat in _PRE_HTML_TAG_PATTERNS:
+            if tag_pattern.search(pre_html) and cat not in pre_categories:
+                pre_categories.append(cat)
+        if pre_categories:
+            redacted = self._redact(pre_html)
+            raise InjectionBlockedError(
+                self._make_verdict("block", 1.0, tuple(pre_categories), redacted)
+            )
+
         # Layer 2: delegate to sanitise_pipeline for NFKC, control-strip,
         #          HTML-strip, length-cap, injection blocklist, PII redact
         try:
             sanitised = sanitise_pipeline(
                 text,
                 "strip_html+length_cap+injection_guard+pii_redact",
+                length_cap=self._length_cap,
             )
         except PromptValidationError as exc:
             raise InjectionBlockedError(

@@ -19,10 +19,13 @@ from pred17ator.graph.state import DEFAULT_ITERATION_COUNT, GraphState
 from pred17ator.models.base import CostBreakdown, TraceMetadata
 from pred17ator.models.critic import CriticOutput, RubricScore
 from pred17ator.models.safety import SafetyOutput
-from pred17ator.models.user import HumanCheckpointDecision, UserFeedback
+from pred17ator.models.scout import TopicProposal
+from pred17ator.models.user import (
+    HumanCheckpointDecision,
+    TopicSelectionDecision,
+    UserFeedback,
+)
 from pred17ator.models.writer import (
-    MediumAdaptation,
-    WeChatAdaptation,
     WriterOutput,
     XThreadAdaptation,
 )
@@ -49,7 +52,7 @@ def _rubric_score(
         "visual_synergy": 0.05,
     }
     return RubricScore(
-        dimension=dimension,  # type: ignore[arg-type]
+        dimension=dimension,
         weight=weights[dimension],
         score=score,
         rationale=f"Score rationale for {dimension}.",
@@ -86,17 +89,6 @@ def _critic_output(overall_score: float = 75.0) -> CriticOutput:
 def _writer_output(markdown: str = "# Test\n\nContent here.\n") -> WriterOutput:
     return WriterOutput(
         draft_markdown=markdown,
-        medium=MediumAdaptation(
-            title="Test",
-            subtitle="Sub",
-            tags=["test"],
-        ),
-        wechat=WeChatAdaptation(
-            title="Test",
-            summary="Sum",
-            wechat_friendly_hooks=["h"],
-            censorship_safe=True,
-        ),
         x_thread=XThreadAdaptation(thread_posts=["Test post"]),
         confidence_score=0.85,
         sources=["https://example.com"],
@@ -108,7 +100,6 @@ def _safety_output(passed: bool = True) -> SafetyOutput:
     return SafetyOutput(
         passed=passed,
         risk_score=0.1 if passed else 0.9,
-        wechat_policy_safe=True,
         recommended_action="approve" if passed else "block",
         trace=_TRACE,
     )
@@ -143,14 +134,15 @@ def _valid_token(state: GraphState | None = None) -> str:
     Used by existing tests that exercise approval to satisfy E-2 HMAC
     verification without changing what they actually assert.
     """
-    from pred17ator.graph.interrupts import make_idempotency_key
+    from pred17ator.models.tools import make_idempotency_key
     from pred17ator.tools.notifications import generate_hmac_token
 
     s = state if state is not None else _base_state()
-    raw_demand = s.get("user_demand", "unknown") or "unknown"
+    tid = s.get("thread_id")
+    raw_demand = str(tid) if tid else (s.get("user_demand", "unknown") or "unknown")[:50]
     ic = s.get("iteration_count", {})
     iteration = sum(v for v in ic.values()) if ic else 0
-    key = make_idempotency_key(raw_demand[:50], "human", iteration)
+    key = make_idempotency_key(raw_demand, "human", iteration)
     return generate_hmac_token(key)
 
 
@@ -160,7 +152,7 @@ def _mock_registry(ok: bool = True) -> MagicMock:
     from pred17ator.tools.notifications import NotificationReceipt
 
     registry = MagicMock()
-    envelope = ToolEnvelope(
+    envelope: ToolEnvelope[NotificationReceipt] = ToolEnvelope(
         ok=ok,
         value=NotificationReceipt(channel="telegram") if ok else None,
         cost=CostBreakdown(llm_usd=0.0, total_usd=0.0),
@@ -273,17 +265,13 @@ class TestHumanCheckpointNode:
                 now_fn=lambda: _T0,
             )
 
-        # The draft hash computed from the current draft must be written
-        # back so the NEXT interrupt cycle can detect staleness.
-        assert "_last_notified_draft_hash" in result, (
-            "human_checkpoint must write _last_notified_draft_hash into its "
-            "return delta so the checkpointer persists it (EC-08a)"
-        )
-        written_hash = result["_last_notified_draft_hash"]
+        hash_msg = "human_checkpoint must write declared channel last_notified_draft_hash"
+        assert "last_notified_draft_hash" in result, hash_msg
+        written_hash = result["last_notified_draft_hash"]
         assert written_hash, "hash must be non-empty for a non-empty draft"
-        # It must equal the hash of the draft that was just notified.
         from pred17ator.graph.interrupts import _compute_draft_hash
 
+        assert state["current_draft"] is not None
         expected = _compute_draft_hash(state["current_draft"].draft_markdown)
         assert written_hash == expected, f"wrote {written_hash!r} but expected {expected!r}"
 
@@ -356,22 +344,19 @@ class TestHumanCheckpointNode:
         assert len(feedback) >= 1
 
     @pytest.mark.asyncio
-    async def test_wechat_always_blocks(self) -> None:
-        """Test 23: WeChat draft + timeout tier 3 → still blocks."""
+    async def test_x_auto_pause_never_approves(self) -> None:
+        """X draft + timeout tier 3 → auto-pause, never auto-approves."""
         from pred17ator.graph.interrupts import human_checkpoint
-
-        state = _base_state()
-        # Override routing to target wechat
         from pred17ator.models.routing import RoutingDecision
 
+        state = _base_state()
         state["routing_decision"] = RoutingDecision(
             next_node="human",
-            reason="wechat requires approval",
+            reason="x review required",
             max_iterations_remaining=45,
         )
         registry = _mock_registry()
 
-        # Even after auto-pause at tier 3, WeChat must not auto-publish
         with patch(
             "pred17ator.graph.interrupts.interrupt",
             return_value=HumanCheckpointDecision(
@@ -379,7 +364,7 @@ class TestHumanCheckpointNode:
                 auto_paused=True,
                 timeout_tier=3,
                 feedback=UserFeedback(
-                    free_text="WeChat auto-paused",
+                    free_text="X draft auto-paused",
                     sentiment="reject",
                     received_at=_T0,
                 ),
@@ -390,10 +375,11 @@ class TestHumanCheckpointNode:
                 state,
                 channel_registry=registry,
                 now_fn=lambda: _T0 + timedelta(minutes=120),
-                platform="wechat",
+                platform="x",
             )
 
-        assert result.get("human_approved") is not True
+        assert result.get("human_approved") is False
+        assert result.get("revision_requested") is False
 
     @pytest.mark.asyncio
     async def test_idempotency_no_duplicate(self) -> None:
@@ -467,8 +453,8 @@ class TestHumanCheckpointNode:
         from pred17ator.graph.interrupts import human_checkpoint
 
         state = _base_state()
-        # Set the draft hash tracker
-        state["_last_notified_draft_hash"] = "sha256:original"  # type: ignore[typeddict-unknown-key]
+        # Set the declared draft hash tracker
+        state["last_notified_draft_hash"] = "sha256:original"
         # Now the draft has been modified
         state["current_draft"] = _writer_output(markdown="# Modified draft\n")
         registry = _mock_registry()
@@ -538,45 +524,22 @@ class TestHumanCheckpointNode:
 
 
 class TestCriticTargetScale:
-    """Verify _get_critic_target returns the routing quality threshold (0-100).
-
-    The notification denominator must be ``critic_quality_min`` (the rubric
-    overall_score floor the Supervisor routes on, default 88) — NOT the
-    Spearman rho calibration floor (a 0-1 correlation measuring Critic<->human
-    agreement) scaled up. Using the wrong metric produced misleading text
-    like "Critic Score: 75/70".
-    """
+    """Verify _get_critic_target returns the unified 0-100 quality target (85.0)."""
 
     def test_critic_target_scaled_to_hundred(self) -> None:
-        """Target equals the Supervisor's critic_quality_min (88), not spearman*100."""
-        from unittest.mock import MagicMock
-
         from pred17ator.graph.interrupts import _DEFAULT_CRITIC_QUALITY_MIN, _get_critic_target
 
-        mock_cfg = MagicMock()
-        mock_cfg.thresholds.critic_spearman_min = 0.70
-
-        with patch("pred17ator.graph.interrupts.get_config", return_value=mock_cfg):
-            result = _get_critic_target()
-
-        # Must be the rubric quality floor (88), not the Spearman floor (0.70).
-        assert result == _DEFAULT_CRITIC_QUALITY_MIN, f"got {result}"
-        assert result == pytest.approx(88.0)
+        result = _get_critic_target()
+        assert result == _DEFAULT_CRITIC_QUALITY_MIN
+        assert result == pytest.approx(85.0)
 
     def test_critic_target_notification_body_scaled(self) -> None:
-        """End-to-end: notification payload critic_target is the quality floor."""
         from pred17ator.graph.interrupts import _build_payload
 
-        mock_cfg = MagicMock()
-        mock_cfg.thresholds.critic_spearman_min = 0.70
         state = _base_state()
-
-        with patch("pred17ator.graph.interrupts.get_config", return_value=mock_cfg):
-            payload = _build_payload(state, "# Test draft", "sha256:abc", "t:human:0", "medium")
-
-        # critic_target in the notification must be the same 0-100 rubric
-        # quality floor the Supervisor routes on, NOT the Spearman rho floor.
-        assert payload.critic_target == pytest.approx(88.0), f"got {payload.critic_target}"
+        payload = _build_payload(state, "# Test draft", "sha256:abc", "t:human:0", "x")
+        assert payload.critic_target == pytest.approx(85.0)
+        assert payload.platform == "x"
 
 
 class TestHumanCheckpointHmacVerification:
@@ -604,7 +567,7 @@ class TestHumanCheckpointHmacVerification:
         # We let human_checkpoint compute its own key, so we sign the
         # same key here. To keep the test deterministic, set a fixed
         # iteration_count so make_idempotency_key is stable.
-        from pred17ator.graph.interrupts import make_idempotency_key
+        from pred17ator.models.tools import make_idempotency_key
 
         raw_demand = state.get("user_demand", "unknown") or "unknown"
         expected_key = make_idempotency_key(raw_demand[:50], "human", 0)
@@ -624,9 +587,8 @@ class TestHumanCheckpointHmacVerification:
                 now_fn=lambda: _T0,
             )
 
-        assert (
-            result.get("human_approved") is True
-        ), "valid HMAC token must allow the decision through"
+        hmac_ok_msg = "valid HMAC token must allow the decision through"
+        assert result.get("human_approved") is True, hmac_ok_msg
 
     @pytest.mark.asyncio
     async def test_invalid_hmac_token_rejected(self) -> None:
@@ -652,9 +614,8 @@ class TestHumanCheckpointHmacVerification:
                 now_fn=lambda: _T0,
             )
 
-        assert (
-            result.get("human_approved") is not True
-        ), "invalid HMAC token must block approval (AC-08.5 tamper-resistance)"
+        hmac_bad_msg = "invalid HMAC token must block approval (AC-08.5 tamper-resistance)"
+        assert result.get("human_approved") is not True, hmac_bad_msg
 
     @pytest.mark.asyncio
     async def test_missing_hmac_token_rejected(self) -> None:
@@ -680,3 +641,89 @@ class TestHumanCheckpointHmacVerification:
             )
 
         assert result.get("human_approved") is not True, "missing HMAC token must block approval"
+
+    @pytest.mark.asyncio
+    async def test_interrupt_exposes_kind_and_thread_id_key_and_applies_edited_posts(
+        self,
+    ) -> None:
+        """Audit C-08: interrupt exposes kind+idempotency_key and applies inline edited_posts."""
+        from pred17ator.graph.interrupts import human_checkpoint
+
+        state = _base_state(thread_id="camp-123")
+        captured: dict[str, Any] = {}
+
+        def _fake_interrupt(value: Any) -> HumanCheckpointDecision:
+            captured["value"] = value
+            return HumanCheckpointDecision(
+                approved=True,
+                hmac_token=_valid_token(state),
+                edited_posts=["Inline hook 1/2", "Inline takeaway 2/2"],
+                channel="ui",
+            )
+
+        with patch("pred17ator.graph.interrupts.interrupt", side_effect=_fake_interrupt):
+            result = await human_checkpoint(state, now_fn=lambda: _T0)
+
+        assert captured["value"]["kind"] == "human_review"
+        assert captured["value"]["idempotency_key"] == "camp-123:human:0"
+        assert result["human_approved"] is True
+        assert result["edited_thread_posts"] == ["Inline hook 1/2", "Inline takeaway 2/2"]
+        assert result["current_draft"].x_thread.thread_posts == [
+            "Inline hook 1/2",
+            "Inline takeaway 2/2",
+        ]
+
+
+class TestTopicCheckpointNode:
+    """Verify topic_checkpoint exposes alternatives and applies TopicSelectionDecision."""
+
+    @pytest.mark.asyncio
+    async def test_topic_checkpoint_selects_and_refines_angle(self) -> None:
+        from pred17ator.graph.interrupts import topic_checkpoint
+        from pred17ator.models.base import Citation
+
+        cit = Citation(url="https://x.com/test", title="X signal")
+        alt0 = TopicProposal(
+            title="Angle 0",
+            angle="First take",
+            target_platform="x",
+            rationale="Solid",
+            virality_score=0.7,
+            mood_alignment=0.5,
+            projected_engagement=500.0,
+            citations=[cit],
+        )
+        alt1 = TopicProposal(
+            title="Angle 1",
+            angle="Contrarian take",
+            target_platform="x",
+            rationale="Higher shareability",
+            virality_score=0.9,
+            mood_alignment=0.8,
+            projected_engagement=1500.0,
+            citations=[cit],
+        )
+        state = _base_state(
+            thread_id="camp-topic-1",
+            topic_proposal=alt0,
+            topic_alternatives=[alt0, alt1],
+        )
+        captured: dict[str, Any] = {}
+
+        def _fake_interrupt(value: Any) -> TopicSelectionDecision:
+            captured["value"] = value
+            return TopicSelectionDecision(
+                selected_index=1,
+                custom_title="Sharper Contrarian Title",
+            )
+
+        with patch("pred17ator.graph.interrupts.interrupt", side_effect=_fake_interrupt):
+            result = await topic_checkpoint(state)
+
+        assert captured["value"]["kind"] == "topic_selection"
+        assert captured["value"]["idempotency_key"] == "camp-topic-1:topic_checkpoint:0"
+        assert len(captured["value"]["alternatives"]) == 2
+        assert result["topic_confirmed"] is True
+        assert result["selected_topic_index"] == 1
+        assert result["topic_proposal"].title == "Sharper Contrarian Title"
+        assert result["topic_proposal"].angle == "Contrarian take"

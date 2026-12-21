@@ -70,7 +70,7 @@ def _proposal(**kw: Any) -> TopicProposal:
     defaults: dict[str, Any] = {
         "title": "AI Agents Revolution",
         "angle": "How AI agents are reshaping workflows",
-        "target_platform": "medium",
+        "target_platform": "x",
         "rationale": "High engagement potential",
         "virality_score": 0.85,
         "mood_alignment": 0.6,

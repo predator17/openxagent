@@ -98,8 +98,8 @@
           }
         },
         "embedding": {
-          "type": "array",
-          "description": "384-dim embedding vector.",
+          "type": ["array", "null"],
+          "description": "Optional 384-dim embedding vector (null when omitted).",
           "items": {
             "type": "number"
           },

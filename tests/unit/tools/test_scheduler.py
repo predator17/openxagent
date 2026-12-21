@@ -1,22 +1,17 @@
-"""Scheduled trend scanning tests (TASK-043).
-
-Covers ACs:
-    - Virtual-clock tests trigger scheduled scans at expected cadence
-    - Rate-limit respected (interval not violated)
-
-References:
-    - PRD §Trend/Mood Scanning
-    - Doc #9 AT-079..AT-088
-"""
+"""Scheduled trend scanning tests (100% X-only virtual clock)."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
 
 from pred17ator.tools.scheduler import SCAN_INTERVALS, TrendScheduler
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
-def _fixed_clock(t: datetime) -> object:
+
+def _fixed_clock(t: datetime) -> Callable[[], datetime]:
     """Return a now_fn that always returns t."""
     return lambda: t
 
@@ -27,20 +22,20 @@ class TestTrendScheduler:
     def test_initial_scan_always_due(self) -> None:
         t0 = datetime(2026, 1, 1, tzinfo=UTC)
         sched = TrendScheduler(now_fn=_fixed_clock(t0))
-        assert sched.should_scan("wechat_hot") is True
+        assert sched.should_scan("x_trending") is True
         assert sched.should_scan("x_stream") is True
         assert sched.should_scan("web_rss") is True
 
-    def test_wechat_hourly_cadence(self) -> None:
+    def test_x_trending_hourly_cadence(self) -> None:
         t0 = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
         sched = TrendScheduler(now_fn=_fixed_clock(t0))
-        sched.mark_scanned("wechat_hot")
+        sched.mark_scanned("x_trending")
         # 30 min later: not due
         sched.now_fn = _fixed_clock(t0 + timedelta(minutes=30))
-        assert sched.should_scan("wechat_hot") is False
+        assert sched.should_scan("x_trending") is False
         # 61 min later: due
         sched.now_fn = _fixed_clock(t0 + timedelta(minutes=61))
-        assert sched.should_scan("wechat_hot") is True
+        assert sched.should_scan("x_trending") is True
 
     def test_x_stream_5min_cadence(self) -> None:
         t0 = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
@@ -69,13 +64,14 @@ class TestTrendScheduler:
     def test_get_due_scans_after_partial_run(self) -> None:
         t0 = datetime(2026, 1, 1, tzinfo=UTC)
         sched = TrendScheduler(now_fn=_fixed_clock(t0))
-        sched.mark_scanned("wechat_hot")
+        sched.mark_scanned("x_trending")
         due = sched.get_due_scans()
-        assert "wechat_hot" not in due
+        assert "x_trending" not in due
         assert "x_stream" in due
         assert "web_rss" in due
 
-    def test_scan_intervals_match_prd(self) -> None:
-        assert SCAN_INTERVALS["wechat_hot"] == timedelta(hours=1)
+    def test_scan_intervals_x_only(self) -> None:
+        assert "wechat_hot" not in SCAN_INTERVALS
+        assert SCAN_INTERVALS["x_trending"] == timedelta(hours=1)
         assert SCAN_INTERVALS["x_stream"] == timedelta(minutes=5)
         assert SCAN_INTERVALS["web_rss"] == timedelta(days=1)

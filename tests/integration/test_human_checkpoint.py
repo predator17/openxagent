@@ -37,8 +37,6 @@ from pred17ator.models.routing import RoutingDecision
 from pred17ator.models.safety import SafetyOutput
 from pred17ator.models.user import HumanCheckpointDecision, UserFeedback
 from pred17ator.models.writer import (
-    MediumAdaptation,
-    WeChatAdaptation,
     WriterOutput,
     XThreadAdaptation,
 )
@@ -79,7 +77,7 @@ def _rubric_score(dimension: str, score: float) -> RubricScore:
         "visual_synergy": 0.05,
     }
     return RubricScore(
-        dimension=dimension,  # type: ignore[arg-type]
+        dimension=dimension,
         weight=weights[dimension],
         score=score,
         rationale=f"Rationale for {dimension}.",
@@ -113,13 +111,6 @@ def _critic_output(score: float = 85.0) -> CriticOutput:
 def _writer_output(md: str = "# Test Article\n\nContent here.\n") -> WriterOutput:
     return WriterOutput(
         draft_markdown=md,
-        medium=MediumAdaptation(title="T", subtitle="S", tags=["t"]),
-        wechat=WeChatAdaptation(
-            title="T",
-            summary="S",
-            wechat_friendly_hooks=["h"],
-            censorship_safe=True,
-        ),
         x_thread=XThreadAdaptation(thread_posts=["Post"]),
         confidence_score=0.85,
         sources=["https://example.com"],
@@ -131,7 +122,6 @@ def _safety_output(passed: bool = True) -> SafetyOutput:
     return SafetyOutput(
         passed=passed,
         risk_score=0.1 if passed else 0.9,
-        wechat_policy_safe=True,
         recommended_action="approve" if passed else "block",
         trace=_TRACE,
     )
@@ -139,7 +129,7 @@ def _safety_output(passed: bool = True) -> SafetyOutput:
 
 def _valid_token(state: GraphState | None = None) -> str:
     """Valid HMAC token for the given state's idempotency key (E-2)."""
-    from pred17ator.graph.interrupts import make_idempotency_key
+    from pred17ator.models.tools import make_idempotency_key
     from pred17ator.tools.notifications import generate_hmac_token
 
     s = state if state is not None else _base_state()
@@ -180,7 +170,7 @@ def _mock_registry() -> MagicMock:
     from pred17ator.tools.notifications import NotificationReceipt
 
     registry = MagicMock()
-    envelope = ToolEnvelope(
+    envelope: ToolEnvelope[NotificationReceipt] = ToolEnvelope(
         ok=True,
         value=NotificationReceipt(channel="telegram"),
         cost=CostBreakdown(llm_usd=0.0, total_usd=0.0),
@@ -247,8 +237,8 @@ def _build_checkpoint_graph(
 
     graph = StateGraph(GraphState)
     graph.add_node("human_checkpoint", _checkpoint_node)
-    graph.add_node("publisher", _fake_publisher)
-    graph.add_node("editor", _fake_editor)
+    graph.add_node("publisher", _fake_publisher)  # type: ignore[arg-type]
+    graph.add_node("editor", _fake_editor)  # type: ignore[arg-type]
 
     graph.add_conditional_edges(
         "human_checkpoint",
@@ -357,8 +347,8 @@ class TestFullCheckpointFlow:
         assert timer.auto_paused
 
     @pytest.mark.asyncio
-    async def test_tg4_wechat_timeout_still_blocks(self) -> None:
-        """TG-4 (AT-056): WeChat + all escalations → still requires approval."""
+    async def test_tg4_timeout_still_blocks(self) -> None:
+        """TG-4 (AT-056): X timeout + all escalations → still requires approval."""
         import uuid
 
         registry = _mock_registry()
@@ -367,7 +357,7 @@ class TestFullCheckpointFlow:
             auto_paused=True,
             timeout_tier=3,
             feedback=UserFeedback(
-                free_text="WeChat timeout auto-paused",
+                free_text="X timeout auto-paused",
                 sentiment="reject",
                 received_at=_T0,
             ),

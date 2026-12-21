@@ -79,7 +79,7 @@ class LLMModerationPass:
                     return str(pf.fallback_chain[0])
             except Exception:  # nosec B110
                 logger.debug("Failed to resolve model from prompt metadata")
-        return "x-ai/grok-4.3"
+        return "google/gemini-4-neon"
 
     async def _call_llm(self, text: str, language: str) -> str:
         """Execute LLM call for PII moderation."""
@@ -92,7 +92,7 @@ class LLMModerationPass:
         )
         messages = [{"role": m.role, "content": m.content} for m in rendered.messages]
 
-        from pred17ator.llm._gateway_types import LLMRequest  # noqa: PLC0415
+        from pred17ator.llm._gateway_types import LLMRequest, parse_llm_json  # noqa: PLC0415
 
         model_id = self._resolve_model_id()
         temperature = 0.0
@@ -113,10 +113,12 @@ class LLMModerationPass:
         content = response.content
         if isinstance(content, str):
             try:
-                parsed: dict[str, Any] = json.loads(content)
-                return str(parsed.get("text", text))
+                parsed = parse_llm_json(content)
             except json.JSONDecodeError:
                 return text
+            if isinstance(parsed, dict):
+                return str(parsed.get("text", text))
+            return text
         if isinstance(content, dict):
             return str(content.get("text", text))
         return text

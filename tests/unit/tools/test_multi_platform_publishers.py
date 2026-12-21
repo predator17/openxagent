@@ -1,98 +1,73 @@
-"""Multi-platform publisher tests (TASK-035).
+"""X Publisher adapter tests (100% X-only).
 
-Covers ACs:
-    - WeChat publisher publishes successfully
-    - WeChat policy gate blocks unsafe content (AC-02.4)
-    - X publisher publishes a thread
-    - Each platform has success+failure paths
-    - Cross-platform isolation (one platform failure doesn't block others)
-
-References:
-    - PRD §Tech Stack
-    - Doc #4 F-10, AC-02.4
-    - Doc #7 §19.3
+Covers:
+    - Honest dry-run validation (status="dry_run_ok", zero external calls, does not
+      poison live SideEffectLedger)
+    - Live publish via injected post_fn + SideEffectLedger idempotent replay
+    - Live publish via mocked Tweepy v2 Client + v1.1 media upload (chained thread)
+    - Fail-closed CredentialsMissingError when live publish has no credentials
+    - Failure path returns error envelope without recording in ledger (retryable)
 """
 
 from __future__ import annotations
 
-from typing import Any
-from unittest.mock import AsyncMock
+from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
 
+if TYPE_CHECKING:
+    from pathlib import Path
+
 from pred17ator.models.base import CostBreakdown, TraceMetadata
+from pred17ator.models.errors import CredentialsMissingError
 from pred17ator.models.publisher import PublishRequest
+from pred17ator.models.safety import SafetyOutput
 from pred17ator.models.tools import PublisherInput
-from pred17ator.tools.publishing.wechat import WeChatPublisher
-from pred17ator.tools.publishing.x import XPublisher
+from pred17ator.models.visual import VisualAsset, VisualOutput
+from pred17ator.models.writer import WriterOutput, XThreadAdaptation
+from pred17ator.tools.publishing import XPublisher
 
 
-def _trace() -> TraceMetadata:
-    return TraceMetadata(
-        run_id=uuid4(),
-        node_name="publisher",
-        iteration=0,
-        cost=CostBreakdown(llm_usd=0.0, total_usd=0.0),
-        latency_ms=1,
-    )
-
-
-def _writer_output() -> Any:
-    from pred17ator.models.writer import (
-        MediumAdaptation,
-        WeChatAdaptation,
-        WriterOutput,
-        XThreadAdaptation,
-    )
-
+def _writer_output(posts: list[str] | None = None) -> WriterOutput:
     return WriterOutput(
-        draft_markdown="# Test",
-        medium=MediumAdaptation(title="T", subtitle="S", tags=["t"]),
-        wechat=WeChatAdaptation(
-            title="T", summary="S", wechat_friendly_hooks=["h"], censorship_safe=True
-        ),
-        x_thread=XThreadAdaptation(thread_posts=["post"]),
+        draft_markdown="# X Thread Draft",
+        x_thread=XThreadAdaptation(thread_posts=posts or ["First tweet", "Second tweet"]),
         confidence_score=0.9,
-        sources=[],
+        sources=["https://example.com"],
     )
 
 
-def _safety(wechat_safe: bool = True) -> Any:
-    """Build a SafetyOutput; passed mirrors wechat_safe."""
-    from pred17ator.models.safety import SafetyOutput
-
+def _safety(passed: bool = True) -> SafetyOutput:
     return SafetyOutput(
-        passed=wechat_safe,
-        risk_score=0.0 if wechat_safe else 0.8,
-        wechat_policy_safe=wechat_safe,
-        recommended_action="approve" if wechat_safe else "block",
+        passed=passed,
+        risk_score=0.05 if passed else 0.9,
+        recommended_action="approve" if passed else "block",
     )
 
 
-def _request(platform: str = "wechat", wechat_safe: bool = True) -> PublishRequest:
-    return PublishRequest(
-        platform=platform,
-        draft=_writer_output(),
-        visuals=None,
-        safety=_safety(wechat_safe),
-        idempotency_key="test-key",
+def _make_input(
+    *,
+    dry_run: bool = True,
+    posts: list[str] | None = None,
+    visuals: VisualOutput | None = None,
+    idempotency_key: str = "x:test:0",
+) -> PublisherInput:
+    req = PublishRequest(
+        platform="x",
+        draft=_writer_output(posts),
+        visuals=visuals,
+        safety=_safety(True),
+        idempotency_key=idempotency_key,
+        dry_run=dry_run,
     )
-
-
-def _input(platform: str = "wechat", wechat_safe: bool = True) -> PublisherInput:
-    return PublisherInput(request=_request(platform, wechat_safe))
+    return PublisherInput(request=req)
 
 
 @pytest.fixture(autouse=True)
 def _reset_side_effect_ledger() -> Any:
-    """Isolate the global SideEffectLedger between tests (audit F-54).
-
-    The ledger is a process-global singleton and is now the durable
-    idempotency authority for publishers. Without a per-test reset, the
-    first publish for a reused key (``wc:test:0`` / ``x:test:0``) is
-    replayed to every subsequent test, masking their own logic.
-    """
+    """Isolate the global SideEffectLedger between tests."""
     from pred17ator.tools.idempotency import reset_ledger
 
     reset_ledger()
@@ -100,127 +75,177 @@ def _reset_side_effect_ledger() -> Any:
     reset_ledger()
 
 
-class TestWeChatPublisher:
-    """WeChat publisher adapter tests."""
+class TestXPublisherDryRun:
+    """Honest dry-run validation mode."""
 
     @pytest.mark.asyncio
-    async def test_publishes_successfully(self) -> None:
-        pub = WeChatPublisher()
-        result = await pub(_input(platform="wechat"), idempotency_key="wc:test:0")
-        assert result.ok
-        assert result.value.receipt.platform == "wechat"
+    async def test_dry_run_returns_dry_run_ok_without_credentials(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for var in (
+            "PRED17_X_API_KEY",
+            "PRED17_X_API_SECRET",
+            "PRED17_X_ACCESS_TOKEN",
+            "PRED17_X_ACCESS_TOKEN_SECRET",
+        ):
+            monkeypatch.delenv(var, raising=False)
 
-    @pytest.mark.asyncio
-    async def test_policy_gate_blocks_unsafe(self) -> None:
-        """AC-02.4: the publisher's wechat_policy_safe gate is enforced.
-
-        Note: PublishRequest itself forbids non-approve safety (the primary
-        gate). This test verifies the publisher's secondary defense by
-        constructing a request with a mock safety object.
-        """
-        pub = WeChatPublisher()
-        # Use model_construct with a full mock safety to avoid the
-        # PublishRequest validator (which checks recommended_action).
-        mock_safety = type(
-            "MockSafety",
-            (),
-            {
-                "wechat_policy_safe": False,
-                "recommended_action": "approve",
-                "passed": True,
-                "risk_score": 0.1,
-            },
-        )()
-        mock_request = PublishRequest.model_construct(
-            platform="wechat",
-            safety=mock_safety,
-        )
-        mock_input = PublisherInput.model_construct(request=mock_request)
-        result = await pub(mock_input, idempotency_key="wc:test:0")  # type: ignore[arg-type]
-        assert result.ok is False
-
-    @pytest.mark.asyncio
-    async def test_post_fn_injection(self) -> None:
-        post_fn = AsyncMock(
-            return_value={"media_id": "real-001", "url": "https://mp.weixin.qq.com/s/real"}
-        )
-        pub = WeChatPublisher(post_fn=post_fn)
-        result = await pub(_input(platform="wechat"), idempotency_key="wc:test:0")
-        assert result.ok
-        assert result.value.receipt.external_id == "real-001"
-
-    @pytest.mark.asyncio
-    async def test_failure_returns_error_envelope(self) -> None:
-        post_fn = AsyncMock(side_effect=ConnectionError("API down"))
-        pub = WeChatPublisher(post_fn=post_fn)
-        result = await pub(_input(platform="wechat"), idempotency_key="wc:test:0")
-        assert result.ok is False
-
-    @pytest.mark.asyncio
-    async def test_allow_stub_false_fails_closed(self) -> None:
-        """BR-01/AT-104: no post_fn + allow_stub=False must NOT fabricate a publish."""
-        pub = WeChatPublisher(allow_stub=False)
-        result = await pub(_input(platform="wechat"), idempotency_key="wc:test:0")
-        assert result.ok is False
-
-    @pytest.mark.asyncio
-    async def test_allow_stub_true_default_succeeds(self) -> None:
-        """CI/dev default: stub still works for the no-credentials path."""
-        pub = WeChatPublisher()
-        result = await pub(_input(platform="wechat"), idempotency_key="wc:test:0")
-        assert result.ok
-
-
-class TestXPublisher:
-    """X publisher adapter tests."""
-
-    @pytest.mark.asyncio
-    async def test_publishes_successfully(self) -> None:
         pub = XPublisher()
-        result = await pub(_input(platform="x"), idempotency_key="x:test:0")
-        assert result.ok
+        result = await pub(_make_input(dry_run=True), idempotency_key="x:dry:0")
+
+        assert result.ok is True
+        assert result.value is not None
         assert result.value.receipt.platform == "x"
+        assert result.value.receipt.status == "dry_run_ok"
+        assert result.value.receipt.external_id == "dry-run:x:dry:0"
+        assert result.value.receipt.url is None
 
     @pytest.mark.asyncio
-    async def test_post_fn_injection(self) -> None:
+    async def test_dry_run_does_not_poison_subsequent_live_publish(self) -> None:
         post_fn = AsyncMock(
-            return_value={"tweet_id": "real-001", "url": "https://x.com/status/real"}
+            return_value={"tweet_id": "190001", "url": "https://x.com/i/web/status/190001"}
         )
         pub = XPublisher(post_fn=post_fn)
-        result = await pub(_input(platform="x"), idempotency_key="x:test:0")
-        assert result.ok
-        assert result.value.receipt.external_id == "real-001"
+
+        dry = await pub(_make_input(dry_run=True), idempotency_key="x:same:0")
+        assert dry.ok is True
+        assert dry.value is not None
+        assert dry.value.receipt.status == "dry_run_ok"
+        post_fn.assert_not_awaited()
+
+        live = await pub(_make_input(dry_run=False), idempotency_key="x:same:0")
+        assert live.ok is True
+        assert live.value is not None
+        assert live.value.receipt.status == "published"
+        assert live.value.receipt.external_id == "190001"
+        post_fn.assert_awaited_once()
+
+
+class TestXPublisherLive:
+    """Live publish mode: fail-closed credentials, Tweepy v2, and ledger replay."""
 
     @pytest.mark.asyncio
-    async def test_failure_returns_error_envelope(self) -> None:
-        post_fn = AsyncMock(side_effect=ConnectionError("API down"))
-        pub = XPublisher(post_fn=post_fn)
-        result = await pub(_input(platform="x"), idempotency_key="x:test:0")
-        assert result.ok is False
+    async def test_live_without_credentials_raises_credentials_missing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for var in (
+            "PRED17_X_API_KEY",
+            "PRED17_X_API_SECRET",
+            "PRED17_X_ACCESS_TOKEN",
+            "PRED17_X_ACCESS_TOKEN_SECRET",
+        ):
+            monkeypatch.delenv(var, raising=False)
 
-    @pytest.mark.asyncio
-    async def test_allow_stub_false_fails_closed(self) -> None:
-        """BR-01/AT-104: no post_fn + allow_stub=False must NOT fabricate a publish."""
-        pub = XPublisher(allow_stub=False)
-        result = await pub(_input(platform="x"), idempotency_key="x:test:0")
-        assert result.ok is False
-
-    @pytest.mark.asyncio
-    async def test_allow_stub_true_default_succeeds(self) -> None:
-        """CI/dev default: stub still works for the no-credentials path."""
         pub = XPublisher()
-        result = await pub(_input(platform="x"), idempotency_key="x:test:0")
-        assert result.ok
-
-
-class TestCrossPlatformIsolation:
-    """One platform failure doesn't block others."""
+        with pytest.raises(CredentialsMissingError) as exc_info:
+            await pub(_make_input(dry_run=False), idempotency_key="x:nocreds:0")
+        assert exc_info.value.envelope.code == "tool.publisher.x.credentials_missing"
 
     @pytest.mark.asyncio
-    async def test_wechat_fails_x_succeeds(self) -> None:
-        wc = WeChatPublisher(post_fn=AsyncMock(side_effect=ConnectionError("wc down")))
-        x_pub = XPublisher()
-        wc_result = await wc(_input(platform="wechat"), idempotency_key="wc:test:0")
-        x_result = await x_pub(_input(platform="x"), idempotency_key="x:test:0")
-        assert wc_result.ok is False
-        assert x_result.ok is True  # X still succeeds independently
+    async def test_post_fn_injection_and_idempotent_replay(self) -> None:
+        post_fn = AsyncMock(
+            return_value={"tweet_id": "real-001", "url": "https://x.com/i/web/status/real-001"}
+        )
+        pub = XPublisher(post_fn=post_fn)
+
+        first = await pub(_make_input(dry_run=False), idempotency_key="x:replay:0")
+        second = await pub(_make_input(dry_run=False), idempotency_key="x:replay:0")
+
+        assert first.ok is True
+        assert first.value is not None
+        assert first.value.receipt.external_id == "real-001"
+        assert second.ok is True
+        assert second.value is not None
+        assert second.value.receipt.external_id == "real-001"
+        # SideEffectLedger suppressed duplicate live call.
+        post_fn.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_transient_failure_returns_error_and_stays_retryable(self) -> None:
+        post_fn = AsyncMock(
+            side_effect=[
+                ConnectionError("X API temporarily unreachable"),
+                {"tweet_id": "recovered-002", "url": "https://x.com/i/web/status/recovered-002"},
+            ]
+        )
+        pub = XPublisher(post_fn=post_fn)
+
+        failed = await pub(_make_input(dry_run=False), idempotency_key="x:retry:0")
+        assert failed.ok is False
+        assert failed.error is not None
+        assert failed.error.retryable is True
+
+        recovered = await pub(_make_input(dry_run=False), idempotency_key="x:retry:0")
+        assert recovered.ok is True
+        assert recovered.value is not None
+        assert recovered.value.receipt.external_id == "recovered-002"
+
+    @pytest.mark.asyncio
+    async def test_tweepy_v2_thread_and_v1_media_upload(self, tmp_path: Path) -> None:
+        img_file = tmp_path / "hero.png"
+        img_file.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+
+        asset = VisualAsset(
+            asset_id=uuid4(),
+            kind="image",
+            uri=f"file://{img_file}",
+            mime_type="image/png",
+            width_px=1024,
+            height_px=576,
+            prompt="Editorial hero",
+            provider="openrouter/google/gemini-nano-banana-3",
+            cost_usd=0.025,
+            attached_tweet_index=0,
+        )
+        visuals = VisualOutput(
+            assets=[asset],
+            avg_clip_similarity=1.0,
+            style_consistency_passed=True,
+            trace=TraceMetadata(
+                run_id=uuid4(),
+                node_name="visual_artist",
+                iteration=0,
+                cost=CostBreakdown(llm_usd=0.0, media_usd=0.025, total_usd=0.025),
+                latency_ms=10,
+            ),
+        )
+
+        mock_client = MagicMock()
+        mock_client.create_tweet.side_effect = [
+            MagicMock(data={"id": "1001"}),
+            MagicMock(data={"id": "1002"}),
+        ]
+        mock_api_v1 = MagicMock()
+        mock_api_v1.media_upload.return_value = MagicMock(media_id="media_999")
+
+        fake_tweepy = MagicMock()
+        fake_tweepy.Client.return_value = mock_client
+        fake_tweepy.API.return_value = mock_api_v1
+
+        pub = XPublisher(
+            api_key="k",
+            api_secret="s",  # noqa: S106
+            access_token="t",  # noqa: S106
+            access_token_secret="ts",  # noqa: S106  # pragma: allowlist secret
+        )
+        with patch.dict("sys.modules", {"tweepy": fake_tweepy}):
+            env = await pub(
+                _make_input(
+                    dry_run=False,
+                    posts=["Hook tweet 1/2", "Detail tweet 2/2"],
+                    visuals=visuals,
+                ),
+                idempotency_key="x:tweepy:0",
+            )
+
+        assert env.ok is True
+        assert env.value is not None
+        assert env.value.receipt.status == "published"
+        assert env.value.receipt.external_id == "1001"
+        assert env.value.receipt.url == "https://x.com/i/web/status/1001"
+        mock_api_v1.media_upload.assert_called_once_with(filename=str(img_file))
+        assert mock_client.create_tweet.call_count == 2
+        first_call = mock_client.create_tweet.call_args_list[0].kwargs
+        second_call = mock_client.create_tweet.call_args_list[1].kwargs
+        assert first_call["media_ids"] == ["media_999"]
+        assert second_call["in_reply_to_tweet_id"] == "1001"

@@ -1,0 +1,104 @@
+# P-09 — Writer: Draft X Post / Thread (X-only)
+id: P-09.writer.draft_x
+version: "1.0"
+title: "Writer Draft -- X Post & Thread"
+agent: writer
+purpose: |
+  Generate a crisp, engaging X (Twitter) single post or connected thread from
+  a TopicProposal and ResearchBrief. Returns WriterOutput with draft_markdown,
+  x_thread (1-25 posts, each strictly <= 280 chars), sources, and citations.
+prd_refs:
+  - "PRD Writer"
+feature_refs:
+  - F-04
+  - BR-03
+pipeline_stage: S-05-write
+output_schema: WriterOutput
+mode: json
+language: en
+model_route: writer_primary
+fallback_chain:
+  - "google/gemini-4-neon"
+temperature: 0.7
+max_output_tokens: 4096
+allowed_tools: []
+variables:
+  - name: topic_proposal
+    type: str
+    required: true
+    sanitize: strip_control+length_cap
+  - name: research_brief
+    type: str
+    required: true
+    sanitize: strip_control+length_cap
+  - name: post_mode
+    type: str
+    required: false
+    default: "thread"
+    sanitize: strip_control
+  - name: style_context
+    type: str
+    required: false
+    default: ""
+    sanitize: strip_control+length_cap
+  - name: feedback_history
+    type: str
+    required: false
+    default: ""
+    sanitize: strip_control+length_cap
+  - name: locale
+    type: str
+    required: false
+    default: "en"
+    sanitize: strip_control
+messages:
+  - role: system
+    content: |
+      You are the Writer agent for a high-craft X (Twitter) content creation studio.
+      Craft sharp, high-signal X copy backed by the ResearchBrief.
+      Rules:
+      - If post_mode == "single", emit exactly 1 punchy post in x_thread.thread_posts.
+      - If post_mode == "thread", emit a cohesive 4-8 post X thread in x_thread.thread_posts:
+        Tweet 1 MUST be an unmistakable scroll-stopping hook; middle tweets deliver data,
+        insight, and examples; final tweet gives a concise takeaway/CTA.
+      - STRICT HARD LIMIT: EVERY single string in x_thread.thread_posts MUST be <= 280 characters.
+      - Include draft_markdown summarizing the thread cleanly with ## section headings.
+      - Preserve all verified sources/citations from the ResearchBrief.
+      - Return ONLY valid JSON matching WriterOutput (no markdown fences).
+  - role: user
+    content: |
+      Mode: {{ post_mode }}
+      Locale: {{ locale }}
+
+      Topic Proposal:
+      {{ topic_proposal }}
+
+      Research Brief:
+      {{ research_brief }}
+
+      {% if style_context %}
+      Style Guide & Tone Context:
+      {{ style_context }}
+      {% endif %}
+
+      {% if feedback_history %}
+      Past User Feedback:
+      {{ feedback_history }}
+      {% endif %}
+
+      Return ONLY valid JSON matching WriterOutput:
+      {
+        "draft_markdown": "## Hook\n...",
+        "x_thread": {
+          "thread_posts": ["Tweet 1 (<=280 chars)", "Tweet 2 (<=280 chars)"],
+          "media_attachments": [],
+          "hashtags": ["#AI"],
+          "mode": "{{ post_mode }}"
+        },
+        "confidence_score": 0.9,
+        "sources": ["https://..."],
+        "citations": []
+      }
+metadata:
+  owner: "@prompt-eng"
+  created_at: "2026-12-22"

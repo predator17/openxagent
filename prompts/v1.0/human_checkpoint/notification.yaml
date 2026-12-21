@@ -1,16 +1,13 @@
-# P-27 — Human Checkpoint: Notification Template
-# References: PRD US-04; Doc #4 F-08; HLD §11; BR-13
+# P-27 — Human Checkpoint: Notification Template (X-only)
 id: P-27.human_checkpoint.notification
 version: "1.0"
 title: "Human Checkpoint Notification"
 agent: human_checkpoint
 purpose: |
   Jinja2 template for building the notification payload sent to users
-  when the pipeline reaches the Human Checkpoint interrupt. Includes
-  draft summary, critic score, safety verdict, and action links.
+  when the pipeline reaches the Human Checkpoint interrupt.
 prd_refs:
   - "PRD US-04"
-  - "PRD Human Checkpoint & Supervisor Resilience"
 feature_refs:
   - F-08
   - BR-01
@@ -25,7 +22,7 @@ max_output_tokens: 1024
 input_token_budget: 2048
 variables:
   - name: draft_summary
-    type: string
+    type: str
     required: true
   - name: critic_score
     type: float
@@ -34,42 +31,41 @@ variables:
     type: float
     required: true
   - name: safety_verdict
-    type: string
+    type: str
     required: true
   - name: platform
-    type: string
+    type: str
     required: true
   - name: iteration_count
-    type: string
+    type: str
     required: true
   - name: escalation_tier
     type: int
     required: false
     default: 0
   - name: approve_url
-    type: string
+    type: str
     required: true
   - name: reject_url
-    type: string
+    type: str
     required: true
   - name: feedback_url
-    type: string
+    type: str
     required: true
   - name: draft_hash
-    type: string
+    type: str
     required: true
-
 messages:
   - role: user
     content: |
       {% if escalation_tier == 0 %}
-      🔔 **Content Review Required**
+      🔔 **X Post Review Required**
       {% elif escalation_tier == 1 %}
-      ⏰ **Reminder: Content Review Pending** (30 min)
+      ⏰ **Reminder: X Post Review Pending** (30 min)
       {% elif escalation_tier == 2 %}
-      🚨 **URGENT: Content Review Pending** (60 min)
+      🚨 **URGENT: X Post Review Pending** (60 min)
       {% elif escalation_tier == 3 %}
-      ⛔ **AUTO-PAUSED: Content Review** (120 min — pipeline paused)
+      ⛔ **AUTO-PAUSED: X Post Review** (120 min — pipeline paused)
       {% endif %}
 
       **Platform:** {{ platform | upper }}
@@ -87,3 +83,6 @@ messages:
       ✏️ [Review & Feedback]({{ feedback_url }})
 
       _Draft hash: {{ draft_hash }}_
+metadata:
+  owner: "@prompt-eng"
+  updated_at: "2026-12-22"

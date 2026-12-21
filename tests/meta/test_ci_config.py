@@ -158,7 +158,7 @@ class TestToolchainGate:
         verify_step = _find_step(lint_steps, "Verify toolchain versions")
         assert verify_step is not None, "Missing toolchain verification step"
         run_cmd = verify_step["run"]
-        assert "3.13.13" in run_cmd, "Toolchain check missing Python 3.13.13"
+        assert "3.14.11" in run_cmd, "Toolchain check missing Python 3.14.11"
 
     def test_uv_version_check(self, lint_steps: list[dict[str, Any]]) -> None:
         verify_step = _find_step(lint_steps, "Verify toolchain versions")

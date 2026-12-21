@@ -6,6 +6,6 @@ References:
     - ATs: AT-101..AT-103
 """
 
-from pred17ator.observability.cost import CampaignBudget, CostTracker
+from pred17ator.observability.cost import DEFAULT_CAP_USD, CampaignBudget, CostTracker
 
-__all__ = ["CampaignBudget", "CostTracker"]
+__all__ = ["DEFAULT_CAP_USD", "CampaignBudget", "CostTracker"]

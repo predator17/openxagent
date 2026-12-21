@@ -161,9 +161,8 @@ class TestCalibrationGate:
         path = _write_temp_dataset(tmp_path, ds)
         scorer = _good_scorer(ds, noise_sigma=2.0)
         report = await run_calibration(scorer, dataset_path=path, write_report=False)
-        assert (
-            report.overall_rho >= 0.7
-        ), f"good critic should pass gate; got rho={report.overall_rho:.3f}"
+        msg = f"good critic should pass gate; got rho={report.overall_rho:.3f}"
+        assert report.overall_rho >= 0.7, msg
         assert report.verdict is not None
         assert report.verdict.status == "pass", report.verdict.reason
 
@@ -174,9 +173,8 @@ class TestCalibrationGate:
         path = _write_temp_dataset(tmp_path, ds)
         scorer = _bad_scorer()
         report = await run_calibration(scorer, dataset_path=path, write_report=False)
-        assert (
-            report.overall_rho < 0.7
-        ), f"random scorer should fail gate; got rho={report.overall_rho:.3f}"
+        msg = f"random scorer should fail gate; got rho={report.overall_rho:.3f}"
+        assert report.overall_rho < 0.7, msg
         assert report.verdict is not None
         assert report.verdict.status in (
             "soft_fail",
@@ -197,6 +195,12 @@ class TestCalibrationGate:
         """compute_verdict: rho < 0.6 → hard_fail."""
         v = compute_verdict(0.50, 0.40)
         assert v.status == "hard_fail"
+
+    def test_verdict_nan_rho_is_hard_fail(self) -> None:
+        """compute_verdict: NaN rho (constant predictions) must NEVER pass."""
+        v = compute_verdict(float("nan"), float("nan"))
+        assert v.status == "hard_fail"
+        assert "NaN" in v.reason
 
     def test_verdict_mad_warning(self) -> None:
         """compute_verdict: MAD > 12 adds a warning to the reason."""

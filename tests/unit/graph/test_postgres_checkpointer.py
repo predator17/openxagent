@@ -13,6 +13,7 @@ References:
 from __future__ import annotations
 
 import os
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
@@ -22,11 +23,14 @@ from pred17ator.graph.postgres_checkpointer import (
     migrate_sqlite_to_postgres,
 )
 
+if TYPE_CHECKING:
+    from pathlib import Path
+
 
 class TestCheckpointerFactory:
     """Env-driven factory selection."""
 
-    def test_sqlite_fallback_by_default(self, tmp_path) -> None:
+    def test_sqlite_fallback_by_default(self, tmp_path: Path) -> None:
         with patch.dict(
             os.environ,
             {
@@ -60,7 +64,7 @@ class TestCheckpointerFactory:
 class TestMigration:
     """Migration function exists."""
 
-    def test_migration_raises_not_implemented(self, tmp_path) -> None:
+    def test_migration_raises_not_implemented(self, tmp_path: Path) -> None:
         sqlite_path = str(tmp_path / "cp.db")
         # Audit F-63: the fake stub that returned 0 (success-shaped) is
         # replaced by a loud NotImplementedError until TASK-044b lands, so

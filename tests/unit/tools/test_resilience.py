@@ -207,3 +207,27 @@ class TestResilienceConfig:
         retry, cb = load_resilience_config()
         assert retry.max_attempts == 3  # PRD §Error Handling: retry up to 3x
         assert cb.failure_threshold >= 3  # circuit-break after repeated failure
+        assert "TimeoutError" in retry.retryable_exceptions
+        assert "ConnectionError" in retry.retryable_exceptions
+
+    @pytest.mark.asyncio
+    async def test_non_retryable_exception_not_retried_when_whitelist_set(self) -> None:
+        calls = 0
+
+        async def fn() -> str:
+            nonlocal calls
+            calls += 1
+            raise ValueError("permanent bad input")
+
+        resilient = Resilient(
+            RetryPolicy(
+                max_attempts=3,
+                initial_delay_ms=1,
+                retryable_exceptions=("TimeoutError", "ConnectionError"),
+            ),
+            CircuitBreakerConfig(failure_threshold=5),
+            node_name="test",
+        )
+        with pytest.raises(ValueError, match="permanent bad input"):
+            await resilient.wrap(fn)()
+        assert calls == 1

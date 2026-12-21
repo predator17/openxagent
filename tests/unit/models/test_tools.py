@@ -25,6 +25,7 @@ from pred17ator.models.tools import (
     ClipSimilarityInput,
     ClipSimilarityOutput,
     GrokImagineInput,
+    ImageGenInput,
     MemoryQueryInput,
     MemoryQueryOutput,
     MemoryUpsertInput,
@@ -75,7 +76,7 @@ class TestToolEnvelope:
         # We need a simple StrictModel subclass as Out_ to test ToolEnvelope.
         # XSearchOutput works as a concrete Out_ type.
         out = XSearchOutput(hits=[], rate_limit_remaining=100)
-        env = ToolEnvelope(
+        env: ToolEnvelope[XSearchOutput] = ToolEnvelope(
             ok=True,
             value=out,
             error=None,
@@ -288,33 +289,35 @@ class TestXSearchModels:
         assert out.rate_limit_remaining == 100
 
 
-class TestGrokImagineModels:
-    """GrokImagineInput, GrokImagineOutput per Doc #7 §19.2."""
+class TestImageGenModels:
+    """ImageGenInput (and GrokImagineInput alias) supports cold-start + Nano Banana 3."""
 
-    def test_input_requires_reference_images(self) -> None:
-        with pytest.raises(ValidationError):
-            GrokImagineInput(prompt="test", reference_image_uris=[])
+    def test_input_allows_empty_reference_images_cold_start(self) -> None:
+        inp = ImageGenInput(prompt="test")
+        assert inp.reference_image_uris == []
+        assert GrokImagineInput is ImageGenInput
 
-    def test_input_max_five_references(self) -> None:
+    def test_input_max_fourteen_references(self) -> None:
         with pytest.raises(ValidationError):
-            GrokImagineInput(
+            ImageGenInput(
                 prompt="test",
-                reference_image_uris=["a"] * 6,
+                reference_image_uris=["a"] * 15,
             )
 
     def test_input_defaults(self) -> None:
-        inp = GrokImagineInput(
+        inp = ImageGenInput(
             prompt="A sunset",
             reference_image_uris=["https://example.com/img.png"],
         )
-        assert inp.aspect_ratio == "1:1"
+        assert inp.aspect_ratio == "16:9"
+        assert inp.resolution == "1K"
         assert inp.kind == "image"
         assert inp.duration_s is None
         assert inp.style_keywords == []
 
     def test_input_duration_bounds(self) -> None:
         with pytest.raises(ValidationError):
-            GrokImagineInput(
+            ImageGenInput(
                 prompt="test",
                 reference_image_uris=["a"],
                 duration_s=0.5,  # below 1.0
@@ -330,19 +333,17 @@ class TestPublisherModels:
 
 
 class TestSafetyModerationModels:
-    """SafetyModerationInput, SafetyModerationOutput per Doc #7 §19.4."""
+    """SafetyModerationInput, SafetyModerationOutput per Doc #7 §19.4 (X-only)."""
 
     def test_input_defaults(self) -> None:
-        inp = SafetyModerationInput(
-            text="Hello world",
-            target_platform="medium",
-        )
+        inp = SafetyModerationInput(text="Hello world")
+        assert inp.target_platform == "x"
         assert inp.language == "en"
         assert inp.images == []
 
-    def test_input_platform_required(self) -> None:
-        with pytest.raises(ValidationError):
-            SafetyModerationInput(text="Hello")  # type: ignore[call-arg]
+    def test_legacy_platform_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="literal"):
+            SafetyModerationInput(text="Hello", target_platform="medium")
 
 
 class TestClipSimilarityModels:
@@ -394,7 +395,7 @@ class TestMemoryModels:
         with pytest.raises(ValidationError):
             MemoryUpsertInput(
                 content_id="c1",
-                field="invalid_field",  # type: ignore[arg-type]
+                field="invalid_field",
                 payload={},
                 pii_redacted=False,
             )

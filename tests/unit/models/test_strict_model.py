@@ -62,7 +62,7 @@ class TestStrictModel:
         class S(StrictModel):
             x: int
 
-        obj = S(x="1")  # type: ignore[arg-type]
+        obj = S(x="1")
         assert obj.x == 1
 
     def test_strict_rejects_bool_as_str(self) -> None:
@@ -70,7 +70,7 @@ class TestStrictModel:
             x: str
 
         with pytest.raises(ValidationError):
-            S(x=True)  # type: ignore[arg-type]
+            S(x=True)
 
     def test_str_strip_whitespace(self) -> None:
         class S(StrictModel):
@@ -150,7 +150,7 @@ class TestVersionedModel:
             pass
 
         with pytest.raises(ValidationError):
-            V(schema_version="2.0")  # type: ignore[arg-type]
+            V(schema_version="2.0")
 
     def test_created_at_defaults_to_utc(self) -> None:
         class V(VersionedModel):
@@ -323,7 +323,7 @@ class TestCitation:
                 title="Example",
                 accessed_at=datetime.now(UTC),
                 snippet="text",
-                source_type="invalid",  # type: ignore[arg-type]
+                source_type="invalid",
             )
 
     def test_accessed_at_rejects_naive_datetime(self) -> None:

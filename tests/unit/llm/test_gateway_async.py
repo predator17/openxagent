@@ -32,7 +32,7 @@ from pred17ator.models.base import CostBreakdown, ModelId, StrictModel
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CONFIG_DIR = REPO_ROOT / "config"
 
-GROK4: ModelId = "x-ai/grok-4.3"
+GROK4: ModelId = "google/gemini-4-neon"
 CLAUDE_OPUS: ModelId = "anthropic/claude-fable-5"
 
 # Patch targets for async litellm (Doc #9 section 6 -- no live calls)
@@ -172,7 +172,7 @@ class TestAsyncGateway:
             messages=[{"role": "user", "content": "Hi"}],
             model_id=GROK4,
         )
-        resp = await gateway.complete(req)
+        resp = await gateway.complete(req, fallback_chain=[GROK4, CLAUDE_OPUS])
 
         assert resp.model_used == CLAUDE_OPUS
         assert GROK4 in resp.fallback_chain_used
@@ -224,7 +224,7 @@ class TestAsyncGateway:
             messages=[{"role": "user", "content": "Hi"}],
             model_id=GROK4,
         )
-        resp = await gateway.complete(req)
+        resp = await gateway.complete(req, fallback_chain=[GROK4, CLAUDE_OPUS])
 
         assert isinstance(resp.cost, CostBreakdown)
         assert resp.cost.llm_usd == 0.004

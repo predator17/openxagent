@@ -60,8 +60,9 @@ from pred17ator.models.errors import (
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CONFIG_DIR = REPO_ROOT / "config"
 
-# Model slugs from config/models.yaml (ADR-0009)
-GROK4: ModelId = "x-ai/grok-4.3"
+# Model slugs (unified Google Gemini 4 Neon + test fallbacks)
+GEMINI_NEON: ModelId = "google/gemini-4-neon"
+GROK4: ModelId = "google/gemini-4-neon"
 CLAUDE_OPUS: ModelId = "anthropic/claude-fable-5"
 GLM4: ModelId = "z-ai/glm-5.2"
 DEEPSEEK: ModelId = "deepseek/deepseek-v4-pro"
@@ -379,7 +380,7 @@ class TestLLMResponseValidation:
                 content="test",
                 model_used=GROK4,
                 cost=CostBreakdown(llm_usd=0.001, total_usd=0.001),
-                finish_reason="invalid",  # type: ignore[arg-type]
+                finish_reason="invalid",
             )
 
     def test_extra_fields_rejected(self) -> None:
@@ -403,9 +404,9 @@ class TestFallbackConfig:
     """Tests for FallbackConfig Pydantic model."""
 
     def test_defaults(self) -> None:
-        """Default config should have sensible values."""
+        """Default config should allow multi-model chains without truncation."""
         cfg = FallbackConfig()
-        assert cfg.max_retries == 3
+        assert cfg.max_retries == 5
         assert cfg.structured_output_retries == 1
 
     def test_custom_values(self) -> None:
@@ -442,7 +443,7 @@ class TestFallbackChain:
                 side_effect=lambda model: f"ok_{model}",
             ),
         )
-        assert result == "ok_x-ai/grok-4.3"
+        assert result == f"ok_{GEMINI_NEON}"
         assert tried == []
 
     @pytest.mark.asyncio
@@ -698,7 +699,7 @@ class TestLLMGatewayComplete:
         )
         resp = await gateway.complete(req)
 
-        assert resp.model_used == GROK4
+        assert resp.model_used == GEMINI_NEON
         assert len(resp.fallback_chain_used) >= 1
 
     @patch(_PATCH_COST, return_value=0.001)
@@ -839,7 +840,7 @@ class TestStructuredOutput:
 
         assert isinstance(resp.content, dict)
         assert resp.content["answer"] == "fallback"
-        assert resp.model_used == GROK4
+        assert resp.model_used == GEMINI_NEON
 
     @patch(_PATCH_COST, return_value=0.003)
     @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
@@ -916,17 +917,15 @@ class TestChainResolution:
     """Tests for fallback chain resolution priority."""
 
     def test_default_chain_from_config(self, models_config: ModelsConfig) -> None:
-        """Default fallback chain should match models.yaml."""
+        """Default fallback chain should match unified models.yaml."""
         default_chain = models_config.defaults.fallback_chain
-        assert GROK4 in default_chain
-        assert CLAUDE_OPUS in default_chain
+        assert GEMINI_NEON in default_chain
 
     def test_agent_chain_from_config(self, models_config: ModelsConfig) -> None:
         """Per-agent chain should be loaded from models.yaml."""
         critic_cfg = models_config.agents["critic"]
-        assert critic_cfg.model == CLAUDE_OPUS
-        assert critic_cfg.fallback_chain[0] == CLAUDE_OPUS
-        assert GROK4 in critic_cfg.fallback_chain
+        assert critic_cfg.model == GEMINI_NEON
+        assert critic_cfg.fallback_chain[0] == GEMINI_NEON
 
     def test_chain_resolution_returns_list(self, gateway: LLMGateway) -> None:
         """Chain resolution should return a non-empty list."""
@@ -945,47 +944,43 @@ class TestChainResolution:
     def test_no_chain_returns_default(self, gateway: LLMGateway) -> None:
         """Without prompt/agent chain, should return config defaults."""
         resolved = gateway._resolve_fallback_chain(prompt_chain=None)
-        assert GROK4 in resolved
+        assert GEMINI_NEON in resolved
         assert isinstance(resolved, list)
 
 
 # ===========================================================================
-# SECTION H: ADR-0010 high-stakes model preference
+# SECTION H: Unified Gemini 4 Neon model routing
 # ===========================================================================
 
 
 class TestHighStakesModels:
-    """Tests for ADR-0010: critic and safety must use claude-opus."""
+    """Tests for unified Google Gemini 4 Neon routing across all agents."""
 
-    def test_critic_uses_claude_opus(self, models_config: ModelsConfig) -> None:
-        """Critic agent should use claude-opus as primary model."""
+    def test_critic_uses_gemini_neon(self, models_config: ModelsConfig) -> None:
         critic = models_config.agents["critic"]
-        assert critic.model == CLAUDE_OPUS
+        assert critic.model == GEMINI_NEON
 
-    def test_safety_uses_claude_opus(self, models_config: ModelsConfig) -> None:
-        """Safety agent should use claude-opus as primary model."""
+    def test_safety_uses_gemini_neon(self, models_config: ModelsConfig) -> None:
         safety = models_config.agents["safety"]
-        assert safety.model == CLAUDE_OPUS
+        assert safety.model == GEMINI_NEON
 
-    def test_critic_chain_starts_with_claude(
+    def test_critic_chain_starts_with_gemini_neon(
         self,
         models_config: ModelsConfig,
     ) -> None:
-        """Critic fallback chain should start with claude-opus."""
         critic = models_config.agents["critic"]
-        assert critic.fallback_chain[0] == CLAUDE_OPUS
+        assert critic.fallback_chain[0] == GEMINI_NEON
 
-    def test_safety_chain_starts_with_claude(
+    def test_safety_chain_starts_with_gemini_neon(
         self,
         models_config: ModelsConfig,
     ) -> None:
-        """Safety fallback chain should start with claude-opus."""
         safety = models_config.agents["safety"]
-        assert safety.fallback_chain[0] == CLAUDE_OPUS
+        assert safety.fallback_chain[0] == GEMINI_NEON
 
 
 # ===========================================================================
-# SECTION I: Frozen fallback chain order (AT-080 / ADR-0009)
+# SECTION I: Frozen fallback chain order (AT-080)
 # ===========================================================================
 
 
@@ -993,21 +988,15 @@ class TestFrozenChainOrder:
     """Tests for AT-080: fallback chain order must be deterministic."""
 
     def test_default_chain_order(self, models_config: ModelsConfig) -> None:
-        """Default chain order should be frozen per ADR-0009."""
-        expected = [CLAUDE_OPUS, GROK4, GLM4, DEEPSEEK]
-        assert models_config.defaults.fallback_chain == expected
+        assert models_config.defaults.fallback_chain == [GEMINI_NEON]
 
     def test_writer_chain_order(self, models_config: ModelsConfig) -> None:
-        """Writer chain order should be frozen per ADR-0009 (TASK-039 full chain)."""
         writer = models_config.agents["writer"]
-        expected = [CLAUDE_OPUS, GROK4, GLM4, DEEPSEEK]
-        assert writer.fallback_chain == expected
+        assert writer.fallback_chain == [GEMINI_NEON]
 
     def test_researcher_chain_order(self, models_config: ModelsConfig) -> None:
-        """Researcher chain order should be frozen per ADR-0009 (TASK-039 full chain)."""
         researcher = models_config.agents["researcher"]
-        expected = [CLAUDE_OPUS, GROK4, GLM4, DEEPSEEK]
-        assert researcher.fallback_chain == expected
+        assert researcher.fallback_chain == [GEMINI_NEON]
 
 
 # ===========================================================================
@@ -1239,26 +1228,23 @@ class TestResponseFormat:
         _mock_cost: MagicMock,
         gateway: LLMGateway,
     ) -> None:
-        """response_format removed (not all OpenRouter models support JSON mode).
-
-        The gateway no longer sets response_format=json_object even when a
-        schema is provided, because some OpenRouter models reject JSON mode.
-        Schema-based parsing is handled in the agent post-processing layer.
-        """
+        """response_format={'type': 'json_object'} is sent when response_schema is set."""
         mock_acompletion.return_value = _make_mock_response(
             content='{"answer": "test", "confidence": 0.5}',
-            model=GROK4,
+            model=GEMINI_NEON,
         )
 
         req = LLMRequest(
             messages=[{"role": "user", "content": "Hi"}],
-            model_id=CLAUDE_OPUS,
+            model_id=GEMINI_NEON,
             response_schema_name="_DummyOutput",
         )
         await gateway.complete(req, response_schema=_DummyOutput)
 
         call_kwargs = mock_acompletion.call_args
-        assert call_kwargs.kwargs.get("response_format") is None
+        assert call_kwargs.kwargs.get("response_format") == {"type": "json_object"}
+        assert call_kwargs.kwargs.get("extra_body") == {"usage": {"include": True}}
+        assert call_kwargs.kwargs.get("reasoning_effort") == "low"
 
     @patch(_PATCH_COST, return_value=0.001)
     @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
@@ -1424,3 +1410,201 @@ class TestClassifyLitellmError:
             assert classify_litellm_error(exc) == "llm.rate_limited"
         except AttributeError:
             pass
+
+
+# ===========================================================================
+# SECTION S: Hardened budget enforcement, OpenRouter cost extraction, JSON repair
+# ===========================================================================
+
+
+class TestGatewayBudgetAndJsonHardening:
+    """Verify Wave 2 gateway fixes: pre-flight cap, real spend, JSON fixer, no double-prefix."""
+
+    @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
+    async def test_preflight_budget_blocks_before_litellm_call(
+        self,
+        mock_acompletion: AsyncMock,
+        config_loader: ConfigLoader,
+        tmp_path: Path,
+    ) -> None:
+        from pred17ator.models.errors import BudgetExceededError
+        from pred17ator.observability.cost import CostTracker
+
+        tracker = CostTracker(db_path=tmp_path / "cost.sqlite", global_cap_usd=5.0)
+        with pytest.raises(BudgetExceededError):
+            tracker.record_call("t-cap", "writer", 5.01)
+
+        gw = LLMGateway(config=config_loader, cost_tracker=tracker, thread_id="t-cap")
+        req = LLMRequest(
+            messages=[{"role": "user", "content": "Hi"}],
+            model_id=GEMINI_NEON,
+        )
+        with pytest.raises(BudgetExceededError):
+            await gw.complete(req)
+        mock_acompletion.assert_not_awaited()
+
+    @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
+    async def test_openrouter_usage_cost_and_fallback_table_pricing(
+        self,
+        mock_acompletion: AsyncMock,
+        config_loader: ConfigLoader,
+        tmp_path: Path,
+    ) -> None:
+        from pred17ator.observability.cost import CostTracker
+
+        tracker = CostTracker(db_path=tmp_path / "cost.sqlite", global_cap_usd=5.0)
+        gw = LLMGateway(config=config_loader, cost_tracker=tracker, thread_id="t-price")
+
+        # 1) Authoritative OpenRouter usage.cost takes priority.
+        resp1 = _make_mock_response(content="hi", model=GEMINI_NEON)
+        resp1.usage.cost = 0.0123
+        mock_acompletion.return_value = resp1
+        out1 = await gw.complete(
+            LLMRequest(messages=[{"role": "user", "content": "1"}], model_id=GEMINI_NEON)
+        )
+        assert out1.cost.total_usd == pytest.approx(0.0123)
+
+        # 2) When OpenRouter omits usage.cost and litellm.completion_cost raises,
+        #    our verified google/gemini-4-neon price map ($3/1M in, $15/1M out) kicks in.
+        resp2 = _make_mock_response(
+            content="hi",
+            model=GEMINI_NEON,
+            usage={"prompt_tokens": 1000, "completion_tokens": 2000, "total_tokens": 3000},
+        )
+        resp2.usage.cost = None
+        mock_acompletion.return_value = resp2
+        with patch(_PATCH_COST, side_effect=Exception("model not mapped")):
+            out2 = await gw.complete(
+                LLMRequest(messages=[{"role": "user", "content": "2"}], model_id=GEMINI_NEON)
+            )
+        # 1000 * $3/1M + 2000 * $15/1M = $0.003 + $0.030 = $0.033
+        assert out2.cost.total_usd == pytest.approx(0.033)
+        assert tracker.get_global_spend() == pytest.approx(0.0453)
+
+    @patch(_PATCH_COST, return_value=0.01)
+    @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
+    async def test_failed_validation_retry_cost_recorded_and_accumulated(
+        self,
+        mock_acompletion: AsyncMock,
+        _mock_cost: MagicMock,
+        config_loader: ConfigLoader,
+        tmp_path: Path,
+    ) -> None:
+        from pred17ator.observability.cost import CostTracker
+
+        tracker = CostTracker(db_path=tmp_path / "cost.sqlite", global_cap_usd=5.0)
+        gw = LLMGateway(config=config_loader, cost_tracker=tracker, thread_id="t-retry")
+
+        mock_acompletion.side_effect = [
+            _make_mock_response(content="totally not json", model=GEMINI_NEON),
+            _make_mock_response(
+                content='Here is the JSON:\n```json\n{"answer": "ok", "confidence": 0.9,}\n```',
+                model=GEMINI_NEON,
+            ),
+        ]
+        out = await gw.complete(
+            LLMRequest(
+                messages=[{"role": "user", "content": "q"}],
+                model_id=GEMINI_NEON,
+                tags=["writer"],
+            ),
+            response_schema=_DummyOutput,
+        )
+        assert out.content == {"answer": "ok", "confidence": 0.9}
+        # Both failed attempt ($0.01) and retry ($0.01) accounted for!
+        assert out.cost.total_usd == pytest.approx(0.02)
+        assert tracker.get_global_spend() == pytest.approx(0.02)
+        assert len(tracker.list_calls("t-retry")) == 2
+
+    @patch(_PATCH_COST, return_value=0.015)
+    @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
+    async def test_failed_chain_still_records_paid_spend_and_no_double_prefix(
+        self,
+        mock_acompletion: AsyncMock,
+        _mock_cost: MagicMock,
+        config_loader: ConfigLoader,
+        tmp_path: Path,
+    ) -> None:
+        from pred17ator.observability.cost import CostTracker
+
+        tracker = CostTracker(db_path=tmp_path / "cost.sqlite", global_cap_usd=5.0)
+        gw = LLMGateway(config=config_loader, cost_tracker=tracker, thread_id="t-fail")
+        mock_acompletion.return_value = _make_mock_response(content="bad json", model=GEMINI_NEON)
+
+        with pytest.raises(LLMError):
+            await gw.complete(
+                LLMRequest(
+                    messages=[{"role": "user", "content": "q"}],
+                    model_id="openrouter/google/gemini-4-neon",
+                ),
+                response_schema=_DummyOutput,
+                fallback_chain=["openrouter/google/gemini-4-neon"],
+            )
+
+        # Must NOT double-prefix openrouter/openrouter/...
+        sent_model = mock_acompletion.call_args.kwargs["model"]
+        assert sent_model == "openrouter/google/gemini-4-neon"
+        # Both failed attempts ($0.015 x 2 = $0.030) recorded in ledger even though chain raised!
+        assert tracker.get_global_spend() == pytest.approx(0.03)
+
+    @patch(_PATCH_COST, return_value=0.005)
+    @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
+    async def test_corrective_retry_includes_allowed_keys_and_strips_input_value_bloat(
+        self,
+        mock_acompletion: AsyncMock,
+        _mock_cost: MagicMock,
+        gateway: LLMGateway,
+    ) -> None:
+        """Corrective retry prompt must surface exact missing/extra fields and allowed keys."""
+        huge_extra_payload = '{"wrong_blob": "' + ("x" * 1500) + '", "extra_field": 123}'
+        mock_acompletion.side_effect = [
+            _make_mock_response(content=huge_extra_payload, model=GEMINI_NEON),
+            _make_mock_response(
+                content='{"answer": "fixed", "confidence": 0.95}',
+                model=GEMINI_NEON,
+            ),
+        ]
+
+        out = await gateway.complete(
+            LLMRequest(
+                messages=[{"role": "user", "content": "Return structured answer"}],
+                model_id=GEMINI_NEON,
+            ),
+            response_schema=_DummyOutput,
+        )
+        assert out.content == {"answer": "fixed", "confidence": 0.95}
+        assert mock_acompletion.call_count == 2
+
+        retry_messages = mock_acompletion.call_args_list[1].kwargs["messages"]
+        corrective_text = retry_messages[-1]["content"]
+        assert "Allowed top-level JSON keys: ['answer', 'confidence']" in corrective_text
+        assert "Required keys: ['answer', 'confidence']" in corrective_text
+        assert "answer" in corrective_text
+        assert "confidence" in corrective_text
+        assert "wrong_blob" in corrective_text
+        assert "input_value=" not in corrective_text
+        assert "errors.pydantic.dev" not in corrective_text
+        assert ("x" * 200) not in corrective_text
+
+    def test_clean_validation_error_strips_raw_pydantic_input_dump_and_url(self) -> None:
+        """Defense-in-depth cleaner removes raw input_value dumps and docs URLs."""
+        from pred17ator.llm.gateway import _clean_validation_error
+
+        noisy = (
+            "Schema validation failed: 2 validation errors for CriticOutput\n"
+            "rubric\n  Field required [type=missing, input_value={'dimensions': '"
+            + ("y" * 800)
+            + "'}, input_type=dict]\n"
+            "    For further information visit https://errors.pydantic.dev/2.14/v/missing\n"
+            "dimensions\n  Extra inputs are not permitted [type=extra_forbidden, "
+            "input_value=[1, 2, 3], input_type=list]\n"
+            "    For further information visit https://errors.pydantic.dev/2.14/v/extra_forbidden"
+        )
+        cleaned = _clean_validation_error(noisy)
+        assert "rubric" in cleaned
+        assert "Field required" in cleaned
+        assert "dimensions" in cleaned
+        assert "Extra inputs are not permitted" in cleaned
+        assert "input_value=" not in cleaned
+        assert "errors.pydantic.dev" not in cleaned
+        assert ("y" * 100) not in cleaned

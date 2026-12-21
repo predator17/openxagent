@@ -1,12 +1,7 @@
-"""Layout verification test — asserts TASK-001 scaffold contracts.
+"""Layout verification test — asserts canonical X-only + FastAPI Web Studio layout.
 
-Validates that every required directory, __init__.py, and stub module
-exists under the canonical layout from Doc #6 §5 and HLD §4.2.
-
-References:
-    - Doc #6 §5 (Canonical Repository Layout)
-    - HLD §4.2 (Package & Module Boundaries)
-    - TASK-001 Acceptance Criteria
+Validates that every required directory, ``__init__.py``, core module, and
+root configuration file exists and is importable under Python 3.14.11.
 """
 
 import importlib
@@ -30,6 +25,7 @@ REQUIRED_TOP_DIRS = [
     "src/pred17ator/tools",
     "src/pred17ator/tools/search",
     "src/pred17ator/tools/images",
+    "src/pred17ator/tools/videos",
     "src/pred17ator/tools/publishing",
     "src/pred17ator/tools/memory",
     "src/pred17ator/tools/analytics",
@@ -38,22 +34,25 @@ REQUIRED_TOP_DIRS = [
     "src/pred17ator/memory",
     "src/pred17ator/safety",
     "src/pred17ator/observability",
-    "src/pred17ator/ui",
-    "src/pred17ator/ui/components",
-    "src/pred17ator/ui/pages",
+    "src/pred17ator/web",
+    "src/pred17ator/web/static",
+    "src/pred17ator/scripts",
     "src/pred17ator/utils",
     "tests/unit",
+    "tests/unit/web",
     "tests/integration",
     "tests/e2e",
     "tests/eval",
     "tests/golden",
     "tests/fixtures",
     "tests/cassettes",
+    "tests/ui",
     "prompts",
     "config",
     "eval",
     "scripts",
     "deploy",
+    "frontend/studio",
     "frontend/icons/agents",
 ]
 
@@ -66,6 +65,7 @@ REQUIRED_INIT_PACKAGES = [
     "pred17ator.tools",
     "pred17ator.tools.search",
     "pred17ator.tools.images",
+    "pred17ator.tools.videos",
     "pred17ator.tools.publishing",
     "pred17ator.tools.memory",
     "pred17ator.tools.analytics",
@@ -74,13 +74,12 @@ REQUIRED_INIT_PACKAGES = [
     "pred17ator.memory",
     "pred17ator.safety",
     "pred17ator.observability",
-    "pred17ator.ui",
-    "pred17ator.ui.components",
-    "pred17ator.ui.pages",
+    "pred17ator.web",
+    "pred17ator.scripts",
     "pred17ator.utils",
 ]
 
-# --- Required stub modules (relative to src/pred17ator/) ---
+# --- Required core modules (relative to src/pred17ator/) ---
 REQUIRED_STUB_MODULES = [
     "models/base.py",
     "models/writer.py",
@@ -107,41 +106,32 @@ REQUIRED_STUB_MODULES = [
     "agents/publisher.py",
     "agents/analyst.py",
     "tools/base.py",
+    "tools/images/openrouter_image.py",
+    "tools/videos/openrouter_video.py",
+    "tools/publishing/x.py",
     "llm/gateway.py",
     "llm/budget.py",
     "llm/prompts.py",
+    "llm/_json_fixer.py",
     "memory/chroma_store.py",
     "memory/chunking.py",
     "memory/retention.py",
     "memory/backup.py",
     "safety/pii.py",
     "safety/injection_guard.py",
-    "safety/wechat_policy.py",
     "observability/logging_config.py",
     "observability/redaction.py",
     "observability/langfuse_exporter.py",
     "observability/metrics.py",
     "observability/cost.py",
-    "ui/theme.py",
-    "ui/state_binding.py",
-    "ui/components/agent_card.py",
-    "ui/components/chat_lane.py",
-    "ui/components/cost_meter.py",
-    "ui/components/cycle_meter.py",
-    "ui/components/review_panel.py",
-    "ui/components/safety_banner.py",
-    "ui/components/score_chip.py",
-    "ui/components/topic_proposal_grid.py",
-    "ui/pages/01_Home.py",
-    "ui/pages/02_New_Run.py",
-    "ui/pages/03_Cockpit.py",
-    "ui/pages/04_Review.py",
-    "ui/pages/05_Publish.py",
-    "ui/pages/06_Cost.py",
+    "web/app.py",
+    "web/manager.py",
+    "web/routes.py",
+    "web/schemas.py",
+    "scripts/replay_run.py",
     "utils/ids.py",
     "utils/retry.py",
     "utils/time.py",
-    "app.py",
     "cli.py",
     "settings.py",
 ]
@@ -153,8 +143,8 @@ REQUIRED_ROOT_FILES = [
     ".editorconfig",
     ".env.example",
     "pyproject.toml",
+    "README.md",
     "tests/conftest.py",
-    ".streamlit/config.toml",
 ]
 
 
@@ -188,12 +178,12 @@ class TestInitPyFiles:
 
 
 class TestStubModules:
-    """Assert every required stub module file exists."""
+    """Assert every required core module file exists."""
 
     @pytest.mark.parametrize("rel_path", REQUIRED_STUB_MODULES)
     def test_stub_module_exists(self, rel_path: str) -> None:
         module_path = PKG_ROOT / rel_path
-        assert module_path.is_file(), f"Required stub module missing: {rel_path}"
+        assert module_path.is_file(), f"Required module missing: {rel_path}"
 
 
 class TestRootFiles:
@@ -208,10 +198,10 @@ class TestRootFiles:
 class TestPythonVersion:
     """Assert the active Python version matches the project requirement."""
 
-    def test_python_version_is_3_13_13(self) -> None:
-        expected = (3, 13, 13)
+    def test_python_version_is_3_14_11(self) -> None:
+        expected = (3, 14, 11)
         actual = sys.version_info[:3]
-        assert actual == expected, f"Expected Python 3.13.13, got {actual}"
+        assert actual == expected, f"Expected Python 3.14.11, got {actual}"
 
 
 class TestPackageVersion:

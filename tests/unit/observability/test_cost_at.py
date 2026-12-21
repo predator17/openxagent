@@ -20,6 +20,13 @@ from pred17ator.config.models import CostConfig
 from pred17ator.models.errors import BudgetExceededError
 
 
+@pytest.fixture(autouse=True)
+def _isolate_budget_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Isolate unit tests from .env PRED17_*_COST_CAP_USD overrides."""
+    monkeypatch.delenv("PRED17_GLOBAL_COST_CAP_USD", raising=False)
+    monkeypatch.delenv("PRED17_COST_CAP_USD", raising=False)
+
+
 def _cost_config(
     *,
     cap_usd: float = 20.0,
@@ -106,7 +113,7 @@ class TestAT103CostCapSuite:
         from pred17ator.observability.cost import CostTracker
 
         cfg = _cost_config(cap_usd=25.0, warn_pct=0.70)
-        tracker = CostTracker(cfg)
+        tracker = CostTracker(cfg, global_cap_usd=100.0)
 
         # 1. Accumulate costs from multiple agents
         tracker.record_call("t1", "researcher", 3.0)
@@ -147,9 +154,65 @@ class TestAT103CostCapSuite:
 
         assert exc_info.value.envelope.code == "budget.exceeded"
 
-        # 6. Verify separate thread is unaffected
+        # 6. Verify separate thread is unaffected when global cap has headroom
         tracker.record_call("t2", "writer", 1.0)
         b2 = tracker.get_budget("t2")
         assert b2 is not None
         assert b2.total_usd == pytest.approx(1.0)
         tracker.check_budget("t2")  # No error — under cap
+
+
+class TestGlobalPersistentBudgetCap:
+    """Iron-clad $5.00 global budget guard persisted to SQLite across restarts."""
+
+    def test_global_five_dollar_cap_blocks_across_threads_and_restarts(
+        self, tmp_path: object, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pathlib import Path
+
+        from pred17ator.observability.cost import CostTracker
+
+        # Even if a stale legacy PRED17_COST_CAP_USD=20.0 is in .env, default
+        # persistent global cap MUST stay capped at $5.00 unless
+        # PRED17_GLOBAL_COST_CAP_USD is explicitly set.
+        monkeypatch.setenv("PRED17_COST_CAP_USD", "20.0")
+        monkeypatch.delenv("PRED17_GLOBAL_COST_CAP_USD", raising=False)
+
+        db = Path(str(tmp_path)) / "budget.sqlite"
+        t1 = CostTracker(db_path=db)
+        assert t1.get_global_cap() == pytest.approx(5.0)
+        t1.record_call(
+            "thread-1",
+            "writer",
+            3.25,
+            model="google/gemini-4-neon",
+            modality="text",
+            prompt_tokens=1000,
+            completion_tokens=500,
+        )
+        t1.record_call(
+            "thread-2",
+            "visual_artist",
+            1.50,
+            model="google/gemini-nano-banana-3",
+            modality="image",
+        )
+
+        # Simulate restart with a brand-new CostTracker pointing at same SQLite file.
+        t2 = CostTracker(db_path=db)
+        assert t2.get_global_spend() == pytest.approx(4.75)
+
+        # Pre-flight blocks a $0.30 call that would push global spend to $5.05 > $5.00.
+        with pytest.raises(BudgetExceededError):
+            t2.check_budget("thread-3", estimated_usd=0.30)
+
+        # Negative cost is rejected loudly.
+        with pytest.raises(ValueError, match="non-negative"):
+            t2.record_call("thread-3", "writer", -1.0)
+
+        calls = t2.list_calls()
+        assert len(calls) == 2
+        assert calls[0]["modality"] == "image"
+        summary = t2.get_global_summary()
+        assert summary["by_modality"]["text"] == pytest.approx(3.25)
+        assert summary["by_modality"]["image"] == pytest.approx(1.50)

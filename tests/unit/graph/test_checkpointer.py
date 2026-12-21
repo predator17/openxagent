@@ -34,7 +34,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 import sqlite3
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID, uuid4
 
 import pytest
@@ -42,12 +42,19 @@ import pytest
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from langchain_core.runnables import RunnableConfig
+
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, StateGraph
 from langgraph.types import Command, interrupt
 
-from pred17ator.graph.checkpointer import create_sqlite_checkpointer
+from pred17ator.graph.checkpointer import (
+    alist_checkpoint_threads,
+    async_sqlite_checkpointer,
+    create_sqlite_checkpointer,
+    list_checkpoint_threads,
+)
 from pred17ator.graph.state import (
     DEFAULT_ITERATION_COUNT,
     EphemeralState,
@@ -62,8 +69,6 @@ from pred17ator.models.scout import TopicProposal
 from pred17ator.models.user import UserFeedback
 from pred17ator.models.visual import VisualAsset, VisualOutput
 from pred17ator.models.writer import (
-    MediumAdaptation,
-    WeChatAdaptation,
     WriterOutput,
     XThreadAdaptation,
 )
@@ -87,7 +92,7 @@ def _topic_proposal() -> TopicProposal:
     return TopicProposal(
         title="Test Topic",
         angle="How autonomous agents reshape content workflows",
-        target_platform="wechat",
+        target_platform="x",
         rationale="Strong trend signal + platform fit.",
         virality_score=0.7,
         mood_alignment=0.5,
@@ -132,13 +137,6 @@ def _research_brief() -> ResearchBrief:
 def _writer_output() -> WriterOutput:
     return WriterOutput(
         draft_markdown="# Draft\n\nBody text.",
-        medium=MediumAdaptation(title="T", subtitle="S", tags=["t"]),
-        wechat=WeChatAdaptation(
-            title="T",
-            summary="S",
-            wechat_friendly_hooks=["h"],
-            censorship_safe=True,
-        ),
         x_thread=XThreadAdaptation(thread_posts=["p"]),
         confidence_score=0.85,
         sources=["https://example.com"],
@@ -156,9 +154,9 @@ def _visual_output() -> VisualOutput:
                 mime_type="video/mp4",
                 prompt="a short clip",
                 clip_similarity=0.9,
-                provider="minimax-video",
+                provider="openrouter.video",
                 cost_usd=0.02,
-                duration_s=12.0,
+                duration_s=4.0,
             )
         ],
         avg_clip_similarity=0.9,
@@ -171,7 +169,6 @@ def _safety_output() -> SafetyOutput:
     return SafetyOutput(
         passed=True,
         risk_score=0.1,
-        wechat_policy_safe=True,
         recommended_action="approve",
     )
 
@@ -179,7 +176,7 @@ def _safety_output() -> SafetyOutput:
 def _critic_output(score: float = 88.0) -> CriticOutput:
     rubric = [
         RubricScore(
-            dimension=d,  # type: ignore[arg-type]
+            dimension=d,
             weight=w,
             score=score,
             rationale="within target band.",
@@ -215,11 +212,11 @@ def _user_feedback() -> UserFeedback:
 
 def _routing_decision(next_node: str = "end") -> RoutingDecision:
     return RoutingDecision(
-        next_node=next_node,  # type: ignore[arg-type]
+        next_node=next_node,
         reason="test routing",
         max_iterations_remaining=3,
         cost_so_far_usd=0.01,
-        cost_cap_usd=20.0,
+        cost_cap_usd=5.0,
     )
 
 
@@ -321,7 +318,7 @@ class TestCheckpointRoundtripAllFields:
         original = _full_populated_state()
         try:
             compiled = _build_passthrough_graph(saver)
-            cfg = {"configurable": {"thread_id": str(uuid4())}}
+            cfg: RunnableConfig = {"configurable": {"thread_id": str(uuid4())}}
             compiled.invoke(GraphState(), cfg)
 
             # Read the checkpoint back from disk via a fresh saver on the
@@ -378,9 +375,8 @@ class TestEphemeralStateNotPersisted:
         """EphemeralState fields must not be declared on GraphState."""
         gs_keys = set(GraphState.__annotations__.keys())
         ephemeral_keys = set(EphemeralState.__annotations__.keys())
-        assert not (
-            gs_keys & ephemeral_keys
-        ), f"EphemeralState keys leaked into GraphState: {gs_keys & ephemeral_keys}"
+        leaked = gs_keys & ephemeral_keys
+        assert not leaked, f"EphemeralState keys leaked into GraphState: {leaked}"
 
     def test_ephemeral_keys_absent_from_checkpoint(self, tmp_path: Path) -> None:
         """A real SqliteSaver checkpoint must contain zero ephemeral keys."""
@@ -388,7 +384,7 @@ class TestEphemeralStateNotPersisted:
         saver = create_sqlite_checkpointer(db)
         try:
             compiled = _build_passthrough_graph(saver)
-            cfg = {"configurable": {"thread_id": str(uuid4())}}
+            cfg: RunnableConfig = {"configurable": {"thread_id": str(uuid4())}}
             compiled.invoke(GraphState(), cfg)
 
             tup = saver.get_tuple(cfg)
@@ -399,9 +395,8 @@ class TestEphemeralStateNotPersisted:
                 "prompt_render_buffer",
                 "in_flight_futures",
             ):
-                assert (
-                    ephemeral_key not in channel_values
-                ), f"ephemeral field '{ephemeral_key}' leaked into checkpoint"
+                msg = f"ephemeral field '{ephemeral_key}' leaked into checkpoint"
+                assert ephemeral_key not in channel_values, msg
         finally:
             saver.conn.close()
 
@@ -479,14 +474,12 @@ class TestResumeFromDiskCheckpoint:
         try:
             g1 = self._build_interrupt_graph(saver1, counter)
             phase1 = g1.invoke(GraphState(), cfg)
-            assert (
-                "__interrupt__" in phase1
-            ), f"phase-1 invoke must pause at the interrupt (got {sorted(phase1.keys())})"
+            p1_msg = f"phase-1 invoke must pause at the interrupt (got {sorted(phase1.keys())})"
+            assert "__interrupt__" in phase1, p1_msg
             assert counter.get("seed", 0) == 1, "seed must run exactly once before the interrupt"
             paused = g1.get_state(cfg)
-            assert paused.next == (
-                "human",
-            ), f"thread must be paused at 'human', next={paused.next}"
+            next_msg = f"thread must be paused at 'human', next={paused.next}"
+            assert paused.next == ("human",), next_msg
         finally:
             saver1.conn.close()
 
@@ -504,9 +497,8 @@ class TestResumeFromDiskCheckpoint:
             assert ic["editor_critic"] == 2, "iteration_count must survive kill+resume (HLD §15.2)"
             assert result["human_approved"] is True
             # seed must NOT have re-run (no double-execution of upstream work).
-            assert (
-                counter.get("seed", 0) == 1
-            ), "upstream node re-ran after resume — checkpoint idempotency broken"
+            rerun_msg = "upstream node re-ran after resume — checkpoint idempotency broken"
+            assert counter.get("seed", 0) == 1, rerun_msg
             assert counter.get("end", 0) == 1
         finally:
             saver2.conn.close()
@@ -528,11 +520,42 @@ class TestCreateCheckpointerDispatch:
         assert isinstance(saver, SqliteSaver)
         saver.conn.close()
 
-    def test_postgres_backend_raises_not_implemented(self) -> None:
-        """Postgres is deferred to TASK-044 (ADR-0008); must raise clearly."""
+    def test_postgres_backend_delegates_to_postgres_saver(self) -> None:
+        """Postgres delegates to create_postgres_saver (raises ImportError if extra absent)."""
         from pred17ator.config.models import CheckpointerConfig
         from pred17ator.graph.checkpointer import create_checkpointer
 
         cfg = CheckpointerConfig(backend="postgres", postgres_dsn="postgresql://x")
-        with pytest.raises(NotImplementedError, match="TASK-044"):
+        with pytest.raises(ImportError, match="langgraph-checkpoint-postgres"):
             create_checkpointer(cfg)
+
+
+class TestAsyncSqliteCheckpointerC01:
+    """Audit C-01: AsyncSqliteSaver works natively with await graph.ainvoke()."""
+
+    @pytest.mark.asyncio
+    async def test_async_sqlite_checkpointer_ainvoke_and_list_threads(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        db = tmp_path / "async_cp.db"
+        tid = str(uuid4())
+
+        async with async_sqlite_checkpointer(db) as saver:
+
+            async def _step(_state: GraphState) -> dict[str, Any]:
+                return {"user_demand": "Async X thread", "thread_id": tid}
+
+            g = StateGraph(GraphState)
+            g.add_node("step", cast("Any", _step))
+            g.set_entry_point("step")
+            g.add_edge("step", END)
+            compiled = g.compile(checkpointer=saver)
+            out = await compiled.ainvoke(
+                GraphState(),
+                {"configurable": {"thread_id": tid}},
+            )
+            assert out["user_demand"] == "Async X thread"
+
+        assert tid in list_checkpoint_threads(db)
+        assert tid in await alist_checkpoint_threads(db)
