@@ -27,14 +27,17 @@ import threading
 import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 from uuid import uuid4
 
+import httpx
 from PIL import Image
 import pytest
 import uvicorn
 
 from pred17ator.models.activity import emit_activity
 from pred17ator.models.errors import BudgetExceededError, ErrorEnvelope
+from pred17ator.tools.publishing.x_oauth import XOAuth2TokenRecord, XTokenStore
 from pred17ator.web.app import create_app
 from pred17ator.web.manager import CampaignManager
 from pred17ator.web.schemas import (
@@ -914,6 +917,7 @@ def _start_studio_server(
     env_status: tuple[bool, bool, bool] = (True, True, False),
     resume_next_by_thread: dict[str, str] | None = None,
     safety_evaluator: Any = None,
+    x_http_client: httpx.AsyncClient | None = None,
 ) -> tuple[_StudioServerHandle, uvicorn.Server, threading.Thread]:
     drafts_dir = tmp_path / "drafts"
     drafts_dir.mkdir(parents=True, exist_ok=True)
@@ -965,16 +969,18 @@ def _start_studio_server(
         dry_run: bool,
         idempotency_key: str,
     ) -> PublishReceiptItem:
-        _ = campaign
+        posts = campaign.x_thread.posts if campaign.x_thread else ["post"]
+        tweet_ids = [str(1900000000000000777 + idx) for idx in range(max(1, len(posts)))]
+        tweet_urls = [f"https://x.com/pred17ator/status/{tid}" for tid in tweet_ids]
         return PublishReceiptItem(
             platform="x",
-            external_id="dry-run-ok" if dry_run else "1900000000000000777",
-            url=None if dry_run else "https://x.com/pred17ator/status/1900000000000000777",
+            external_id="dry-run-ok" if dry_run else tweet_ids[0],
+            url=None if dry_run else tweet_urls[0],
             status="dry_run_ok" if dry_run else "published",
             dry_run=dry_run,
             idempotency_key=idempotency_key,
             published_at=utc_now_iso(),
-            tweet_urls=[] if dry_run else ["https://x.com/pred17ator/status/1900000000000000777"],
+            tweet_urls=[] if dry_run else tweet_urls,
         )
 
     manager = CampaignManager(
@@ -991,6 +997,7 @@ def _start_studio_server(
         x_publish_fn=_fake_x_publish,
         safety_evaluator=safety_evaluator,
         env_status_fn=lambda: env_status,
+        x_http_client=x_http_client,
     )
     manager_ref.append(manager)
     app = create_app(manager=manager, catalog_service=catalog, static_dir=STATIC_DIR)
@@ -1543,6 +1550,225 @@ def _launch_to_composer(
     expect(page.get_by_test_id("angle-cards-grid")).to_be_visible(timeout=10_000)
     actor.hover_and_click(page.get_by_test_id(f"select-angle-btn-{pick_angle_idx}"))
     expect(page.get_by_test_id("x-thread-composer")).to_be_visible(timeout=10_000)
+
+
+def _clear_x_env_vars(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Clear X credential env vars so X Connect E2E scenarios are deterministic."""
+    for env_key in (
+        "PRED17_X_API_KEY",
+        "PRED17_X_API_SECRET",
+        "PRED17_X_ACCESS_TOKEN",
+        "PRED17_X_ACCESS_TOKEN_SECRET",
+        "PRED17_X_ACCESS_SECRET",
+        "PRED17_X_OAUTH2_CLIENT_ID",
+        "PRED17_X_OAUTH2_CLIENT_SECRET",
+        "PRED17_X_OAUTH2_ACCESS_TOKEN",
+        "PRED17_X_OAUTH2_REFRESH_TOKEN",
+        "X_API_KEY",
+        "X_API_SECRET",
+        "X_ACCESS_TOKEN",
+        "X_ACCESS_TOKEN_SECRET",
+        "X_ACCESS_SECRET",
+        "X_OAUTH2_CLIENT_ID",
+        "X_OAUTH2_CLIENT_SECRET",
+        "X_OAUTH2_ACCESS_TOKEN",
+        "X_OAUTH2_REFRESH_TOKEN",
+    ):
+        monkeypatch.delenv(env_key, raising=False)
+
+
+def _verify_x_connect_modal_tabs_and_unconfigured_verify(
+    page: Any,
+    actor: HumanActor,
+    expect: Any,
+) -> None:
+    """Open XConnectModal, switch OAuth 2.0 / OAuth 1.0a tabs, and run POST /api/x/verify."""
+    expect(page.get_by_test_id("sidebar-x-status-btn")).to_contain_text("Connect X")
+    connect_btn = page.get_by_test_id("connect-x-btn")
+    expect(connect_btn).to_be_visible()
+    actor.hover_and_click(connect_btn)
+
+    modal = page.get_by_test_id("x-connect-modal")
+    expect(modal).to_be_visible()
+    expect(page.get_by_test_id("x-connect-status-header")).to_contain_text(
+        "Live X API Not Connected"
+    )
+
+    tab_oauth2 = page.get_by_test_id("x-tab-oauth2")
+    tab_oauth1 = page.get_by_test_id("x-tab-oauth1")
+    expect(tab_oauth2).to_have_attribute("aria-selected", "true")
+    expect(page.get_by_test_id("x-panel-oauth2")).to_contain_text("/api/x/oauth/callback")
+    for scope in ("tweet.read", "tweet.write", "users.read", "media.write", "offline.access"):
+        expect(page.get_by_test_id("x-panel-oauth2")).to_contain_text(scope)
+    expect(page.get_by_test_id("x-oauth2-setup-snippet")).to_contain_text(
+        "PRED17_X_OAUTH2_CLIENT_ID"
+    )
+
+    # Switch to OAuth 1.0a Keys tab and verify all 4 env var checklist rows
+    actor.hover_and_click(tab_oauth1)
+    expect(tab_oauth1).to_have_attribute("aria-selected", "true")
+    oauth1_panel = page.get_by_test_id("x-panel-oauth1")
+    for env_var in (
+        "PRED17_X_API_KEY",
+        "PRED17_X_API_SECRET",
+        "PRED17_X_ACCESS_TOKEN",
+        "PRED17_X_ACCESS_TOKEN_SECRET",
+    ):
+        expect(oauth1_panel).to_contain_text(env_var)
+    expect(oauth1_panel).to_contain_text("Missing")
+
+    # Switch back to OAuth 2.0 tab and run Test Connection -> POST /api/x/verify
+    actor.hover_and_click(tab_oauth2)
+    expect(tab_oauth2).to_have_attribute("aria-selected", "true")
+    with page.expect_response(
+        lambda resp: "/api/x/verify" in resp.url and resp.request.method == "POST"
+    ) as verify_resp_info:
+        actor.hover_and_click(page.get_by_test_id("x-verify-btn"))
+    assert verify_resp_info.value.status == 200
+    expect(page.get_by_test_id("x-verify-result")).to_be_visible(timeout=5_000)
+
+    page.keyboard.press("Escape")
+    expect(modal).to_be_hidden()
+
+
+def _verify_manual_x_fallback_and_multi_tweet_receipt(
+    page: Any,
+    actor: HumanActor,
+    expect: Any,
+) -> None:
+    """Verify Open in X link, Copy Thread confirmation, media download, & multi-tweet URLs."""
+    expect(page.get_by_test_id("manual-x-actions")).to_be_visible()
+    tweet0_text = page.get_by_test_id("tweet-textarea-0").input_value()
+    open_x_btn = page.get_by_test_id("open-x-composer-btn")
+    expect(open_x_btn).to_be_visible()
+    expect(open_x_btn).to_have_attribute("target", "_blank")
+    href = open_x_btn.get_attribute("href") or ""
+    assert href.startswith("https://x.com/intent/post?text="), f"Unexpected X intent href: {href}"
+    assert quote(tweet0_text[:24], safe="") in href
+
+    # Click Copy Thread -> visual "Copied!" confirmation + success toast
+    copy_btn = page.get_by_test_id("copy-thread-btn")
+    actor.hover_and_click(copy_btn)
+    expect(copy_btn).to_contain_text("Copied!", timeout=4_000)
+
+    # Storyboard preview exposes 1-click Download anchor for manual X posting
+    actor.hover_and_click(page.get_by_test_id("tab-storyboard"))
+    download_btn = page.get_by_test_id("storyboard-download-asset-btn")
+    expect(download_btn).to_be_visible()
+    assert download_btn.get_attribute("download") is not None
+    assert "/api/media/images/" in (download_btn.get_attribute("href") or "")
+    actor.hover_and_click(page.get_by_test_id("tab-composer"))
+
+    # Live publish (Dry-Run OFF -> PublishModal warning -> Confirm) renders multi-tweet links
+    actor.hover_and_click(page.get_by_test_id("dry-run-toggle"))
+    actor.hover_and_click(page.get_by_test_id("publish-x-btn"))
+    expect(page.get_by_test_id("publish-confirm-modal")).to_be_visible()
+    expect(page.get_by_test_id("publish-modal-x-warning")).to_be_visible()
+    actor.hover_and_click(page.get_by_test_id("confirm-live-publish-btn"))
+
+    receipt = page.get_by_test_id("publish-receipt")
+    expect(receipt).to_contain_text("Published live to X", timeout=6_000)
+    expect(page.get_by_test_id("receipt-tweet-links")).to_be_visible()
+    for idx, expected_label in enumerate(("Open Tweet #1", "#2", "#3")):
+        link = page.get_by_test_id(f"receipt-tweet-link-{idx}")
+        expect(link).to_be_visible()
+        expect(link).to_contain_text(expected_label)
+        link_href = link.get_attribute("href") or ""
+        assert link_href.startswith("https://x.com/pred17ator/status/")
+
+
+def _verify_connected_oauth2_verify_and_disconnect(
+    tmp_path: Path,
+    playwright_browser: Any,
+    expect: Any,
+) -> None:
+    """Verify OAuth 2.0 connected status, live POST /api/x/verify, & POST /api/x/disconnect."""
+    x_root = tmp_path / "x_connected_e2e"
+    x_root.mkdir(parents=True, exist_ok=True)
+    token_store = XTokenStore(x_root / "x_tokens.sqlite")
+    demo_access = f"e2e-oauth2-access-{uuid4().hex}"
+    demo_refresh = f"e2e-oauth2-refresh-{uuid4().hex}"
+    token_store.save(
+        XOAuth2TokenRecord(
+            access_token=demo_access,
+            refresh_token=demo_refresh,
+            expires_at=time.time() + 3600.0,
+            scope="tweet.read tweet.write users.read media.write offline.access",
+            user_id="42",
+            username="obsidian_creator",
+            name="Obsidian Creator",
+        )
+    )
+
+    def _x_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/2/users/me":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "id": "42",
+                        "username": "obsidian_creator",
+                        "name": "Obsidian Creator",
+                    }
+                },
+            )
+        return httpx.Response(404, json={"detail": "Not found"})
+
+    x_client = httpx.AsyncClient(transport=httpx.MockTransport(_x_handler))
+    handle, srv, thread = _start_studio_server(
+        x_root,
+        env_status=(True, True, True),
+        x_http_client=x_client,
+    )
+    try:
+        ctx = playwright_browser.new_context(viewport={"width": 1440, "height": 900})
+        page = ctx.new_page()
+        _stub_external_fonts(page)
+        actor = HumanActor(page)
+
+        page.goto(f"{handle.base_url}/?x_connected=1", wait_until="networkidle")
+        expect(page.get_by_test_id("toast-success")).to_contain_text(
+            "@obsidian_creator", timeout=5_000
+        )
+        assert "x_connected=" not in page.url
+
+        sidebar_x = page.get_by_test_id("sidebar-x-status-btn")
+        expect(sidebar_x).to_contain_text("@obsidian_creator")
+        actor.hover_and_click(sidebar_x)
+
+        expect(page.get_by_test_id("x-connect-modal")).to_be_visible()
+        expect(page.get_by_test_id("x-connect-status-header")).to_contain_text(
+            "@obsidian_creator · Connected via OAuth 2.0"
+        )
+
+        with page.expect_response(
+            lambda resp: "/api/x/verify" in resp.url and resp.request.method == "POST"
+        ) as ok_verify_resp:
+            actor.hover_and_click(page.get_by_test_id("x-verify-btn"))
+        assert ok_verify_resp.value.status == 200
+        expect(page.get_by_test_id("x-verify-result")).to_contain_text(
+            "@obsidian_creator verified!", timeout=5_000
+        )
+
+        # Disconnect OAuth 2.0 account -> reverts cleanly to Live X API Not Connected
+        with page.expect_response(
+            lambda resp: "/api/x/disconnect" in resp.url and resp.request.method == "POST"
+        ) as disconnect_resp:
+            actor.hover_and_click(page.get_by_test_id("x-disconnect-btn"))
+        assert disconnect_resp.value.status == 200
+        expect(page.get_by_test_id("x-connect-status-header")).to_contain_text(
+            "Live X API Not Connected", timeout=5_000
+        )
+        expect(sidebar_x).to_contain_text("Connect X")
+
+        actor.assert_clean_session()
+        ctx.close()
+    finally:
+        srv.should_exit = True
+        thread.join(timeout=5.0)
+        close_thread = threading.Thread(target=lambda: asyncio.run(x_client.aclose()))
+        close_thread.start()
+        close_thread.join(timeout=5.0)
 
 
 # ---------------------------------------------------------------------------
@@ -2442,3 +2668,28 @@ class TestHybridXStudioHumanE2E:
         finally:
             srv.should_exit = True
             thread.join(timeout=5.0)
+
+    def test_18_human_x_connect_modal_and_manual_x_fallback(
+        self,
+        human_studio_server: _StudioServerHandle,
+        human_page: tuple[Any, HumanActor],
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        playwright_browser: Any,
+    ) -> None:
+        """Verify XConnectModal tabs/verify/disconnect, manual X fallback, & multi-tweet links."""
+        from playwright.sync_api import expect
+
+        _clear_x_env_vars(monkeypatch)
+        page, actor = human_page
+        _launch_to_composer(
+            page,
+            actor,
+            expect,
+            human_studio_server.base_url,
+            "X account connect modal and manual zero-API fallback E2E",
+        )
+
+        _verify_x_connect_modal_tabs_and_unconfigured_verify(page, actor, expect)
+        _verify_manual_x_fallback_and_multi_tweet_receipt(page, actor, expect)
+        _verify_connected_oauth2_verify_and_disconnect(tmp_path, playwright_browser, expect)

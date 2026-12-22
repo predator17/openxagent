@@ -1,11 +1,14 @@
 import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
+  Copy,
   ExternalLink,
+  Link2,
   Loader2,
   RotateCcw,
   Send,
@@ -16,7 +19,8 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import type { CampaignDetail, ReviewDecision } from '../types';
+import { copyTextToClipboard } from '../api';
+import type { CampaignDetail, ReviewDecision, ToastNotice, XConnectionStatus } from '../types';
 
 const POLISH_PILLS = [
   'Sharpen hook',
@@ -38,6 +42,9 @@ interface CompanionRailProps {
   onSubmitReview: (decision: ReviewDecision, feedback?: string) => Promise<void>;
   publishing: boolean;
   onPublishClick: () => void;
+  xStatus: XConnectionStatus | null;
+  onOpenXConnect: () => void;
+  onNotify?: (kind: ToastNotice['kind'], message: string) => void;
 }
 
 function formatDimensionName(dim: string): string {
@@ -57,17 +64,22 @@ export function CompanionRail({
   onSubmitReview,
   publishing,
   onPublishClick,
+  xStatus,
+  onOpenXConnect,
+  onNotify,
 }: CompanionRailProps) {
   const [rubricOpen, setRubricOpen] = useState(false);
   const [instruction, setInstruction] = useState('');
   const [revisionOpen, setRevisionOpen] = useState(false);
   const [revisionFeedback, setRevisionFeedback] = useState('');
   const [pendingDecision, setPendingDecision] = useState<ReviewDecision | null>(null);
+  const [copiedThread, setCopiedThread] = useState(false);
 
   useEffect(() => {
     setRevisionOpen(false);
     setRevisionFeedback('');
     setPendingDecision(null);
+    setCopiedThread(false);
   }, [campaign.thread_id]);
 
   const critic = campaign.critic;
@@ -146,6 +158,30 @@ export function CompanionRail({
     setInstruction('');
     await onPolish(text, polishTargetIndex);
   };
+
+  const handleCopyThread = async () => {
+    if (posts.length === 0) return;
+    const formatted =
+      posts.length === 1
+        ? posts[0] || ''
+        : posts.map((text, idx) => `${idx + 1}/${posts.length}\n${text}`).join('\n\n');
+    const ok = await copyTextToClipboard(formatted);
+    if (ok) {
+      setCopiedThread(true);
+      window.setTimeout(() => setCopiedThread(false), 2200);
+      onNotify?.(
+        'success',
+        posts.length > 1
+          ? `Copied ${posts.length}-tweet thread to clipboard`
+          : 'Copied post to clipboard',
+      );
+    } else {
+      onNotify?.('error', 'Could not copy thread to clipboard');
+    }
+  };
+
+  const xHandle = xStatus?.username ? `@${xStatus.username.replace(/^@/, '')}` : null;
+  const xIntentHref = `https://x.com/intent/post?text=${encodeURIComponent(posts[0] || '')}`;
 
   return (
     <aside
@@ -589,6 +625,39 @@ export function CompanionRail({
 
       {/* 3. Publish to X Card (Pinned at bottom) */}
       <div className="border-t border-[var(--border-subtle)] bg-[var(--surface-panel)] p-4">
+        {/* Compact X Account Readiness Bar */}
+        <div data-testid="x-account-bar" className="mb-3">
+          {xStatus?.connected ? (
+            <button
+              type="button"
+              data-testid="x-connected-btn"
+              onClick={onOpenXConnect}
+              className="flex w-full items-center justify-between gap-2 rounded-xl border border-[#34D399]/30 bg-[#34D399]/10 px-3 py-2 text-left text-[12px] font-medium text-[#34D399] transition-colors hover:border-[#34D399]/55 hover:bg-[#34D399]/16"
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#34D399]" aria-hidden="true" />
+                <span className="truncate">
+                  {xHandle ? `${xHandle} · Live X Ready` : 'X API Ready'}
+                </span>
+              </span>
+              <span className="shrink-0 text-[10.5px] opacity-80">Manage</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              data-testid="connect-x-btn"
+              onClick={onOpenXConnect}
+              className="flex w-full items-center justify-between gap-2 rounded-xl border border-[#D4AF37]/35 bg-[#D4AF37]/10 px-3 py-2 text-left text-[12px] font-medium text-[#E8C96D] transition-colors hover:border-[#D4AF37]/65 hover:bg-[#D4AF37]/18"
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                <Link2 className="h-3.5 w-3.5 shrink-0 text-[#D4AF37]" aria-hidden="true" />
+                <span className="truncate">Connect X Account</span>
+              </span>
+              <span className="shrink-0 text-[10.5px] text-[var(--text-secondary)]">Setup</span>
+            </button>
+          )}
+        </div>
+
         {/* Validation Pre-Check */}
         {overLimitCount > 0 && (
           <p className="mb-2.5 text-[12px] text-[#FB7185]">
@@ -663,6 +732,46 @@ export function CompanionRail({
           )}
         </button>
 
+        {/* Zero-API Manual X Composer Row ($0 API Fallback) */}
+        {posts.length > 0 && (
+          <div data-testid="manual-x-actions" className="mt-2.5 grid grid-cols-2 gap-1.5">
+            <a
+              href={xIntentHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="open-x-composer-btn"
+              title="Open Tweet #1 pre-filled in X Web Composer ($0 API cost)"
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--text-primary)] transition-colors hover:border-[#D4AF37]/45 hover:text-[#E8C96D]"
+            >
+              <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>Open in X</span>
+            </a>
+
+            <button
+              type="button"
+              data-testid="copy-thread-btn"
+              onClick={() => void handleCopyThread()}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11.5px] font-medium transition-colors ${
+                copiedThread
+                  ? 'border-[#34D399]/45 bg-[#34D399]/12 text-[#34D399]'
+                  : 'border-[var(--border-strong)] bg-[var(--surface-card)] text-[var(--text-primary)] hover:border-[#D4AF37]/45 hover:text-[#E8C96D]'
+              }`}
+            >
+              {copiedThread ? (
+                <>
+                  <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>Copied!</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>Copy Thread</span>
+                </>
+              )}
+            </button>
+          </div>
+        )}
+
         {/* Publish / Dry-Run Receipt */}
         {receipt && (
           <div
@@ -700,6 +809,27 @@ export function CompanionRail({
                 <span>Open on X</span>
                 <ExternalLink className="h-3 w-3" />
               </a>
+            )}
+            {!receipt.dry_run && receipt.tweet_urls && receipt.tweet_urls.length > 0 && (
+              <div
+                data-testid="receipt-tweet-links"
+                className="mt-2 flex flex-wrap items-center gap-1.5"
+              >
+                {receipt.tweet_urls.map((tweetUrl, idx) => (
+                  <a
+                    key={`${tweetUrl}-${idx}`}
+                    href={tweetUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid={`receipt-tweet-link-${idx}`}
+                    title={`Open Tweet #${idx + 1} on X`}
+                    className="inline-flex items-center gap-1 rounded-full border border-[#34D399]/35 bg-[#08080A]/60 px-2 py-0.5 text-[11px] font-medium text-[#34D399] transition-colors hover:border-[#34D399]/70 hover:bg-[#34D399]/15"
+                  >
+                    <span>{idx === 0 ? 'Open Tweet #1' : `#${idx + 1}`}</span>
+                    <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
+                  </a>
+                ))}
+              </div>
             )}
           </div>
         )}

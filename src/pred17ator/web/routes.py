@@ -6,6 +6,7 @@ from http import HTTPStatus
 import mimetypes
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
+from urllib.parse import quote
 
 from fastapi import (
     APIRouter,
@@ -17,7 +18,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
-from fastapi.responses import StreamingResponse
+from fastapi.responses import RedirectResponse, StreamingResponse
 
 from pred17ator.web.manager import (
     CampaignBudgetError,
@@ -28,6 +29,7 @@ from pred17ator.web.manager import (
     HmacVerificationError,
     MediaGenerationError,
     PublishExecutionError,
+    XOAuthConfigurationError,
 )
 from pred17ator.web.schemas import (
     BudgetCapUpdateRequest,
@@ -50,6 +52,10 @@ from pred17ator.web.schemas import (
     ResumeCampaignRequest,
     ReviewRequest,
     SelectTopicRequest,
+    XConnectionStatusResponse,
+    XOAuthDisconnectResponse,
+    XOAuthStartResponse,
+    XVerifyResponse,
     utc_now_iso,
 )
 
@@ -118,6 +124,8 @@ def _raise_http(exc: Exception) -> None:
             status_code=status,
             detail={"code": exc.code, "message": str(exc)},
         ) from exc
+    if isinstance(exc, XOAuthConfigurationError):
+        raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=str(exc)) from exc
     raise exc
 
 
@@ -130,6 +138,69 @@ def _raise_http(exc: Exception) -> None:
 async def health_check(manager: ManagerDep) -> HealthResponse:
     """Return runtime health, default models/thinking level, and provider credential status."""
     return await manager.get_health()
+
+
+# ---------------------------------------------------------------------------
+# X (Twitter) OAuth 2.0 PKCE & Account Connection
+# ---------------------------------------------------------------------------
+
+
+@api_router.get("/x/status", response_model=XConnectionStatusResponse)
+async def x_connection_status(manager: ManagerDep) -> XConnectionStatusResponse:
+    """Return current X User-Context publishing readiness and OAuth configuration status."""
+    return await manager.get_x_status()
+
+
+@api_router.post("/x/verify", response_model=XVerifyResponse)
+async def x_verify_credentials(manager: ManagerDep) -> XVerifyResponse:
+    """Verify configured X User-Context credentials live against ``GET /2/users/me``."""
+    return await manager.verify_x_connection()
+
+
+@api_router.get("/x/oauth/start", response_model=XOAuthStartResponse)
+async def x_oauth_start(manager: ManagerDep) -> XOAuthStartResponse:
+    """Generate a PKCE S256 challenge and return the X OAuth 2.0 browser authorize URL."""
+    try:
+        return await manager.start_x_oauth()
+    except Exception as exc:
+        _raise_http(exc)
+        raise
+
+
+@api_router.get("/x/oauth/callback")
+async def x_oauth_callback(
+    manager: ManagerDep,
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+    error_description: str | None = None,
+) -> RedirectResponse:
+    """Handle X OAuth 2.0 PKCE browser callback, persist tokens, and redirect to Studio."""
+    if error:
+        reason = error_description or error
+        return RedirectResponse(
+            url=f"/?x_error={quote(reason, safe='')}",
+            status_code=HTTPStatus.FOUND,
+        )
+    if not code or not state:
+        return RedirectResponse(
+            url=f"/?x_error={quote('Missing OAuth code or state parameter', safe='')}",
+            status_code=HTTPStatus.FOUND,
+        )
+    try:
+        await manager.complete_x_oauth_callback(code=code, state=state)
+    except Exception as exc:
+        return RedirectResponse(
+            url=f"/?x_error={quote(str(exc), safe='')}",
+            status_code=HTTPStatus.FOUND,
+        )
+    return RedirectResponse(url="/?x_connected=1", status_code=HTTPStatus.FOUND)
+
+
+@api_router.post("/x/disconnect", response_model=XOAuthDisconnectResponse)
+async def x_oauth_disconnect(manager: ManagerDep) -> XOAuthDisconnectResponse:
+    """Clear stored X OAuth 2.0 tokens from the local SQLite token store."""
+    return await manager.disconnect_x()
 
 
 @api_router.get("/providers/models", response_model=ProviderModelsResponse)

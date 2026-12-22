@@ -1,11 +1,14 @@
 import { useEffect, useRef } from 'react';
-import { Loader2, Send, X } from 'lucide-react';
+import { AlertTriangle, Link2, Loader2, Send, X } from 'lucide-react';
+import type { XConnectionStatus } from '../types';
 
 interface PublishModalProps {
   open: boolean;
   posts: string[];
   mediaCount: number;
   publishing: boolean;
+  xStatus: XConnectionStatus | null;
+  onOpenXConnect: () => void;
   onCancel: () => void;
   onConfirmLivePublish: () => Promise<void>;
 }
@@ -15,6 +18,8 @@ export function PublishModal({
   posts,
   mediaCount,
   publishing,
+  xStatus,
+  onOpenXConnect,
   onCancel,
   onConfirmLivePublish,
 }: PublishModalProps) {
@@ -34,6 +39,7 @@ export function PublishModal({
   if (!open) return null;
 
   const previewText = posts[0] || '';
+  const connectedHandle = xStatus?.username ? `@${xStatus.username.replace(/^@/, '')}` : null;
 
   return (
     <div
@@ -62,7 +68,12 @@ export function PublishModal({
               Post {posts.length > 1 ? `${posts.length}-tweet thread` : 'post'} live to X?
             </h2>
             <p className="mt-1 text-[13px] text-[var(--text-secondary)]">
-              This will publish immediately to your connected X account
+              This will publish immediately to{' '}
+              {connectedHandle ? (
+                <span className="font-medium text-[#34D399]">{connectedHandle}</span>
+              ) : (
+                'your connected X account'
+              )}
               {mediaCount > 0 ? ` with ${mediaCount} visual${mediaCount > 1 ? 's' : ''}` : ''}.
             </p>
           </div>
@@ -76,6 +87,34 @@ export function PublishModal({
             <X className="h-4 w-4" />
           </button>
         </div>
+
+        {/* Non-blocking amber-gold note when live X credentials are not yet configured */}
+        {!xStatus?.connected && (
+          <div
+            data-testid="publish-modal-x-warning"
+            className="mt-4 rounded-xl border border-[#F59E0B]/35 bg-[#F59E0B]/10 p-3 text-[12px] leading-relaxed text-[#E8C96D]"
+          >
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#F59E0B]" aria-hidden="true" />
+              <div className="min-w-0 flex-1">
+                <p>
+                  Live X API credentials are not configured yet — connect your X account or use
+                  &apos;Open in X&apos; to post manually.
+                </p>
+                <button
+                  type="button"
+                  data-testid="publish-modal-connect-x-btn"
+                  disabled={publishing}
+                  onClick={onOpenXConnect}
+                  className="mt-2 inline-flex items-center gap-1 text-[12px] font-semibold text-[#D4AF37] underline underline-offset-2 hover:text-[#E5C458] disabled:opacity-45"
+                >
+                  <Link2 className="h-3 w-3" aria-hidden="true" />
+                  <span>Connect X Account</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* First Tweet Preview */}
         <div className="mt-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-3.5 text-[13.5px] leading-relaxed text-[var(--text-primary)]">

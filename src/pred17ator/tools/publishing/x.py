@@ -1,14 +1,16 @@
-"""X (Twitter) Publisher adapter — real Tweepy v2 + honest dry-run + fail-closed.
+"""X (Twitter) Publisher adapter — native async X API v2 + honest dry-run + fail-closed.
 
 Supports two explicit modes on ``PublishRequest.dry_run``:
 - ``dry_run=True``: validates the X thread (post count, 280-char limits,
   safety approval) without calling X API or mutating the side-effect ledger,
   and returns an honest ``PublishReceipt(status="dry_run_ok")``.
 - ``dry_run=False``: enforces durable ``SideEffectLedger`` idempotency
-  (BR-11/AT-105), posts the thread via injected ``post_fn`` or real
-  ``tweepy.Client`` (v2) with v1.1 media upload, and raises
-  ``CredentialsMissingError`` if credentials are absent (NEVER fabricates
-  ``"published"``).
+  (BR-11/AT-105), posts the thread via injected ``post_fn`` or native async
+  ``httpx.AsyncClient`` against X API v2 (``/2/media/upload`` for images and
+  chunked ``INIT``/``APPEND``/``FINALIZE``/``STATUS`` videos, plus
+  ``POST /2/tweets`` for thread chaining), and raises
+  ``CredentialsMissingError`` if User-Context write credentials are absent
+  (NEVER fabricates ``"published"`` and NEVER falls back to App-Only bearer).
 
 References:
     - PRD §Tech Stack (X)
@@ -20,15 +22,16 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
-import os
 from pathlib import Path
 import time
 from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import unquote, urlparse
 from uuid import uuid4
 
+import httpx
 import structlog
 
+from pred17ator.models.activity import emit_activity
 from pred17ator.models.base import CostBreakdown, TraceMetadata
 from pred17ator.models.errors import CredentialsMissingError, ErrorEnvelope
 from pred17ator.models.publisher import PublishReceipt
@@ -37,16 +40,63 @@ from pred17ator.models.tools import (
     PublisherOutputEnvelope,
     ToolEnvelope,
 )
+from pred17ator.tools.publishing.x_oauth import (
+    X_API_BASE_URL,
+    XOAuthError,
+    XTokenStore,
+    XWriteAuth,
+    format_x_http_error,
+    missing_oauth1_env_vars,
+    resolve_x_token_store_path,
+    resolve_x_write_auth,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Sequence
 
     from pred17ator.models.publisher import PublishRequest
+    from pred17ator.models.visual import VisualAsset
 
 logger = structlog.get_logger(__name__)
 
+X_MEDIA_UPLOAD_URL = f"{X_API_BASE_URL}/2/media/upload"
+X_TWEETS_URL = f"{X_API_BASE_URL}/2/tweets"
+
 _X_MAX_CHARS = 280
 _MAX_MEDIA_PER_TWEET = 4
+_VIDEO_CHUNK_BYTES = 2 * 1024 * 1024  # Strictly < 4 MB per X chunked APPEND limit
+_VIDEO_POLL_MAX_INTERVAL_S = 5.0
+_VIDEO_POLL_TIMEOUT_S = 180.0
+_DEFAULT_HTTP_TIMEOUT_S = 60.0
+_HTTP_OK_MIN = 200
+_HTTP_OK_MAX = 299
+_HTTP_UNAUTHORIZED = 401
+_HTTP_PAYMENT_REQUIRED = 402
+_HTTP_FORBIDDEN = 403
+_HTTP_TOO_MANY_REQUESTS = 429
+_HTTP_SERVER_ERROR_MIN = 500
+
+_SUPPORTED_IMAGE_MIMES: frozenset[str] = frozenset(
+    {"image/png", "image/jpeg", "image/webp", "image/gif"}
+)
+_SUPPORTED_VIDEO_MIMES: frozenset[str] = frozenset({"video/mp4"})
+
+
+class _XApiHttpError(RuntimeError):
+    """Structured X API v2 HTTP error carrying status code, error code, and retryability."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int,
+        error_code: str = "tool.publisher.x.failed",
+        retryable: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.error_code = error_code
+        self.retryable = retryable
 
 
 def _trace(latency_ms: int = 1) -> TraceMetadata:
@@ -70,8 +120,212 @@ def _file_uri_to_path(uri: str) -> Path | None:
     return None
 
 
+def _read_file_bytes(path: Path) -> bytes:
+    """Read raw file bytes synchronously (called via ``asyncio.to_thread``)."""
+    return path.read_bytes()
+
+
+def _read_file_chunks(path: Path, chunk_bytes: int) -> tuple[list[bytes], int]:
+    """Read a binary file into bounded chunks (called via ``asyncio.to_thread``)."""
+    chunks: list[bytes] = []
+    total = 0
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(chunk_bytes)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+    return chunks, total
+
+
+def _filter_existing_assets(
+    assets: Sequence[VisualAsset],
+) -> tuple[list[VisualAsset], dict[str, Path]]:
+    """Keep only visual assets backed by existing local files (via ``asyncio.to_thread``)."""
+    existing: list[VisualAsset] = []
+    paths_by_id: dict[str, Path] = {}
+    for asset in assets:
+        path = _file_uri_to_path(asset.uri)
+        if path is not None and path.is_file():
+            existing.append(asset)
+            paths_by_id[str(asset.asset_id)] = path
+    return existing, paths_by_id
+
+
+def _split_supported_assets(
+    assets: Sequence[VisualAsset],
+    num_tweets: int,
+) -> tuple[list[tuple[int, VisualAsset]], list[tuple[int, VisualAsset]]]:
+    """Partition *assets* into ``(videos, images)`` clamped to ``[0, num_tweets - 1]``."""
+    videos: list[tuple[int, VisualAsset]] = []
+    images: list[tuple[int, VisualAsset]] = []
+    for asset in assets:
+        raw_idx = asset.attached_tweet_index if asset.attached_tweet_index is not None else 0
+        idx = max(0, min(raw_idx, num_tweets - 1))
+        supported = _SUPPORTED_VIDEO_MIMES if asset.kind == "video" else _SUPPORTED_IMAGE_MIMES
+        if asset.mime_type not in supported:
+            logger.warning(
+                "x_media_unsupported_mime",
+                kind=asset.kind,
+                mime_type=asset.mime_type,
+            )
+            continue
+        if asset.kind == "video":
+            videos.append((idx, asset))
+        else:
+            images.append((idx, asset))
+    return videos, images
+
+
+def _find_compatible_slot(
+    preferred_idx: int,
+    num_tweets: int,
+    *,
+    video_tweets: set[int],
+    assigned: dict[int, list[VisualAsset]],
+    is_video: bool,
+) -> int | None:
+    """Find the preferred or next compatible tweet index for an image or video."""
+    candidates = [preferred_idx, *range(preferred_idx + 1, num_tweets), *range(0, preferred_idx)]
+    for slot in candidates:
+        if slot in video_tweets:
+            continue
+        if is_video or len(assigned.get(slot, [])) < _MAX_MEDIA_PER_TWEET:
+            return slot
+    return None
+
+
+def _assign_media_to_tweets(
+    assets: Sequence[VisualAsset],
+    num_tweets: int,
+) -> dict[int, list[VisualAsset]]:
+    """Assign visual assets to tweet indices enforcing X's strict media attachment rules.
+
+    X API v2 enforces that each tweet may attach **EITHER** 1 video **OR** 1-4 images,
+    NEVER both. Rules applied:
+      1. Videos are placed first (at most 1 video per tweet).
+      2. Images respect ``asset.attached_tweet_index`` when that tweet has no video and
+         fewer than 4 images.
+      3. If an image targets a tweet that already has a video (or already has 4 images),
+         the image is moved to the next available tweet index without a video.
+      4. If no compatible tweet slot exists (e.g. single-tweet post with both video and
+         images), the video is kept and conflicting images are dropped with a warning -
+         NEVER crashing with HTTP 400.
+      5. Unsupported MIME types (e.g. ``image/svg+xml``) are skipped with a warning.
+    """
+    if num_tweets <= 0 or not assets:
+        return {}
+
+    videos, images = _split_supported_assets(assets, num_tweets)
+    assigned: dict[int, list[VisualAsset]] = {}
+    video_tweets: set[int] = set()
+
+    for idx, video in videos:
+        slot = _find_compatible_slot(
+            idx,
+            num_tweets,
+            video_tweets=video_tweets,
+            assigned=assigned,
+            is_video=True,
+        )
+        if slot is None:
+            logger.warning("x_video_dropped_no_slot", tweet_index=idx)
+            continue
+        if slot != idx:
+            logger.warning("x_video_reassigned", from_tweet=idx, to_tweet=slot)
+        assigned[slot] = [video]
+        video_tweets.add(slot)
+
+    for idx, image in images:
+        slot = _find_compatible_slot(
+            idx,
+            num_tweets,
+            video_tweets=video_tweets,
+            assigned=assigned,
+            is_video=False,
+        )
+        if slot is None:
+            logger.warning(
+                "x_media_dropped_conflict",
+                tweet_index=idx,
+                reason="single_tweet_prefers_video" if num_tweets == 1 else "no_available_slot",
+            )
+            continue
+        if slot != idx:
+            logger.warning(
+                "x_media_reassigned",
+                from_tweet=idx,
+                to_tweet=slot,
+                reason="video_conflict" if idx in video_tweets else "max_images_per_tweet",
+            )
+        assigned.setdefault(slot, []).append(image)
+
+    return {k: assigned[k] for k in sorted(assigned) if assigned[k]}
+
+
+def _extract_media_id(payload: dict[str, Any]) -> str:
+    """Extract media ID from an X API v2 (or legacy-shaped) media upload response."""
+    data = payload.get("data")
+    if isinstance(data, dict):
+        data_id = data.get("id")
+        if data_id is not None and str(data_id).strip():
+            return str(data_id).strip()
+    for key in ("media_id_string", "media_id", "id"):
+        val = payload.get(key)
+        if val is not None and str(val).strip():
+            return str(val).strip()
+    return ""
+
+
+def _extract_processing_info(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """Extract ``processing_info`` dict from X media FINALIZE / STATUS payload."""
+    data = payload.get("data")
+    if isinstance(data, dict) and isinstance(data.get("processing_info"), dict):
+        info: dict[str, Any] = data["processing_info"]
+        return info
+    top = payload.get("processing_info")
+    if isinstance(top, dict):
+        return top
+    return None
+
+
+def _raise_for_x_status(resp: httpx.Response, *, context: str) -> None:
+    """Raise a structured :class:`_XApiHttpError` on non-2xx X API v2 responses."""
+    status = resp.status_code
+    if _HTTP_OK_MIN <= status <= _HTTP_OK_MAX:
+        return
+    message = format_x_http_error(status, resp.text, context=context)
+    if status in {_HTTP_UNAUTHORIZED, _HTTP_FORBIDDEN}:
+        error_code = "tool.publisher.x.auth_failed"
+        retryable = False
+    elif status == _HTTP_PAYMENT_REQUIRED:
+        error_code = "tool.publisher.x.credits_required"
+        retryable = False
+    elif status == _HTTP_TOO_MANY_REQUESTS:
+        error_code = "tool.publisher.x.rate_limited"
+        retryable = True
+    else:
+        error_code = "tool.publisher.x.failed"
+        retryable = status >= _HTTP_SERVER_ERROR_MIN
+    raise _XApiHttpError(
+        message,
+        status_code=status,
+        error_code=error_code,
+        retryable=retryable,
+    )
+
+
+def _build_tweet_url(tweet_id: str, username: str | None) -> str:
+    """Build canonical tweet URL using ``username`` when known."""
+    if username and username.strip():
+        clean = username.strip().lstrip("@")
+        return f"https://x.com/{clean}/status/{tweet_id}"
+    return f"https://x.com/i/web/status/{tweet_id}"
+
+
 class XPublisher:
-    """X (Twitter) publisher adapter — honest dry-run + real Tweepy v2 posting."""
+    """X (Twitter) publisher adapter — honest dry-run + native async X API v2."""
 
     name: ClassVar[str] = "publisher.x"
     version: ClassVar[str] = "1.0"
@@ -79,6 +333,8 @@ class XPublisher:
     output_model: ClassVar[type[PublisherOutputEnvelope]] = PublisherOutputEnvelope
     is_idempotent: ClassVar[bool] = True
     idempotency_key_template: ClassVar[str] = "{thread_id}:publisher.x:{iteration}"
+
+    _assign_media_to_tweets = staticmethod(_assign_media_to_tweets)
 
     def __init__(
         self,
@@ -89,17 +345,24 @@ class XPublisher:
         access_token: str | None = None,
         access_token_secret: str | None = None,
         bearer_token: str | None = None,
+        oauth2_access_token: str | None = None,
+        token_store: XTokenStore | None = None,
+        http_client: httpx.AsyncClient | None = None,
     ) -> None:
         """Initialise XPublisher with optional injectable ``post_fn`` or X credentials.
 
         Args:
             post_fn: Optional async callable ``(request) -> dict`` for tests/DI.
-            api_key: X OAuth1 consumer key (fallback ``PRED17_X_API_KEY``).
-            api_secret: X OAuth1 consumer secret (fallback ``PRED17_X_API_SECRET``).
-            access_token: X OAuth1 access token (fallback ``PRED17_X_ACCESS_TOKEN``).
-            access_token_secret: X OAuth1 access token secret
+            api_key: X OAuth 1.0a consumer key (fallback ``PRED17_X_API_KEY``).
+            api_secret: X OAuth 1.0a consumer secret (fallback ``PRED17_X_API_SECRET``).
+            access_token: X OAuth 1.0a access token (fallback ``PRED17_X_ACCESS_TOKEN``).
+            access_token_secret: X OAuth 1.0a access token secret
                 (fallback ``PRED17_X_ACCESS_TOKEN_SECRET``).
-            bearer_token: Optional X bearer token (fallback ``PRED17_X_BEARER_TOKEN``).
+            bearer_token: Retained for backwards constructor compatibility; NEVER used
+                for live write calls (App-Only bearer tokens cannot post tweets).
+            oauth2_access_token: Optional OAuth 2.0 User-Context access token.
+            token_store: Optional :class:`XTokenStore` for OAuth 2.0 auto-refresh tokens.
+            http_client: Optional injected :class:`httpx.AsyncClient` for tests/DI.
         """
         self._post_fn = post_fn
         self._api_key = api_key
@@ -107,43 +370,52 @@ class XPublisher:
         self._access_token = access_token
         self._access_token_secret = access_token_secret
         self._bearer_token = bearer_token
+        self._oauth2_access_token = oauth2_access_token
+        self._token_store = token_store
+        self._http_client = http_client
+        self.last_tweet_urls: list[str] = []
+        self.last_result: dict[str, Any] | None = None
 
-    def _resolve_credentials(self) -> tuple[str, str, str, str, str | None]:
-        """Resolve X OAuth1 credentials or raise ``CredentialsMissingError``."""
-        env = os.environ  # noqa: TID251
-        api_key = self._api_key or env.get("PRED17_X_API_KEY", "").strip()
-        api_secret = self._api_secret or env.get("PRED17_X_API_SECRET", "").strip()
-        access_token = self._access_token or env.get("PRED17_X_ACCESS_TOKEN", "").strip()
-        access_token_secret = (
-            self._access_token_secret or env.get("PRED17_X_ACCESS_TOKEN_SECRET", "").strip()
+    def _effective_token_store(self) -> XTokenStore | None:
+        """Return explicit token store or default store unless explicit OAuth 1.0a was passed."""
+        if self._token_store is not None:
+            return self._token_store
+        if any((self._api_key, self._api_secret, self._access_token, self._access_token_secret)):
+            return None
+        return XTokenStore(resolve_x_token_store_path())
+
+    async def _resolve_write_auth(self, http_client: httpx.AsyncClient) -> XWriteAuth:
+        """Resolve User-Context X write auth or raise ``CredentialsMissingError``."""
+        auth = await resolve_x_write_auth(
+            token_store=self._effective_token_store(),
+            oauth2_access_token=self._oauth2_access_token,
+            api_key=self._api_key,
+            api_secret=self._api_secret,
+            access_token=self._access_token,
+            access_token_secret=self._access_token_secret,
+            http_client=http_client,
         )
-        bearer_token = self._bearer_token or env.get("PRED17_X_BEARER_TOKEN", "").strip() or None
-
-        missing = [
-            name
-            for name, val in (
-                ("PRED17_X_API_KEY", api_key),
-                ("PRED17_X_API_SECRET", api_secret),
-                ("PRED17_X_ACCESS_TOKEN", access_token),
-                ("PRED17_X_ACCESS_TOKEN_SECRET", access_token_secret),
+        if auth is None:
+            missing = missing_oauth1_env_vars(
+                api_key=self._api_key,
+                api_secret=self._api_secret,
+                access_token=self._access_token,
+                access_token_secret=self._access_token_secret,
             )
-            if not val
-        ]
-        if missing:
             raise CredentialsMissingError(
                 ErrorEnvelope(
                     code="tool.publisher.x.credentials_missing",
                     message=(
-                        "Live X publish requires configured OAuth1 credentials; "
-                        f"missing: {', '.join(missing)}. Set dry_run=True to validate "
-                        "without publishing."
+                        "Live X publish requires OAuth 2.0 User-Context login or OAuth 1.0a "
+                        f"credentials; missing OAuth 1.0a keys: {', '.join(missing)}. "
+                        "Connect your X account in Studio or set dry_run=True to validate."
                     ),
                     severity="high",
                     retryable=False,
                     occurred_at=datetime.now(UTC),
                 )
             )
-        return api_key, api_secret, access_token, access_token_secret, bearer_token
+        return auth
 
     @staticmethod
     def _validate_request(request: PublishRequest) -> list[str]:
@@ -166,6 +438,41 @@ class XPublisher:
                 raise ValueError(msg)
         return posts
 
+    def _run_dry_run(
+        self,
+        request: PublishRequest,
+        idempotency_key: str,
+        started_at: float,
+    ) -> ToolEnvelope[PublisherOutputEnvelope]:
+        """Validate thread locally without external calls or ledger mutation."""
+        try:
+            posts = self._validate_request(request)
+        except Exception as exc:
+            logger.warning("x_dry_run_validation_failed", error=str(exc))
+            return self._error_envelope(str(exc), idempotency_key, retryable=False)
+
+        latency_ms = int((time.monotonic() - started_at) * 1000)
+        receipt = PublishReceipt(
+            platform="x",
+            external_id=f"dry-run:{idempotency_key}",
+            url=None,
+            status="dry_run_ok",
+            cost_usd=0.0,
+            latency_ms=latency_ms,
+            idempotency_key=idempotency_key,
+            trace=_trace(latency_ms),
+        )
+        logger.info("x_dry_run_ok", idempotency_key=idempotency_key, tweet_count=len(posts))
+        return ToolEnvelope[PublisherOutputEnvelope](
+            ok=True,
+            value=PublisherOutputEnvelope(receipt=receipt),
+            cost=CostBreakdown(llm_usd=0.0, tools_usd=0.0, total_usd=0.0),
+            latency_ms=latency_ms,
+            idempotency_key=idempotency_key,
+            tool_name=self.name,
+            tool_version=self.version,
+        )
+
     async def __call__(
         self,
         payload: PublisherInput,
@@ -175,41 +482,11 @@ class XPublisher:
         """Validate (dry-run) or publish (live) an X thread."""
         t0 = time.monotonic()
         request: PublishRequest = payload.request
+        self.last_tweet_urls = []
+        self.last_result = None
 
-        # Honest dry-run: validate everything, make zero external calls,
-        # do NOT write to the live SideEffectLedger.
         if request.dry_run:
-            try:
-                posts = self._validate_request(request)
-            except Exception as exc:
-                logger.warning("x_dry_run_validation_failed", error=str(exc))
-                return self._error_envelope(str(exc), idempotency_key, retryable=False)
-
-            latency_ms = int((time.monotonic() - t0) * 1000)
-            receipt = PublishReceipt(
-                platform="x",
-                external_id=f"dry-run:{idempotency_key}",
-                url=None,
-                status="dry_run_ok",
-                cost_usd=0.0,
-                latency_ms=latency_ms,
-                idempotency_key=idempotency_key,
-                trace=_trace(latency_ms),
-            )
-            logger.info(
-                "x_dry_run_ok",
-                idempotency_key=idempotency_key,
-                tweet_count=len(posts),
-            )
-            return ToolEnvelope[PublisherOutputEnvelope](
-                ok=True,
-                value=PublisherOutputEnvelope(receipt=receipt),
-                cost=CostBreakdown(llm_usd=0.0, tools_usd=0.0, total_usd=0.0),
-                latency_ms=latency_ms,
-                idempotency_key=idempotency_key,
-                tool_name=self.name,
-                tool_version=self.version,
-            )
+            return self._run_dry_run(request, idempotency_key, t0)
 
         # Live publish: durable SideEffectLedger is the idempotency authority
         # (BR-11 / AT-105 crash-replay protection).
@@ -218,27 +495,61 @@ class XPublisher:
         ledger = get_ledger()
         if ledger.has(idempotency_key):
             logger.info("x_replay_suppressed", idempotency_key=idempotency_key)
-            return self._replayed_envelope(idempotency_key, ledger.get(idempotency_key))
+            replayed = self._replayed_envelope(idempotency_key, ledger.get(idempotency_key))
+            if replayed.value is not None and replayed.value.receipt.url:
+                self.last_tweet_urls = [replayed.value.receipt.url]
+            return replayed
 
         try:
             self._validate_request(request)
             if self._post_fn is not None:
                 result = await self._post_fn(request)
             else:
-                result = await self._post_via_tweepy(request)
+                result = await self._post_via_x_api_v2(request)
         except CredentialsMissingError:
             raise
+        except _XApiHttpError as exc:
+            logger.warning("x_publish_http_failed", status=exc.status_code, error=str(exc))
+            return self._error_envelope(
+                str(exc),
+                idempotency_key,
+                code=exc.error_code,
+                retryable=exc.retryable,
+            )
+        except XOAuthError as exc:
+            logger.warning("x_publish_oauth_failed", error=str(exc))
+            return self._error_envelope(
+                str(exc),
+                idempotency_key,
+                code="tool.publisher.x.auth_failed",
+                retryable=False,
+            )
         except Exception as exc:
             logger.warning("x_publish_failed", error=str(exc))
             return self._error_envelope(str(exc), idempotency_key, retryable=True)
 
         latency_ms = int(result.get("latency_ms", int((time.monotonic() - t0) * 1000)))
         tweet_id = str(result.get("tweet_id", ""))
-        url = result.get("url") or (f"https://x.com/i/web/status/{tweet_id}" if tweet_id else None)
+        raw_urls = result.get("tweet_urls")
+        tweet_urls = (
+            [str(u) for u in raw_urls if isinstance(u, str) and u.strip()]
+            if isinstance(raw_urls, list)
+            else []
+        )
+        url = (
+            result.get("url")
+            or (tweet_urls[0] if tweet_urls else None)
+            or (f"https://x.com/i/web/status/{tweet_id}" if tweet_id else None)
+        )
+        if not tweet_urls and url:
+            tweet_urls = [str(url)]
+        self.last_tweet_urls = tweet_urls
+        self.last_result = dict(result)
+
         receipt = PublishReceipt(
             platform="x",
             external_id=tweet_id or idempotency_key,
-            url=url,
+            url=str(url) if url else None,
             status="published",
             cost_usd=0.0,
             latency_ms=max(0, latency_ms),
@@ -258,82 +569,292 @@ class XPublisher:
         ledger.record(idempotency_key, "publisher.x", envelope.model_dump(mode="json"))
         return envelope
 
-    async def _post_via_tweepy(self, request: PublishRequest) -> dict[str, Any]:
-        """Publish an X thread via Tweepy v2 (with v1.1 media uploads if attached)."""
-        creds = self._resolve_credentials()
-        return await asyncio.to_thread(self._post_via_tweepy_sync, request, creds)
+    async def _upload_image_v2(
+        self,
+        client: httpx.AsyncClient,
+        auth: XWriteAuth,
+        path: Path,
+        mime_type: str,
+    ) -> str:
+        """Upload a single image to ``POST https://api.x.com/2/media/upload``."""
+        emit_activity(
+            "tool_call",
+            f"Uploading image {path.name} to X",
+            detail=mime_type,
+            meta={"tool": self.name, "media_kind": "image", "filename": path.name},
+        )
+        raw_bytes = await asyncio.to_thread(_read_file_bytes, path)
+        headers = auth.auth_headers("POST", X_MEDIA_UPLOAD_URL)
+        resp = await client.post(
+            X_MEDIA_UPLOAD_URL,
+            data={"media_category": "tweet_image", "media_type": mime_type},
+            files={"media": (path.name, raw_bytes, mime_type)},
+            headers=headers,
+        )
+        _raise_for_x_status(resp, context=f"X image upload ({path.name})")
+        payload = resp.json()
+        media_id = _extract_media_id(payload if isinstance(payload, dict) else {})
+        if not media_id:
+            msg = f"X API media upload returned no media_id for image '{path.name}'"
+            raise RuntimeError(msg)
+        emit_activity(
+            "tool_result",
+            f"Uploaded image {path.name} to X",
+            detail=f"media_id={media_id}",
+            meta={"tool": self.name, "media_id": media_id},
+        )
+        return media_id
 
-    @staticmethod
-    def _post_via_tweepy_sync(
-        request: PublishRequest,
-        creds: tuple[str, str, str, str, str | None],
-    ) -> dict[str, Any]:
-        """Synchronous Tweepy v2 thread posting executed inside a worker thread."""
-        import tweepy
+    async def _poll_video_status(
+        self,
+        client: httpx.AsyncClient,
+        auth: XWriteAuth,
+        media_id: str,
+        path: Path,
+        initial_info: dict[str, Any] | None,
+        *,
+        poll_timeout_s: float | None = None,
+    ) -> None:
+        """Poll ``GET /2/media/upload?command=STATUS`` until video processing finishes."""
+        timeout_s = poll_timeout_s if poll_timeout_s is not None else _VIDEO_POLL_TIMEOUT_S
+        processing_info = initial_info
+        poll_started = time.monotonic()
+        while processing_info is not None:
+            state = str(processing_info.get("state") or "").lower()
+            if state == "succeeded":
+                break
+            if state == "failed":
+                err_obj = processing_info.get("error")
+                err_detail = (
+                    str(err_obj.get("message") or err_obj.get("name") or "unknown error")
+                    if isinstance(err_obj, dict)
+                    else str(err_obj or "unknown error")
+                )
+                msg = f"X video processing failed for '{path.name}': {err_detail}"
+                raise RuntimeError(msg)
 
-        api_key, api_secret, access_token, access_token_secret, bearer_token = creds
-        t0 = time.monotonic()
+            if (time.monotonic() - poll_started) >= timeout_s:
+                msg = f"X video processing timed out after {int(timeout_s)}s for '{path.name}'"
+                raise TimeoutError(msg)
 
-        client = tweepy.Client(
-            bearer_token=bearer_token,
-            consumer_key=api_key,
-            consumer_secret=api_secret,
-            access_token=access_token,
-            access_token_secret=access_token_secret,
+            raw_wait = processing_info.get("check_after_secs", 2)
+            wait_s = max(0.0, min(float(raw_wait), _VIDEO_POLL_MAX_INTERVAL_S))
+            pct = processing_info.get("progress_percent")
+            emit_activity(
+                "tool_progress",
+                f"X processing video... ({state or 'in_progress'})",
+                detail=f"{pct}%" if pct is not None else path.name,
+                meta={"media_id": media_id, "state": state or "in_progress"},
+            )
+            await asyncio.sleep(wait_s)
+
+            status_params = {"command": "STATUS", "media_id": media_id}
+            status_headers = auth.auth_headers(
+                "GET",
+                X_MEDIA_UPLOAD_URL,
+                query_params=status_params,
+            )
+            status_resp = await client.get(
+                X_MEDIA_UPLOAD_URL,
+                params=status_params,
+                headers=status_headers,
+            )
+            _raise_for_x_status(status_resp, context=f"X video STATUS ({path.name})")
+            status_json = status_resp.json() if status_resp.content else {}
+            processing_info = _extract_processing_info(
+                status_json if isinstance(status_json, dict) else {}
+            )
+
+    async def _upload_video_v2(
+        self,
+        client: httpx.AsyncClient,
+        auth: XWriteAuth,
+        path: Path,
+        mime_type: str,
+        *,
+        chunk_bytes: int | None = None,
+        poll_timeout_s: float | None = None,
+    ) -> str:
+        """Upload a video via X API v2 chunked ``INIT``/``APPEND``/``FINALIZE``/``STATUS``."""
+        effective_chunk = chunk_bytes if chunk_bytes is not None else _VIDEO_CHUNK_BYTES
+        chunks, total_bytes = await asyncio.to_thread(_read_file_chunks, path, effective_chunk)
+        if total_bytes <= 0:
+            msg = f"Video file '{path.name}' is empty"
+            raise ValueError(msg)
+
+        emit_activity(
+            "tool_call",
+            f"Uploading video {path.name} to X",
+            detail=f"{total_bytes} bytes ({len(chunks)} chunk(s))",
+            meta={
+                "tool": self.name,
+                "media_kind": "video",
+                "filename": path.name,
+                "total_bytes": total_bytes,
+            },
         )
 
-        # Group attached local visual assets by target tweet index.
-        media_by_tweet: dict[int, list[Path]] = {}
-        if request.visuals is not None:
-            for asset in request.visuals.assets:
-                path = _file_uri_to_path(asset.uri)
-                if path is not None and path.is_file():
-                    idx = (
-                        asset.attached_tweet_index if asset.attached_tweet_index is not None else 0
-                    )
-                    media_by_tweet.setdefault(idx, []).append(path)
-
-        uploaded_ids_by_tweet: dict[int, list[str]] = {}
-        if media_by_tweet:
-            auth = tweepy.OAuth1UserHandler(api_key, api_secret, access_token, access_token_secret)
-            api_v1 = tweepy.API(auth)
-            for idx, paths in media_by_tweet.items():
-                media_ids: list[str] = []
-                for p in paths[:_MAX_MEDIA_PER_TWEET]:
-                    uploaded = api_v1.media_upload(filename=str(p))
-                    media_ids.append(str(uploaded.media_id))
-                if media_ids:
-                    uploaded_ids_by_tweet[idx] = media_ids
-
-        posts = request.draft.x_thread.thread_posts
-        tweet_ids: list[str] = []
-        reply_to_id: str | None = None
-
-        for idx, text in enumerate(posts):
-            kwargs: dict[str, Any] = {"text": text}
-            if reply_to_id is not None:
-                kwargs["in_reply_to_tweet_id"] = reply_to_id
-            if idx in uploaded_ids_by_tweet:
-                kwargs["media_ids"] = uploaded_ids_by_tweet[idx]
-            resp = client.create_tweet(**kwargs)
-            data = getattr(resp, "data", None) or {}
-            tid = (
-                str(data.get("id", "")) if isinstance(data, dict) else str(getattr(data, "id", ""))
-            )
-            if not tid:
-                msg = f"X API create_tweet returned no tweet id for post #{idx + 1}"
-                raise RuntimeError(msg)
-            tweet_ids.append(tid)
-            reply_to_id = tid
-
-        root_id = tweet_ids[0]
-        latency_ms = int((time.monotonic() - t0) * 1000)
-        return {
-            "tweet_id": root_id,
-            "tweet_ids": tweet_ids,
-            "url": f"https://x.com/i/web/status/{root_id}",
-            "latency_ms": latency_ms,
+        # 1. INIT
+        init_data = {
+            "command": "INIT",
+            "total_bytes": str(total_bytes),
+            "media_type": mime_type,
+            "media_category": "tweet_video",
         }
+        init_headers = auth.auth_headers("POST", X_MEDIA_UPLOAD_URL, body_params=init_data)
+        init_resp = await client.post(X_MEDIA_UPLOAD_URL, data=init_data, headers=init_headers)
+        _raise_for_x_status(init_resp, context=f"X video INIT ({path.name})")
+        init_json = init_resp.json()
+        media_id = _extract_media_id(init_json if isinstance(init_json, dict) else {})
+        if not media_id:
+            msg = f"X API video INIT returned no media_id for '{path.name}'"
+            raise RuntimeError(msg)
+
+        # 2. APPEND (< 4 MB binary chunks; multipart body excluded from OAuth 1.0a signature)
+        for seg_idx, chunk in enumerate(chunks):
+            emit_activity(
+                "tool_progress",
+                f"Uploading video chunk {seg_idx + 1}/{len(chunks)} to X...",
+                detail=path.name,
+                meta={"media_id": media_id, "segment_index": seg_idx, "total_chunks": len(chunks)},
+            )
+            append_headers = auth.auth_headers("POST", X_MEDIA_UPLOAD_URL)
+            append_resp = await client.post(
+                X_MEDIA_UPLOAD_URL,
+                data={
+                    "command": "APPEND",
+                    "media_id": media_id,
+                    "segment_index": str(seg_idx),
+                },
+                files={"media": (path.name, chunk, mime_type)},
+                headers=append_headers,
+            )
+            _raise_for_x_status(
+                append_resp,
+                context=f"X video APPEND segment {seg_idx} ({path.name})",
+            )
+
+        # 3. FINALIZE
+        fin_data = {"command": "FINALIZE", "media_id": media_id}
+        fin_headers = auth.auth_headers("POST", X_MEDIA_UPLOAD_URL, body_params=fin_data)
+        fin_resp = await client.post(X_MEDIA_UPLOAD_URL, data=fin_data, headers=fin_headers)
+        _raise_for_x_status(fin_resp, context=f"X video FINALIZE ({path.name})")
+        fin_json = fin_resp.json() if fin_resp.content else {}
+        processing_info = _extract_processing_info(fin_json if isinstance(fin_json, dict) else {})
+
+        # 4. STATUS polling (when X transcodes asynchronously)
+        await self._poll_video_status(
+            client,
+            auth,
+            media_id,
+            path,
+            processing_info,
+            poll_timeout_s=poll_timeout_s,
+        )
+
+        emit_activity(
+            "tool_result",
+            f"Uploaded video {path.name} to X",
+            detail=f"media_id={media_id}",
+            meta={"tool": self.name, "media_id": media_id},
+        )
+        return media_id
+
+    async def _post_via_x_api_v2(self, request: PublishRequest) -> dict[str, Any]:
+        """Publish an X thread with media attachments via native async X API v2."""
+        t0 = time.monotonic()
+        owns_client = self._http_client is None
+        client = (
+            self._http_client
+            if self._http_client is not None
+            else httpx.AsyncClient(timeout=_DEFAULT_HTTP_TIMEOUT_S)
+        )
+        try:
+            auth = await self._resolve_write_auth(client)
+            posts = list(request.draft.x_thread.thread_posts)
+
+            uploaded_ids_by_tweet: dict[int, list[str]] = {}
+            if request.visuals is not None and request.visuals.assets:
+                existing_assets, paths_by_id = await asyncio.to_thread(
+                    _filter_existing_assets,
+                    request.visuals.assets,
+                )
+                assigned = _assign_media_to_tweets(existing_assets, len(posts))
+                for tweet_idx, tweet_assets in assigned.items():
+                    media_ids: list[str] = []
+                    for asset in tweet_assets:
+                        path = paths_by_id[str(asset.asset_id)]
+                        if asset.kind == "video":
+                            media_id = await self._upload_video_v2(
+                                client,
+                                auth,
+                                path,
+                                asset.mime_type,
+                            )
+                        else:
+                            media_id = await self._upload_image_v2(
+                                client,
+                                auth,
+                                path,
+                                asset.mime_type,
+                            )
+                        media_ids.append(media_id)
+                    if media_ids:
+                        uploaded_ids_by_tweet[tweet_idx] = media_ids
+
+            tweet_ids: list[str] = []
+            reply_to_id: str | None = None
+            total = len(posts)
+
+            for idx, text in enumerate(posts):
+                emit_activity(
+                    "tool_progress",
+                    f"Posting tweet {idx + 1}/{total} to X...",
+                    detail=text[:80],
+                    meta={"tweet_index": idx, "total_tweets": total},
+                )
+                body: dict[str, Any] = {"text": text}
+                if reply_to_id is not None:
+                    body["reply"] = {"in_reply_to_tweet_id": reply_to_id}
+                if idx in uploaded_ids_by_tweet:
+                    body["media"] = {"media_ids": uploaded_ids_by_tweet[idx]}
+
+                headers = {
+                    **auth.auth_headers("POST", X_TWEETS_URL),
+                    "Content-Type": "application/json",
+                }
+                resp = await client.post(X_TWEETS_URL, json=body, headers=headers)
+                _raise_for_x_status(resp, context=f"X tweet #{idx + 1}/{total} publish")
+                resp_json = resp.json() if resp.content else {}
+                data = resp_json.get("data") if isinstance(resp_json, dict) else None
+                tid = str(data.get("id", "")).strip() if isinstance(data, dict) else ""
+                if not tid:
+                    msg = f"X API create_tweet returned no tweet id for post #{idx + 1}"
+                    raise RuntimeError(msg)
+                tweet_ids.append(tid)
+                reply_to_id = tid
+
+            tweet_urls = [_build_tweet_url(tid, auth.username) for tid in tweet_ids]
+            root_id = tweet_ids[0]
+            root_url = tweet_urls[0]
+            latency_ms = int((time.monotonic() - t0) * 1000)
+            emit_activity(
+                "tool_result",
+                f"Published {len(tweet_ids)} tweet(s) to X",
+                detail=root_url,
+                meta={"tweet_ids": tweet_ids, "tweet_urls": tweet_urls},
+            )
+            return {
+                "tweet_id": root_id,
+                "tweet_ids": tweet_ids,
+                "tweet_urls": tweet_urls,
+                "url": root_url,
+                "username": auth.username,
+                "latency_ms": latency_ms,
+            }
+        finally:
+            if owns_client:
+                await client.aclose()
 
     @staticmethod
     def _replayed_envelope(
@@ -354,13 +875,14 @@ class XPublisher:
         error: str,
         idempotency_key: str,
         *,
+        code: str = "tool.publisher.x.failed",
         retryable: bool = True,
     ) -> ToolEnvelope[PublisherOutputEnvelope]:
         """Build a structured failure ToolEnvelope."""
         return ToolEnvelope[PublisherOutputEnvelope](
             ok=False,
             error=ErrorEnvelope(
-                code="tool.publisher.x.failed",
+                code=code,
                 message=error,
                 severity="high",
                 retryable=retryable,

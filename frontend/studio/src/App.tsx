@@ -18,6 +18,7 @@ import { ResumeBanner } from './components/ResumeBanner';
 import { Sidebar } from './components/Sidebar';
 import { StoryboardCanvas } from './components/StoryboardCanvas';
 import { TopBar } from './components/TopBar';
+import { XConnectModal } from './components/XConnectModal';
 import { XThreadComposer } from './components/XThreadComposer';
 import { ZenLauncher } from './components/ZenLauncher';
 import {
@@ -47,6 +48,9 @@ import type {
   ToastNotice,
   VideoResolution,
   WorkspaceMode,
+  XConnectionStatus,
+  XOAuthStartResponse,
+  XVerifyResponse,
 } from './types';
 
 const PREFS_STORAGE_KEY = 'pred17ator-model-prefs';
@@ -181,6 +185,8 @@ export default function App() {
   const [loadingCatalog, setLoadingCatalog] = useState<boolean>(false);
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [xStatus, setXStatus] = useState<XConnectionStatus | null>(null);
+  const [xConnectModalOpen, setXConnectModalOpen] = useState<boolean>(false);
   const [campaigns, setCampaigns] = useState<CampaignSummary[]>([]);
   const [globalSpendUsd, setGlobalSpendUsd] = useState<number>(0);
   const [globalCapUsd, setGlobalCapUsd] = useState<number>(5.0);
@@ -345,6 +351,69 @@ export default function App() {
     }
   }, []);
 
+  const refreshXStatus = useCallback(async (): Promise<XConnectionStatus | null> => {
+    try {
+      const status = await api.getXStatus();
+      setXStatus(status);
+      return status;
+    } catch {
+      // Gracefully ignore 404/network error on older mocks
+      return null;
+    }
+  }, []);
+
+  const handleVerifyX = useCallback(async (): Promise<XVerifyResponse> => {
+    const result = await api.verifyXConnection();
+    setXStatus((prev) =>
+      prev
+        ? {
+            ...prev,
+            connected: result.ok,
+            auth_mode: result.auth_mode,
+            username: result.ok ? (result.username ?? prev.username) : null,
+            name: result.ok ? (result.name ?? prev.name) : null,
+            user_id: result.ok ? (result.user_id ?? prev.user_id) : null,
+          }
+        : {
+            connected: result.ok,
+            auth_mode: result.auth_mode,
+            username: result.username,
+            name: result.name,
+            user_id: result.user_id,
+            oauth2_client_configured: result.auth_mode === 'oauth2',
+            oauth1_configured: result.auth_mode === 'oauth1',
+            callback_url: 'http://127.0.0.1:8000/api/x/oauth/callback',
+            missing_env_vars: [],
+          },
+    );
+    if (result.ok) {
+      void api
+        .getXStatus()
+        .then((fresh) => {
+          setXStatus({
+            ...fresh,
+            connected: fresh.connected || result.ok,
+            auth_mode: fresh.auth_mode !== 'none' ? fresh.auth_mode : result.auth_mode,
+            username: fresh.username ?? result.username,
+            name: fresh.name ?? result.name,
+            user_id: fresh.user_id ?? result.user_id,
+          });
+        })
+        .catch(() => {});
+    }
+    return result;
+  }, []);
+
+  const handleStartXOAuth = useCallback(async (): Promise<XOAuthStartResponse> => {
+    return api.startXOAuth();
+  }, []);
+
+  const handleDisconnectX = useCallback(async (): Promise<void> => {
+    await api.disconnectX();
+    await refreshXStatus();
+    pushToast('info', 'Disconnected X OAuth 2.0 account');
+  }, [pushToast, refreshXStatus]);
+
   const handleUpdateGlobalCap = useCallback(
     async (nextCapUsd: number) => {
       setUpdatingGlobalCap(true);
@@ -431,12 +500,38 @@ export default function App() {
     [hydrateLiveFromDetail, pushToast, syncLocalPostsFromCampaign],
   );
 
-  // Initial boot: load health + campaign list + budget + active provider catalog + deep-linked ?campaign=
+  // Initial boot: load health + X status + campaign list + budget + catalog + OAuth callback params
   useEffect(() => {
     void api
       .health()
       .then(setHealth)
       .catch(() => {});
+    void refreshXStatus().then((status) => {
+      try {
+        const url = new URL(window.location.href);
+        const xConnectedParam = url.searchParams.get('x_connected');
+        const xErrorParam = url.searchParams.get('x_error');
+        if (xConnectedParam === '1') {
+          const handle = status?.username ? `@${status.username.replace(/^@/, '')}` : null;
+          pushToast(
+            'success',
+            handle
+              ? `Connected ${handle} — live X publishing ready`
+              : 'X account connected — live publishing ready',
+          );
+          url.searchParams.delete('x_connected');
+          url.searchParams.delete('x_error');
+          window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+        } else if (xErrorParam) {
+          pushToast('error', `X connection failed: ${xErrorParam}`);
+          url.searchParams.delete('x_connected');
+          url.searchParams.delete('x_error');
+          window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+        }
+      } catch {
+        // Ignore URL parsing errors
+      }
+    });
     void refreshCampaignList();
     void refreshBudget();
     void fetchProviderCatalog(modelPrefs.provider, false);
@@ -446,6 +541,13 @@ export default function App() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Refresh X connection status whenever XConnectModal opens
+  useEffect(() => {
+    if (xConnectModalOpen) {
+      void refreshXStatus();
+    }
+  }, [xConnectModalOpen, refreshXStatus]);
 
   // Ensure catalog is loaded whenever ModelSettingsModal opens
   useEffect(() => {
@@ -1291,6 +1393,8 @@ export default function App() {
           activeThreadId={activeThreadId}
           health={health}
           modelPrefs={modelPrefs}
+          xStatus={xStatus}
+          onOpenXConnect={() => setXConnectModalOpen(true)}
           onNewPost={handleNewPost}
           onSelectCampaign={handleSelectCampaign}
           onDeleteCampaign={handleDeleteCampaign}
@@ -1407,6 +1511,9 @@ export default function App() {
                 onSubmitReview={handleSubmitReview}
                 publishing={publishing}
                 onPublishClick={handlePublishClick}
+                xStatus={xStatus}
+                onOpenXConnect={() => setXConnectModalOpen(true)}
+                onNotify={pushToast}
               />
             </div>
           )}
@@ -1450,8 +1557,23 @@ export default function App() {
         posts={posts}
         mediaCount={activeCampaign?.media?.length ?? 0}
         publishing={publishing}
+        xStatus={xStatus}
+        onOpenXConnect={() => {
+          setPublishModalOpen(false);
+          setXConnectModalOpen(true);
+        }}
         onCancel={() => setPublishModalOpen(false)}
         onConfirmLivePublish={() => executePublish(false)}
+      />
+
+      {/* Obsidian & Brushed Gold X Account Connection Modal */}
+      <XConnectModal
+        open={xConnectModalOpen}
+        xStatus={xStatus}
+        onClose={() => setXConnectModalOpen(false)}
+        onVerify={handleVerifyX}
+        onStartOAuth={handleStartXOAuth}
+        onDisconnect={handleDisconnectX}
       />
 
       {/* Calm Toast Stack */}

@@ -27,8 +27,7 @@ import base64
 from datetime import UTC, datetime
 import io
 from pathlib import Path
-import sys
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -742,9 +741,12 @@ class TestXPublisherCoverage:
         assert env.error.retryable is False
         assert "is empty" in env.error.message
 
-    def test_post_via_tweepy_sync_uploads_media_and_handles_missing_tweet_id(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.asyncio
+    async def test_post_via_x_api_v2_uploads_media_and_handles_missing_tweet_id(
+        self, tmp_path: Path
     ) -> None:
+        import json
+
         img_file = tmp_path / "hero.png"
         img_file.write_bytes(_make_image_bytes("PNG"))
         draft = WriterOutput(
@@ -782,33 +784,37 @@ class TestXPublisherCoverage:
         )
 
         created_calls: list[dict[str, Any]] = []
-        fake_client = MagicMock()
+        return_empty_id = False
 
-        def _create_tweet(**kwargs: Any) -> SimpleNamespace:
-            created_calls.append(kwargs)
-            return SimpleNamespace(data={"id": f"tw-{len(created_calls)}"})
+        def _handler(request: httpx.Request) -> httpx.Response:
+            if str(request.url).endswith("/2/media/upload"):
+                return httpx.Response(200, json={"data": {"id": "98765"}})
+            if str(request.url).endswith("/2/tweets"):
+                payload = json.loads(request.content.decode("utf-8"))
+                created_calls.append(payload)
+                if return_empty_id:
+                    return httpx.Response(201, json={"data": {}})
+                return httpx.Response(201, json={"data": {"id": f"tw-{len(created_calls)}"}})
+            raise AssertionError(f"Unexpected URL: {request.url}")
 
-        fake_client.create_tweet.side_effect = _create_tweet
-        fake_api = MagicMock()
-        fake_api.media_upload.return_value = SimpleNamespace(media_id=98765)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
+            pub = XPublisher(
+                api_key="ak",  # pragma: allowlist secret
+                api_secret="as",  # noqa: S106  # pragma: allowlist secret
+                access_token="at",  # noqa: S106
+                access_token_secret="ats",  # noqa: S106  # pragma: allowlist secret
+                http_client=client,
+            )
+            res = await pub._post_via_x_api_v2(req)
+            assert res["tweet_id"] == "tw-1"
+            assert res["tweet_ids"] == ["tw-1", "tw-2"]
+            assert created_calls[0]["media"] == {"media_ids": ["98765"]}
+            assert created_calls[1]["reply"] == {"in_reply_to_tweet_id": "tw-1"}
 
-        fake_tweepy = ModuleType("tweepy")
-        fake_tweepy.Client = MagicMock(return_value=fake_client)  # type: ignore[attr-defined]
-        fake_tweepy.OAuth1UserHandler = MagicMock(return_value="auth")  # type: ignore[attr-defined]
-        fake_tweepy.API = MagicMock(return_value=fake_api)  # type: ignore[attr-defined]
-        monkeypatch.setitem(sys.modules, "tweepy", fake_tweepy)
-
-        creds = ("ak", "as", "at", "ats", "bt")
-        res = XPublisher._post_via_tweepy_sync(req, creds)
-        assert res["tweet_id"] == "tw-1"
-        assert res["tweet_ids"] == ["tw-1", "tw-2"]
-        assert created_calls[0]["media_ids"] == ["98765"]
-        assert created_calls[1]["in_reply_to_tweet_id"] == "tw-1"
-
-        # Missing tweet id raises RuntimeError
-        fake_client.create_tweet.side_effect = lambda **_kw: SimpleNamespace(data={})
-        with pytest.raises(RuntimeError, match="returned no tweet id"):
-            XPublisher._post_via_tweepy_sync(req, creds)
+            # Missing tweet id raises RuntimeError
+            return_empty_id = True
+            with pytest.raises(RuntimeError, match="returned no tweet id"):
+                await pub._post_via_x_api_v2(req)
 
 
 # ---------------------------------------------------------------------------

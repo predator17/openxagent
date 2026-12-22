@@ -25,6 +25,7 @@ ImageBackground = Literal["auto", "opaque", "transparent"]
 ImageOutputFormat = Literal["png", "jpeg", "webp"]
 VideoFps = Literal[24, 30, 60]
 XSearchBackendStatus = Literal["grok", "x_api", "none"]
+XAuthMode = Literal["oauth2", "oauth1", "none"]
 CatalogModality = Literal["reasoning", "image", "video"]
 CampaignMode = Literal["thread", "single"]
 MediaKind = Literal["image", "video"]
@@ -153,6 +154,44 @@ class HealthResponse(APIModel):
     x_configured: bool
     x_search_backend: XSearchBackendStatus = "grok"
     grok_x_search_model: str = DEFAULT_GROK_X_SEARCH_MODEL
+
+
+class XConnectionStatusResponse(APIModel):
+    """Payload returned by ``GET /api/x/status``."""
+
+    connected: bool
+    auth_mode: XAuthMode
+    username: str | None = None
+    name: str | None = None
+    user_id: str | None = None
+    oauth2_client_configured: bool = False
+    oauth1_configured: bool = False
+    callback_url: str = ""
+    missing_env_vars: list[str] = Field(default_factory=list)
+
+
+class XVerifyResponse(APIModel):
+    """Payload returned by ``POST /api/x/verify``."""
+
+    ok: bool
+    auth_mode: XAuthMode
+    username: str | None = None
+    name: str | None = None
+    user_id: str | None = None
+    error: str | None = None
+
+
+class XOAuthStartResponse(APIModel):
+    """Payload returned by ``GET /api/x/oauth/start``."""
+
+    authorize_url: str
+    state: str
+
+
+class XOAuthDisconnectResponse(APIModel):
+    """Payload returned by ``POST /api/x/disconnect``."""
+
+    disconnected: bool
 
 
 class CatalogDefaultsInfo(APIModel):

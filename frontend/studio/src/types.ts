@@ -487,6 +487,36 @@ export interface StreamEventMessage {
   timestamp?: string;
 }
 
+export interface XConnectionStatus {
+  connected: boolean;
+  auth_mode: 'oauth2' | 'oauth1' | 'none';
+  username: string | null;
+  name: string | null;
+  user_id: string | null;
+  oauth2_client_configured: boolean;
+  oauth1_configured: boolean;
+  callback_url: string;
+  missing_env_vars: string[];
+}
+
+export interface XVerifyResponse {
+  ok: boolean;
+  auth_mode: 'oauth2' | 'oauth1' | 'none';
+  username: string | null;
+  name: string | null;
+  user_id: string | null;
+  error: string | null;
+}
+
+export interface XOAuthStartResponse {
+  authorize_url: string;
+  state: string;
+}
+
+export interface XDisconnectResponse {
+  disconnected: boolean;
+}
+
 export interface ToastNotice {
   id: string;
   kind: 'info' | 'success' | 'warning' | 'error';

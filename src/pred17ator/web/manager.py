@@ -15,6 +15,8 @@ import os
 from pathlib import Path
 import platform
 import re
+import secrets
+import time
 from typing import TYPE_CHECKING, Protocol, cast
 from uuid import UUID, uuid4
 
@@ -23,6 +25,8 @@ from langgraph.types import Command
 import structlog
 
 if TYPE_CHECKING:
+    import httpx
+
     from pred17ator.graph.state import GraphState
     from pred17ator.llm.gateway import LLMGateway
 
@@ -38,6 +42,19 @@ from pred17ator.models.visual import VisualAsset, VisualOutput
 from pred17ator.models.writer import WriterOutput, XThreadAdaptation
 from pred17ator.observability.cost import CostTracker
 from pred17ator.tools.notifications import generate_hmac_token, verify_hmac_token
+from pred17ator.tools.publishing.x_oauth import (
+    XOAuth2TokenRecord,
+    XTokenStore,
+    build_authorize_url,
+    exchange_code_for_tokens,
+    generate_pkce_pair,
+    get_oauth2_client_credentials,
+    has_x_write_credentials,
+    missing_oauth1_env_vars,
+    resolve_x_oauth2_redirect_uri,
+    resolve_x_token_store_path,
+    verify_x_credentials,
+)
 from pred17ator.web.schemas import (
     DEFAULT_BUDGET_CAP_USD,
     DEFAULT_GROK_X_SEARCH_MODEL,
@@ -98,8 +115,13 @@ from pred17ator.web.schemas import (
     StreamFrame,
     ThinkingLevel,
     TopicAlternativeItem,
+    XAuthMode,
+    XConnectionStatusResponse,
+    XOAuthDisconnectResponse,
+    XOAuthStartResponse,
     XSearchBackendStatus,
     XThreadDetail,
+    XVerifyResponse,
     default_models_for_provider,
     utc_now_iso,
 )
@@ -151,6 +173,8 @@ _MAX_STORED_EVENTS = 500
 _MAX_ACTIVITY_LOG_ITEMS = 150
 _MAX_LIVE_THINKING_CHARS = 24_000
 _WS_QUEUE_MAXSIZE = 512
+_X_OAUTH_STATE_TTL_S = 600.0
+_X_OAUTH_MAX_PENDING = 64
 _INTERRUPTED_RESTART_MSG = "Interrupted by server restart — ready to resume from last checkpoint"
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _CREATE_CAMPAIGNS_TABLE_SQL = """
@@ -203,6 +227,10 @@ class PublishExecutionError(Exception):
         """Initialise with a human-readable message and machine error code."""
         super().__init__(message)
         self.code = code
+
+
+class XOAuthConfigurationError(Exception):
+    """Raised when X OAuth 2.0 PKCE is unconfigured or receives an invalid state."""
 
 
 # ---------------------------------------------------------------------------
@@ -280,20 +308,11 @@ def _resolve_provider_api_key(provider: ProviderName) -> str | None:
 
 
 def _default_env_status() -> tuple[bool, bool, bool]:
-    """Detect OpenRouter, Direct Gemini, and X credentials without reading secrets."""
+    """Detect OpenRouter, Direct Gemini, and X write credentials without reading secrets."""
     openrouter_ok = _resolve_openrouter_key() is not None
     gemini_ok = _resolve_gemini_key() is not None
-    x_access_secret = os.getenv("PRED17_X_ACCESS_TOKEN_SECRET") or os.getenv(
-        "PRED17_X_ACCESS_SECRET"
-    )
-    x_oauth1 = bool(
-        os.getenv("PRED17_X_API_KEY")
-        and os.getenv("PRED17_X_API_SECRET")
-        and os.getenv("PRED17_X_ACCESS_TOKEN")
-        and x_access_secret
-    )
-    x_oauth2 = bool(os.getenv("PRED17_X_OAUTH2_ACCESS_TOKEN"))
-    return openrouter_ok, gemini_ok, (x_oauth1 or x_oauth2)
+    x_ok = has_x_write_credentials()
+    return openrouter_ok, gemini_ok, x_ok
 
 
 def _unpack_env_status(
@@ -1106,6 +1125,9 @@ class CampaignManager:
         hmac_verifier: Callable[[str, str | None], bool] | None = None,
         env_status_fn: EnvStatusFn | None = None,
         catalog_service: ModelCatalogProtocol | None = None,
+        x_token_store_path: Path | str | None = None,
+        x_token_store: XTokenStore | None = None,
+        x_http_client: httpx.AsyncClient | None = None,
     ) -> None:
         """Initialise the manager without performing disk I/O until ``startup()``."""
         self._campaigns_db_path = str(campaigns_db_path)
@@ -1126,8 +1148,25 @@ class CampaignManager:
         self._safety_evaluator = safety_evaluator
         self._generate_hmac = hmac_generator or generate_hmac_token
         self._verify_hmac = hmac_verifier or verify_hmac_token
+        self._custom_env_status_fn = env_status_fn is not None
         self._env_status_fn = env_status_fn or _default_env_status
         self._catalog_service: ModelCatalogProtocol | None = catalog_service
+
+        if x_token_store is not None:
+            self._x_token_store = x_token_store
+        elif x_token_store_path is not None:
+            self._x_token_store = XTokenStore(x_token_store_path)
+        elif self._campaigns_db_path == ":memory:":
+            self._x_token_store = XTokenStore(":memory:")
+        elif self._campaigns_db_path != "campaigns.sqlite":
+            self._x_token_store = XTokenStore(
+                Path(self._campaigns_db_path).parent / "x_tokens.sqlite"
+            )
+        else:
+            self._x_token_store = XTokenStore(resolve_x_token_store_path())
+        self._x_http_client: httpx.AsyncClient | None = x_http_client
+        self._x_pending_oauth: dict[str, tuple[str, str, float]] = {}
+        self._x_verified_profile: tuple[XAuthMode, str | None, str | None, str | None] | None = None
 
         self._db: aiosqlite.Connection | None = None
         self._db_lock = asyncio.Lock()
@@ -1250,6 +1289,8 @@ class CampaignManager:
         self._graphs.clear()
         self._subscribers.clear()
         self._thinking_node.clear()
+        self._x_pending_oauth.clear()
+        self._x_token_store.close()
 
         if self._checkpointer_init_task is not None:
             with suppress(asyncio.CancelledError, Exception):
@@ -1650,6 +1691,8 @@ class CampaignManager:
         """Return runtime version, default models/thinking level, and credential readiness."""
         await self._ensure_started()
         openrouter_ok, gemini_ok, x_ok = _unpack_env_status(self._env_status_fn())
+        if not self._custom_env_status_fn:
+            x_ok = has_x_write_credentials(self._x_token_store)
         default_provider: ProviderName = DEFAULT_PROVIDER
         default_thinking: ThinkingLevel = DEFAULT_THINKING_LEVEL
         configured_x_backend = "auto"
@@ -1704,6 +1747,172 @@ class CampaignManager:
             x_search_backend=active_x_backend,
             grok_x_search_model=grok_x_model,
         )
+
+    def _prune_pending_x_oauth(self) -> None:
+        """Drop expired OAuth 2.0 PKCE pending states."""
+        now = time.monotonic()
+        expired = [
+            st
+            for st, (_v, _r, created) in self._x_pending_oauth.items()
+            if (now - created) > _X_OAUTH_STATE_TTL_S
+        ]
+        for st in expired:
+            self._x_pending_oauth.pop(st, None)
+
+    async def get_x_status(self) -> XConnectionStatusResponse:
+        """Return current X User-Context publishing readiness and OAuth setup metadata."""
+        await self._ensure_started()
+        client_id, _ = get_oauth2_client_credentials()
+        oauth2_client_configured = bool(client_id)
+        missing_oauth1 = missing_oauth1_env_vars()
+        oauth1_configured = not missing_oauth1
+        callback_url = resolve_x_oauth2_redirect_uri()
+
+        stored = self._x_token_store.load()
+        env_oauth2 = (
+            os.getenv("PRED17_X_OAUTH2_ACCESS_TOKEN") or os.getenv("X_OAUTH2_ACCESS_TOKEN") or ""
+        ).strip()
+
+        connected = False
+        auth_mode: XAuthMode = "none"
+        username: str | None = None
+        name: str | None = None
+        user_id: str | None = None
+
+        if stored is not None and stored.access_token.strip():
+            connected = True
+            auth_mode = "oauth2"
+            username = stored.username
+            name = stored.name
+            user_id = stored.user_id
+        elif env_oauth2:
+            connected = True
+            auth_mode = "oauth2"
+            if self._x_verified_profile and self._x_verified_profile[0] == "oauth2":
+                _, user_id, username, name = self._x_verified_profile
+        elif oauth1_configured:
+            connected = True
+            auth_mode = "oauth1"
+            if self._x_verified_profile and self._x_verified_profile[0] == "oauth1":
+                _, user_id, username, name = self._x_verified_profile
+
+        missing_vars: list[str] = []
+        if not oauth2_client_configured:
+            missing_vars.append("PRED17_X_OAUTH2_CLIENT_ID")
+        missing_vars.extend(missing_oauth1)
+
+        return XConnectionStatusResponse(
+            connected=connected,
+            auth_mode=auth_mode,
+            username=username,
+            name=name,
+            user_id=user_id,
+            oauth2_client_configured=oauth2_client_configured,
+            oauth1_configured=oauth1_configured,
+            callback_url=callback_url,
+            missing_env_vars=missing_vars,
+        )
+
+    async def verify_x_connection(self) -> XVerifyResponse:
+        """Verify live X User-Context credentials against ``GET /2/users/me``."""
+        await self._ensure_started()
+        res = await verify_x_credentials(
+            token_store=self._x_token_store,
+            http_client=self._x_http_client,
+        )
+        if res.ok:
+            self._x_verified_profile = (res.auth_mode, res.user_id, res.username, res.name)
+        return XVerifyResponse(
+            ok=res.ok,
+            auth_mode=res.auth_mode,
+            username=res.username,
+            name=res.name,
+            user_id=res.user_id,
+            error=res.error,
+        )
+
+    async def start_x_oauth(self) -> XOAuthStartResponse:
+        """Start an X OAuth 2.0 PKCE browser authorization flow."""
+        await self._ensure_started()
+        client_id, _ = get_oauth2_client_credentials()
+        if not client_id:
+            msg = (
+                "X OAuth 2.0 is not configured: set PRED17_X_OAUTH2_CLIENT_ID in .env "
+                "and register the callback URL in the X Developer Portal."
+            )
+            raise XOAuthConfigurationError(msg)
+
+        self._prune_pending_x_oauth()
+        if len(self._x_pending_oauth) >= _X_OAUTH_MAX_PENDING:
+            oldest = next(iter(self._x_pending_oauth))
+            self._x_pending_oauth.pop(oldest, None)
+
+        code_verifier, code_challenge = generate_pkce_pair()
+        state = secrets.token_urlsafe(24)
+        redirect_uri = resolve_x_oauth2_redirect_uri()
+        self._x_pending_oauth[state] = (code_verifier, redirect_uri, time.monotonic())
+        authorize_url = build_authorize_url(
+            client_id=client_id,
+            redirect_uri=redirect_uri,
+            state=state,
+            code_challenge=code_challenge,
+        )
+        return XOAuthStartResponse(authorize_url=authorize_url, state=state)
+
+    async def complete_x_oauth_callback(
+        self,
+        *,
+        code: str,
+        state: str,
+    ) -> XOAuth2TokenRecord:
+        """Exchange PKCE code, fetch ``@username``, and persist OAuth 2.0 tokens."""
+        await self._ensure_started()
+        self._prune_pending_x_oauth()
+        pending = self._x_pending_oauth.pop(state, None)
+        if pending is None:
+            msg = "Invalid or expired OAuth state parameter. Please click 'Connect with X' again."
+            raise XOAuthConfigurationError(msg)
+
+        code_verifier, redirect_uri, _ = pending
+        client_id, client_secret = get_oauth2_client_credentials()
+        if not client_id:
+            msg = "PRED17_X_OAUTH2_CLIENT_ID is not configured."
+            raise XOAuthConfigurationError(msg)
+
+        record = await exchange_code_for_tokens(
+            code=code,
+            code_verifier=code_verifier,
+            redirect_uri=redirect_uri,
+            client_id=client_id,
+            client_secret=client_secret,
+            http_client=self._x_http_client,
+        )
+        verified = await verify_x_credentials(
+            oauth2_access_token=record.access_token,
+            http_client=self._x_http_client,
+        )
+        enriched = XOAuth2TokenRecord(
+            access_token=record.access_token,
+            refresh_token=record.refresh_token,
+            expires_at=record.expires_at,
+            scope=record.scope,
+            user_id=verified.user_id if verified.ok else None,
+            username=verified.username if verified.ok else None,
+            name=verified.name if verified.ok else None,
+            updated_at=record.updated_at,
+        )
+        saved = self._x_token_store.save(enriched)
+        if verified.ok:
+            self._x_verified_profile = ("oauth2", saved.user_id, saved.username, saved.name)
+        return saved
+
+    async def disconnect_x(self) -> XOAuthDisconnectResponse:
+        """Clear stored X OAuth 2.0 User-Context tokens."""
+        await self._ensure_started()
+        self._x_token_store.clear()
+        if self._x_verified_profile and self._x_verified_profile[0] == "oauth2":
+            self._x_verified_profile = None
+        return XOAuthDisconnectResponse(disconnected=True)
 
     async def list_campaigns(self) -> CampaignListResponse:
         """Return all persisted campaigns ordered newest first plus global budget totals."""
@@ -2970,7 +3179,7 @@ class CampaignManager:
                 "done",
                 node="publisher",
                 message="Published to X",
-                data={"status": "published", "url": receipt.url},
+                data={"status": "published", "url": receipt.url, "tweet_urls": receipt.tweet_urls},
             )
         else:
             self._emit_event(
@@ -4279,19 +4488,25 @@ class CampaignManager:
         )
         payload = PublisherInput(request=request)
 
-        init_params = inspect.signature(x_pub_cls.__init__).parameters
         pub_kwargs: dict[str, object] = {}
-        if "allow_stub" in init_params:
-            pub_kwargs["allow_stub"] = False
+        if isinstance(x_pub_cls, type):
+            init_params = inspect.signature(x_pub_cls.__init__).parameters
+            if "allow_stub" in init_params:
+                pub_kwargs["allow_stub"] = False
+            if "token_store" in init_params:
+                pub_kwargs["token_store"] = self._x_token_store
+            if "http_client" in init_params and self._x_http_client is not None:
+                pub_kwargs["http_client"] = self._x_http_client
         publisher = x_pub_cls(**pub_kwargs)  # type: ignore[arg-type]
 
         try:
-            envelope = await publisher(payload, idempotency_key=idempotency_key)
+            with activity_scope(self._make_activity_callback(campaign), node="publisher"):
+                envelope = await publisher(payload, idempotency_key=idempotency_key)
         except Exception as exc:
             if creds_err_cls is not None and isinstance(exc, creds_err_cls):
                 msg = (
                     "X API credentials are not configured. "
-                    "Set PRED17_X_* environment variables or use Dry-Run mode."
+                    "Connect your X account via OAuth 2.0, set PRED17_X_* keys, or use Dry-Run."
                 )
                 raise PublishExecutionError(msg, code="credentials_missing") from exc
             msg = f"X publish failed: {exc}"
@@ -4311,4 +4526,7 @@ class CampaignManager:
         if parsed is None:
             msg = "XPublisher returned an invalid receipt"
             raise PublishExecutionError(msg)
+        pub_tweet_urls = getattr(publisher, "last_tweet_urls", None)
+        if not dry_run and isinstance(pub_tweet_urls, list) and pub_tweet_urls:
+            parsed.tweet_urls = [str(u) for u in pub_tweet_urls if isinstance(u, str) and u.strip()]
         return parsed

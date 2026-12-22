@@ -10,7 +10,17 @@ Env-var overrides (prefix ``PRED17_``):
     * ``PRED17_THINKING_LEVEL``             — ``minimal``..``max`` (default ``max``)
     * ``PRED17_OPENROUTER_API_KEY``         — OpenRouter API key
     * ``PRED17_GEMINI_API_KEY``             — Direct Google Gemini API key
-    * ``PRED17_X_BEARER_TOKEN``             — X API v2 bearer token (search)
+    * ``PRED17_X_BEARER_TOKEN``             — X API v2 bearer token (search only)
+    * ``PRED17_X_API_KEY``                  — X OAuth 1.0a consumer API key
+    * ``PRED17_X_API_SECRET``               — X OAuth 1.0a consumer API secret
+    * ``PRED17_X_ACCESS_TOKEN``             — X OAuth 1.0a user access token
+    * ``PRED17_X_ACCESS_TOKEN_SECRET``      — X OAuth 1.0a user access token secret
+    * ``PRED17_X_OAUTH2_CLIENT_ID``         — X OAuth 2.0 PKCE app client ID
+    * ``PRED17_X_OAUTH2_CLIENT_SECRET``     — X OAuth 2.0 PKCE app client secret (optional)
+    * ``PRED17_X_OAUTH2_ACCESS_TOKEN``      — Optional env-injected OAuth 2.0 user token
+    * ``PRED17_X_OAUTH2_REFRESH_TOKEN``     — Optional env-injected OAuth 2.0 refresh token
+    * ``PRED17_X_OAUTH2_REDIRECT_URI``      — OAuth 2.0 callback URI (defaults from ``base_url``)
+    * ``PRED17_X_TOKEN_STORE_PATH``         — SQLite path for X OAuth 2.0 tokens
     * ``PRED17_GROK_X_SEARCH_MODEL``        — default ``x-ai/grok-4.7``
     * ``PRED17_X_SEARCH_BACKEND``           — ``auto`` (default) | ``grok`` | ``x_api``
     * ``PRED17_COST_CAP_USD``               — per-run cost ceiling (default ``5.0``)
@@ -64,6 +74,16 @@ class Settings(BaseSettings):
     openrouter_api_key: str = Field(default="", repr=False)
     gemini_api_key: str = Field(default="", repr=False)
     x_bearer_token: str = Field(default="", repr=False)
+    x_api_key: str = Field(default="", repr=False)
+    x_api_secret: str = Field(default="", repr=False)
+    x_access_token: str = Field(default="", repr=False)
+    x_access_token_secret: str = Field(default="", repr=False)
+    x_oauth2_client_id: str = Field(default="", repr=False)
+    x_oauth2_client_secret: str = Field(default="", repr=False)
+    x_oauth2_access_token: str = Field(default="", repr=False)
+    x_oauth2_refresh_token: str = Field(default="", repr=False)
+    x_oauth2_redirect_uri: str = ""
+    x_token_store_path: str = "x_tokens.sqlite"  # noqa: S105
     grok_x_search_model: str = "x-ai/grok-4.7"
     x_search_backend: XSearchBackend = "auto"
     cost_cap_usd: float = 5.0
@@ -79,6 +99,14 @@ class Settings(BaseSettings):
     chroma_path: str = "./chroma_data"
     cost_ledger_path: str = "cost_ledger.sqlite"
     checkpointer: CheckpointerConfig = CheckpointerConfig()
+
+    @property
+    def resolved_x_oauth2_redirect_uri(self) -> str:
+        """Return explicit OAuth 2.0 redirect URI or derive it dynamically from ``base_url``."""
+        explicit = self.x_oauth2_redirect_uri.strip()
+        if explicit:
+            return explicit
+        return f"{self.base_url.rstrip('/')}/api/x/oauth/callback"
 
 
 def resolve_openrouter_api_key(settings: Settings | None = None) -> str | None:

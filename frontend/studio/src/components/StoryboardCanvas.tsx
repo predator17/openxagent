@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Download,
   Film,
   Image as ImageIcon,
   Loader2,
@@ -476,30 +477,48 @@ export function StoryboardCanvas({
             </div>
           )}
 
-          {/* Obsidian-Gold Model & Spec Chips Overlay */}
+          {/* Obsidian-Gold Model & Spec Chips Overlay + 1-Click Media Download */}
           {!creatingNew && activeAsset && (
-            <div
-              data-testid="storyboard-asset-specs"
-              className="absolute top-3 left-3 flex max-w-[92%] flex-wrap items-center gap-1.5"
-            >
-              <span className="rounded-full border border-[#D4AF37]/30 bg-[#08080A]/85 px-2.5 py-1 text-[11px] font-medium text-[#E8C96D] backdrop-blur-sm">
-                {activeAsset.kind === 'video' ? `${videoModelLabel} · MP4` : 'Nano Banana 3'}
-              </span>
-              {activeSpecChips.map((chip) => (
-                <span
-                  key={chip}
-                  className={`rounded-full border px-2 py-0.5 font-mono text-[10.5px] font-medium backdrop-blur-sm tabular-nums ${
-                    chip === 'Audio ON'
-                      ? 'border-[#34D399]/35 bg-[#08080A]/85 text-[#34D399]'
-                      : chip === 'Muted'
-                        ? 'border-[#F59E0B]/35 bg-[#08080A]/85 text-[#F59E0B]'
-                        : 'border-[var(--border-strong)] bg-[#08080A]/85 text-[#F6F4EF]'
-                  }`}
-                >
-                  {chip}
+            <>
+              <div
+                data-testid="storyboard-asset-specs"
+                className="absolute top-3 left-3 flex max-w-[calc(100%-124px)] flex-wrap items-center gap-1.5"
+              >
+                <span className="rounded-full border border-[#D4AF37]/30 bg-[#08080A]/85 px-2.5 py-1 text-[11px] font-medium text-[#E8C96D] backdrop-blur-sm">
+                  {activeAsset.kind === 'video' ? `${videoModelLabel} · MP4` : 'Nano Banana 3'}
                 </span>
-              ))}
-            </div>
+                {activeSpecChips.map((chip) => (
+                  <span
+                    key={chip}
+                    className={`rounded-full border px-2 py-0.5 font-mono text-[10.5px] font-medium backdrop-blur-sm tabular-nums ${
+                      chip === 'Audio ON'
+                        ? 'border-[#34D399]/35 bg-[#08080A]/85 text-[#34D399]'
+                        : chip === 'Muted'
+                          ? 'border-[#F59E0B]/35 bg-[#08080A]/85 text-[#F59E0B]'
+                          : 'border-[var(--border-strong)] bg-[#08080A]/85 text-[#F6F4EF]'
+                    }`}
+                  >
+                    {chip}
+                  </span>
+                ))}
+              </div>
+
+              <a
+                href={activeAsset.url}
+                download={
+                  activeAsset.filename ||
+                  `pred17ator-${activeAsset.asset_id}.${
+                    activeAsset.kind === 'video' ? 'mp4' : activeAsset.output_format || 'png'
+                  }`
+                }
+                data-testid="storyboard-download-asset-btn"
+                title="Download media for manual X posting"
+                className="absolute top-3 right-3 inline-flex items-center gap-1 rounded-full border border-[#D4AF37]/35 bg-[#08080A]/85 px-2.5 py-1 text-[11px] font-medium text-[#E8C96D] backdrop-blur-sm transition-colors hover:border-[#D4AF37]/70 hover:bg-[#15151B]/95"
+              >
+                <Download className="h-3 w-3" aria-hidden="true" />
+                <span>Download</span>
+              </a>
+            </>
           )}
         </div>
 

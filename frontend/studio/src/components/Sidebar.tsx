@@ -1,7 +1,12 @@
 import { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { formatRelativeTime, formatShortModelName } from '../api';
-import type { CampaignSummary, HealthResponse, StudioModelPreferences } from '../types';
+import type {
+  CampaignSummary,
+  HealthResponse,
+  StudioModelPreferences,
+  XConnectionStatus,
+} from '../types';
 
 interface SidebarProps {
   open: boolean;
@@ -9,6 +14,8 @@ interface SidebarProps {
   activeThreadId: string | null;
   health: HealthResponse | null;
   modelPrefs: StudioModelPreferences;
+  xStatus: XConnectionStatus | null;
+  onOpenXConnect: () => void;
   onNewPost: () => void;
   onSelectCampaign: (threadId: string) => void;
   onDeleteCampaign: (threadId: string) => Promise<void>;
@@ -57,6 +64,8 @@ export function Sidebar({
   activeThreadId,
   health,
   modelPrefs,
+  xStatus,
+  onOpenXConnect,
   onNewPost,
   onSelectCampaign,
   onDeleteCampaign,
@@ -219,12 +228,32 @@ export function Sidebar({
               </span>
             );
           })()}
-          <span
-            className="shrink-0 text-[11px] opacity-80"
-            title={health?.x_configured ? 'X API credentials configured' : 'Dry-Run mode ready'}
+          <button
+            type="button"
+            data-testid="sidebar-x-status-btn"
+            onClick={onOpenXConnect}
+            className={`inline-flex max-w-[112px] shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+              xStatus?.connected
+                ? 'text-[#34D399] hover:bg-[#34D399]/10'
+                : 'text-[#E8C96D] hover:bg-[#D4AF37]/12'
+            }`}
+            title={
+              xStatus?.connected
+                ? 'X account connected — click to manage'
+                : 'Connect X account for live publishing'
+            }
           >
-            {health?.x_configured ? 'X Live' : 'X Dry-Run'}
-          </span>
+            {xStatus?.connected && (
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#34D399]" aria-hidden="true" />
+            )}
+            <span className="truncate">
+              {xStatus?.connected
+                ? xStatus.username
+                  ? `@${xStatus.username.replace(/^@/, '')}`
+                  : 'X Connected'
+                : 'Connect X'}
+            </span>
+          </button>
         </div>
       </div>
     </aside>

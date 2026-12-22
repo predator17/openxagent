@@ -12,9 +12,10 @@ Covers:
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import httpx
 import pytest
 
 if TYPE_CHECKING:
@@ -181,7 +182,7 @@ class TestXPublisherLive:
         assert recovered.value.receipt.external_id == "recovered-002"
 
     @pytest.mark.asyncio
-    async def test_tweepy_v2_thread_and_v1_media_upload(self, tmp_path: Path) -> None:
+    async def test_x_api_v2_thread_and_media_upload(self, tmp_path: Path) -> None:
         img_file = tmp_path / "hero.png"
         img_file.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
 
@@ -210,32 +211,38 @@ class TestXPublisherLive:
             ),
         )
 
-        mock_client = MagicMock()
-        mock_client.create_tweet.side_effect = [
-            MagicMock(data={"id": "1001"}),
-            MagicMock(data={"id": "1002"}),
-        ]
-        mock_api_v1 = MagicMock()
-        mock_api_v1.media_upload.return_value = MagicMock(media_id="media_999")
+        import json
 
-        fake_tweepy = MagicMock()
-        fake_tweepy.Client.return_value = mock_client
-        fake_tweepy.API.return_value = mock_api_v1
+        media_uploads = 0
+        tweet_calls: list[dict[str, Any]] = []
 
-        pub = XPublisher(
-            api_key="k",
-            api_secret="s",  # noqa: S106
-            access_token="t",  # noqa: S106
-            access_token_secret="ts",  # noqa: S106  # pragma: allowlist secret
-        )
-        with patch.dict("sys.modules", {"tweepy": fake_tweepy}):
+        def _handler(request: httpx.Request) -> httpx.Response:
+            nonlocal media_uploads
+            assert request.headers.get("Authorization", "").startswith("OAuth ")
+            if str(request.url).endswith("/2/media/upload"):
+                media_uploads += 1
+                return httpx.Response(200, json={"data": {"id": "media_999"}})
+            if str(request.url).endswith("/2/tweets"):
+                payload = json.loads(request.content.decode("utf-8"))
+                tweet_calls.append(payload)
+                return httpx.Response(201, json={"data": {"id": f"100{len(tweet_calls)}"}})
+            raise AssertionError(f"Unexpected URL: {request.url}")
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
+            pub = XPublisher(
+                api_key="k",
+                api_secret="s",  # noqa: S106
+                access_token="t",  # noqa: S106
+                access_token_secret="ts",  # noqa: S106  # pragma: allowlist secret
+                http_client=client,
+            )
             env = await pub(
                 _make_input(
                     dry_run=False,
                     posts=["Hook tweet 1/2", "Detail tweet 2/2"],
                     visuals=visuals,
                 ),
-                idempotency_key="x:tweepy:0",
+                idempotency_key="x:v2:0",
             )
 
         assert env.ok is True
@@ -243,9 +250,11 @@ class TestXPublisherLive:
         assert env.value.receipt.status == "published"
         assert env.value.receipt.external_id == "1001"
         assert env.value.receipt.url == "https://x.com/i/web/status/1001"
-        mock_api_v1.media_upload.assert_called_once_with(filename=str(img_file))
-        assert mock_client.create_tweet.call_count == 2
-        first_call = mock_client.create_tweet.call_args_list[0].kwargs
-        second_call = mock_client.create_tweet.call_args_list[1].kwargs
-        assert first_call["media_ids"] == ["media_999"]
-        assert second_call["in_reply_to_tweet_id"] == "1001"
+        assert pub.last_tweet_urls == [
+            "https://x.com/i/web/status/1001",
+            "https://x.com/i/web/status/1002",
+        ]
+        assert media_uploads == 1
+        assert len(tweet_calls) == 2
+        assert tweet_calls[0]["media"] == {"media_ids": ["media_999"]}
+        assert tweet_calls[1]["reply"] == {"in_reply_to_tweet_id": "1001"}

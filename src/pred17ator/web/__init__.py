@@ -10,6 +10,7 @@ from pred17ator.web.manager import (
     HmacVerificationError,
     MediaGenerationError,
     PublishExecutionError,
+    XOAuthConfigurationError,
 )
 from pred17ator.web.schemas import (
     ActivityLogItem,
@@ -34,6 +35,10 @@ from pred17ator.web.schemas import (
     ResumeCampaignRequest,
     ReviewRequest,
     SelectTopicRequest,
+    XConnectionStatusResponse,
+    XOAuthDisconnectResponse,
+    XOAuthStartResponse,
+    XVerifyResponse,
 )
 
 __all__ = [
@@ -67,5 +72,10 @@ __all__ = [
     "ResumeCampaignRequest",
     "ReviewRequest",
     "SelectTopicRequest",
+    "XConnectionStatusResponse",
+    "XOAuthConfigurationError",
+    "XOAuthDisconnectResponse",
+    "XOAuthStartResponse",
+    "XVerifyResponse",
     "create_app",
 ]

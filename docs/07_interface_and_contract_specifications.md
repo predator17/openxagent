@@ -1,5 +1,5 @@
-<!-- Doc version: 2.3 · Last updated: 2026-12-22 · Status: Production-synced (Round 5 · On-Demand Safety Verification & Human Review Approval for Paused/Capped Drafts) · Owner: Lead Engineer / Architect · Source of truth: src/pred17ator/models/*.py + src/pred17ator/graph/{state,checkpointer}.py + src/pred17ator/llm/{_gateway_types,catalog,gateway}.py + src/pred17ator/tools/search/grok_x_search.py + src/pred17ator/web/{routes,schemas,manager}.py -->
-<!-- v2.3 changelog: Documented Round 5 POST /api/campaigns/{thread_id}/review fail-closed on-demand safety verification & human approval support for capped/interrupted/failed drafts with existing x_thread.posts (SafetyAgent low-thinking pass, $0.15 per-thread allowance when under global cap, injectable safety_evaluator, and 402/409 gating). -->
+<!-- Doc version: 2.4 · Last updated: 2026-12-22 · Status: Production-synced (Round 6 · Native Async X API v2 Publisher, OAuth 2.0 PKCE + OAuth 1.0a Auth, XTokenStore & /api/x/* Endpoints) · Owner: Lead Engineer / Architect · Source of truth: src/pred17ator/models/*.py + src/pred17ator/graph/{state,checkpointer}.py + src/pred17ator/llm/{_gateway_types,catalog,gateway}.py + src/pred17ator/tools/search/grok_x_search.py + src/pred17ator/tools/publishing/{x,x_oauth}.py + src/pred17ator/web/{routes,schemas,manager}.py -->
+<!-- v2.4 changelog: Documented Round 6 native async httpx X API v2 publisher (/2/media/upload single-shot images + chunked INIT/APPEND/FINALIZE/STATUS MP4 videos, POST /2/tweets reply chaining, smart video/image separation), dual OAuth 2.0 PKCE + RFC 5849 OAuth 1.0a auth, lazy SQLite XTokenStore (0o600), and /api/x/{status,verify,oauth/start,oauth/callback,disconnect} FastAPI routes. -->
 
 # Interface & Contract Specifications — `pred17ator`
 
@@ -600,7 +600,7 @@ class Tool(Protocol, Generic[In_, Out_]):
 | `x.search` (`GrokXSearchClient` / `XSearchTool`) | `XSearchInput` | `XSearchOutput` | `query` (1..512), `mode: "keyword"\|"semantic"`, `max_results` (1..100), `hits: list[XSearchHit]`. Default backend (`PRED17_X_SEARCH_BACKEND="auto"`) uses **`GrokXSearchClient`** (`x-ai/grok-4.7` via `POST https://openrouter.ai/api/v1/responses` with server tool `openrouter:web_search` `engine="native"` + `x_search`, `reasoning={"effort":"low"}`, `max_output_tokens=2000`, `max_tool_calls=2`), parsing JSON + `url_citation` annotations into `XSearchHit`, enforcing pre-flight `check_budget()`, and recording authoritative `usage.cost` (with automatic 401/403 failover from X API v2 to Grok). |
 | `openrouter.image`, `gemini.image`, `llm.image_gen` | `ImageGenInput` | `ImageGenOutput` | `prompt`, `reference_image_uris` (max 14), `aspect_ratio` (all 14 Nano Banana 3 ratios: `1:1\|16:9\|9:16\|4:5\|3:4\|4:3\|3:2\|2:3\|21:9\|5:4\|1:4\|4:1\|1:8\|8:1`), `resolution` (`512\|1K\|2K\|4K\|8K`, default `"1K"`), `background` (`auto\|opaque\|transparent`), `output_format` (`png\|jpeg\|webp`, default `"png"`), `output_quality` (`50..100`, default `92`), `style_preset`, `negative_prompt`, `seed`, `kind="image"` -> `asset: VisualAsset` |
 | `openrouter.video`, `gemini.video`, `ffmpeg.video` | `VideoGenInput` \| `ImageGenInput` | `ImageGenOutput` | `kind="video"`, `resolution` (`360p\|480p\|720p\|1080p\|4K`, default `"720p"`), `aspect_ratio` (`16:9\|9:16\|1:1\|4:3\|3:4\|21:9`), `duration_s` (`3..30s`, default `4.0`), `generate_audio` (`bool`, default `True`; omitted on Omni always-on audio, forwarded on Veo 3.1), `audio_prompt`, `fps` (`24\|30\|60`, default `24` w/ optional ffmpeg resample), `camera_motion`, `negative_prompt`, `seed`, `person_generation` -> `asset: VisualAsset` |
-| `publisher.x` | `PublisherInput` | `PublisherOutputEnvelope` | `request: PublishRequest` -> `receipt: PublishReceipt` |
+| `publisher.x` (`XPublisher`) | `PublisherInput` | `PublisherOutputEnvelope` | `request: PublishRequest` -> `receipt: PublishReceipt` (+ `last_tweet_urls`). Native async `httpx` X API v2: `POST /2/media/upload` (single-shot images + chunked `<4 MB` `INIT`/`APPEND`/`FINALIZE`/`STATUS` `.mp4` videos) & `POST /2/tweets` chained replies; `_assign_media_to_tweets` enforces `1 video OR 1–4 images` per tweet; authenticates via OAuth 2.0 PKCE (`XTokenStore` auto-refresh) → OAuth 1.0a HMAC-SHA1 (never App-Only bearer). |
 | `safety.moderate` | `SafetyModerationInput` | `SafetyModerationOutput` | `text`, `images[]`, `target_platform="x"`, `language` -> `output: SafetyOutput` |
 | `clip.similarity` | `ClipSimilarityInput` | `ClipSimilarityOutput` | `candidate_uri`, `reference_uris` (1..10) -> `cosine_avg`, `cosine_per_ref`, `passed` (`>= 0.85`) |
 | `memory.upsert`, `memory.query` | `MemoryUpsertInput` / `MemoryQueryInput` | `MemoryQueryOutput` | `field ∈ {draft_text, visual_references, performance_metrics, user_feedback_history, style_keywords}`, `pii_redacted: bool` |
@@ -692,7 +692,12 @@ All REST routes are mounted under `/api` (`src/pred17ator/web/routes.py`) with s
 
 | Method & Path | Request Schema / Query | Response Schema | Status / Error Codes |
 |---------------|------------------------|-----------------|----------------------|
-| `GET /api/health` | — | `HealthResponse` (`python`, `default_provider`, `default_thinking_level`, `models`, `providers`, `*_configured`, `x_search_backend`, `grok_x_search_model`) | `200` |
+| `GET /api/health` | — | `HealthResponse` (`python`, `default_provider`, `default_thinking_level`, `models`, `providers`, `*_configured`, `x_configured` [real OAuth 2.0 or 4-key OAuth 1.0a readiness], `x_search_backend`, `grok_x_search_model`) | `200` |
+| `GET /api/x/status` | — | `XConnectionStatusResponse` (`connected`, `auth_mode`, `username`, `name`, `user_id`, `oauth2_client_configured`, `oauth1_configured`, `callback_url`, `missing_env_vars[]`) | `200` |
+| `POST /api/x/verify` | — | `XVerifyResponse` (`ok`, `auth_mode`, `username`, `name`, `user_id`, `error` — live check via `GET https://api.x.com/2/users/me`) | `200` |
+| `GET /api/x/oauth/start` | — | `XOAuthStartResponse` (`authorize_url`, `state` — generates PKCE S256 verifier/challenge & CSRF state) | `200`, `400` |
+| `GET /api/x/oauth/callback` | `?code=...&state=...` (or `?error=...&error_description=...`) | `302 Found` redirect to `/?x_connected=1` (after exchanging PKCE code, fetching `/2/users/me`, and persisting tokens in `XTokenStore`) or `/?x_error=<reason>` | `302` |
+| `POST /api/x/disconnect` | — | `XOAuthDisconnectResponse` (`disconnected: bool` — clears stored OAuth 2.0 tokens in `XTokenStore`) | `200` |
 | `GET /api/providers/models` | `?provider=openrouter\|gemini&refresh=false` | `ProviderModelsResponse` (live/cached/curated reasoning, image, video lists + capability metadata + defaults) | `200`, `422` |
 | `GET /api/budget` | — | `BudgetResponse` (`global_spend_usd`, `global_cap_usd`, `by_modality`, `by_model`, `calls[]`) | `200` |
 | `PATCH /api/budget/cap` | `BudgetCapUpdateRequest` (`global_cap_usd: float`, `gt=0.0, le=500.0`) | `BudgetResponse` (updates & durably persists global cap in `cost_ledger.sqlite` `budget_settings`) | `200`, `422` |
@@ -792,8 +797,51 @@ class ActivityStreamEvent(APIModel):
 - **Context Propagation (`pred17ator.models.activity`):** `activity_scope(callback, *, node=None)` and `activity_node(node)` propagate an async-safe `ContextVar` listener across `LLMGateway`, `XSearchTool`, image/video adapters, and all 10 automated agents without introducing upward import dependencies (`import-linter` 2/2 kept). When an active listener is present, `LLMGateway` enables `stream=True` with `stream_options={"include_usage": True}`, emitting throttled `thinking_delta` and `token_delta` frames while preserving exact billing via final-chunk `usage.cost` / `_hidden_params["response_cost"]`.
 - **WebSocket Initial `snapshot` Frame:** On connection to `WS /api/campaigns/{thread_id}/stream`, the server immediately transmits `{"type": "snapshot", "data": {"status", "active_node", "last_completed_node", "resumable", "x_search_degraded", "live_thinking", "activity_log", "cost", "cost_usd"}}` so browsers catch up instantaneously without HTTP polling.
 
+#### 20b.3 X OAuth 2.0 PKCE, OAuth 1.0a, `XTokenStore` & Native Async X API v2 Publishing (`tools/publishing/{x_oauth,x}.py`, `web/schemas.py`)
+
+```python
+XAuthMode = Literal["oauth2", "oauth1", "none"]
+
+class XConnectionStatusResponse(APIModel):
+    connected: bool
+    auth_mode: XAuthMode
+    username: str | None = None
+    name: str | None = None
+    user_id: str | None = None
+    oauth2_client_configured: bool = False
+    oauth1_configured: bool = False
+    callback_url: str = ""
+    missing_env_vars: list[str] = Field(default_factory=list)
+
+class XVerifyResponse(APIModel):
+    ok: bool
+    auth_mode: XAuthMode
+    username: str | None = None
+    name: str | None = None
+    user_id: str | None = None
+    error: str | None = None
+
+class XOAuthStartResponse(APIModel):
+    authorize_url: str
+    state: str
+
+class XOAuthDisconnectResponse(APIModel):
+    disconnected: bool
+```
+
+- **`XTokenStore` (`tools/publishing/x_oauth.py`):** Lazy-creating SQLite store (`x_tokens.sqlite`, enforced `0o600` file mode on creation, table `x_oauth2_tokens` constrained to `id = 1`) storing `XOAuth2TokenRecord` (`access_token`, `refresh_token`, `expires_at`, `scope`, `user_id`, `username`, `name`, `updated_at`) with redacted `__repr__` so secret material is never printed in logs or tracebacks.
+- **Credential Resolution Priority (`resolve_x_write_auth`):**
+  1. Valid or auto-refreshable **OAuth 2.0 User-Context** token from `XTokenStore` or `PRED17_X_OAUTH2_ACCESS_TOKEN` (PKCE S256 scopes `tweet.read tweet.write users.read media.write offline.access`; refreshes automatically when within `120s` of expiry using `refresh_token` + `PRED17_X_OAUTH2_CLIENT_ID` and optional `PRED17_X_OAUTH2_CLIENT_SECRET`).
+  2. **OAuth 1.0a 4-key User Context** (`PRED17_X_API_KEY`, `PRED17_X_API_SECRET`, `PRED17_X_ACCESS_TOKEN`, `PRED17_X_ACCESS_TOKEN_SECRET`, with unprefixed `X_*` fallbacks) signed via RFC 5849 HMAC-SHA1 `build_oauth1_header()` (excluding JSON and `multipart/form-data` bodies per RFC 5849 §3.4.1.3.1).
+  3. **NEVER** falls back to App-Only `PRED17_X_BEARER_TOKEN` for live writes; missing write credentials raise `CredentialsMissingError` (`HTTP 400`, `code="credentials_missing"`).
+- **Native Async X API v2 Publishing (`tools/publishing/x.py::XPublisher`):**
+  - **Images (`image/png`, `image/jpeg`, `image/webp`, `image/gif`):** Single-shot `POST https://api.x.com/2/media/upload` (`multipart/form-data`, `media_category="tweet_image"`).
+  - **Videos (`video/mp4`):** 4-phase chunked upload against `https://api.x.com/2/media/upload` — `INIT` (`media_category="tweet_video"`), `APPEND` (`2 MiB` segments strictly `< 4 MB`), `FINALIZE`, and `STATUS` polling until `processing_info.state == "succeeded"` (bounded by `180s` timeout).
+  - **Smart Media/Tweet Separation (`_assign_media_to_tweets`):** Strictly enforces X's rule that each tweet attaches **either** `1` video **or** `1–4` images (never both), reassigning conflicting images to subsequent non-video tweets or dropping gracefully on single-tweet conflicts (skipping unsupported `image/svg+xml`).
+  - **Thread Chaining & Telemetry:** Posts sequentially via `POST https://api.x.com/2/tweets` (`reply.in_reply_to_tweet_id` chaining + `media.media_ids`), emits live `activity_scope` progress events (`tool_call`/`tool_progress`/`tool_result`), maps HTTP `401`/`402`/`403`/`429` into actionable user errors, and records every published tweet URL into `XPublisher.last_tweet_urls` and `PublishReceiptItem.tweet_urls`.
+
 **HTTP Exception Mapping (`web/routes.py::_raise_http`):**
-- `CampaignNotFoundError` → `404` · `CampaignConflictError` → `409` · `CampaignValidationError` → `422` · `HmacVerificationError` → `403` · **`CampaignBudgetError` → `402 Payment Required`** · `MediaGenerationError` → `502` · `PublishExecutionError` → `400` (`credentials_missing`) or `502`.
+- `CampaignNotFoundError` → `404` · `CampaignConflictError` → `409` · `CampaignValidationError` → `422` · `HmacVerificationError` → `403` · **`CampaignBudgetError` → `402 Payment Required`** · `MediaGenerationError` → `502` · `PublishExecutionError` → `400` (`credentials_missing`) or `502` · `XOAuthConfigurationError` → `400`.
 
 ---
 
@@ -849,8 +897,8 @@ ERROR_CODES: frozenset[str] = frozenset({
 All contracts are verified offline in CI (`uv run pytest`) across:
 - `tests/unit/models/test_*.py` (15 suites covering every model, validator, `StrictModel`, and `ERROR_CODES`).
 - `tests/unit/graph/test_state.py`, `test_cycle_bounds.py`, `test_builder.py` (38-field `GraphState`, BR-02 single-writer enforcement, reducer invariants, 13-value `NextNode`).
-- `tests/unit/web/test_web_api.py` (all REST, HMAC, Range media, WebSocket, and `GET /api/providers/models` schemas).
-- `tests/unit/tools/test_openrouter_media.py` & `tests/unit/llm/test_gateway*.py` (Dual-Provider adapters, Thinking Level clamping, `<thinking>` stripping, `$5.00` cap).
+- `tests/unit/web/test_web_api.py` & `tests/unit/web/test_x_oauth_routes.py` (all REST, `/api/x/*` OAuth PKCE & verify/disconnect, HMAC, Range media, WebSocket, and `GET /api/providers/models` schemas).
+- `tests/unit/tools/test_openrouter_media.py`, `test_x_oauth.py`, `test_x_publisher.py` & `tests/unit/llm/test_gateway*.py` (Dual-Provider adapters, native async X API v2 image/chunked-video publishing & OAuth 2.0/1.0a signing, Thinking Level clamping, `<thinking>` stripping, `$5.00` cap).
 
 ---
 
@@ -875,7 +923,7 @@ All contracts are verified offline in CI (`uv run pytest`) across:
 | Fail-closed X `SafetyOutput` (`x_policy`) | §11 | `src/pred17ator/models/safety.py` |
 | 13-value `RoutingDecision` (`$5.00` cap) | §12 | `src/pred17ator/models/routing.py` |
 | Dual-Provider `VisualAsset` (Nano Banana 3 / Omni 1.2 Flash) | §14, §19 | `src/pred17ator/models/visual.py`, `models/tools.py` |
-| Dry-Run + Live X `PublishReceipt` | §15 | `src/pred17ator/models/publisher.py` |
+| Dry-Run + Live Async X API v2 `PublishReceipt`, `XTokenStore` & `/api/x/*` OAuth 2.0 PKCE / 1.0a | §15, §19, §20b.3 | `src/pred17ator/models/publisher.py`, `tools/publishing/{x,x_oauth}.py`, `web/routes.py` |
 | `TopicSelectionDecision` & HMAC `HumanCheckpointDecision` | §17 | `src/pred17ator/models/user.py` |
 | Dual-Provider `LLMRequest` (`max` thinking) & `ModelCatalogService` | §20 | `src/pred17ator/llm/_gateway_types.py`, `llm/catalog.py` |
 | Hybrid X Studio REST / Resume / Range / WebSocket API & Activity Bus | §20b | `src/pred17ator/web/{routes,schemas,manager}.py`, `models/activity.py` |
@@ -907,4 +955,4 @@ curl -s http://127.0.0.1:8000/openapi.json | head -n 40
 - **`NextNode`:** 13-value `Literal` including `"topic_checkpoint"`.
 - **`ProviderModelCatalog`:** Live/cached/curated reasoning, image, and video catalog returned by `ModelCatalogService` and `GET /api/providers/models`.
 
-<!-- End of Document #7 — Interface & Contract Specifications v2.3 -->
+<!-- End of Document #7 — Interface & Contract Specifications v2.4 -->
