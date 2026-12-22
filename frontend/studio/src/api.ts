@@ -19,6 +19,7 @@ import type {
   XDisconnectResponse,
   XOAuthStartOptions,
   XOAuthStartResponse,
+  XSaveCredentialsRequest,
   XVerifyResponse,
 } from './types';
 
@@ -418,6 +419,12 @@ export const api = {
     request<XConnectionStatus>('/api/x/oauth/complete', {
       method: 'POST',
       body: JSON.stringify({ callback_url: callbackUrl }),
+    }),
+
+  saveXCredentials: (payload: XSaveCredentialsRequest): Promise<XConnectionStatus> =>
+    request<XConnectionStatus>('/api/x/credentials', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   disconnectX: (): Promise<XDisconnectResponse> =>

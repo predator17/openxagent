@@ -24,8 +24,6 @@ _DEFAULT_CORS_ORIGINS = [
     "http://127.0.0.1:5173",
     "http://localhost:8000",
     "http://127.0.0.1:8000",
-    "http://lvh.me:8000",
-    "http://localtest.me:8000",
 ]
 _PLACEHOLDER_HTML = """<!doctype html>
 <html lang="en">

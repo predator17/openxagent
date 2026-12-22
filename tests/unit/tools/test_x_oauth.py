@@ -20,6 +20,7 @@ from pred17ator.tools.publishing.x_oauth import (
     X_TOKEN_URL,
     X_TWITTER_AUTHORIZE_URL,
     X_USERS_ME_URL,
+    XOAuth1CredentialRecord,
     XOAuth2TokenRecord,
     XOAuthConfigurationError,
     XOAuthError,
@@ -260,6 +261,102 @@ class TestXTokenStore:
         finally:
             store.close()
 
+    def test_oauth1_store_roundtrip_redaction_chmod_and_clear_both_tables(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        db_file = tmp_path / "oauth1" / "x_tokens.sqlite"
+        store = XTokenStore(db_file)
+
+        assert store.load_oauth1() is None
+        assert not db_file.exists()
+        assert store.clear_oauth1() is False
+
+        with pytest.raises(ValueError, match="non-empty"):
+            store.save_oauth1(
+                api_key="ak-only",  # pragma: allowlist secret
+                api_secret="",
+                access_token="at-only",  # noqa: S106
+                access_token_secret="ats-only",  # noqa: S106  # pragma: allowlist secret
+            )
+        assert not db_file.exists()
+
+        saved = store.save_oauth1(
+            api_key="oa1-key-one",  # pragma: allowlist secret
+            api_secret="oa1-sec-one",  # noqa: S106  # pragma: allowlist secret
+            access_token="oa1-tok-one",  # noqa: S106
+            access_token_secret="oa1-tsec-one",  # noqa: S106  # pragma: allowlist secret
+            user_id="303",
+            username="direct_user",
+            name="Direct User",
+        )
+        assert db_file.is_file()
+        assert (db_file.stat().st_mode & 0o777) == 0o600
+        assert saved.is_complete is True
+
+        rendered = repr(saved)
+        for secret in ("oa1-key-one", "oa1-sec-one", "oa1-tok-one", "oa1-tsec-one"):
+            assert secret not in rendered
+        assert "direct_user" in rendered
+
+        loaded = store.load_oauth1()
+        assert loaded is not None
+        assert (
+            loaded.api_key,
+            loaded.api_secret,
+            loaded.access_token,
+            loaded.access_token_secret,
+        ) == ("oa1-key-one", "oa1-sec-one", "oa1-tok-one", "oa1-tsec-one")
+        assert loaded.user_id == "303"
+        assert loaded.username == "direct_user"
+        assert loaded.name == "Direct User"
+        assert has_x_write_credentials(store) is True
+
+        # Save an OAuth 2.0 record alongside OAuth 1.0a; clear() MUST wipe BOTH tables
+        store.save(access_token="oa2-alongside", username="oa2_user")  # noqa: S106
+        assert store.load() is not None
+        assert store.load_oauth1() is not None
+
+        assert store.clear() is True
+        assert store.load() is None
+        assert store.load_oauth1() is None
+        assert store.clear() is False
+
+        # Individual clear_oauth1 leaves OAuth 2.0 intact
+        store.save(access_token="oa2-keep", username="keep_me")  # noqa: S106
+        store.save_oauth1(
+            XOAuth1CredentialRecord(
+                api_key="k2",  # pragma: allowlist secret
+                api_secret="s2",  # noqa: S106  # pragma: allowlist secret
+                access_token="t2",  # noqa: S106
+                access_token_secret="ts2",  # noqa: S106  # pragma: allowlist secret
+            )
+        )
+        assert store.clear_oauth1() is True
+        assert store.load_oauth1() is None
+        assert store.load() is not None
+        assert store.clear_oauth2() is True
+        assert store.load() is None
+
+    def test_oauth1_memory_store_roundtrip(self) -> None:
+        store = XTokenStore(":memory:")
+        try:
+            assert store.load_oauth1() is None
+            store.save_oauth1(
+                api_key="mk",  # pragma: allowlist secret
+                api_secret="ms",  # noqa: S106  # pragma: allowlist secret
+                access_token="mt",  # noqa: S106
+                access_token_secret="mts",  # noqa: S106  # pragma: allowlist secret
+                username="mem_oa1",
+            )
+            loaded = store.load_oauth1()
+            assert loaded is not None
+            assert loaded.username == "mem_oa1"
+            assert store.clear() is True
+            assert store.load_oauth1() is None
+        finally:
+            store.close()
+
 
 class TestPKCEAndTokenExchange:
     """OAuth 2.0 PKCE S256 generation, authorize URL, code exchange, and refresh."""
@@ -468,6 +565,97 @@ class TestCredentialResolutionAndVerify:
         assert has_x_write_credentials() is True
 
     @pytest.mark.asyncio
+    async def test_credential_priority_oauth2_then_stored_oauth1_then_env_oauth1(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # Set env OAuth 1.0a (priority 3)
+        monkeypatch.setenv("PRED17_X_API_KEY", "env-k")
+        monkeypatch.setenv("PRED17_X_API_SECRET", "env-s")
+        monkeypatch.setenv("PRED17_X_ACCESS_TOKEN", "env-t")
+        monkeypatch.setenv("PRED17_X_ACCESS_TOKEN_SECRET", "env-ts")
+
+        store = XTokenStore(tmp_path / "prio.sqlite")
+        # Save stored OAuth 1.0a (priority 2) + stored OAuth 2.0 (priority 1)
+        store.save_oauth1(
+            api_key="db-k",  # pragma: allowlist secret
+            api_secret="db-s",  # noqa: S106  # pragma: allowlist secret
+            access_token="db-t",  # noqa: S106
+            access_token_secret="db-ts",  # noqa: S106  # pragma: allowlist secret
+            user_id="22",
+            username="db_oa1_user",
+        )
+        store.save(access_token="db-oa2-tok", username="db_oa2_user")  # noqa: S106
+
+        # Priority 1: OAuth 2.0 wins over stored OAuth 1.0a and env OAuth 1.0a
+        auth1 = await resolve_x_write_auth(token_store=store)
+        assert auth1 is not None
+        assert auth1.mode == "oauth2"
+        assert auth1.oauth2_access_token == "db-oa2-tok"  # noqa: S105
+
+        # Remove OAuth 2.0 -> Priority 2: stored OAuth 1.0a wins over env OAuth 1.0a
+        assert store.clear_oauth2() is True
+        auth2 = await resolve_x_write_auth(token_store=store)
+        assert auth2 is not None
+        assert auth2.mode == "oauth1"
+        assert auth2.api_key == "db-k"  # pragma: allowlist secret
+        assert auth2.username == "db_oa1_user"
+
+        # Remove stored OAuth 1.0a -> Priority 3: env OAuth 1.0a used
+        assert store.clear_oauth1() is True
+        auth3 = await resolve_x_write_auth(token_store=store)
+        assert auth3 is not None
+        assert auth3.mode == "oauth1"
+        assert auth3.api_key == "env-k"  # pragma: allowlist secret
+
+        # Explicit 4-key OAuth 1.0a args (token_store=None) take precedence over env OAuth 2.0
+        # so pre-save verification always tests the submitted OAuth 1.0a keys!
+        monkeypatch.setenv("PRED17_X_OAUTH2_ACCESS_TOKEN", "unrelated-env-oa2")
+        auth_explicit = await resolve_x_write_auth(
+            api_key="new-k",  # pragma: allowlist secret
+            api_secret="new-s",  # noqa: S106  # pragma: allowlist secret
+            access_token="new-t",  # noqa: S106
+            access_token_secret="new-ts",  # noqa: S106  # pragma: allowlist secret
+        )
+        assert auth_explicit is not None
+        assert auth_explicit.mode == "oauth1"
+        assert auth_explicit.api_key == "new-k"  # pragma: allowlist secret
+
+    @pytest.mark.asyncio
+    async def test_verify_x_credentials_enriches_stored_oauth1_record(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        store = XTokenStore(tmp_path / "oa1_verify.sqlite")
+        store.save_oauth1(
+            api_key="vk",  # pragma: allowlist secret
+            api_secret="vs",  # noqa: S106  # pragma: allowlist secret
+            access_token="vt",  # noqa: S106
+            access_token_secret="vts",  # noqa: S106  # pragma: allowlist secret
+        )
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            assert str(request.url) == X_USERS_ME_URL
+            auth_h = request.headers.get("Authorization", "")
+            assert auth_h.startswith("OAuth ")
+            assert 'oauth_consumer_key="vk"' in auth_h
+            return httpx.Response(
+                200,
+                json={"data": {"id": "888", "username": "stored_oa1", "name": "Stored OA1"}},
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
+            res = await verify_x_credentials(token_store=store, http_client=client)
+
+        assert res == (True, "oauth1", "888", "stored_oa1", "Stored OA1", None)
+        refreshed = store.load_oauth1()
+        assert refreshed is not None
+        assert refreshed.user_id == "888"
+        assert refreshed.username == "stored_oa1"
+        assert refreshed.name == "Stored OA1"
+
+    @pytest.mark.asyncio
     async def test_verify_x_credentials_oauth2_and_oauth1_and_errors(
         self,
         tmp_path: Path,
@@ -601,7 +789,7 @@ class TestProxyWiringAndLoopbackValidation:
         rec = await exchange_code_for_tokens(
             code="c1",
             code_verifier="v1",
-            redirect_uri="http://lvh.me:8000/api/x/oauth/callback",
+            redirect_uri="http://127.0.0.1:8000/api/x/oauth/callback",
             client_id="cid-1",
         )
         assert rec.access_token == "proxied-tok"  # noqa: S105
@@ -664,7 +852,7 @@ class TestProxyWiringAndLoopbackValidation:
 
         url = build_authorize_url(
             client_id="cid-123",
-            redirect_uri="http://lvh.me:8000/api/x/oauth/callback",
+            redirect_uri="http://127.0.0.1:8000/api/x/oauth/callback",
             state="st-1",
             code_challenge="ch-1",
             scopes=DEFAULT_X_OAUTH2_SCOPES_NO_MEDIA,
@@ -673,12 +861,12 @@ class TestProxyWiringAndLoopbackValidation:
         assert url.startswith(f"{X_TWITTER_AUTHORIZE_URL}?")
         qs = parse_qs(urlparse(url).query)
         assert qs["scope"] == [DEFAULT_X_OAUTH2_SCOPES_NO_MEDIA]
-        assert qs["redirect_uri"] == ["http://lvh.me:8000/api/x/oauth/callback"]
+        assert qs["redirect_uri"] == ["http://127.0.0.1:8000/api/x/oauth/callback"]
 
         with pytest.raises(XOAuthConfigurationError, match="auth_host"):
             build_authorize_url(
                 client_id="cid-123",
-                redirect_uri="http://lvh.me:8000/api/x/oauth/callback",
+                redirect_uri="http://127.0.0.1:8000/api/x/oauth/callback",
                 state="st-1",
                 code_challenge="ch-1",
                 auth_host="evil.com",  # type: ignore[arg-type]
@@ -688,9 +876,8 @@ class TestProxyWiringAndLoopbackValidation:
         for valid in (
             "http://localhost:8000/api/x/oauth/callback",
             "http://127.0.0.1:8000/api/x/oauth/callback",
-            "http://lvh.me:8000/api/x/oauth/callback",
-            "http://localtest.me:8000/api/x/oauth/callback",
-            "  http://lvh.me:5173/api/x/oauth/callback  ",
+            "  http://localhost:5173/api/x/oauth/callback  ",
+            "  http://127.0.0.1:5173/api/x/oauth/callback  ",
         ):
             assert validate_loopback_redirect_uri(valid) == valid.strip()
 
@@ -698,18 +885,20 @@ class TestProxyWiringAndLoopbackValidation:
         custom = "https://studio.example.com/api/x/oauth/callback"
         assert validate_loopback_redirect_uri(custom, allowed_configured=custom) == custom
 
-        # Reject all open-redirect, scheme, path, userinfo, query, and malformed URIs
+        # Reject third-party wildcard DNS domains (lvh.me / localtest.me) plus open redirects
         for invalid in (
             "",
             "   ",
+            "http://lvh.me:8000/api/x/oauth/callback",
+            "http://localtest.me:8000/api/x/oauth/callback",
             "https://studio.example.com/api/x/oauth/callback",
             "https://localhost:8000/api/x/oauth/callback",
             "http://evil.com/api/x/oauth/callback",
             "http://localhost.evil.com/api/x/oauth/callback",
-            "http://lvh.me:8000/api/x/oauth/callback/",
-            "http://lvh.me:8000/other/path",
-            "http://lvh.me:8000/api/x/oauth/callback?next=https://evil.com",
-            "http://lvh.me:8000/api/x/oauth/callback#frag",
+            "http://localhost:8000/api/x/oauth/callback/",
+            "http://localhost:8000/other/path",
+            "http://127.0.0.1:8000/api/x/oauth/callback?next=https://evil.com",
+            "http://127.0.0.1:8000/api/x/oauth/callback#frag",
             "http://user@localhost:8000/api/x/oauth/callback",
             "http://localhost:notaport/api/x/oauth/callback",
             r"http://localhost:8000\@evil.com/api/x/oauth/callback",

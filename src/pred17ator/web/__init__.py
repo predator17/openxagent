@@ -38,6 +38,7 @@ from pred17ator.web.schemas import (
     XConnectionStatusResponse,
     XOAuthDisconnectResponse,
     XOAuthStartResponse,
+    XSaveCredentialsRequest,
     XVerifyResponse,
 )
 
@@ -76,6 +77,7 @@ __all__ = [
     "XOAuthConfigurationError",
     "XOAuthDisconnectResponse",
     "XOAuthStartResponse",
+    "XSaveCredentialsRequest",
     "XVerifyResponse",
     "create_app",
 ]

@@ -25,6 +25,7 @@ from pred17ator.web.manager import CampaignManager
 from pred17ator.web.schemas import (
     CampaignDetail,
     SafetyDetail,
+    XSaveCredentialsRequest,
     XThreadDetail,
     utc_now_iso,
 )
@@ -210,6 +211,7 @@ class TestXOAuthWebEndpoints:
             status = client.get("/api/x/status").json()
             assert status["connected"] is True
             assert status["auth_mode"] == "oauth2"
+            assert status["stored_in_db"] is True
             assert status["username"] == "pred17_studio"
             assert status["user_id"] == "424242"
             assert status["oauth2_client_configured"] is True
@@ -267,6 +269,7 @@ class TestXOAuthWebEndpoints:
             assert pre["connected"] is True
             assert pre["auth_mode"] == "oauth1"
             assert pre["oauth1_configured"] is True
+            assert pre["stored_in_db"] is False
             assert "PRED17_X_API_KEY" not in pre["missing_env_vars"]
 
             verified = client.post("/api/x/verify").json()
@@ -342,15 +345,16 @@ class TestXOAuthWebEndpoints:
         with TestClient(app) as client:
             status_no_proxy = client.get("/api/x/status").json()
             assert status_no_proxy["proxy_active"] is False
+            assert status_no_proxy["stored_in_db"] is False
             presets = status_no_proxy["callback_presets"]
             assert presets[0] == status_no_proxy["callback_url"]
             assert len(presets) == len(set(presets))
             for expected in (
-                "http://lvh.me:8000/api/x/oauth/callback",
                 "http://127.0.0.1:8000/api/x/oauth/callback",
                 "http://localhost:8000/api/x/oauth/callback",
             ):
                 assert expected in presets
+            assert all("lvh.me" not in p and "localtest.me" not in p for p in presets)
 
             monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:7890")
             monkeypatch.setenv(
@@ -361,7 +365,6 @@ class TestXOAuthWebEndpoints:
             assert status_proxy["proxy_active"] is True
             assert status_proxy["callback_presets"] == [
                 "https://studio.example.com/api/x/oauth/callback",
-                "http://lvh.me:8000/api/x/oauth/callback",
                 "http://127.0.0.1:8000/api/x/oauth/callback",
                 "http://localhost:8000/api/x/oauth/callback",
             ]
@@ -388,27 +391,32 @@ class TestXOAuthWebEndpoints:
             custom_resp = client.get(
                 "/api/x/oauth/start",
                 params={
-                    "redirect_uri": "http://lvh.me:8000/api/x/oauth/callback",
+                    "redirect_uri": "http://localhost:8000/api/x/oauth/callback",
                     "include_media_scope": "false",
                     "auth_host": "twitter.com",
                 },
             )
             assert custom_resp.status_code == 200
             custom_data = custom_resp.json()
-            assert custom_data["redirect_uri"] == "http://lvh.me:8000/api/x/oauth/callback"
+            assert custom_data["redirect_uri"] == "http://localhost:8000/api/x/oauth/callback"
             assert custom_data["scopes"] == DEFAULT_X_OAUTH2_SCOPES_NO_MEDIA
             parsed = urlparse(custom_data["authorize_url"])
             assert parsed.netloc == "twitter.com"
             qs = parse_qs(parsed.query)
-            assert qs["redirect_uri"] == ["http://lvh.me:8000/api/x/oauth/callback"]
+            assert qs["redirect_uri"] == ["http://localhost:8000/api/x/oauth/callback"]
             assert qs["scope"] == [DEFAULT_X_OAUTH2_SCOPES_NO_MEDIA]
 
-            # Open redirect rejected with 400
-            evil_resp = client.get(
-                "/api/x/oauth/start",
-                params={"redirect_uri": "https://evil.example.com/api/x/oauth/callback"},
-            )
-            assert evil_resp.status_code == 400
+            # Open redirects AND third-party wildcard DNS domains MUST be rejected with 400
+            for rejected_uri in (
+                "http://lvh.me:8000/api/x/oauth/callback",
+                "http://localtest.me:8000/api/x/oauth/callback",
+                "https://evil.example.com/api/x/oauth/callback",
+            ):
+                evil_resp = client.get(
+                    "/api/x/oauth/start",
+                    params={"redirect_uri": rejected_uri},
+                )
+                assert evil_resp.status_code == 400
 
             # Unknown auth_host rejected with 422
             bad_host = client.get("/api/x/oauth/start", params={"auth_host": "evil.com"})
@@ -434,23 +442,24 @@ class TestXOAuthWebEndpoints:
         app = create_app(manager=mgr)
 
         with TestClient(app) as client:
-            # 1. Start with lvh.me override, complete via pasted callback_url
+            # 1. Start with localhost override, complete via pasted callback_url
             start1 = client.get(
                 "/api/x/oauth/start",
-                params={"redirect_uri": "http://lvh.me:8000/api/x/oauth/callback"},
+                params={"redirect_uri": "http://localhost:8000/api/x/oauth/callback"},
             ).json()
             state1 = start1["state"]
             cb_url = (
-                f"http://lvh.me:8000/api/x/oauth/callback?state={state1}&code=manual-auth-code-1"
+                f"http://localhost:8000/api/x/oauth/callback?state={state1}&code=manual-auth-code-1"
             )
             done1 = client.post("/api/x/oauth/complete", json={"callback_url": cb_url})
             assert done1.status_code == 200
             body1 = done1.json()
             assert body1["connected"] is True
             assert body1["auth_mode"] == "oauth2"
+            assert body1["stored_in_db"] is True
             assert body1["username"] == "pred17_studio"
             assert body1["user_id"] == "424242"
-            assert "lvh.me" in seen_token_bodies[0]
+            assert "localhost" in seen_token_bodies[0]
             assert "code=manual-auth-code-1" in seen_token_bodies[0]
 
             # 2. Direct code + state payload also works
@@ -467,7 +476,7 @@ class TestXOAuthWebEndpoints:
                 "/api/x/oauth/complete",
                 json={
                     "callback_url": (
-                        "http://lvh.me:8000/api/x/oauth/callback"
+                        "http://localhost:8000/api/x/oauth/callback"
                         "?error=access_denied&error_description=User+cancelled"
                     )
                 },
@@ -478,7 +487,7 @@ class TestXOAuthWebEndpoints:
             # 4. Missing code/state -> 400
             missing = client.post(
                 "/api/x/oauth/complete",
-                json={"callback_url": "http://lvh.me:8000/api/x/oauth/callback"},
+                json={"callback_url": "http://localhost:8000/api/x/oauth/callback"},
             )
             assert missing.status_code == 400
 
@@ -517,8 +526,9 @@ class TestXOAuthWebEndpoints:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        assert "http://lvh.me:8000" in _DEFAULT_CORS_ORIGINS
-        assert "http://localtest.me:8000" in _DEFAULT_CORS_ORIGINS
+        assert "http://localhost:8000" in _DEFAULT_CORS_ORIGINS
+        assert "http://127.0.0.1:8000" in _DEFAULT_CORS_ORIGINS
+        assert all("lvh.me" not in o and "localtest.me" not in o for o in _DEFAULT_CORS_ORIGINS)
 
         dotenv_calls: list[dict[str, Any]] = []
 
@@ -533,7 +543,7 @@ class TestXOAuthWebEndpoints:
 
         isolated_app = create_app(manager=_make_manager(tmp_path))
         with TestClient(isolated_app) as client:
-            for origin in ("http://lvh.me:8000", "http://localtest.me:8000"):
+            for origin in ("http://localhost:8000", "http://127.0.0.1:8000"):
                 preflight = client.options(
                     "/api/x/status",
                     headers={
@@ -543,6 +553,16 @@ class TestXOAuthWebEndpoints:
                 )
                 assert preflight.status_code == 200
                 assert preflight.headers.get("access-control-allow-origin") == origin
+
+            for blocked_origin in ("http://lvh.me:8000", "http://localtest.me:8000"):
+                preflight = client.options(
+                    "/api/x/status",
+                    headers={
+                        "Origin": blocked_origin,
+                        "Access-Control-Request-Method": "GET",
+                    },
+                )
+                assert preflight.headers.get("access-control-allow-origin") is None
 
     def test_structured_oauth_logs_redact_secrets(
         self,
@@ -560,7 +580,7 @@ class TestXOAuthWebEndpoints:
         with structlog.testing.capture_logs() as logs, TestClient(app) as client:
             start_data = client.get(
                 "/api/x/oauth/start",
-                params={"redirect_uri": "http://lvh.me:8000/api/x/oauth/callback"},
+                params={"redirect_uri": "http://localhost:8000/api/x/oauth/callback"},
             ).json()
             state = start_data["state"]
             verifier = mgr._x_pending_oauth[state][0]
@@ -584,3 +604,289 @@ class TestXOAuthWebEndpoints:
             "live-refresh-xyz",
         ):
             assert forbidden not in rendered_logs
+
+    def test_direct_credentials_oauth1_verify_save_status_health_and_disconnect(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        import structlog.testing
+
+        req_model = XSaveCredentialsRequest(
+            mode="oauth1",
+            api_key="my-api-key",  # pragma: allowlist secret
+            api_secret="my-api-secret",  # noqa: S106  # pragma: allowlist secret
+            access_token="my-acc-token",  # noqa: S106
+            access_token_secret="my-acc-secret",  # noqa: S106  # pragma: allowlist secret
+        )
+        req_repr = repr(req_model)
+        for sec in ("my-api-key", "my-api-secret", "my-acc-token", "my-acc-secret"):
+            assert sec not in req_repr
+
+        def _oa1_handler(request: httpx.Request) -> httpx.Response:
+            assert str(request.url) == X_USERS_ME_URL
+            auth_h = request.headers.get("Authorization", "")
+            assert auth_h.startswith("OAuth ")
+            assert 'oauth_consumer_key="my-api-key"' in auth_h
+            assert 'oauth_token="my-acc-token"' in auth_h
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "id": "9090",
+                        "username": "direct_oa1_handle",
+                        "name": "Direct OA1 User",
+                    }
+                },
+            )
+
+        x_client = httpx.AsyncClient(transport=httpx.MockTransport(_oa1_handler))
+        mgr = _make_manager(tmp_path, x_http_client=x_client)
+        app = create_app(manager=mgr)
+
+        with structlog.testing.capture_logs() as logs, TestClient(app) as client:
+            resp = client.post(
+                "/api/x/credentials",
+                json={
+                    "mode": "oauth1",
+                    "api_key": "my-api-key",  # pragma: allowlist secret
+                    "api_secret": "my-api-secret",  # pragma: allowlist secret
+                    "access_token": "my-acc-token",
+                    "access_token_secret": "my-acc-secret",  # pragma: allowlist secret
+                    "verify": True,
+                },
+            )
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["connected"] is True
+            assert body["auth_mode"] == "oauth1"
+            assert body["oauth1_configured"] is True
+            assert body["stored_in_db"] is True
+            assert body["username"] == "direct_oa1_handle"
+            assert body["name"] == "Direct OA1 User"
+            assert body["user_id"] == "9090"
+            assert "PRED17_X_API_KEY" not in body["missing_env_vars"]
+
+            # Secrets MUST NEVER appear in HTTP response or structured logs
+            rendered_body = json.dumps(body)
+            rendered_logs = json.dumps(logs)
+            for sec in ("my-api-key", "my-api-secret", "my-acc-token", "my-acc-secret"):
+                assert sec not in rendered_body
+                assert sec not in rendered_logs
+
+            # Health flips to x_configured=True immediately with zero restart
+            assert client.get("/api/health").json()["x_configured"] is True
+
+            # Disconnect wipes stored OAuth 1.0a keys cleanly
+            disc = client.post("/api/x/disconnect")
+            assert disc.status_code == 200
+            assert disc.json() == {"disconnected": True}
+
+            after = client.get("/api/x/status").json()
+            assert after["connected"] is False
+            assert after["auth_mode"] == "none"
+            assert after["oauth1_configured"] is False
+            assert after["stored_in_db"] is False
+            assert after["username"] is None
+            assert client.get("/api/health").json()["x_configured"] is False
+
+        events = [entry.get("event") for entry in logs]
+        assert "x_credentials_saved" in events
+        assert "x_credentials_disconnected" in events
+
+    def test_direct_credentials_verify_failure_and_validation_errors_do_not_save(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        def _fail_handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(401, json={"detail": "Could not authenticate you."})
+
+        x_client = httpx.AsyncClient(transport=httpx.MockTransport(_fail_handler))
+        mgr = _make_manager(tmp_path, x_http_client=x_client)
+        app = create_app(manager=mgr)
+
+        with TestClient(app) as client:
+            # Missing required OAuth 1.0a field -> 400, nothing saved
+            missing_oa1 = client.post(
+                "/api/x/credentials",
+                json={
+                    "mode": "oauth1",
+                    "api_key": "k1",  # pragma: allowlist secret
+                    "api_secret": "s1",  # pragma: allowlist secret
+                    "access_token": "t1",
+                    "access_token_secret": "   ",
+                },
+            )
+            assert missing_oa1.status_code == 400
+            assert "access_token_secret" in missing_oa1.json()["detail"]
+
+            # Missing required OAuth 2.0 field -> 400, nothing saved
+            missing_oa2 = client.post(
+                "/api/x/credentials",
+                json={"mode": "oauth2_token", "oauth2_access_token": ""},
+            )
+            assert missing_oa2.status_code == 400
+            assert "oauth2_access_token" in missing_oa2.json()["detail"]
+
+            # Invalid OAuth 1.0a credentials rejected live -> 400 with exact X error, NOT saved!
+            failed_verify = client.post(
+                "/api/x/credentials",
+                json={
+                    "mode": "oauth1",
+                    "api_key": "bad-k",  # pragma: allowlist secret
+                    "api_secret": "bad-s",  # pragma: allowlist secret
+                    "access_token": "bad-t",
+                    "access_token_secret": "bad-ts",  # pragma: allowlist secret
+                    "verify": True,
+                },
+            )
+            assert failed_verify.status_code == 400
+            assert "HTTP 401" in failed_verify.json()["detail"]
+            assert "Could not authenticate you." in failed_verify.json()["detail"]
+
+            # Confirm nothing was saved into SQLite
+            assert mgr._x_token_store.load_oauth1() is None
+            assert mgr._x_token_store.load() is None
+            assert client.get("/api/x/status").json()["connected"] is False
+            assert client.get("/api/health").json()["x_configured"] is False
+
+    def test_direct_credentials_oauth2_token_and_switching_to_oauth1_and_proxy_builder(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        builder_calls: list[float] = []
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            assert str(request.url) == X_USERS_ME_URL
+            auth_h = request.headers.get("Authorization", "")
+            if auth_h == "Bearer direct-oa2-tok":
+                return httpx.Response(
+                    200,
+                    json={"data": {"id": "101", "username": "oa2_direct", "name": "OA2 Direct"}},
+                )
+            if auth_h.startswith("OAuth "):
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": {"id": "202", "username": "oa1_switched", "name": "OA1 Switched"}
+                    },
+                )
+            return httpx.Response(401, json={"detail": "Unexpected auth"})
+
+        def _fake_builder(timeout: float = 30.0) -> httpx.AsyncClient:
+            builder_calls.append(timeout)
+            return httpx.AsyncClient(transport=httpx.MockTransport(_handler), timeout=timeout)
+
+        monkeypatch.setattr(
+            "pred17ator.tools.publishing.x_oauth.build_x_http_client",
+            _fake_builder,
+        )
+        # Do NOT inject x_http_client -> forces build_x_http_client() path (proxy-aware!)
+        mgr = _make_manager(tmp_path)
+        app = create_app(manager=mgr)
+
+        with TestClient(app) as client:
+            r1 = client.post(
+                "/api/x/credentials",
+                json={
+                    "mode": "oauth2_token",
+                    "oauth2_access_token": "direct-oa2-tok",
+                    "oauth2_refresh_token": "direct-oa2-ref",
+                    "verify": True,
+                },
+            )
+            assert r1.status_code == 200
+            d1 = r1.json()
+            assert d1["connected"] is True
+            assert d1["auth_mode"] == "oauth2"
+            assert d1["stored_in_db"] is True
+            assert d1["username"] == "oa2_direct"
+            assert "direct-oa2-tok" not in json.dumps(d1)
+
+            # Switch to OAuth 1.0a -> clears stale OAuth 2.0 so OAuth 1.0a is active immediately
+            r2 = client.post(
+                "/api/x/credentials",
+                json={
+                    "mode": "oauth1",
+                    "api_key": "sw-k",  # pragma: allowlist secret
+                    "api_secret": "sw-s",  # pragma: allowlist secret
+                    "access_token": "sw-t",
+                    "access_token_secret": "sw-ts",  # pragma: allowlist secret
+                    "verify": True,
+                },
+            )
+            assert r2.status_code == 200
+            d2 = r2.json()
+            assert d2["connected"] is True
+            assert d2["auth_mode"] == "oauth1"
+            assert d2["oauth1_configured"] is True
+            assert d2["stored_in_db"] is True
+            assert d2["username"] == "oa1_switched"
+            assert mgr._x_token_store.load() is None
+            assert mgr._x_token_store.load_oauth1() is not None
+            assert len(builder_calls) == 2
+
+    @pytest.mark.asyncio
+    async def test_live_publish_works_with_stored_oauth1_credentials(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        seen_auth: list[str] = []
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            seen_auth.append(request.headers.get("Authorization", ""))
+            if str(request.url) == X_USERS_ME_URL:
+                return httpx.Response(
+                    200,
+                    json={"data": {"id": "77", "username": "oa1_publisher", "name": "OA1 Pub"}},
+                )
+            if str(request.url) == X_TWEETS_URL:
+                return httpx.Response(201, json={"data": {"id": "9901"}})
+            raise AssertionError(f"Unexpected URL: {request.url}")
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as x_client:
+            mgr = _make_manager(tmp_path, x_http_client=x_client)
+            await mgr.startup()
+            try:
+                status = await mgr.save_x_credentials(
+                    XSaveCredentialsRequest(
+                        mode="oauth1",
+                        api_key="pub-k",  # pragma: allowlist secret
+                        api_secret="pub-s",  # noqa: S106  # pragma: allowlist secret
+                        access_token="pub-t",  # noqa: S106
+                        access_token_secret="pub-ts",  # noqa: S106  # pragma: allowlist secret
+                        verify=True,
+                    )
+                )
+                assert status.connected is True
+                assert status.auth_mode == "oauth1"
+                assert status.stored_in_db is True
+
+                now = utc_now_iso()
+                camp = CampaignDetail(
+                    thread_id="camp_oa1_live",
+                    demand="Live publish using stored OAuth 1.0a keys",
+                    mode="single",
+                    status="approved",
+                    human_approved=True,
+                    created_at=now,
+                    updated_at=now,
+                    x_thread=XThreadDetail(posts=["Hello from direct OAuth 1.0a!"]),
+                    draft_markdown="Hello from direct OAuth 1.0a!",
+                    safety=SafetyDetail(passed=True, risk_score=0.01, recommended_action="approve"),
+                )
+                await mgr._persist_campaign(camp)
+
+                from pred17ator.web.schemas import PublishCampaignRequest
+
+                result = await mgr.publish_campaign(
+                    "camp_oa1_live",
+                    PublishCampaignRequest(dry_run=False),
+                )
+                assert result.status == "published"
+                assert result.publish_receipt is not None
+                assert result.publish_receipt.url == "https://x.com/oa1_publisher/status/9901"
+                assert len(seen_auth) == 2
+                assert all(h.startswith("OAuth ") for h in seen_auth)
+            finally:
+                await mgr.shutdown()

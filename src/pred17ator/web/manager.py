@@ -125,6 +125,7 @@ from pred17ator.web.schemas import (
     XConnectionStatusResponse,
     XOAuthDisconnectResponse,
     XOAuthStartResponse,
+    XSaveCredentialsRequest,
     XSearchBackendStatus,
     XThreadDetail,
     XVerifyResponse,
@@ -182,7 +183,6 @@ _WS_QUEUE_MAXSIZE = 512
 _X_OAUTH_STATE_TTL_S = 600.0
 _X_OAUTH_MAX_PENDING = 64
 _DEFAULT_X_CALLBACK_PRESETS: tuple[str, ...] = (
-    "http://lvh.me:8000/api/x/oauth/callback",
     "http://127.0.0.1:8000/api/x/oauth/callback",
     "http://localhost:8000/api/x/oauth/callback",
 )
@@ -1782,10 +1782,16 @@ class CampaignManager:
         client_id, _ = get_oauth2_client_credentials()
         oauth2_client_configured = bool(client_id)
         missing_oauth1 = missing_oauth1_env_vars()
-        oauth1_configured = not missing_oauth1
+        env_oauth1_configured = not missing_oauth1
         callback_url = resolve_x_oauth2_redirect_uri()
 
-        stored = self._x_token_store.load()
+        stored_oauth2 = self._x_token_store.load()
+        stored_oauth1 = self._x_token_store.load_oauth1()
+        has_stored_oauth2 = stored_oauth2 is not None and bool(stored_oauth2.access_token.strip())
+        has_stored_oauth1 = stored_oauth1 is not None and stored_oauth1.is_complete
+        oauth1_configured = has_stored_oauth1 or env_oauth1_configured
+        stored_in_db = has_stored_oauth2 or has_stored_oauth1
+
         env_oauth2 = (
             os.getenv("PRED17_X_OAUTH2_ACCESS_TOKEN") or os.getenv("X_OAUTH2_ACCESS_TOKEN") or ""
         ).strip()
@@ -1796,18 +1802,30 @@ class CampaignManager:
         name: str | None = None
         user_id: str | None = None
 
-        if stored is not None and stored.access_token.strip():
+        if has_stored_oauth2 and stored_oauth2 is not None:
             connected = True
             auth_mode = "oauth2"
-            username = stored.username
-            name = stored.name
-            user_id = stored.user_id
+            username = stored_oauth2.username
+            name = stored_oauth2.name
+            user_id = stored_oauth2.user_id
         elif env_oauth2:
             connected = True
             auth_mode = "oauth2"
             if self._x_verified_profile and self._x_verified_profile[0] == "oauth2":
                 _, user_id, username, name = self._x_verified_profile
-        elif oauth1_configured:
+        elif has_stored_oauth1 and stored_oauth1 is not None:
+            connected = True
+            auth_mode = "oauth1"
+            username = stored_oauth1.username
+            name = stored_oauth1.name
+            user_id = stored_oauth1.user_id
+            if (
+                not username
+                and self._x_verified_profile
+                and self._x_verified_profile[0] == "oauth1"
+            ):
+                _, user_id, username, name = self._x_verified_profile
+        elif env_oauth1_configured:
             connected = True
             auth_mode = "oauth1"
             if self._x_verified_profile and self._x_verified_profile[0] == "oauth1":
@@ -1816,7 +1834,8 @@ class CampaignManager:
         missing_vars: list[str] = []
         if not oauth2_client_configured:
             missing_vars.append("PRED17_X_OAUTH2_CLIENT_ID")
-        missing_vars.extend(missing_oauth1)
+        if not has_stored_oauth1:
+            missing_vars.extend(missing_oauth1)
 
         proxy_active = _resolve_http_proxy() is not None
         callback_presets = _build_x_callback_presets(callback_url)
@@ -1829,10 +1848,120 @@ class CampaignManager:
             user_id=user_id,
             oauth2_client_configured=oauth2_client_configured,
             oauth1_configured=oauth1_configured,
+            stored_in_db=stored_in_db,
             callback_url=callback_url,
             missing_env_vars=missing_vars,
             proxy_active=proxy_active,
             callback_presets=callback_presets,
+        )
+
+    async def save_x_credentials(
+        self,
+        req: XSaveCredentialsRequest,
+    ) -> XConnectionStatusResponse:
+        """Validate, optionally live-verify, and persist X credentials in ``x_tokens.sqlite``."""
+        await self._ensure_started()
+        if req.mode == "oauth1":
+            await self._save_oauth1_credentials(req)
+        else:
+            await self._save_oauth2_token_credentials(req)
+        return await self.get_x_status()
+
+    async def _save_oauth1_credentials(self, req: XSaveCredentialsRequest) -> None:
+        """Validate, live-verify, and store OAuth 1.0a 4-key User-Context credentials."""
+        api_key = req.api_key.strip()
+        api_secret = req.api_secret.strip()
+        access_token = req.access_token.strip()
+        access_token_secret = req.access_token_secret.strip()
+        missing_fields = [
+            field_name
+            for field_name, val in (
+                ("api_key", api_key),
+                ("api_secret", api_secret),
+                ("access_token", access_token),
+                ("access_token_secret", access_token_secret),
+            )
+            if not val
+        ]
+        if missing_fields:
+            msg = f"Missing required OAuth 1.0a credential field(s): {', '.join(missing_fields)}."
+            raise XOAuthConfigurationError(msg)
+
+        user_id: str | None = None
+        username: str | None = None
+        name: str | None = None
+        if req.verify:
+            verified = await verify_x_credentials(
+                api_key=api_key,
+                api_secret=api_secret,
+                access_token=access_token,
+                access_token_secret=access_token_secret,
+                http_client=self._x_http_client,
+            )
+            if not verified.ok:
+                err_msg = verified.error or "X OAuth 1.0a credential verification failed."
+                logger.warning("x_credentials_verify_failed", mode="oauth1", error=err_msg)
+                raise XOAuthConfigurationError(err_msg)
+            user_id, username, name = verified.user_id, verified.username, verified.name
+
+        self._x_token_store.clear_oauth2()
+        saved = self._x_token_store.save_oauth1(
+            api_key=api_key,
+            api_secret=api_secret,
+            access_token=access_token,
+            access_token_secret=access_token_secret,
+            user_id=user_id,
+            username=username,
+            name=name,
+        )
+        self._x_verified_profile = (
+            ("oauth1", saved.user_id, saved.username, saved.name) if req.verify else None
+        )
+        logger.info(
+            "x_credentials_saved",
+            mode="oauth1",
+            username=saved.username,
+            verified=req.verify,
+        )
+
+    async def _save_oauth2_token_credentials(self, req: XSaveCredentialsRequest) -> None:
+        """Validate, live-verify, and store a direct OAuth 2.0 User-Context access token."""
+        oauth2_access = req.oauth2_access_token.strip()
+        oauth2_refresh = req.oauth2_refresh_token.strip()
+        if not oauth2_access:
+            msg = "Missing required OAuth 2.0 credential field: oauth2_access_token."
+            raise XOAuthConfigurationError(msg)
+
+        user_id: str | None = None
+        username: str | None = None
+        name: str | None = None
+        if req.verify:
+            verified = await verify_x_credentials(
+                oauth2_access_token=oauth2_access,
+                http_client=self._x_http_client,
+            )
+            if not verified.ok:
+                err_msg = verified.error or "X OAuth 2.0 token verification failed."
+                logger.warning("x_credentials_verify_failed", mode="oauth2_token", error=err_msg)
+                raise XOAuthConfigurationError(err_msg)
+            user_id, username, name = verified.user_id, verified.username, verified.name
+
+        self._x_token_store.clear_oauth1()
+        saved = self._x_token_store.save(
+            access_token=oauth2_access,
+            refresh_token=oauth2_refresh,
+            user_id=user_id,
+            username=username,
+            name=name,
+        )
+        self._x_verified_profile = (
+            ("oauth2", saved.user_id, saved.username, saved.name) if req.verify else None
+        )
+        logger.info(
+            "x_credentials_saved",
+            mode="oauth2_token",
+            username=saved.username,
+            verified=req.verify,
         )
 
     async def verify_x_connection(self) -> XVerifyResponse:
@@ -1966,11 +2095,11 @@ class CampaignManager:
         return saved
 
     async def disconnect_x(self) -> XOAuthDisconnectResponse:
-        """Clear stored X OAuth 2.0 User-Context tokens."""
+        """Clear stored X OAuth 2.0 and OAuth 1.0a User-Context credentials."""
         await self._ensure_started()
         self._x_token_store.clear()
-        if self._x_verified_profile and self._x_verified_profile[0] == "oauth2":
-            self._x_verified_profile = None
+        self._x_verified_profile = None
+        logger.info("x_credentials_disconnected")
         return XOAuthDisconnectResponse(disconnected=True)
 
     async def list_campaigns(self) -> CampaignListResponse:

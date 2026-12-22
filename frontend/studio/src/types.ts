@@ -503,10 +503,22 @@ export interface XConnectionStatus {
   user_id: string | null;
   oauth2_client_configured: boolean;
   oauth1_configured: boolean;
+  stored_in_db?: boolean;
   callback_url: string;
   missing_env_vars: string[];
   proxy_active?: boolean;
   callback_presets?: string[];
+}
+
+export interface XSaveCredentialsRequest {
+  mode: 'oauth1' | 'oauth2_token';
+  api_key?: string;
+  api_secret?: string;
+  access_token?: string;
+  access_token_secret?: string;
+  oauth2_access_token?: string;
+  oauth2_refresh_token?: string;
+  verify?: boolean;
 }
 
 export interface XVerifyResponse {

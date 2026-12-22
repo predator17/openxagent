@@ -59,6 +59,7 @@ from pred17ator.web.schemas import (
     XOAuthCompleteRequest,
     XOAuthDisconnectResponse,
     XOAuthStartResponse,
+    XSaveCredentialsRequest,
     XVerifyResponse,
     utc_now_iso,
 )
@@ -189,6 +190,19 @@ async def x_verify_credentials(manager: ManagerDep) -> XVerifyResponse:
     return await manager.verify_x_connection()
 
 
+@api_router.post("/x/credentials", response_model=XConnectionStatusResponse)
+async def x_save_credentials(
+    body: XSaveCredentialsRequest,
+    manager: ManagerDep,
+) -> XConnectionStatusResponse:
+    """Validate, optionally verify live, and store X User-Context credentials in SQLite."""
+    try:
+        return await manager.save_x_credentials(body)
+    except Exception as exc:
+        _raise_http(exc)
+        raise
+
+
 @api_router.get("/x/oauth/start", response_model=XOAuthStartResponse)
 async def x_oauth_start(
     manager: ManagerDep,
@@ -280,7 +294,7 @@ async def x_oauth_complete(
 
 @api_router.post("/x/disconnect", response_model=XOAuthDisconnectResponse)
 async def x_oauth_disconnect(manager: ManagerDep) -> XOAuthDisconnectResponse:
-    """Clear stored X OAuth 2.0 tokens from the local SQLite token store."""
+    """Clear stored X OAuth 2.0 and OAuth 1.0a credentials from the local SQLite store."""
     return await manager.disconnect_x()
 
 

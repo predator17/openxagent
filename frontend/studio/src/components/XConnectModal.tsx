@@ -21,10 +21,11 @@ import type {
   XOAuthHost,
   XOAuthStartOptions,
   XOAuthStartResponse,
+  XSaveCredentialsRequest,
   XVerifyResponse,
 } from '../types';
 
-type XAuthTab = 'oauth2' | 'oauth1';
+type XAuthTab = 'oauth1' | 'oauth2';
 
 const REQUIRED_OAUTH2_SCOPES = [
   'tweet.read',
@@ -34,19 +35,11 @@ const REQUIRED_OAUTH2_SCOPES = [
   'offline.access',
 ] as const;
 
-const OAUTH1_ENV_VARS = [
-  { key: 'PRED17_X_API_KEY', label: 'Consumer / API Key' },
-  { key: 'PRED17_X_API_SECRET', label: 'Consumer / API Key Secret' },
-  { key: 'PRED17_X_ACCESS_TOKEN', label: 'User Access Token (Read & Write)' },
-  { key: 'PRED17_X_ACCESS_TOKEN_SECRET', label: 'User Access Token Secret' },
-] as const;
-
 const DEFAULT_CALLBACK_URL = 'http://127.0.0.1:8000/api/x/oauth/callback';
 
 const DEFAULT_CALLBACK_PRESETS = [
-  'http://localhost:8000/api/x/oauth/callback',
-  'http://lvh.me:8000/api/x/oauth/callback',
   'http://127.0.0.1:8000/api/x/oauth/callback',
+  'http://localhost:8000/api/x/oauth/callback',
 ] as const;
 
 interface XConnectModalProps {
@@ -54,6 +47,7 @@ interface XConnectModalProps {
   xStatus: XConnectionStatus | null;
   onClose: () => void;
   onVerify: () => Promise<XVerifyResponse>;
+  onSaveCredentials: (payload: XSaveCredentialsRequest) => Promise<XConnectionStatus>;
   onStartOAuth: (options?: XOAuthStartOptions) => Promise<XOAuthStartResponse>;
   onCompleteOAuthCallback: (callbackUrl: string) => Promise<XConnectionStatus>;
   onDisconnect: () => Promise<void>;
@@ -71,27 +65,29 @@ function formatAuthModeLabel(mode: XConnectionStatus['auth_mode'] | undefined): 
   return 'X API';
 }
 
-function formatCallbackPreset(url: string): { label: string; slug: string; recommended: boolean } {
+function isLocalLoopbackUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost';
+  } catch {
+    return false;
+  }
+}
+
+function formatCallbackPreset(url: string): { label: string; slug: string } {
   try {
     const parsed = new URL(url);
     const hostPort = parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
-    if (parsed.hostname === 'lvh.me') {
-      return {
-        label: `${hostPort} (Recommended if X blocks localhost)`,
-        slug: 'lvh-me',
-        recommended: true,
-      };
+    if (parsed.hostname === '127.0.0.1') {
+      return { label: hostPort, slug: '127-0-0-1' };
     }
     if (parsed.hostname === 'localhost') {
-      return { label: hostPort, slug: 'localhost', recommended: false };
-    }
-    if (parsed.hostname === '127.0.0.1') {
-      return { label: hostPort, slug: '127-0-0-1', recommended: false };
+      return { label: hostPort, slug: 'localhost' };
     }
     const slug = parsed.hostname.replace(/[^a-z0-9]+/gi, '-').toLowerCase() || 'custom';
-    return { label: hostPort, slug, recommended: false };
+    return { label: hostPort, slug };
   } catch {
-    return { label: url, slug: 'custom', recommended: false };
+    return { label: url, slug: 'custom' };
   }
 }
 
@@ -100,11 +96,21 @@ export function XConnectModal({
   xStatus,
   onClose,
   onVerify,
+  onSaveCredentials,
   onStartOAuth,
   onCompleteOAuthCallback,
   onDisconnect,
 }: XConnectModalProps) {
-  const [activeTab, setActiveTab] = useState<XAuthTab>('oauth2');
+  const [activeTab, setActiveTab] = useState<XAuthTab>('oauth1');
+
+  // Direct OAuth 1.0a keys form (ephemeral — purged immediately after save or modal close)
+  const [oauth1ApiKey, setOauth1ApiKey] = useState('');
+  const [oauth1ApiSecret, setOauth1ApiSecret] = useState('');
+  const [oauth1AccessToken, setOauth1AccessToken] = useState('');
+  const [oauth1AccessTokenSecret, setOauth1AccessTokenSecret] = useState('');
+  const [savingCredentials, setSavingCredentials] = useState(false);
+
+  // OAuth 2.0 browser flow state
   const [selectedCallbackUrl, setSelectedCallbackUrl] = useState<string>(DEFAULT_CALLBACK_URL);
   const [userPickedCallback, setUserPickedCallback] = useState(false);
   const [includeMediaScope, setIncludeMediaScope] = useState(true);
@@ -120,9 +126,18 @@ export function XConnectModal({
   const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!open) return;
-    setActiveTab(xStatus?.auth_mode === 'oauth1' && xStatus.connected ? 'oauth1' : 'oauth2');
-    setSelectedCallbackUrl(xStatus?.callback_url?.trim() || DEFAULT_CALLBACK_URL);
+    if (!open) {
+      setOauth1ApiKey('');
+      setOauth1ApiSecret('');
+      setOauth1AccessToken('');
+      setOauth1AccessTokenSecret('');
+      return;
+    }
+    setActiveTab(xStatus?.connected && xStatus.auth_mode === 'oauth2' ? 'oauth2' : 'oauth1');
+    const configuredCb = xStatus?.callback_url?.trim();
+    setSelectedCallbackUrl(
+      configuredCb && isLocalLoopbackUrl(configuredCb) ? configuredCb : DEFAULT_CALLBACK_URL,
+    );
     setUserPickedCallback(false);
     setIncludeMediaScope(true);
     setAuthHost('x.com');
@@ -130,6 +145,11 @@ export function XConnectModal({
     setManualCallbackUrl('');
     setCompletingCallback(false);
     setStartingOAuth(false);
+    setSavingCredentials(false);
+    setOauth1ApiKey('');
+    setOauth1ApiSecret('');
+    setOauth1AccessToken('');
+    setOauth1AccessTokenSecret('');
     setVerifyResult(null);
     setActionError(null);
     setCopiedCallback(false);
@@ -138,12 +158,12 @@ export function XConnectModal({
   useEffect(() => {
     if (!open || userPickedCallback) return;
     const nextCallback = xStatus?.callback_url?.trim();
-    if (nextCallback) {
+    if (nextCallback && isLocalLoopbackUrl(nextCallback)) {
       setSelectedCallbackUrl(nextCallback);
     }
   }, [open, userPickedCallback, xStatus?.callback_url]);
 
-  const busy = startingOAuth || disconnecting || completingCallback;
+  const busy = startingOAuth || disconnecting || completingCallback || savingCredentials;
 
   useEffect(() => {
     if (!open) return;
@@ -158,7 +178,6 @@ export function XConnectModal({
 
   if (!open) return null;
 
-  const callbackUrl = selectedCallbackUrl.trim() || xStatus?.callback_url?.trim() || DEFAULT_CALLBACK_URL;
   const callbackPresets = (() => {
     const raw =
       xStatus?.callback_presets && xStatus.callback_presets.length > 0
@@ -168,31 +187,37 @@ export function XConnectModal({
     const list: string[] = [];
     for (const candidate of raw) {
       const trimmed = candidate.trim();
-      if (trimmed && !seen.has(trimmed)) {
+      if (trimmed && isLocalLoopbackUrl(trimmed) && !seen.has(trimmed)) {
         seen.add(trimmed);
         list.push(trimmed);
       }
     }
     const configured = xStatus?.callback_url?.trim();
-    if (configured && !seen.has(configured)) {
+    if (configured && isLocalLoopbackUrl(configured) && !seen.has(configured)) {
+      seen.add(configured);
       list.unshift(configured);
     }
-    return list;
+    return list.length > 0 ? list : [...DEFAULT_CALLBACK_PRESETS];
   })();
+
+  const callbackUrl =
+    (selectedCallbackUrl.trim() && isLocalLoopbackUrl(selectedCallbackUrl.trim())
+      ? selectedCallbackUrl.trim()
+      : null) ||
+    callbackPresets[0] ||
+    DEFAULT_CALLBACK_URL;
 
   const connectedHandle = formatHandle(xStatus?.username);
   const isConnected = Boolean(xStatus?.connected);
   const isOAuth2Connected = isConnected && xStatus?.auth_mode === 'oauth2';
+  const canDisconnect = isConnected && (Boolean(xStatus?.stored_in_db) || isOAuth2Connected);
 
-  const missingVars = xStatus?.missing_env_vars ?? [];
-  const oauth1VarKeys = OAUTH1_ENV_VARS.map((item) => item.key);
-  const hasSpecificOAuth1Missing = oauth1VarKeys.some((k) => missingVars.includes(k));
-
-  const isOAuth1VarSet = (envKey: string): boolean => {
-    if (xStatus?.oauth1_configured) return true;
-    if (hasSpecificOAuth1Missing) return !missingVars.includes(envKey);
-    return false;
-  };
+  const allOAuth1FieldsFilled = Boolean(
+    oauth1ApiKey.trim() &&
+      oauth1ApiSecret.trim() &&
+      oauth1AccessToken.trim() &&
+      oauth1AccessTokenSecret.trim(),
+  );
 
   const handleSelectPreset = (presetUrl: string) => {
     setSelectedCallbackUrl(presetUrl);
@@ -206,6 +231,44 @@ export function XConnectModal({
     if (ok) {
       setCopiedCallback(true);
       window.setTimeout(() => setCopiedCallback(false), 2000);
+    }
+  };
+
+  const handleSaveOAuth1Submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!allOAuth1FieldsFilled || savingCredentials || busy) return;
+    setSavingCredentials(true);
+    setActionError(null);
+    setVerifyResult(null);
+    try {
+      const updated = await onSaveCredentials({
+        mode: 'oauth1',
+        api_key: oauth1ApiKey.trim(),
+        api_secret: oauth1ApiSecret.trim(),
+        access_token: oauth1AccessToken.trim(),
+        access_token_secret: oauth1AccessTokenSecret.trim(),
+        verify: true,
+      });
+      setOauth1ApiKey('');
+      setOauth1ApiSecret('');
+      setOauth1AccessToken('');
+      setOauth1AccessTokenSecret('');
+      setVerifyResult({
+        ok: updated.connected,
+        auth_mode: updated.auth_mode,
+        username: updated.username,
+        name: updated.name,
+        user_id: updated.user_id,
+        error: updated.connected ? null : 'Credentials saved without an active session.',
+      });
+    } catch (err) {
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : 'Could not verify and save X OAuth 1.0a credentials';
+      setActionError(msg);
+    } finally {
+      setSavingCredentials(false);
     }
   };
 
@@ -379,7 +442,7 @@ export function XConnectModal({
 
         {/* Body */}
         <div className="flex-1 space-y-3.5 overflow-y-auto px-5 py-4">
-          {/* Two Clean Auth Tabs */}
+          {/* Two Clean Auth Tabs: Direct Keys (Default) + OAuth 2.0 (Browser) */}
           <div
             role="tablist"
             aria-label="X authentication methods"
@@ -388,25 +451,12 @@ export function XConnectModal({
             <button
               type="button"
               role="tab"
-              aria-selected={activeTab === 'oauth2'}
-              data-testid="x-tab-oauth2"
-              onClick={() => setActiveTab('oauth2')}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[12.5px] font-medium transition-all ${
-                activeTab === 'oauth2'
-                  ? 'border border-[#D4AF37]/40 bg-[var(--surface-card)] text-[#E8C96D] shadow-sm'
-                  : 'border border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <Link2 className="h-3.5 w-3.5" />
-              <span>OAuth 2.0 (1-Click)</span>
-            </button>
-
-            <button
-              type="button"
-              role="tab"
               aria-selected={activeTab === 'oauth1'}
               data-testid="x-tab-oauth1"
-              onClick={() => setActiveTab('oauth1')}
+              onClick={() => {
+                setActiveTab('oauth1');
+                setActionError(null);
+              }}
               className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[12.5px] font-medium transition-all ${
                 activeTab === 'oauth1'
                   ? 'border border-[#D4AF37]/40 bg-[var(--surface-card)] text-[#E8C96D] shadow-sm'
@@ -414,13 +464,169 @@ export function XConnectModal({
               }`}
             >
               <KeyRound className="h-3.5 w-3.5" />
-              <span>OAuth 1.0a Keys</span>
+              <span>Direct Keys (No Redirect)</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'oauth2'}
+              data-testid="x-tab-oauth2"
+              onClick={() => {
+                setActiveTab('oauth2');
+                setActionError(null);
+              }}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[12.5px] font-medium transition-all ${
+                activeTab === 'oauth2'
+                  ? 'border border-[#D4AF37]/40 bg-[var(--surface-card)] text-[#E8C96D] shadow-sm'
+                  : 'border border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Link2 className="h-3.5 w-3.5" />
+              <span>OAuth 2.0 (Browser)</span>
             </button>
           </div>
 
-          {activeTab === 'oauth2' ? (
+          {activeTab === 'oauth1' ? (
+            <div data-testid="x-panel-oauth1" className="space-y-3.5">
+              {/* Concise 3-step Developer Portal Guide */}
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12px] font-medium text-[var(--text-primary)]">
+                    Direct OAuth 1.0a Setup
+                  </span>
+                  <span className="rounded-full border border-[#D4AF37]/35 bg-[#D4AF37]/12 px-2 py-0.5 text-[10.5px] font-semibold text-[#E8C96D]">
+                    Zero Redirect · Never Expires
+                  </span>
+                </div>
+                <ol className="mt-2 list-decimal space-y-1.5 pl-4 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+                  <li>
+                    In <code className="font-mono text-[#E8C96D]">developer.x.com</code> → Project →
+                    App, ensure{' '}
+                    <strong className="font-medium text-[var(--text-primary)]">
+                      Read and write
+                    </strong>{' '}
+                    permissions are enabled.
+                  </li>
+                  <li>
+                    Open{' '}
+                    <strong className="font-medium text-[var(--text-primary)]">
+                      Keys and tokens
+                    </strong>{' '}
+                    and copy your Consumer Keys (<code className="font-mono text-[#E8C96D]">API Key</code>{' '}
+                    + <code className="font-mono text-[#E8C96D]">Secret</code>) and User{' '}
+                    <code className="font-mono text-[#E8C96D]">Access Token</code> +{' '}
+                    <code className="font-mono text-[#E8C96D]">Secret</code>.
+                  </li>
+                  <li>
+                    Paste all four keys below — Studio verifies live from the backend over your
+                    proxy with zero browser redirect or server restart.
+                  </li>
+                </ol>
+              </div>
+
+              {/* 4 Password-Masked Direct OAuth 1.0a Inputs */}
+              <form
+                onSubmit={(e) => void handleSaveOAuth1Submit(e)}
+                className="space-y-3 rounded-xl border border-[#D4AF37]/25 bg-[var(--surface-panel)] p-3.5"
+              >
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <label className="block space-y-1">
+                    <span className="block text-[11px] font-medium text-[var(--text-secondary)]">
+                      API Key / Consumer Key
+                    </span>
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      spellCheck={false}
+                      data-testid="x-oauth1-api-key"
+                      value={oauth1ApiKey}
+                      onChange={(e) => setOauth1ApiKey(e.target.value)}
+                      placeholder="Paste Consumer Key"
+                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[#08080A] px-2.5 py-2 font-mono text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[#D4AF37]/65 focus:outline-none"
+                    />
+                  </label>
+
+                  <label className="block space-y-1">
+                    <span className="block text-[11px] font-medium text-[var(--text-secondary)]">
+                      API Key Secret / Consumer Secret
+                    </span>
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      spellCheck={false}
+                      data-testid="x-oauth1-api-secret"
+                      value={oauth1ApiSecret}
+                      onChange={(e) => setOauth1ApiSecret(e.target.value)}
+                      placeholder="Paste Consumer Secret"
+                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[#08080A] px-2.5 py-2 font-mono text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[#D4AF37]/65 focus:outline-none"
+                    />
+                  </label>
+
+                  <label className="block space-y-1">
+                    <span className="block text-[11px] font-medium text-[var(--text-secondary)]">
+                      Access Token (Read &amp; Write)
+                    </span>
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      spellCheck={false}
+                      data-testid="x-oauth1-access-token"
+                      value={oauth1AccessToken}
+                      onChange={(e) => setOauth1AccessToken(e.target.value)}
+                      placeholder="Paste Access Token"
+                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[#08080A] px-2.5 py-2 font-mono text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[#D4AF37]/65 focus:outline-none"
+                    />
+                  </label>
+
+                  <label className="block space-y-1">
+                    <span className="block text-[11px] font-medium text-[var(--text-secondary)]">
+                      Access Token Secret
+                    </span>
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      spellCheck={false}
+                      data-testid="x-oauth1-access-token-secret"
+                      value={oauth1AccessTokenSecret}
+                      onChange={(e) => setOauth1AccessTokenSecret(e.target.value)}
+                      placeholder="Paste Access Token Secret"
+                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[#08080A] px-2.5 py-2 font-mono text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[#D4AF37]/65 focus:outline-none"
+                    />
+                  </label>
+                </div>
+
+                <button
+                  type="submit"
+                  data-testid="x-save-oauth1-btn"
+                  disabled={!allOAuth1FieldsFilled || savingCredentials || busy}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-[#D4AF37] px-4 py-2.5 text-[13px] font-semibold text-[#09090B] transition-colors hover:bg-[#E5C458] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  {savingCredentials ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>Verifying &amp; Connecting…</span>
+                    </>
+                  ) : (
+                    <>
+                      <KeyRound className="h-3.5 w-3.5" />
+                      <span>Verify &amp; Connect X Account</span>
+                    </>
+                  )}
+                </button>
+
+                <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                  Stored locally in{' '}
+                  <code className="font-mono text-[#E8C96D]">x_tokens.sqlite</code> (chmod 0600,
+                  gitignored) — never logged or returned to the browser. You can also set{' '}
+                  <code className="font-mono text-[#E8C96D]">PRED17_X_*</code> in{' '}
+                  <code className="font-mono text-[#E8C96D]">.env</code>.
+                </p>
+              </form>
+            </div>
+          ) : (
             <div data-testid="x-panel-oauth2" className="space-y-3.5">
-              {/* Callback URL Presets + 1-Click Copy */}
+              {/* Callback URL Presets + 1-Click Copy (Strictly Local Loopback) */}
               <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-3.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
@@ -446,7 +652,7 @@ export function XConnectModal({
                   </button>
                 </div>
 
-                {/* 1-Click Callback URL Presets */}
+                {/* 1-Click Local Loopback Presets (127.0.0.1:8000 / localhost:8000) */}
                 <div
                   data-testid="x-callback-presets"
                   className="mt-2 flex flex-wrap gap-1.5"
@@ -549,8 +755,8 @@ export function XConnectModal({
               {xStatus?.oauth2_client_configured ? (
                 <div className="rounded-xl border border-[#D4AF37]/30 bg-[#D4AF37]/8 p-4">
                   <p className="text-[12.5px] leading-relaxed text-[var(--text-primary)]">
-                    OAuth 2.0 client is configured. Authorize with your X account to enable 1-click
-                    live thread and media publishing.
+                    OAuth 2.0 client is configured. Authorize with your X account in the browser to
+                    enable live thread and media publishing.
                   </p>
                   <button
                     type="button"
@@ -582,7 +788,8 @@ export function XConnectModal({
                   </p>
                   <p className="mt-1 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
                     Add your X Developer Portal OAuth 2.0 Client ID (and Client Secret for
-                    confidential web apps), register the Callback URL above, and restart Studio:
+                    confidential web apps), register the local Callback URL above, and restart
+                    Studio:
                   </p>
                   <pre className="mt-2.5 overflow-x-auto rounded-lg border border-[var(--border-subtle)] bg-[#08080A] p-2.5 font-mono text-[11px] leading-relaxed text-[#E8C96D]">
                     {'PRED17_X_OAUTH2_CLIENT_ID=<your-client-id>\n'}
@@ -620,39 +827,35 @@ export function XConnectModal({
                   >
                     <ol className="list-decimal space-y-2 pl-4 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
                       <li>
-                        Register{' '}
-                        <code className="font-mono text-[#E8C96D]">
-                          http://lvh.me:8000/api/x/oauth/callback
-                        </code>{' '}
-                        (resolves to <code className="font-mono text-[var(--text-primary)]">127.0.0.1</code>{' '}
-                        automatically — fixes X rejecting{' '}
-                        <code className="font-mono text-[var(--text-primary)]">localhost</code>!) and
-                        make sure Callback URI matches character-for-character with zero trailing
-                        slash.
+                        Prefer{' '}
+                        <strong className="font-medium text-[#E8C96D]">
+                          Direct Keys (No Redirect)
+                        </strong>{' '}
+                        in the first tab if X&apos;s browser OAuth screen fails — it verifies
+                        directly from the backend with no browser redirect.
                       </li>
                       <li>
-                        In Developer Portal →{' '}
-                        <strong className="font-medium text-[var(--text-primary)]">
-                          User authentication settings
-                        </strong>
-                        : set{' '}
+                        If using OAuth 2.0, register{' '}
+                        <code className="font-mono text-[#E8C96D]">
+                          http://127.0.0.1:8000/api/x/oauth/callback
+                        </code>{' '}
+                        or{' '}
+                        <code className="font-mono text-[#E8C96D]">
+                          http://localhost:8000/api/x/oauth/callback
+                        </code>{' '}
+                        character-for-character with zero trailing slash, set{' '}
                         <strong className="font-medium text-[var(--text-primary)]">
                           App permissions = Read and write
                         </strong>
-                        ,{' '}
-                        <strong className="font-medium text-[var(--text-primary)]">
-                          Type of App = Web App, Automated App or Bot
-                        </strong>
-                        , and ensure App is inside a{' '}
-                        <strong className="font-medium text-[var(--text-primary)]">Project</strong>{' '}
-                        (not Standalone).
+                        , and keep the App inside a{' '}
+                        <strong className="font-medium text-[var(--text-primary)]">Project</strong>.
                       </li>
                       <li>
                         Make sure you are signed into{' '}
                         <code className="font-mono text-[var(--text-primary)]">x.com</code> in the
                         same browser window, or try unchecking{' '}
                         <code className="font-mono text-[#E8C96D]">media.write</code> above / pasting
-                        the redirected callback URL below if a browser proxy intercepted localhost.
+                        the redirected callback URL below if a browser proxy intercepted loopback.
                       </li>
                     </ol>
 
@@ -673,7 +876,7 @@ export function XConnectModal({
                           data-testid="x-manual-callback-input"
                           value={manualCallbackUrl}
                           onChange={(e) => setManualCallbackUrl(e.target.value)}
-                          placeholder="http://lvh.me:8000/api/x/oauth/callback?state=...&code=..."
+                          placeholder="http://127.0.0.1:8000/api/x/oauth/callback?state=...&code=..."
                           className="min-w-0 flex-1 rounded-lg border border-[var(--border-strong)] bg-[#08080A] px-2.5 py-1.5 font-mono text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[#D4AF37]/60 focus:outline-none"
                         />
                         <button
@@ -695,60 +898,6 @@ export function XConnectModal({
                     </form>
                   </div>
                 )}
-              </div>
-            </div>
-          ) : (
-            <div data-testid="x-panel-oauth1" className="space-y-3.5">
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] font-medium text-[var(--text-primary)]">
-                    OAuth 1.0a Environment Checklist
-                  </span>
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
-                      xStatus?.oauth1_configured
-                        ? 'border border-[#34D399]/35 bg-[#34D399]/12 text-[#34D399]'
-                        : 'border border-[#F59E0B]/35 bg-[#F59E0B]/12 text-[#F59E0B]'
-                    }`}
-                  >
-                    {xStatus?.oauth1_configured ? 'All 4 keys set' : 'Setup required'}
-                  </span>
-                </div>
-                <p className="mt-1 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-                  Set all four Read &amp; Write keys from X Developer Portal in{' '}
-                  <code className="font-mono text-[#E8C96D]">.env</code> for direct OAuth 1.0a
-                  signing:
-                </p>
-
-                <ul className="mt-3 space-y-1.5" role="list">
-                  {OAUTH1_ENV_VARS.map((item) => {
-                    const isSet = isOAuth1VarSet(item.key);
-                    return (
-                      <li
-                        key={item.key}
-                        className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[#08080A] px-3 py-2"
-                      >
-                        <div className="min-w-0">
-                          <code className="block truncate font-mono text-[11.5px] text-[var(--text-primary)]">
-                            {item.key}
-                          </code>
-                          <span className="text-[10.5px] text-[var(--text-muted)]">
-                            {item.label}
-                          </span>
-                        </div>
-                        <span
-                          className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
-                            isSet
-                              ? 'border border-[#34D399]/30 bg-[#34D399]/12 text-[#34D399]'
-                              : 'border border-[#F59E0B]/30 bg-[#F59E0B]/12 text-[#F59E0B]'
-                          }`}
-                        >
-                          {isSet ? 'Configured' : 'Missing'}
-                        </span>
-                      </li>
-                    );
-                  })}
-                </ul>
               </div>
             </div>
           )}
@@ -781,7 +930,7 @@ export function XConnectModal({
                   ) : (
                     <p className="leading-snug">
                       {verifyResult.error ||
-                        'Could not verify X credentials. Check your .env keys or connect with OAuth 2.0.'}
+                        'Could not verify X credentials. Paste your OAuth 1.0a keys or connect via OAuth 2.0.'}
                     </p>
                   )}
                 </div>
@@ -829,7 +978,7 @@ export function XConnectModal({
               )}
             </button>
 
-            {isOAuth2Connected && (
+            {canDisconnect && (
               <button
                 type="button"
                 data-testid="x-disconnect-btn"

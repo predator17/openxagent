@@ -27,6 +27,7 @@ VideoFps = Literal[24, 30, 60]
 XSearchBackendStatus = Literal["grok", "x_api", "none"]
 XAuthMode = Literal["oauth2", "oauth1", "none"]
 XAuthHost = Literal["x.com", "twitter.com"]
+XCredentialsMode = Literal["oauth1", "oauth2_token"]
 CatalogModality = Literal["reasoning", "image", "video"]
 CampaignMode = Literal["thread", "single"]
 MediaKind = Literal["image", "video"]
@@ -167,10 +168,24 @@ class XConnectionStatusResponse(APIModel):
     user_id: str | None = None
     oauth2_client_configured: bool = False
     oauth1_configured: bool = False
+    stored_in_db: bool = False
     callback_url: str = ""
     missing_env_vars: list[str] = Field(default_factory=list)
     proxy_active: bool = False
     callback_presets: list[str] = Field(default_factory=list)
+
+
+class XSaveCredentialsRequest(APIModel):
+    """Request body for ``POST /api/x/credentials`` direct backend credential storage."""
+
+    mode: XCredentialsMode = "oauth1"
+    api_key: str = Field(default="", repr=False)
+    api_secret: str = Field(default="", repr=False)
+    access_token: str = Field(default="", repr=False)
+    access_token_secret: str = Field(default="", repr=False)
+    oauth2_access_token: str = Field(default="", repr=False)
+    oauth2_refresh_token: str = Field(default="", repr=False)
+    verify: bool = True
 
 
 class XVerifyResponse(APIModel):

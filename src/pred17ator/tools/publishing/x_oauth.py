@@ -7,7 +7,9 @@ Credential resolution priority for live X write operations:
     1. Valid or auto-refreshable OAuth 2.0 User-Context token from ``XTokenStore``
        or ``PRED17_X_OAUTH2_ACCESS_TOKEN`` (auto-refreshes within 120s of expiry
        when ``refresh_token`` + ``PRED17_X_OAUTH2_CLIENT_ID`` are available).
-    2. OAuth 1.0a 4-key User Context (``PRED17_X_API_KEY``, ``PRED17_X_API_SECRET``,
+    2. Stored OAuth 1.0a 4-key User-Context credentials from ``XTokenStore``
+       (``x_oauth1_credentials`` table in ``x_tokens.sqlite``, chmod 0600).
+    3. Env OAuth 1.0a 4-key User Context (``PRED17_X_API_KEY``, ``PRED17_X_API_SECRET``,
        ``PRED17_X_ACCESS_TOKEN``, ``PRED17_X_ACCESS_TOKEN_SECRET`` with unprefixed
        ``X_*`` fallbacks).
 
@@ -68,9 +70,7 @@ _AUTHORIZE_URLS_BY_HOST: dict[str, str] = {
     "x.com": X_AUTHORIZE_URL,
     "twitter.com": X_TWITTER_AUTHORIZE_URL,
 }
-_ALLOWED_LOOPBACK_HOSTS: frozenset[str] = frozenset(
-    {"localhost", "127.0.0.1", "lvh.me", "localtest.me"}
-)
+_ALLOWED_LOOPBACK_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1"})
 _OAUTH_CALLBACK_PATH = "/api/x/oauth/callback"
 
 _CREATE_TOKENS_TABLE_SQL = """
@@ -94,6 +94,30 @@ _SELECT_TOKENS_SQL = (
 _UPSERT_TOKENS_SQL = (
     "INSERT OR REPLACE INTO x_oauth2_tokens "
     "(id, access_token, refresh_token, expires_at, scope, user_id, username, name, updated_at) "
+    "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)"
+)
+_CREATE_OAUTH1_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS x_oauth1_credentials (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    api_key TEXT NOT NULL,
+    api_secret TEXT NOT NULL,
+    access_token TEXT NOT NULL,
+    access_token_secret TEXT NOT NULL,
+    user_id TEXT,
+    username TEXT,
+    name TEXT,
+    updated_at TEXT NOT NULL
+);
+"""
+_SELECT_OAUTH1_SQL = (
+    "SELECT api_key, api_secret, access_token, access_token_secret, "
+    "user_id, username, name, updated_at "
+    "FROM x_oauth1_credentials WHERE id = 1"
+)
+_UPSERT_OAUTH1_SQL = (
+    "INSERT OR REPLACE INTO x_oauth1_credentials "
+    "(id, api_key, api_secret, access_token, access_token_secret, "
+    "user_id, username, name, updated_at) "
     "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
@@ -131,8 +155,8 @@ def validate_loopback_redirect_uri(
     """Validate an OAuth 2.0 redirect URI against configured URI or strict loopback whitelist.
 
     Allows exact match against *allowed_configured*, OR ``http`` URIs whose hostname is
-    strictly in ``{"localhost", "127.0.0.1", "lvh.me", "localtest.me"}`` and whose path
-    is strictly ``/api/x/oauth/callback`` (without userinfo, query, or fragment).
+    strictly in ``{"localhost", "127.0.0.1"}`` and whose path is strictly
+    ``/api/x/oauth/callback`` (without userinfo, query, or fragment).
 
     Raises:
         XOAuthConfigurationError: If *uri* is empty, malformed, or points outside the
@@ -172,7 +196,7 @@ def validate_loopback_redirect_uri(
     if not is_valid_loopback:
         msg = (
             f"Unsupported OAuth redirect_uri {cleaned!r}: must match the configured callback "
-            "URI or use http://<localhost|127.0.0.1|lvh.me|localtest.me>[:port]/api/x/oauth/callback."
+            "URI or use http://<localhost|127.0.0.1>[:port]/api/x/oauth/callback."
         )
         raise XOAuthConfigurationError(msg)
     return cleaned
@@ -316,11 +340,42 @@ class XOAuth2TokenRecord:
         return current >= self.expires_at
 
 
+@dataclass(frozen=True)
+class XOAuth1CredentialRecord:
+    """Single active X OAuth 1.0a User-Context credential record persisted in SQLite."""
+
+    api_key: str = ""
+    api_secret: str = ""
+    access_token: str = ""
+    access_token_secret: str = ""
+    user_id: str | None = None
+    username: str | None = None
+    name: str | None = None
+    updated_at: str = ""
+
+    @property
+    def is_complete(self) -> bool:
+        """Return True when all four OAuth 1.0a keys are non-empty."""
+        return bool(
+            self.api_key.strip()
+            and self.api_secret.strip()
+            and self.access_token.strip()
+            and self.access_token_secret.strip()
+        )
+
+    def __repr__(self) -> str:
+        """Redact secret credential material from repr output."""
+        return (
+            f"XOAuth1CredentialRecord(user_id={self.user_id!r}, "
+            f"username={self.username!r}, has_keys={self.is_complete!r})"
+        )
+
+
 class XTokenStore:
-    """Durable SQLite store for the single active X OAuth 2.0 User-Context token."""
+    """Durable SQLite store for active X OAuth 2.0 and OAuth 1.0a User-Context credentials."""
 
     def __init__(self, db_path: Path | str = "x_tokens.sqlite") -> None:
-        """Initialise store pointing at *db_path* (lazily created on ``save()``)."""
+        """Initialise store pointing at *db_path* (lazily created on save)."""
         self._raw_path = str(db_path)
         self._is_memory = self._raw_path == ":memory:"
         self._path = Path(self._raw_path)
@@ -339,6 +394,7 @@ class XTokenStore:
                     return None
                 self._mem_conn = sqlite3.connect(":memory:", check_same_thread=False)
                 self._mem_conn.execute(_CREATE_TOKENS_TABLE_SQL)
+                self._mem_conn.execute(_CREATE_OAUTH1_TABLE_SQL)
                 self._mem_conn.commit()
             return self._mem_conn
 
@@ -350,6 +406,7 @@ class XTokenStore:
         conn.execute("PRAGMA busy_timeout=5000;")
         if create:
             conn.execute(_CREATE_TOKENS_TABLE_SQL)
+            conn.execute(_CREATE_OAUTH1_TABLE_SQL)
             conn.commit()
         return conn
 
@@ -444,7 +501,105 @@ class XTokenStore:
             updated_at=str(row[7] or ""),
         )
 
-    def clear(self) -> bool:
+    def save_oauth1(
+        self,
+        record: XOAuth1CredentialRecord | None = None,
+        *,
+        api_key: str | None = None,
+        api_secret: str | None = None,
+        access_token: str | None = None,
+        access_token_secret: str | None = None,
+        user_id: str | None = None,
+        username: str | None = None,
+        name: str | None = None,
+        updated_at: str | None = None,
+    ) -> XOAuth1CredentialRecord:
+        """Persist the active OAuth 1.0a credential record atomically to SQLite."""
+        if record is None:
+            raw_key = (api_key or "").strip()
+            raw_secret = (api_secret or "").strip()
+            raw_token = (access_token or "").strip()
+            raw_token_secret = (access_token_secret or "").strip()
+            rec_uid, rec_uname, rec_name = user_id, username, name
+            rec_updated = updated_at or _utc_now_iso()
+        else:
+            raw_key = record.api_key.strip()
+            raw_secret = record.api_secret.strip()
+            raw_token = record.access_token.strip()
+            raw_token_secret = record.access_token_secret.strip()
+            rec_uid, rec_uname, rec_name = record.user_id, record.username, record.name
+            rec_updated = record.updated_at or _utc_now_iso()
+
+        if not (raw_key and raw_secret and raw_token and raw_token_secret):
+            msg = (
+                "api_key, api_secret, access_token, and access_token_secret "
+                "must all be non-empty when saving OAuth 1.0a credentials to XTokenStore"
+            )
+            raise ValueError(msg)
+
+        rec = XOAuth1CredentialRecord(
+            api_key=raw_key,
+            api_secret=raw_secret,
+            access_token=raw_token,
+            access_token_secret=raw_token_secret,
+            user_id=rec_uid,
+            username=rec_uname,
+            name=rec_name,
+            updated_at=rec_updated,
+        )
+
+        conn = self._connect(create=True)
+        assert conn is not None  # noqa: S101 — create=True always opens a connection
+        try:
+            conn.execute(
+                _UPSERT_OAUTH1_SQL,
+                (
+                    rec.api_key,
+                    rec.api_secret,
+                    rec.access_token,
+                    rec.access_token_secret,
+                    rec.user_id,
+                    rec.username,
+                    rec.name,
+                    rec.updated_at,
+                ),
+            )
+            conn.commit()
+        finally:
+            if not self._is_memory:
+                conn.close()
+        if not self._is_memory:
+            with suppress(OSError):
+                self._path.chmod(_TOKEN_FILE_MODE)
+        return rec
+
+    def load_oauth1(self) -> XOAuth1CredentialRecord | None:
+        """Load the stored OAuth 1.0a credential record, or return ``None`` if absent."""
+        conn = self._connect(create=False)
+        if conn is None:
+            return None
+        try:
+            row = conn.execute(_SELECT_OAUTH1_SQL).fetchone()
+        except sqlite3.OperationalError:
+            return None
+        finally:
+            if not self._is_memory:
+                conn.close()
+
+        if row is None:
+            return None
+        return XOAuth1CredentialRecord(
+            api_key=str(row[0]),
+            api_secret=str(row[1]),
+            access_token=str(row[2]),
+            access_token_secret=str(row[3]),
+            user_id=str(row[4]) if row[4] is not None else None,
+            username=str(row[5]) if row[5] is not None else None,
+            name=str(row[6]) if row[6] is not None else None,
+            updated_at=str(row[7] or ""),
+        )
+
+    def clear_oauth2(self) -> bool:
         """Delete the stored OAuth 2.0 token record if present."""
         conn = self._connect(create=False)
         if conn is None:
@@ -459,6 +614,42 @@ class XTokenStore:
         finally:
             if not self._is_memory:
                 conn.close()
+
+    def clear_oauth1(self) -> bool:
+        """Delete the stored OAuth 1.0a credential record if present."""
+        conn = self._connect(create=False)
+        if conn is None:
+            return False
+        try:
+            cur = conn.execute("DELETE FROM x_oauth1_credentials WHERE id = 1")
+            conn.commit()
+        except sqlite3.OperationalError:
+            return False
+        else:
+            return cur.rowcount > 0
+        finally:
+            if not self._is_memory:
+                conn.close()
+
+    def clear(self) -> bool:
+        """Delete both stored OAuth 2.0 and OAuth 1.0a credential records if present."""
+        conn = self._connect(create=False)
+        if conn is None:
+            return False
+        deleted = 0
+        try:
+            for stmt in (
+                "DELETE FROM x_oauth2_tokens WHERE id = 1",
+                "DELETE FROM x_oauth1_credentials WHERE id = 1",
+            ):
+                with suppress(sqlite3.OperationalError):
+                    cur = conn.execute(stmt)
+                    deleted += max(0, cur.rowcount)
+            conn.commit()
+        finally:
+            if not self._is_memory:
+                conn.close()
+        return deleted > 0
 
     def close(self) -> None:
         """Close any persistent in-memory SQLite connection."""
@@ -844,6 +1035,9 @@ def has_x_write_credentials(token_store: XTokenStore | None = None) -> bool:
         stored = token_store.load()
         if stored is not None and stored.access_token.strip():
             return True
+        stored_oauth1 = token_store.load_oauth1()
+        if stored_oauth1 is not None and stored_oauth1.is_complete:
+            return True
     if _first_env("PRED17_X_OAUTH2_ACCESS_TOKEN", "X_OAUTH2_ACCESS_TOKEN"):
         return True
     return not missing_oauth1_env_vars()
@@ -905,25 +1099,14 @@ async def _resolve_stored_oauth2_auth(
     )
 
 
-async def resolve_x_write_auth(
+async def _resolve_oauth2_write_auth(
     *,
-    token_store: XTokenStore | None = None,
-    oauth2_access_token: str | None = None,
-    api_key: str | None = None,
-    api_secret: str | None = None,
-    access_token: str | None = None,
-    access_token_secret: str | None = None,
-    http_client: httpx.AsyncClient | None = None,
-    auto_refresh: bool = True,
-    now: float | None = None,
+    token_store: XTokenStore | None,
+    http_client: httpx.AsyncClient | None,
+    auto_refresh: bool,
+    now: float | None,
 ) -> XWriteAuth | None:
-    """Resolve live X User-Context write auth (OAuth 2.0 priority, then OAuth 1.0a).
-
-    NEVER falls back to App-Only ``PRED17_X_BEARER_TOKEN``.
-    """
-    if oauth2_access_token and oauth2_access_token.strip():
-        return XWriteAuth(mode="oauth2", oauth2_access_token=oauth2_access_token.strip())
-
+    """Resolve OAuth 2.0 User-Context write auth from store or environment."""
     if token_store is not None:
         stored_auth = await _resolve_stored_oauth2_auth(
             token_store,
@@ -951,6 +1134,31 @@ async def resolve_x_write_auth(
             if token_store is not None:
                 token_store.save(refreshed)
             return XWriteAuth(mode="oauth2", oauth2_access_token=refreshed.access_token)
+    return None
+
+
+def _resolve_oauth1_write_auth(
+    *,
+    token_store: XTokenStore | None,
+    api_key: str | None,
+    api_secret: str | None,
+    access_token: str | None,
+    access_token_secret: str | None,
+) -> XWriteAuth | None:
+    """Resolve OAuth 1.0a User-Context write auth from SQLite store first, then args/env."""
+    if token_store is not None:
+        stored_oauth1 = token_store.load_oauth1()
+        if stored_oauth1 is not None and stored_oauth1.is_complete:
+            return XWriteAuth(
+                mode="oauth1",
+                api_key=stored_oauth1.api_key.strip(),
+                api_secret=stored_oauth1.api_secret.strip(),
+                access_token=stored_oauth1.access_token.strip(),
+                access_token_secret=stored_oauth1.access_token_secret.strip(),
+                user_id=stored_oauth1.user_id,
+                username=stored_oauth1.username,
+                name=stored_oauth1.name,
+            )
 
     key, secret, token, token_secret = get_oauth1_credentials(
         api_key=api_key,
@@ -967,6 +1175,66 @@ async def resolve_x_write_auth(
             access_token_secret=token_secret,
         )
     return None
+
+
+async def resolve_x_write_auth(
+    *,
+    token_store: XTokenStore | None = None,
+    oauth2_access_token: str | None = None,
+    api_key: str | None = None,
+    api_secret: str | None = None,
+    access_token: str | None = None,
+    access_token_secret: str | None = None,
+    http_client: httpx.AsyncClient | None = None,
+    auto_refresh: bool = True,
+    now: float | None = None,
+) -> XWriteAuth | None:
+    """Resolve live X User-Context write auth.
+
+    Resolution priority:
+        1. Explicit ``oauth2_access_token``, or explicit 4-key OAuth 1.0a args when
+           ``token_store`` is omitted (used for direct pre-save verification).
+        2. Valid or refreshable OAuth 2.0 token (from ``token_store.load()`` or env).
+        3. Stored OAuth 1.0a credentials from ``token_store.load_oauth1()``.
+        4. Env OAuth 1.0a credentials (``PRED17_X_API_KEY`` / ``SECRET`` / ``ACCESS_TOKEN``
+           / ``ACCESS_TOKEN_SECRET`` with unprefixed ``X_*`` fallbacks).
+
+    NEVER falls back to App-Only ``PRED17_X_BEARER_TOKEN``.
+    """
+    if oauth2_access_token and oauth2_access_token.strip():
+        return XWriteAuth(mode="oauth2", oauth2_access_token=oauth2_access_token.strip())
+
+    explicit_oauth1 = (
+        (api_key or "").strip(),
+        (api_secret or "").strip(),
+        (access_token or "").strip(),
+        (access_token_secret or "").strip(),
+    )
+    if token_store is None and all(explicit_oauth1):
+        return XWriteAuth(
+            mode="oauth1",
+            api_key=explicit_oauth1[0],
+            api_secret=explicit_oauth1[1],
+            access_token=explicit_oauth1[2],
+            access_token_secret=explicit_oauth1[3],
+        )
+
+    oauth2_auth = await _resolve_oauth2_write_auth(
+        token_store=token_store,
+        http_client=http_client,
+        auto_refresh=auto_refresh,
+        now=now,
+    )
+    if oauth2_auth is not None:
+        return oauth2_auth
+
+    return _resolve_oauth1_write_auth(
+        token_store=token_store,
+        api_key=api_key,
+        api_secret=api_secret,
+        access_token=access_token,
+        access_token_secret=access_token_secret,
+    )
 
 
 def _parse_users_me_response(resp: httpx.Response, auth_mode: XAuthMode) -> XVerifyResult:
@@ -1070,21 +1338,37 @@ async def verify_x_credentials(
             await client.aclose()
 
     result = _parse_users_me_response(resp, auth.mode)
-    if result.ok and auth.mode == "oauth2" and token_store is not None:
-        existing = token_store.load()
-        if existing is not None:
-            token_store.save(
-                XOAuth2TokenRecord(
-                    access_token=existing.access_token,
-                    refresh_token=existing.refresh_token,
-                    expires_at=existing.expires_at,
-                    scope=existing.scope,
-                    user_id=result.user_id,
-                    username=result.username,
-                    name=result.name,
-                    updated_at=_utc_now_iso(),
+    if result.ok and token_store is not None:
+        if auth.mode == "oauth2":
+            existing = token_store.load()
+            if existing is not None:
+                token_store.save(
+                    XOAuth2TokenRecord(
+                        access_token=existing.access_token,
+                        refresh_token=existing.refresh_token,
+                        expires_at=existing.expires_at,
+                        scope=existing.scope,
+                        user_id=result.user_id,
+                        username=result.username,
+                        name=result.name,
+                        updated_at=_utc_now_iso(),
+                    )
                 )
-            )
+        elif auth.mode == "oauth1":
+            existing_oauth1 = token_store.load_oauth1()
+            if existing_oauth1 is not None:
+                token_store.save_oauth1(
+                    XOAuth1CredentialRecord(
+                        api_key=existing_oauth1.api_key,
+                        api_secret=existing_oauth1.api_secret,
+                        access_token=existing_oauth1.access_token,
+                        access_token_secret=existing_oauth1.access_token_secret,
+                        user_id=result.user_id,
+                        username=result.username,
+                        name=result.name,
+                        updated_at=_utc_now_iso(),
+                    )
+                )
     return result
 
 
@@ -1098,6 +1382,7 @@ __all__ = [
     "X_USERS_ME_URL",
     "XAuthHost",
     "XAuthMode",
+    "XOAuth1CredentialRecord",
     "XOAuth2TokenRecord",
     "XOAuthConfigurationError",
     "XOAuthError",

@@ -1577,12 +1577,19 @@ def _clear_x_env_vars(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(env_key, raising=False)
 
 
+def _assert_no_external_loopback_hosts(text: str) -> None:
+    """Assert third-party loopback domains never appear anywhere in XConnectModal."""
+    lowered = text.lower()
+    for blocked_host in ("lvh", "localtest"):
+        assert f"{blocked_host}.me" not in lowered
+
+
 def _verify_x_connect_modal_tabs_and_unconfigured_verify(
     page: Any,
     actor: HumanActor,
     expect: Any,
 ) -> None:
-    """Open XConnectModal, switch OAuth 2.0 / OAuth 1.0a tabs, and run POST /api/x/verify."""
+    """Open XConnectModal, verify Direct Keys default tab, OAuth 2.0 tab, & POST /api/x/verify."""
     expect(page.get_by_test_id("sidebar-x-status-btn")).to_contain_text("Connect X")
     connect_btn = page.get_by_test_id("connect-x-btn")
     expect(connect_btn).to_be_visible()
@@ -1593,33 +1600,48 @@ def _verify_x_connect_modal_tabs_and_unconfigured_verify(
     expect(page.get_by_test_id("x-connect-status-header")).to_contain_text(
         "Live X API Not Connected"
     )
+    _assert_no_external_loopback_hosts(modal.inner_text())
 
-    tab_oauth2 = page.get_by_test_id("x-tab-oauth2")
+    # Direct Keys (No Redirect) is Tab 1 and active by default when not connected via OAuth 2.0
     tab_oauth1 = page.get_by_test_id("x-tab-oauth1")
+    tab_oauth2 = page.get_by_test_id("x-tab-oauth2")
+    expect(tab_oauth1).to_have_attribute("aria-selected", "true")
+    expect(tab_oauth1).to_contain_text("Direct Keys (No Redirect)")
+    expect(tab_oauth2).to_contain_text("OAuth 2.0 (Browser)")
+
+    oauth1_panel = page.get_by_test_id("x-panel-oauth1")
+    expect(oauth1_panel).to_be_visible()
+    expect(oauth1_panel).to_contain_text("x_tokens.sqlite")
+    expect(oauth1_panel).to_contain_text("PRED17_X_*")
+    for field_testid in (
+        "x-oauth1-api-key",
+        "x-oauth1-api-secret",
+        "x-oauth1-access-token",
+        "x-oauth1-access-token-secret",
+    ):
+        field = page.get_by_test_id(field_testid)
+        expect(field).to_be_visible()
+        expect(field).to_have_attribute("type", "password")
+    expect(page.get_by_test_id("x-save-oauth1-btn")).to_be_disabled()
+
+    # Switch to OAuth 2.0 (Browser) tab and verify strictly loopback presets & scopes
+    actor.hover_and_click(tab_oauth2)
     expect(tab_oauth2).to_have_attribute("aria-selected", "true")
     expect(page.get_by_test_id("x-panel-oauth2")).to_contain_text("/api/x/oauth/callback")
+    presets_group = page.get_by_test_id("x-callback-presets")
+    expect(presets_group.locator("button")).to_have_count(2)
+    expect(page.get_by_test_id("x-callback-preset-127-0-0-1")).to_be_visible()
+    expect(page.get_by_test_id("x-callback-preset-localhost")).to_be_visible()
     for scope in ("tweet.read", "tweet.write", "users.read", "media.write", "offline.access"):
         expect(page.get_by_test_id("x-panel-oauth2")).to_contain_text(scope)
     expect(page.get_by_test_id("x-oauth2-setup-snippet")).to_contain_text(
         "PRED17_X_OAUTH2_CLIENT_ID"
     )
+    actor.hover_and_click(page.get_by_test_id("x-troubleshoot-toggle"))
+    expect(page.get_by_test_id("x-troubleshoot-panel")).to_be_visible()
+    _assert_no_external_loopback_hosts(modal.inner_text())
 
-    # Switch to OAuth 1.0a Keys tab and verify all 4 env var checklist rows
-    actor.hover_and_click(tab_oauth1)
-    expect(tab_oauth1).to_have_attribute("aria-selected", "true")
-    oauth1_panel = page.get_by_test_id("x-panel-oauth1")
-    for env_var in (
-        "PRED17_X_API_KEY",
-        "PRED17_X_API_SECRET",
-        "PRED17_X_ACCESS_TOKEN",
-        "PRED17_X_ACCESS_TOKEN_SECRET",
-    ):
-        expect(oauth1_panel).to_contain_text(env_var)
-    expect(oauth1_panel).to_contain_text("Missing")
-
-    # Switch back to OAuth 2.0 tab and run Test Connection -> POST /api/x/verify
-    actor.hover_and_click(tab_oauth2)
-    expect(tab_oauth2).to_have_attribute("aria-selected", "true")
+    # Run Test Connection -> POST /api/x/verify
     with page.expect_response(
         lambda resp: "/api/x/verify" in resp.url and resp.request.method == "POST"
     ) as verify_resp_info:
@@ -1681,18 +1703,27 @@ def _exercise_x_oauth_start_options(
     page: Any,
     actor: HumanActor,
     expect: Any,
+    *,
     base_url: str,
-    lvh_callback: str,
+    localhost_callback: str,
+    loopback_ip_callback: str,
 ) -> str:
-    """Exercise callback presets, media.write scope toggle, and auth host selection."""
+    """Exercise strictly local callback presets, media.write scope toggle, & auth host."""
     page.goto(base_url, wait_until="networkidle")
     actor.hover_and_click(page.get_by_test_id("sidebar-x-status-btn"))
-    expect(page.get_by_test_id("x-connect-modal")).to_be_visible()
+    modal = page.get_by_test_id("x-connect-modal")
+    expect(modal).to_be_visible()
     expect(page.get_by_test_id("x-proxy-badge")).to_contain_text("Proxy Active")
-    expect(page.get_by_test_id("x-callback-presets")).to_be_visible()
+    expect(page.get_by_test_id("x-tab-oauth1")).to_have_attribute("aria-selected", "true")
+    actor.hover_and_click(page.get_by_test_id("x-tab-oauth2"))
 
-    actor.hover_and_click(page.get_by_test_id("x-callback-preset-lvh-me"))
-    expect(page.get_by_test_id("x-callback-url-display")).to_have_text(lvh_callback)
+    presets = page.get_by_test_id("x-callback-presets")
+    expect(presets).to_be_visible()
+    expect(presets.locator("button")).to_have_count(2)
+    _assert_no_external_loopback_hosts(modal.inner_text())
+
+    actor.hover_and_click(page.get_by_test_id("x-callback-preset-localhost"))
+    expect(page.get_by_test_id("x-callback-url-display")).to_have_text(localhost_callback)
 
     with page.expect_response(
         lambda resp: "/api/x/oauth/start" in resp.url and resp.request.method == "GET"
@@ -1700,18 +1731,20 @@ def _exercise_x_oauth_start_options(
         actor.hover_and_click(page.get_by_test_id("x-oauth-start-btn"))
     assert start_resp_1.value.status == 200
     qs1 = parse_qs(urlparse(start_resp_1.value.request.url).query)
-    assert qs1.get("redirect_uri") == [lvh_callback]
+    assert qs1.get("redirect_uri") == [localhost_callback]
     assert qs1.get("include_media_scope") == ["true"]
     assert qs1.get("auth_host") == ["x.com"]
     page.wait_for_url("https://x.com/**", timeout=5_000)
     nav_qs1 = parse_qs(urlparse(page.url).query)
-    assert nav_qs1.get("redirect_uri") == [lvh_callback]
+    assert nav_qs1.get("redirect_uri") == [localhost_callback]
     assert "media.write" in nav_qs1.get("scope", [""])[0]
 
     page.goto(base_url, wait_until="networkidle")
     actor.hover_and_click(page.get_by_test_id("sidebar-x-status-btn"))
     expect(page.get_by_test_id("x-connect-modal")).to_be_visible()
-    actor.hover_and_click(page.get_by_test_id("x-callback-preset-lvh-me"))
+    actor.hover_and_click(page.get_by_test_id("x-tab-oauth2"))
+    actor.hover_and_click(page.get_by_test_id("x-callback-preset-127-0-0-1"))
+    expect(page.get_by_test_id("x-callback-url-display")).to_have_text(loopback_ip_callback)
 
     media_toggle = page.get_by_test_id("x-media-scope-toggle")
     expect(media_toggle).to_be_checked()
@@ -1725,12 +1758,12 @@ def _exercise_x_oauth_start_options(
         actor.hover_and_click(page.get_by_test_id("x-oauth-start-btn"))
     assert start_resp_2.value.status == 200
     qs2 = parse_qs(urlparse(start_resp_2.value.request.url).query)
-    assert qs2.get("redirect_uri") == [lvh_callback]
+    assert qs2.get("redirect_uri") == [loopback_ip_callback]
     assert qs2.get("include_media_scope") == ["false"]
     assert qs2.get("auth_host") == ["twitter.com"]
     page.wait_for_url("https://twitter.com/**", timeout=5_000)
     nav_qs2 = parse_qs(urlparse(page.url).query)
-    assert nav_qs2.get("redirect_uri") == [lvh_callback]
+    assert nav_qs2.get("redirect_uri") == [loopback_ip_callback]
     assert "media.write" not in nav_qs2.get("scope", [""])[0]
     return str(nav_qs2["state"][0])
 
@@ -1741,21 +1774,24 @@ def _exercise_x_oauth_manual_complete(
     expect: Any,
     *,
     base_url: str,
-    lvh_callback: str,
+    loopback_ip_callback: str,
     oauth_state: str,
 ) -> None:
     """Expand troubleshooting panel & submit manual callback URL via POST /api/x/oauth/complete."""
     page.goto(base_url, wait_until="networkidle")
     actor.hover_and_click(page.get_by_test_id("sidebar-x-status-btn"))
-    expect(page.get_by_test_id("x-connect-modal")).to_be_visible()
+    modal = page.get_by_test_id("x-connect-modal")
+    expect(modal).to_be_visible()
+    actor.hover_and_click(page.get_by_test_id("x-tab-oauth2"))
     actor.hover_and_click(page.get_by_test_id("x-troubleshoot-toggle"))
 
     troubleshoot_panel = page.get_by_test_id("x-troubleshoot-panel")
     expect(troubleshoot_panel).to_be_visible()
-    expect(troubleshoot_panel).to_contain_text(lvh_callback)
+    expect(troubleshoot_panel).to_contain_text(loopback_ip_callback)
     expect(troubleshoot_panel).to_contain_text("Read and write")
+    _assert_no_external_loopback_hosts(modal.inner_text())
 
-    manual_url = f"{lvh_callback}?state={oauth_state}&code=mock-e2e-code-77"
+    manual_url = f"{loopback_ip_callback}?state={oauth_state}&code=mock-e2e-code-77"
     actor.clear_and_type(page.get_by_test_id("x-manual-callback-input"), manual_url, delay_ms=1)
     with page.expect_response(
         lambda resp: "/api/x/oauth/complete" in resp.url and resp.request.method == "POST"
@@ -1770,16 +1806,114 @@ def _exercise_x_oauth_manual_complete(
     expect(page.get_by_test_id("sidebar-x-status-btn")).to_contain_text("@diag_creator")
 
 
+def _verify_direct_oauth1_keys_connect_and_disconnect(
+    tmp_path: Path,
+    playwright_browser: Any,
+    expect: Any,
+) -> None:
+    """Verify Direct Keys (OAuth 1.0a) default tab, POST /api/x/credentials, & Disconnect."""
+    direct_root = tmp_path / "x_direct_oauth1_e2e"
+    direct_root.mkdir(parents=True, exist_ok=True)
+
+    def _x_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/2/users/me":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "id": "99",
+                        "username": "direct_creator",
+                        "name": "Direct Creator",
+                    }
+                },
+            )
+        return httpx.Response(404, json={"detail": "Not found"})
+
+    x_client = httpx.AsyncClient(transport=httpx.MockTransport(_x_handler))
+    handle, srv, thread = _start_studio_server(
+        direct_root,
+        env_status=(True, True, False),
+        x_http_client=x_client,
+    )
+    try:
+        ctx = playwright_browser.new_context(viewport={"width": 1440, "height": 900})
+        page = ctx.new_page()
+        _stub_external_fonts(page)
+        actor = HumanActor(page)
+
+        page.goto(handle.base_url, wait_until="networkidle")
+        sidebar_x = page.get_by_test_id("sidebar-x-status-btn")
+        expect(sidebar_x).to_contain_text("Connect X")
+        actor.hover_and_click(sidebar_x)
+
+        modal = page.get_by_test_id("x-connect-modal")
+        expect(modal).to_be_visible()
+        _assert_no_external_loopback_hosts(modal.inner_text())
+        expect(page.get_by_test_id("x-tab-oauth1")).to_have_attribute("aria-selected", "true")
+
+        # Fill all 4 password-masked OAuth 1.0a fields & click Verify & Connect X Account
+        field_inputs = (
+            ("x-oauth1-api-key", f"demo-consumer-{uuid4().hex[:8]}"),
+            ("x-oauth1-api-secret", f"demo-csec-{uuid4().hex[:8]}"),
+            ("x-oauth1-access-token", f"demo-user-{uuid4().hex[:8]}"),
+            ("x-oauth1-access-token-secret", f"demo-usec-{uuid4().hex[:8]}"),
+        )
+        for testid, value in field_inputs:
+            actor.clear_and_type(page.get_by_test_id(testid), value, delay_ms=1)
+
+        with page.expect_response(
+            lambda resp: "/api/x/credentials" in resp.url and resp.request.method == "POST"
+        ) as save_resp:
+            actor.hover_and_click(page.get_by_test_id("x-save-oauth1-btn"))
+        assert save_resp.value.status == 200
+
+        expect(page.get_by_test_id("x-connect-status-header")).to_contain_text(
+            "@direct_creator · Connected via OAuth 1.0a", timeout=5_000
+        )
+        expect(page.get_by_test_id("toast-success")).to_contain_text(
+            "Connected @direct_creator — Live X API ready", timeout=5_000
+        )
+        expect(sidebar_x).to_contain_text("@direct_creator")
+
+        # Secrets are purged from React form inputs immediately after save
+        for testid, _ in field_inputs:
+            expect(page.get_by_test_id(testid)).to_have_value("")
+
+        # Disconnect button is shown for stored_in_db OAuth 1.0a credentials & clears cleanly
+        disconnect_btn = page.get_by_test_id("x-disconnect-btn")
+        expect(disconnect_btn).to_be_visible()
+        with page.expect_response(
+            lambda resp: "/api/x/disconnect" in resp.url and resp.request.method == "POST"
+        ) as disconnect_resp:
+            actor.hover_and_click(disconnect_btn)
+        assert disconnect_resp.value.status == 200
+        expect(page.get_by_test_id("x-connect-status-header")).to_contain_text(
+            "Live X API Not Connected", timeout=5_000
+        )
+        expect(sidebar_x).to_contain_text("Connect X")
+        expect(disconnect_btn).to_have_count(0)
+
+        actor.assert_clean_session()
+        ctx.close()
+    finally:
+        srv.should_exit = True
+        thread.join(timeout=5.0)
+        close_thread = threading.Thread(target=lambda: asyncio.run(x_client.aclose()))
+        close_thread.start()
+        close_thread.join(timeout=5.0)
+
+
 def _verify_oauth2_diagnostics_presets_and_manual_complete(
     tmp_path: Path,
     playwright_browser: Any,
     monkeypatch: pytest.MonkeyPatch,
     expect: Any,
 ) -> None:
-    """Verify 1-click callback presets, media scope toggle, and manual OAuth completion."""
+    """Verify strictly local callback presets, media scope toggle, & manual OAuth completion."""
     diag_root = tmp_path / "x_oauth_diag_e2e"
     diag_root.mkdir(parents=True, exist_ok=True)
-    lvh_callback = "http://lvh.me:8000/api/x/oauth/callback"
+    localhost_callback = "http://localhost:8000/api/x/oauth/callback"
+    loopback_ip_callback = "http://127.0.0.1:8000/api/x/oauth/callback"
 
     def _x_handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/2/oauth2/token":
@@ -1837,14 +1971,19 @@ def _verify_oauth2_diagnostics_presets_and_manual_complete(
             )
             actor = HumanActor(page)
             oauth_state = _exercise_x_oauth_start_options(
-                page, actor, expect, handle.base_url, lvh_callback
+                page,
+                actor,
+                expect,
+                base_url=handle.base_url,
+                localhost_callback=localhost_callback,
+                loopback_ip_callback=loopback_ip_callback,
             )
             _exercise_x_oauth_manual_complete(
                 page,
                 actor,
                 expect,
                 base_url=handle.base_url,
-                lvh_callback=lvh_callback,
+                loopback_ip_callback=loopback_ip_callback,
                 oauth_state=oauth_state,
             )
             actor.assert_clean_session()
@@ -2872,6 +3011,7 @@ class TestHybridXStudioHumanE2E:
 
         _verify_x_connect_modal_tabs_and_unconfigured_verify(page, actor, expect)
         _verify_manual_x_fallback_and_multi_tweet_receipt(page, actor, expect)
+        _verify_direct_oauth1_keys_connect_and_disconnect(tmp_path, playwright_browser, expect)
         _verify_oauth2_diagnostics_presets_and_manual_complete(
             tmp_path, playwright_browser, monkeypatch, expect
         )

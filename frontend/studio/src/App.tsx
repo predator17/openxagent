@@ -51,6 +51,7 @@ import type {
   XConnectionStatus,
   XOAuthStartOptions,
   XOAuthStartResponse,
+  XSaveCredentialsRequest,
   XVerifyResponse,
 } from './types';
 
@@ -432,10 +433,34 @@ export default function App() {
     [pushToast],
   );
 
+  const handleSaveXCredentials = useCallback(
+    async (payload: XSaveCredentialsRequest): Promise<XConnectionStatus> => {
+      const status = await api.saveXCredentials(payload);
+      setXStatus(status);
+      void api
+        .health()
+        .then(setHealth)
+        .catch(() => {});
+      const handle = status.username ? `@${status.username.replace(/^@/, '')}` : null;
+      pushToast(
+        'success',
+        handle
+          ? `Connected ${handle} — Live X API ready`
+          : 'X account connected — Live X API ready',
+      );
+      return status;
+    },
+    [pushToast],
+  );
+
   const handleDisconnectX = useCallback(async (): Promise<void> => {
     await api.disconnectX();
     await refreshXStatus();
-    pushToast('info', 'Disconnected X OAuth 2.0 account');
+    void api
+      .health()
+      .then(setHealth)
+      .catch(() => {});
+    pushToast('info', 'Disconnected X account');
   }, [pushToast, refreshXStatus]);
 
   const handleUpdateGlobalCap = useCallback(
@@ -1596,6 +1621,7 @@ export default function App() {
         xStatus={xStatus}
         onClose={() => setXConnectModalOpen(false)}
         onVerify={handleVerifyX}
+        onSaveCredentials={handleSaveXCredentials}
         onStartOAuth={handleStartXOAuth}
         onCompleteOAuthCallback={handleCompleteXOAuthCallback}
         onDisconnect={handleDisconnectX}
