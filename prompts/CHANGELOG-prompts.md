@@ -3,6 +3,12 @@
 All notable changes to prompt YAML files are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [1.2.0] - 2026-12-22
+
+### Changed
+- `P-13.visual_artist.image_prompt` v1.0 refreshed & SHA-256 re-locked in `config/prompts.lock.yaml` for **Google Nano Banana 3** (`google/gemini-nano-banana-3`) and **Google Omni 1.2 Flash** (`google/gemini-omni-1.2-flash`, native synchronized audio, 3–15s, 360p–4K) across both OpenRouter and Direct Google Gemini API.
+- Documented server-side `<thinking>...</thinking>` stripping in `LLMGateway` / `_json_fixer.py` under default Maximum (`"max"`) Thinking Level.
+
 ## [1.1.0] - 2026-12-22
 
 ### Added

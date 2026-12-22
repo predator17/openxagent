@@ -5,14 +5,24 @@ import {
   Moon,
   PanelLeft,
   PenLine,
+  SlidersHorizontal,
   Sparkles,
   Sun,
 } from 'lucide-react';
-import { formatUsd, humanizeNode } from '../api';
-import type { CampaignDetail, DrawerKind, WorkspaceMode } from '../types';
+import { formatShortModelName, formatThinkingLabel, formatUsd, humanizeNode } from '../api';
+import type {
+  CampaignDetail,
+  DrawerKind,
+  HealthResponse,
+  StudioModelPreferences,
+  WorkspaceMode,
+} from '../types';
 
 interface TopBarProps {
   activeCampaign: CampaignDetail | null;
+  health: HealthResponse | null;
+  modelPrefs: StudioModelPreferences;
+  onOpenModelSettings: () => void;
   workspaceMode: WorkspaceMode;
   onModeChange: (mode: WorkspaceMode) => void;
   showAnglePicker: boolean;
@@ -29,6 +39,9 @@ interface TopBarProps {
 
 export function TopBar({
   activeCampaign,
+  health,
+  modelPrefs,
+  onOpenModelSettings,
   workspaceMode,
   onModeChange,
   showAnglePicker,
@@ -59,6 +72,14 @@ export function TopBar({
         ? 'border-amber-500/40 bg-amber-500/10 text-amber-400'
         : 'border-[var(--border-subtle)] bg-[var(--surface-card)]/70 text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)]';
 
+  const providerLabel = modelPrefs.provider === 'gemini' ? 'Gemini' : 'OpenRouter';
+  const providerReady =
+    modelPrefs.provider === 'gemini'
+      ? (health?.providers?.gemini?.configured ?? health?.gemini_configured ?? false)
+      : (health?.providers?.openrouter?.configured ?? health?.openrouter_configured ?? true);
+  const shortModel = formatShortModelName(modelPrefs.reasoning_model);
+  const shortThink = formatThinkingLabel(modelPrefs.thinking_level, true);
+
   const pipelineLabel = isRunning
     ? humanizeNode(activeCampaign?.active_node)
     : activeCampaign?.status === 'awaiting_topic'
@@ -75,7 +96,7 @@ export function TopBar({
 
   return (
     <header
-      className="flex h-[52px] shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--surface-panel)]/95 px-3 sm:px-4 backdrop-blur-md"
+      className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-panel)]/95 px-3 sm:px-4 backdrop-blur-md"
       role="banner"
     >
       {/* Left: Sidebar toggle + Minimal Brand Mark */}
@@ -83,6 +104,7 @@ export function TopBar({
         <button
           type="button"
           onClick={onToggleSidebar}
+          data-testid="toggle-sidebar-btn"
           aria-label={sidebarOpen ? 'Collapse campaigns sidebar' : 'Expand campaigns sidebar'}
           aria-pressed={sidebarOpen}
           className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors duration-150 hover:bg-[var(--surface-card)] hover:text-[var(--text-primary)]"
@@ -114,6 +136,7 @@ export function TopBar({
             <button
               type="button"
               role="tab"
+              data-testid="tab-composer"
               aria-selected={workspaceMode === 'composer' && !showAnglePicker}
               onClick={() => onModeChange('composer')}
               className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[12.5px] font-medium transition-all duration-150 ${
@@ -128,6 +151,7 @@ export function TopBar({
             <button
               type="button"
               role="tab"
+              data-testid="tab-storyboard"
               aria-selected={workspaceMode === 'storyboard' && !showAnglePicker}
               onClick={() => onModeChange('storyboard')}
               className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[12.5px] font-medium transition-all duration-150 ${
@@ -146,6 +170,7 @@ export function TopBar({
           <button
             type="button"
             onClick={onToggleAnglePicker}
+            data-testid="pick-angle-pill"
             className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12.5px] font-medium transition-colors duration-150 ${
               showAnglePicker
                 ? 'border-[#1D9BF0]/50 bg-[#1D9BF0]/15 text-[#1D9BF0]'
@@ -158,8 +183,27 @@ export function TopBar({
         )}
       </div>
 
-      {/* Right: Quiet Pipeline Pill · Quiet Budget Pill · Theme Toggle */}
+      {/* Right: Model/Provider Pill · Quiet Pipeline Pill · Quiet Budget Pill · Theme Toggle */}
       <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={onOpenModelSettings}
+          data-testid="model-settings-pill"
+          title="Configure API provider, models, and thinking level"
+          className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-card)]/70 px-2.5 py-1 text-[12px] font-medium text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+        >
+          <span
+            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+              providerReady ? 'bg-emerald-500' : 'bg-amber-400'
+            }`}
+            aria-hidden="true"
+          />
+          <SlidersHorizontal className="hidden h-3 w-3 opacity-70 sm:inline" aria-hidden="true" />
+          <span className="max-w-[175px] truncate">
+            {providerLabel} · {shortModel} · {shortThink}
+          </span>
+        </button>
+
         <button
           type="button"
           onClick={() => onToggleDrawer('pipeline')}
@@ -191,7 +235,7 @@ export function TopBar({
             />
           </span>
           <Activity className="hidden h-3 w-3 sm:inline" aria-hidden="true" />
-          <span className="max-w-[120px] truncate">{pipelineLabel}</span>
+          <span className="hidden max-w-[120px] truncate md:inline">{pipelineLabel}</span>
         </button>
 
         <button
@@ -202,7 +246,7 @@ export function TopBar({
           className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[12px] font-medium tabular-nums transition-colors duration-150 ${
             openDrawer === 'budget' ? 'border-[#1D9BF0]/50 bg-[#1D9BF0]/10 text-[#1D9BF0]' : budgetTone
           }`}
-          title="OpenRouter spend & budget cap"
+          title="Cumulative AI spend & budget cap"
         >
           <DollarSign className="h-3 w-3 opacity-75" aria-hidden="true" />
           <span>

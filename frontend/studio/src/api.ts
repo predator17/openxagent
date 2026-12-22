@@ -2,12 +2,191 @@ import type {
   BudgetResponse,
   CampaignDetail,
   CampaignListResponse,
+  CatalogModelItem,
   CreateCampaignRequest,
   CreateCampaignResponse,
   HealthResponse,
   MediaRegenerateResponse,
+  ProviderModelsResponse,
+  ProviderName,
   StreamEventMessage,
+  StudioModelPreferences,
+  ThinkingLevel,
+  VideoResolution,
 } from './types';
+
+export const DEFAULT_PREFS_BY_PROVIDER: Record<ProviderName, StudioModelPreferences> = {
+  openrouter: {
+    provider: 'openrouter',
+    reasoning_model: 'google/gemini-4-neon',
+    image_model: 'google/gemini-nano-banana-3',
+    video_model: 'google/gemini-omni-1.2-flash',
+    thinking_level: 'max',
+  },
+  gemini: {
+    provider: 'gemini',
+    reasoning_model: 'gemini-4-neon',
+    image_model: 'gemini-nano-banana-3',
+    video_model: 'gemini-omni-1.2-flash',
+    thinking_level: 'max',
+  },
+};
+
+export const THINKING_LEVEL_OPTIONS: ReadonlyArray<{
+  value: ThinkingLevel;
+  label: string;
+  shortLabel: string;
+}> = [
+  { value: 'minimal', label: 'Minimal', shortLabel: 'Min' },
+  { value: 'low', label: 'Low', shortLabel: 'Low' },
+  { value: 'medium', label: 'Medium', shortLabel: 'Med' },
+  { value: 'high', label: 'High', shortLabel: 'High' },
+  { value: 'xhigh', label: 'XHigh', shortLabel: 'XHigh' },
+  { value: 'max', label: 'Maximum', shortLabel: 'Max' },
+];
+
+export const OMNI_VIDEO_RATES_PER_SEC: Record<VideoResolution, number> = {
+  '360p': 0.023172,
+  '720p': 0.069504,
+  '1080p': 0.104256,
+  '4K': 0.208512,
+};
+
+export function estimateOmniVideoUsd(durationS: number, resolution: VideoResolution): number {
+  const rate = OMNI_VIDEO_RATES_PER_SEC[resolution] ?? OMNI_VIDEO_RATES_PER_SEC['720p'];
+  const clamped = Math.max(3, Math.min(15, Math.round(durationS)));
+  return Number((rate * clamped).toFixed(4));
+}
+
+export function formatThinkingLabel(level: ThinkingLevel, short = false): string {
+  const match = THINKING_LEVEL_OPTIONS.find((o) => o.value === level);
+  if (!match) return short ? 'Max' : 'Maximum';
+  return short ? match.shortLabel : match.label;
+}
+
+export function formatShortModelName(modelId: string | undefined | null): string {
+  if (!modelId) return 'Neon';
+  const bare = modelId.replace(/^google\//, '').replace(/^openrouter\//, '');
+  const known: Record<string, string> = {
+    'gemini-4-neon': 'Neon',
+    'gemini-4-hydrogen': 'Hydrogen',
+    'gemini-4-carbon': 'Carbon',
+    'gemini-4-argon': 'Argon',
+    'gemini-4-helium': 'Helium',
+    'gemini-helium': 'Helium',
+    'gemini-nano-banana-3': 'Nano Banana 3',
+    'gemini-nano-banana-2.1': 'Nano Banana 2.1',
+    'gemini-omni-1.2-flash': 'Omni 1.2 Flash',
+    'gemini-omni-1.1-flash': 'Omni 1.1 Flash',
+  };
+  if (known[bare]) return known[bare]!;
+  const tail = modelId.includes('/') ? modelId.split('/').slice(-1)[0]! : modelId;
+  return tail.length > 22 ? `${tail.slice(0, 21)}…` : tail;
+}
+
+export function formatContextLength(tokens?: number | null): string | null {
+  if (!tokens || !Number.isFinite(tokens) || tokens <= 0) return null;
+  if (tokens >= 1_000_000) {
+    const m = tokens / 1_000_000;
+    return `${m >= 10 ? Math.round(m) : Number(m.toFixed(1))}M ctx`;
+  }
+  if (tokens >= 1_000) {
+    return `${Math.round(tokens / 1_000)}K ctx`;
+  }
+  return `${tokens} ctx`;
+}
+
+const EFFORT_RANK: Record<string, number> = {
+  none: 0,
+  minimal: 1,
+  low: 2,
+  medium: 3,
+  high: 4,
+  xhigh: 5,
+  max: 6,
+};
+
+export function resolveEffectiveThinkingEffort(
+  requested: ThinkingLevel,
+  model?: CatalogModelItem | null,
+  provider: ProviderName = 'openrouter',
+): string {
+  const supported = (model?.supported_efforts ?? []).map((e) => e.toLowerCase());
+  const effectiveSupported =
+    provider === 'gemini' ? supported.filter((e) => e !== 'max') : supported;
+
+  if (effectiveSupported.length > 0) {
+    if (effectiveSupported.includes(requested)) {
+      return requested;
+    }
+    const reqRank = EFFORT_RANK[requested] ?? 6;
+    const sorted = [...effectiveSupported].sort(
+      (a, b) => (EFFORT_RANK[b] ?? -1) - (EFFORT_RANK[a] ?? -1),
+    );
+    const lowerOrEq = sorted.find((e) => (EFFORT_RANK[e] ?? -1) <= reqRank);
+    return lowerOrEq ?? sorted[sorted.length - 1] ?? 'high';
+  }
+
+  const bare = (model?.id ?? '').replace(/^google\//, '').toLowerCase();
+  if (requested === 'max') {
+    if (model?.max_effort) return model.max_effort;
+    if (bare.includes('gemini-4-neon') || bare.includes('gemini-4-hydrogen') || bare.includes('helium')) {
+      return 'xhigh';
+    }
+    if (bare.includes('gemini-4-carbon') || bare.includes('gemini-4-argon') || bare.includes('gemini-3')) {
+      return 'high';
+    }
+    return provider === 'gemini' ? 'xhigh' : 'max';
+  }
+  return requested;
+}
+
+export function mapPrefsToProvider(
+  prefs: StudioModelPreferences,
+  targetProvider: ProviderName,
+  catalog?: ProviderModelsResponse | null,
+): StudioModelPreferences {
+  const defaults = DEFAULT_PREFS_BY_PROVIDER[targetProvider];
+  const mapOne = (
+    currentId: string,
+    list: CatalogModelItem[] | undefined,
+    fallback: string,
+  ): string => {
+    const bare = currentId.replace(/^google\//, '');
+    const candidate = targetProvider === 'gemini' ? bare : currentId.includes('/') ? currentId : `google/${bare}`;
+    if (list && list.length > 0) {
+      const exact = list.find((m) => m.id === candidate);
+      if (exact) return exact.id;
+      const byBare = list.find((m) => m.id.replace(/^google\//, '') === bare);
+      if (byBare) return byBare.id;
+      return fallback;
+    }
+    if (targetProvider === 'gemini') {
+      return currentId.startsWith('google/') || !currentId.includes('/') ? bare : fallback;
+    }
+    return candidate;
+  };
+
+  return {
+    provider: targetProvider,
+    reasoning_model: mapOne(
+      prefs.reasoning_model,
+      catalog?.reasoning,
+      catalog?.defaults.reasoning ?? defaults.reasoning_model,
+    ),
+    image_model: mapOne(
+      prefs.image_model,
+      catalog?.image,
+      catalog?.defaults.image ?? defaults.image_model,
+    ),
+    video_model: mapOne(
+      prefs.video_model,
+      catalog?.video,
+      catalog?.defaults.video ?? defaults.video_model,
+    ),
+    thinking_level: prefs.thinking_level || 'max',
+  };
+}
 
 export class ApiError extends Error {
   status: number;
@@ -66,6 +245,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   health: (): Promise<HealthResponse> => request<HealthResponse>('/api/health'),
 
+  getProviderModels: (
+    provider: ProviderName = 'openrouter',
+    refresh = false,
+  ): Promise<ProviderModelsResponse> =>
+    request<ProviderModelsResponse>(
+      `/api/providers/models?provider=${encodeURIComponent(provider)}&refresh=${refresh ? 'true' : 'false'}`,
+    ),
+
   listCampaigns: (): Promise<CampaignListResponse> =>
     request<CampaignListResponse>('/api/campaigns'),
 
@@ -98,7 +285,13 @@ export const api = {
 
   polishThread: (
     threadId: string,
-    payload: { instruction: string; tweet_index?: number | null },
+    payload: {
+      instruction: string;
+      tweet_index?: number | null;
+      provider?: ProviderName;
+      reasoning_model?: string;
+      thinking_level?: ThinkingLevel;
+    },
   ): Promise<CampaignDetail> =>
     request<CampaignDetail>(`/api/campaigns/${encodeURIComponent(threadId)}/polish`, {
       method: 'POST',
@@ -114,6 +307,13 @@ export const api = {
       aspect_ratio?: string;
       style?: string;
       attached_tweet_index?: number | null;
+      provider?: ProviderName;
+      model?: string;
+      image_model?: string;
+      video_model?: string;
+      thinking_level?: ThinkingLevel;
+      resolution?: VideoResolution;
+      duration_s?: number;
     },
   ): Promise<MediaRegenerateResponse> =>
     request<MediaRegenerateResponse>(

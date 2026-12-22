@@ -1,427 +1,253 @@
-<!-- Doc version: 1.4 · Last updated: 2026-05-05 · Status: Implementation-ready (Phase 1) -->
-<!-- v1.4 changelog: (a) RoutingDecision.next_node Literal now includes "scout" and "topic" (was missing); (b) SafetyFlag.category narrowed to a 7-value Literal (PRD-frozen); (c) WeChat publish gate authoritatively assigned to SafetyOutput.wechat_policy_safe — WriterOutput.wechat.censorship_safe is retained as an advisory Writer hint; (d) Phase 1 explicitly includes the Supervisor; (e) GraphState becomes TypedDict(total=False); (f) RoutingDecision.re_invoke_nodes uses default_factory=list; (g) HLD Mermaid labels containing "/" are quoted; (h) NFR latency adds the no-video p50 budget; (i) Pre-Supervisor Injection Guard added to the HLD Mermaid. See Doc #7 §3 (StrictModel/VersionedModel) for the strict-mode wrappers used by every code block below. -->
+<!-- Doc version: 2.0 · Last updated: 2026-12-22 · Status: Production-synced (Round 2 · X-Only · Dual Provider · Hybrid X Studio) -->
+<!-- v2.0 changelog: Full reconciliation with pred17ator v0.2.0: 100% X-only scope (removed legacy single-post/long-form multi-platform targets), Python 3.14.11 + uv >= 0.14.0, FastAPI :8000 + React 19/TypeScript/Vite/Tailwind CSS v4 Hybrid X Studio (removed broken mockup JPGs), Dual-Provider LLM & Media Gateway (OpenRouter + Direct Google Gemini API), unified Gemini 4 Neon with default Maximum Thinking Level ("max"), Nano Banana 3 images, latest Google Omni 1.2 Flash video (`google/gemini-omni-1.2-flash`), live dynamic model pickers, persistent SQLite $5.00 global budget cap, AsyncSqliteSaver WAL checkpoints, 13-value NextNode (adding topic_checkpoint), 33-field GraphState, and standardized Critic quality green gate >= 85.0. -->
 
-### Executive Summary & Vision
-pred17ator (code name) is a self-hosted, multi-agent system that automates the full content creation pipeline for a solo creator. It ingests natural-language demands or scheduled trend scans, produces platform-optimized articles/stories with consistent visual assets, supports iterative human feedback, publishes to Medium/WeChat/X, and closes the loop with performance analytics.
+# Product Requirements Document (PRD) — `pred17ator`
 
-The system is built entirely on open-source tools (LangGraph + LangGraph Studio), uses only the user-approved LLM providers (Zhipu GLM, DeepSeek, MiniMax and Grok, Claude Opus, Gemini via OpenRouter), and runs with zero execution limits on local or VPS infrastructure.
+## 1. Executive Summary & Vision
 
-Requirements-to-Agents Mapping Table (New – Explicit Traceability)
+**`pred17ator`** (`v0.2.0`) is a self-hosted, **100% X (Twitter)-focused** multi-agent AI content studio for a solo creator. It turns a single topic brief or trend scan into a researched, fact-checked, visually illustrated, safety-screened, human-approved **X single post or connected 3–7 tweet thread** with synchronized images and short-form video, publishes via Tweepy v2 (with Dry-Run protection on by default), and tracks spend against a hard persistent **`$5.00`** global SQLite budget cap.
+
+The system is built on open-source orchestration (**LangGraph `>=1.1,<2.0`** with **`AsyncSqliteSaver`**), a **FastAPI + React 19 / TypeScript / Tailwind CSS v4** Hybrid X Studio (`:8000`), and a **Dual-Provider LLM & Media Gateway** supporting both **OpenRouter** (with live searchable catalogs across all reasoning, image, and video models) and **Direct Google Gemini API** (`generativelanguage.googleapis.com/v1beta`).
+
+### Requirements-to-Agents Mapping Table
 
 | Requirement | Agent(s) Responsible | Key Mechanism |
-|-------------|----------------------|---------------|
-| 1. Topic Selection | Trend & Mood Scout + Topic Selector | Real-time data sources + ranking |
-| 2. Writing Stories/Articles | Researcher + Writer | RAG over memory + platform adaptations |
-| 3. Creating Images/Videos | Visual Artist | Grok Imagine with reference images |
-| 4. Refine Quality | Editor/Refiner + Quality Critic | Iterative loops + rubric scoring |
-| 5. Handle Demands/Feedback | Supervisor + Human Checkpoint | Natural-language interrupts |
-| 6. Provide Feedback & Insights | Quality Critic + Performance Analyst | Structured rubric + post-publish analytics |
-| 7. Track Trending & Public Moods | Trend & Mood Scout | Scheduled + on-demand listening |
+|---|---|---|
+| 1. Topic Selection | Trend & Mood Scout + Topic Selector + `topic_checkpoint` | Live X search (`XSearchTool`) + 3 scored angles with citations + interactive human angle selection |
+| 2. Writing X Posts & Threads | Researcher + X Thread Writer | RAG over ChromaDB memory + verified `CitationLedger` + X single-post (`<=280` chars) or 3–7 tweet thread adaptation |
+| 3. Creating Images & Videos | Visual Artist | **Nano Banana 3** (`google/gemini-nano-banana-3`) images + **Google Omni 1.2 Flash** (`google/gemini-omni-1.2-flash`) native-audio short clips via OpenRouter or Direct Gemini API (with deterministic idempotency & style gate) |
+| 4. Refine Quality | Editor / Refiner + Quality Critic | Bounded Editor↔Critic loop + 7-dimension frozen rubric (green gate `>= 85.0`) + inline Composer & AI Polish |
+| 5. Handle Demands & Feedback | Pre-Supervisor 5-Layer Injection Guard + Deterministic Supervisor + Human Checkpoint | Real LangGraph `interrupt()` + `Command(resume=...)` with HMAC-signed callbacks; zero auto-publish |
+| 6. Provide Feedback & Insights | Quality Critic + Performance Analyst | Structured 7-dim rubric + `v1 ↔ v2` diffs + post-publish engagement report & memory writeback |
+| 7. Track Trending & Public Moods | Trend & Mood Scout | On-demand & scheduled X v2 API trend/sentiment scanning with graceful LLM fallback |
+| 8. Dual Provider & Thinking Control | `LLMGateway` + `ModelCatalogService` + Hybrid X Studio | Live OpenRouter vs Direct Gemini toggle, dynamic model pickers, Thinking Level defaulting to **Maximum (`"max"`)** |
 
-### Original 7 Requirements (Explicitly Enumerated)
-1. **Topic Selection** – Automated, data-driven proposals based on real-time trends and moods.
-2. **Writing Stories/Articles** – Generate full drafts tailored to each platform in the user’s voice.
-3. **Creating Images and Videos** – Generate assets with strict visual-style consistency (reference-image driven).
-4. **Refine Quality** – Multi-stage editing with human-in-the-loop approval.
-5. **Handle Demands & Feedback** – Conversational refinement via natural language.
-6. **Provide Feedback & Insights** – AI critic scores + post-publish analytics.
-7. **Track Latest Trending & Public Moods** – Continuous social/web listening and sentiment analysis.
+---
 
-All 7 are directly mapped to specific agents/mechanisms in §High-Level Architecture and §Data Models & Schemas.
+## 2. Core Functional Requirements (Enumerated)
 
-### User Stories & Acceptance Criteria (New – Actionable)
-**US-01** As a user, I can say “next topic on AI agents for WeChat” and receive 3 ranked topic proposals with virality/mood scores within 60 seconds.
-**Acceptance:** Proposals include trend source citations and projected engagement proxy.
+1. **Topic Selection** — Data-driven proposal of 3 ranked X angles with virality, mood alignment, novelty scores, and source citations, paused at `topic_checkpoint` for human selection or custom angle override.
+2. **Writing X Posts & Threads** — Generate crisp X single posts (`<= 280` chars) or connected 3–7 tweet threads tailored to the creator's voice, with hashtags and per-tweet visual cue mapping.
+3. **Creating Images & Videos** — Generate visually coherent PNG/WebP stills (**Google Nano Banana 3**, `1K–8K`) and 3–15s native-audio MP4 clips (**Google Omni 1.2 Flash**, default `4s` @ `720p` `16:9`) via either OpenRouter or Direct Google Gemini API, with offline SVG/FFmpeg fallbacks.
+4. **Refine Quality** — Automated Editor↔Critic refinement plus interactive inline tweet editing (with 250-amber/280-red character rings), word-level `v1 ↔ v2` diffs, and targeted AI Polish pills.
+5. **Handle Demands & Feedback** — Conversational refinement and strict human-in-the-loop approval via real LangGraph interrupts (`topic_checkpoint` and `human_checkpoint`).
+6. **Provide Feedback & Insights** — Transparent 7-dimension Critic score breakdowns, Safety audit flags, SQLite budget ledger, and post-publish performance writeback to ChromaDB memory.
+7. **Track Latest Trending & Public Moods** — X v2 API search (`XSearchTool`, honoring `HTTPS_PROXY`) with graceful degradation when X API access is rate-limited or firewalled.
+8. **Dual-Provider Flexibility & Maximum Reasoning** — First-class OpenRouter and Direct Google Gemini API execution with live searchable model catalogs and **Maximum (`"max"`)** default Thinking Level across both providers.
 
-**US-02** As a user, I can review a draft + images/video and reply “make section 2 more personal + add WeChat hook” and receive only the revised section regenerated.
-**Acceptance:** Partial re-generation, full trace preserved.
+---
 
-**US-03** As a user, I can upload 5 reference images once and all future visual assets maintain exact character/palette consistency.
-**Acceptance:** Style similarity score ≥ **0.85** CLIP cosine on automated check (calibrated threshold; see §Evaluation Strategy).
+## 3. User Stories & Acceptance Criteria
 
-**US-04** As a user, I receive social network notification when human review is required.
-**Acceptance:** SLA < 30 seconds after checkpoint.
+- **US-01 (X Topic Selection):** As a creator, I can enter a brief (e.g., *"AI agent reliability in production"*) and receive 3 ranked X topic proposals with virality/mood scores and citations within 60 seconds, then select one or supply a custom angle at `topic_checkpoint`.
+  - **Acceptance:** Proposals include source citations, composite ranking scores, and interrupt cleanly for human choice (`AT-089`).
+- **US-02 (X Drafting, Inline Editing & AI Polish):** As a creator, I can review an X post or 3–7 tweet thread alongside its storyboard, edit tweets inline with live 280-char counter rings, or request targeted AI Polish (e.g., *"sharpen hook on Tweet 1"*), regenerating only the targeted section while preserving full revision history.
+  - **Acceptance:** Every tweet respects `<= 280` chars, inline edits persist across browser reloads (`?campaign=<id>`), and `v1 ↔ v2` diffs are preserved (`AT-090`).
+- **US-03 (Visual Storyboard & Style Consistency):** As a creator, I can attach generated **Nano Banana 3** images and **Google Omni 1.2 Flash** native-audio video clips to specific tweets, adjust aspect ratio / resolution / prompt, and regenerate individual assets without re-running the text pipeline.
+  - **Acceptance:** Real Pillow-verified images and `ffprobe`-verified MP4s stream via HTTP `Range`, idempotency keys prevent double-billing on replay, and automated CLIP style checks target `>= 0.85` cosine similarity (`AT-026`, `AT-027`).
+- **US-04 (Human Checkpoint & Zero Auto-Publish):** As a creator, I am notified when a campaign reaches `human_checkpoint`, inspect the full thread, visuals, Critic score, and Safety verdict, and explicitly approve (Dry-Run or Live X publish), revise, or reject via HMAC-signed tokens.
+  - **Acceptance:** Notification SLA `< 30s`; timeout auto-pauses with zero auto-publish (`AT-092`, `AT-104`).
+- **US-05 (Post-Publish Insights & Memory Loop):** As a creator, after live publishing I receive a structured performance report with engagement deltas and automatic PII-redacted writeback into ChromaDB memory.
+  - **Acceptance:** Genuine publish receipts trigger honest analytics reporting and PII-redacted ChromaDB writeback (zero fabricated metrics).
 
-**US-05** As a user, after publishing I receive automated performance report within 24 hours.
-**Acceptance:** Report includes engagement deltas vs. historical baseline.
+---
 
-### High-Level Architecture (LangGraph Stateful Graph)
-The system is a directed graph with explicit cycles, conditional routing, and human interrupts.
+## 4. High-Level Architecture (LangGraph Stateful Graph)
+
+The system is a **hub-and-spoke LangGraph `StateGraph`** (`langgraph >=1.1,<2.0`) where the deterministic YAML **Supervisor** is the sole router across 11 specialized agents and 2 interactive human checkpoints (`topic_checkpoint` and `human_checkpoint`).
 
 ```mermaid
 graph TD
-    User["User Demand / Chat"] --> Guard["Prompt-Injection Guard"]
-    Guard --> Supervisor["Supervisor / Orchestrator"]
+    User["Hybrid X Studio (:8000) / CLI"] --> Guard["5-Layer Injection Guard"]
+    Guard --> Supervisor["Deterministic YAML Supervisor"]
     Supervisor --> Scout["Trend & Mood Scout"]
-    Scout --> Topic["Topic Selector"]
-    Topic --> Researcher["Researcher"]
-    Researcher --> Writer["Writer"]
-    Writer --> Visual["Visual Artist"]
-    Visual --> Editor["Editor / Refiner"]
-
-    %% Iterative feedback loop between Editor and Critic
-    Editor <--> Critic["Quality Critic"]
-
-    Critic --> Safety["Content Safety Agent"]
-    Safety --> Human{"Human Review Checkpoint"}
-    Human -->|Feedback| Editor
-    Human -->|Approved| Publisher["Publisher Agent"]
+    Supervisor --> Topic["Topic Selector"]
+    Topic --> TopicGate{"topic_checkpoint (interrupt)"}
+    TopicGate --> Supervisor
+    Supervisor --> Researcher["Researcher"]
+    Supervisor --> Writer["X Thread Writer"]
+    Supervisor --> Visual["Visual Artist (Nano Banana 3 / Omni 1.2 Flash)"]
+    Supervisor --> Critic["Quality Critic (7-dim Rubric · >= 85)"]
+    Supervisor --> Editor["Editor / Refiner"]
+    Supervisor --> Safety["Content Safety Agent (PII + Injection + X Policy)"]
+    Supervisor --> Human{"human_checkpoint (HMAC interrupt)"}
+    Human -->|Revise| Supervisor
+    Human -->|Approved| Publisher["X Publisher (Tweepy v2 + Dry-Run)"]
     Publisher --> Analyst["Performance Analyst"]
-    Analyst --> Memory["Shared Memory Layer"]
-    Memory --> Supervisor
-    Supervisor -.->|"Crash / Re-route"| Checkpoint["LangGraph Persistent Checkpoint"]
+    Analyst --> Memory["ChromaDB Shared Memory (PII-redacted)"]
+    Supervisor -.-> Checkpointer["AsyncSqliteSaver (checkpoints.sqlite · WAL)"]
+    Supervisor -.-> Ledger["SQLite CostTracker (cost_ledger.sqlite · $5.00 cap)"]
 
     style Safety fill:#FF4444,stroke:#FF4444
     style Guard fill:#FFC857,stroke:#FFC857
 ```
 
-> **Logical view.** The arrows above represent the *logical* happy-path flow. The implementation realises the same edge set as a hub-and-spoke graph in which the **Supervisor** is the sole router (see HLD §5.2 for the isomorphic `StateGraph` rendering). The pre-Supervisor **Prompt-Injection Guard** is mandatory and runs before any user input reaches the Supervisor (see §Security & Prompt-Injection Defense).
+> **Termination Guarantee:** Every cycle is strictly bounded by `CycleBoundsGuard` and `GraphState.iteration_count` (persisted in `AsyncSqliteSaver`). No infinite loops and no auto-publish paths exist.
 
-> **All cycles have explicit termination conditions** (see §Cycle Bounds): max 3 iterations OR Critic score improvement < 5 points (absolute, on the 0–100 score scale) OR user approval / explicit human escalation.
+---
 
-### Cycle Bounds (Normative)
-Every cycle in the graph is bounded; iteration counters are persisted in `GraphState.iteration_count` (see §Data Models & Schemas) and checked by the Supervisor on every transition.
+## 5. Cycle Bounds (Normative)
+
+All limits are externalized in `config/cycle-policy-v1.0.yaml` and `config/default.yaml` and checked by `Supervisor` on every transition:
 
 | Cycle | Trigger | Guard | Exhaustion Behavior |
-|-------|---------|-------|---------------------|
-| Editor ↔ Critic | Critic score < target OR rubric fail | `iteration_count["editor_critic"] ≤ 3` AND ΔCritic ≥ 5 points (absolute, 0–100 scale) per pass | Escalate to Human Checkpoint with last-best draft + critique trail |
-| Researcher re-invoke | Critic flags `factual_accuracy < 100%` OR Editor requests citation fix | `iteration_count["researcher"] ≤ 2` | Mark draft `publish-blocked`; surface to Human with missing-citations report |
-| Human ↔ Editor | User feedback after checkpoint | `iteration_count["human_editor"] ≤ 5` (configurable) | Auto-pause; Supervisor notifies user; no auto-publish |
-| Safety re-run | Safety `recommended_action == "revise"` | `iteration_count["safety"] ≤ 2` | Force `recommended_action = "block"`; route to Human |
+|---|---|---|---|
+| `editor_critic` | Critic score `< 85.0` OR rubric fail | `iteration_count["editor_critic"] <= 3` AND `ΔCritic >= 5` points (0–100 scale) per pass | Escalate to `human_checkpoint` with best draft + full critique trail |
+| `researcher` | Critic flags `factual_accuracy < 100%` OR citation gap | `iteration_count["researcher"] <= 2` | Flag missing citations and surface to `human_checkpoint` |
+| `human_editor` | Human requests revisions after checkpoint | `iteration_count["human_editor"] <= 5` (configurable) | Auto-pause; notify user; zero auto-publish |
+| `safety` | Safety `recommended_action == "revise"` | `iteration_count["safety"] <= 2` | Force `recommended_action = "block"`; route to `human_checkpoint` |
 
-### Prompt Strategy & Library
-- Directory: `/prompts/` (Git-tracked, YAML + Jinja2 templates)
-- Versioning: `prompts/v1.0/` with `CHANGELOG-prompts.md`
-- All agent prompts loaded at runtime via `PromptTemplate.from_yaml()`
-- No hard-coded strings anywhere in code.
+---
 
-### Agent Tool Registry
-Separate `tools/registry.py` defines typed contracts for:
-- X semantic/keyword search
-- Grok Imagine (reference-image payload)
-- Medium/WeChat/X publishing adapters
-- Content Safety moderation
-- CLIP similarity checker
-All tools are Pydantic-validated and mockable for tests.
+## 6. Prompt Strategy, Tool Registry & Memory Layer
 
-### Memory Layer – Full Specification
-- **Backend**: Chroma (local MVP default, `sentence-transformers/all-MiniLM-L6-v2` embedding model, 384 dimensions).
-- **Chunking Strategy**: Draft text split by semantic paragraphs (max 512 tokens per chunk) using LangChain RecursiveCharacterTextSplitter.
-- **Retention / TTL Policy**: Feedback history & style references retained indefinitely; old drafts auto-archived after 90 days (configurable).
-- **Schema Migration**: Versioned collection names (`pred17ator_v{version}_{field}`); automated migration script on startup.
-- **PII Handling**: Automatic redaction of any personally identifiable information in `user_feedback_history` before storage (using local regex + Grok-4 moderation prompt).
-- **Backup / Restore**: Daily cron snapshot (`./backups/chroma_YYYYMMDD.tar.gz`); one-command restore (`chroma restore --backup backups/xxx.tar.gz`); weekly full JSON export to `./backups/json/`; on-demand JSON export of all feedback/style history.
-- **Migration Path to Pinecone**: Documented in `docs/migration-pinecone.md` (zero-downtime export/import via JSON dump).
+### Prompt Library
+- Directory: `prompts/v1.0/` (**17** Git-tracked YAML + Jinja2 templates, rendered with `autoescape=False` so LLM prompts are never HTML-entity corrupted).
+- Fail-closed integrity: every prompt ID, version, and SHA-256 digest is pinned in `config/prompts.lock.yaml` and audited in `prompts/CHANGELOG-prompts.md`.
 
-### Supervisor Design – Deterministic Router
-Supervisor is **deterministic by default** (rule engine in YAML) with LLM fallback only for ambiguous interrupts.
+### Agent Tool Registry (`src/pred17ator/tools/registry.py`)
+Wired identically across both **Hybrid X Studio** (`web/manager.py`) and **CLI** (`cli.py`):
+- `x.search` — `XSearchTool` (X API v2 recent search, `HTTPS_PROXY`-aware).
+- `openrouter.image` / `gemini.image` — `OpenRouterImageAdapter` & `GeminiImageAdapter` (**Nano Banana 3**, Pillow-verified) + `llm.image_gen` SVG fallback.
+- `openrouter.video` / `gemini.video` — `OpenRouterVideoAdapter` & `GeminiVideoAdapter` (**Google Omni 1.2 Flash**, native audio) + `ffmpeg.video` local fallback.
+- `clip.similarity` — `ClipSimilarityTool` style consistency check (`>= 0.85` target).
+- `x.publish` — `XPublisher` (Tweepy v2 thread/media publisher with default `dry_run=True` gate and SQLite `SideEffectLedger` idempotency).
 
-**RoutingDecision Pydantic Model** (versioned in `config/routing-v1.0.yaml`):
+### Memory Layer (`src/pred17ator/memory/`)
+- **Backend:** Local **ChromaDB** (`1.5.x`, native Rust HNSW) with `sentence-transformers/all-MiniLM-L6-v2` (384-dim, cached singleton) and deterministic offline embedder fallback for tests.
+- **Chunking:** Semantic splitting (`max 512` tokens) via `langchain-text-splitters`.
+- **Retention:** Style guides and feedback retained indefinitely; old drafts archivable after 90 days (`memory/retention.py`).
+- **PII Redaction:** Deterministic regex `PIIScrubber` (`config/pii-rules-v1.0.yaml`) + optional LLM moderation pass (`memory/_llm_moderation.py`) before storage in ChromaDB.
+- **Backup / Restore:** JSON export/import validated against `schemas/memory_export.schema.json` (`src/pred17ator/memory/backup.py`).
+
+---
+
+## 7. Supervisor Design & Authoritative Data Contracts
+
+The **Supervisor** (`src/pred17ator/agents/supervisor.py`) evaluates 21 descending-priority deterministic rules from `config/routing-v1.0.yaml` (`<= 200 ms` p95), falling back to `google/gemini-4-neon` only for ambiguous human instructions.
+
+### `RoutingDecision` (`src/pred17ator/models/routing.py`)
 ```python
-class RoutingDecision(BaseModel):
-    # See Doc #7 §3 — in code, this model is wrapped as `VersionedModel`/`StrictModel`.
-    next_node: Literal[
-        "scout", "topic",                                       # Phase 1+ early stages
-        "researcher", "writer", "visual", "editor", "critic",
-        "safety", "publisher", "analyst", "human", "end",
-    ]
-    reason: str
-    max_iterations_remaining: int
-    re_invoke_nodes: list[str] = Field(default_factory=list)   # e.g., ["researcher"] for fact-fix
+NextNode = Literal[
+    "scout",
+    "topic",
+    "topic_checkpoint",
+    "researcher",
+    "writer",
+    "visual",
+    "editor",
+    "critic",
+    "safety",
+    "publisher",
+    "analyst",
+    "human",
+    "end",
+]  # 13 canonical values
 ```
 
-Rules are loaded at runtime; infinite re-routing is prevented by `iteration_count` guard (max 3 per cycle).
-
-### Evaluation Strategy for Critic & Safety Agent
-- **Golden Dataset**: 50 human-labeled pieces (quality scores + safety labels) stored in `eval/golden_dataset.json`.
-- **Critic Calibration**: Spearman correlation target ≥ 0.7 vs. human ratings.
-- **Regression Gate**: On model upgrade, run golden set; if correlation drops below 0.7, block rollout and alert.
-- **Safety Agent**: Precision/recall target ≥ 0.95 on red-team set (100 adversarial examples).
-- **Style Consistency Scorer** (authoritative; supersedes the `0.92` figure used in earlier drafts): primary metric is CLIP cosine similarity with a **calibrated threshold of 0.85** on held-out good/bad reference pairs; secondary scorer is an **independent VLM** (local LLaVA or Grok-4 vision). No generator self-evaluation. The calibration set and script live in `eval/style_calibration/`.
-
-### Non-Functional Requirements & Cost Model
-**Realistic Latency** (authoritative; supersedes the flat `≤ 8 min` figure in earlier drafts):
-- **Committed NFR**: Full cycle (demand → publish, excluding human review wait) **≤ 45 minutes** at p50.
-- **Stretch goal**: Text + 3 images + 1 short video **≤ 8 minutes** (video generation alone is 2–6 min per clip; achievable only when video provider queue is empty).
-
-**Per-Piece Cost Model (LiteLLM tracked)**:
-
-| Component       | Avg. Cost | Notes |
-|-----------------|-----------|-------|
-| LLM calls (text) | $0.80     | Grok-4 + DeepSeek tiering |
-| Images (3)      | $1.20     | Grok Imagine |
-| Video (1 short) | $4–8      | Grok Imagine / MiniMax fallback |
-| **Total**       | **$6–12** | Hard cap $20 per campaign enforced |
-
-### Security & Prompt-Injection Defense
-**Rephrased Claim**: “No persistent storage of user content outside user-controlled infrastructure; all model inference uses third-party APIs under their respective DPAs.”
-
-**Prompt-Injection Defense Layer** (new pre-Supervisor guard):
-- Input sanitization + guardrails (Llama-Guard style prompt + regex blocklist).
-- Tool-call validation (only whitelisted tools allowed).
-- Scout output is sanitized before feeding downstream agents.
-
-### WeChat Policy Engine
-- **Authoritative WeChat publish gate.** `SafetyOutput.wechat_policy_safe: bool` (Safety-Agent-owned; see §Data Models & Schemas / `SafetyOutput`). The Publisher MUST refuse to publish to WeChat unless `wechat_policy_safe == True`.
-- **Writer hint (advisory).** `WriterOutput.wechat.censorship_safe: bool` is authored by the Writer as an *advisory* hint to surface its own self-assessment of likely WeChat-policy compliance. It NEVER substitutes for the Safety-Agent gate above; in case of disagreement the Safety-Agent value wins. (Renaming this field to `wechat_policy_hint` is tracked as a non-breaking deprecation in Doc #7 §6 / Doc #10 ADR-0027.)
-- Produced by: deterministic rule set (YAML) + Mandarin-specific moderation model (Zhipu GLM-5.1 (primary) + local CN toxicity classifier (hybrid keyword rule pack + local fine-tuned model; ADR-0022)).
-- Rule set versioned and updated quarterly.
-
-### Observability
-- **PII redaction** before Langfuse export.
-- **Trace sampling** (10% in production).
-- **Cost attribution** via LiteLLM tags in every trace.
-- Replay capability from any checkpoint.
-
-### Testing Strategy
-**Test Pyramid**:
-- **Unit**: Every Pydantic schema + node function (mocked LLM via LangChain fake + VCR.py).
-- **Contract**: Graph edge tests.
-- **Integration**: Frozen-LLM replay tests.
-- **E2E**: Smoke test on Phase 1 happy path + red-team safety tests.
-Implemented with pytest + LangGraph test harness.
-
-### Data Models & Schemas
-All inter-agent communication uses Pydantic v2 models.
-
-**WriterOutput (example – strict):**
+### `WriterOutput` (`src/pred17ator/models/writer.py`, X-Only)
 ```python
-from pydantic import BaseModel
-class MediumAdaptation(BaseModel):
-    title: str
-    subtitle: str
-    tags: list[str]
-    canonical_url: str | None
-
-class WeChatAdaptation(BaseModel):
-    title: str
-    summary: str
-    wechat_friendly_hooks: list[str]
-    censorship_safe: bool   # Writer-authored advisory hint only (§WeChat Policy Engine);
-                            # the authoritative publish gate is SafetyOutput.wechat_policy_safe.
-
-class XThreadAdaptation(BaseModel):
+class XThreadAdaptation(StrictModel):
     thread_posts: list[str]
-    media_attachments: list[str] = []   # may be empty when no visuals are attached
+    hashtags: list[str] = Field(default_factory=list)
+    media_attachments: list[str] = Field(default_factory=list)
+    mode: Literal["single", "thread"] = "thread"
 
-class WriterOutput(BaseModel):
+class WriterOutput(VersionedModel):
     draft_markdown: str
-    medium: MediumAdaptation
-    wechat: WeChatAdaptation
     x_thread: XThreadAdaptation
     confidence_score: float
     sources: list[str]
+    word_count: int
 ```
 
-Similar strict models exist for every node output (CriticOutput, VisualOutput, SafetyOutput, etc.).
-
-**GraphState (LangGraph global state — authoritative contract):**
+### `SafetyOutput` (`src/pred17ator/models/safety.py`, Fail-Closed X Policy)
 ```python
-from typing import Annotated, TypedDict
-from operator import add
-from langchain_core.messages import BaseMessage
-from langgraph.graph.message import add_messages
-
-class GraphState(TypedDict, total=False):   # total=False: keys are populated incrementally by LangGraph nodes
-    # --- Conversation & user intent (checkpointed) ---
-    messages: Annotated[list[BaseMessage], add_messages]
-    user_demand: str | None
-
-    # --- Current artefacts (checkpointed; overwritten per pass) ---
-    topic_proposal: TopicProposal | None
-    research_brief: ResearchBrief | None
-    current_draft: WriterOutput | None
-    visual_assets: VisualOutput | None
-    safety_report: SafetyOutput | None
-
-    # --- Append-only histories (checkpointed; reducer = list concat) ---
-    critic_history: Annotated[list["CriticOutput"], add]
-    feedback_history: Annotated[list["UserFeedback"], add]
-
-    # --- Routing & cycle control (checkpointed) ---
-    routing_decision: "RoutingDecision | None"
-    iteration_count: dict[str, int]   # keys: "editor_critic", "researcher", "human_editor", "safety"
-
-    # --- Ephemeral (NOT checkpointed; rebuilt on resume) ---
-    # tool_cache, prompt_render_buffer, in-flight LLM futures — stored in a separate
-    # `EphemeralState` object outside the LangGraph checkpointer.
-```
-Reducer notes:
-- `messages`, `critic_history`, `feedback_history` use append reducers; everything else is overwrite-on-write.
-- `iteration_count` is overwrite-on-write but mutated only by the Supervisor (single writer) to avoid races.
-- Persistence: LangGraph SqliteSaver (MVP) / Postgres (prod). Ephemeral fields are explicitly excluded from the checkpoint schema.
-
-**SafetyOutput (Content Safety Agent):**
-```python
-class SafetyFlag(BaseModel):
+class SafetyFlag(StrictModel):
     category: Literal[
         "toxicity", "bias", "policy_risk", "misinformation",
-        "wechat_policy", "pii_leak", "prompt_injection",
-    ]   # PRD-frozen; the last three categories are Phase-2+ scope.
+        "x_policy", "pii_leak", "prompt_injection",
+    ]
     severity: Literal["low", "medium", "high"]
     description: str
     source_text_snippet: str
 
-class SafetyOutput(BaseModel):
+class SafetyOutput(VersionedModel):
     passed: bool
-    risk_score: float  # 0.0–1.0, threshold configurable (default 0.7)
+    risk_score: float  # 0.0–1.0 (default threshold 0.7)
     flags: list[SafetyFlag]
-    wechat_policy_safe: bool
+    x_policy_safe: bool
     recommended_action: Literal["approve", "revise", "block"]
 ```
 
-**Memory Layer Schema (Vector DB):**
-- Key: `content_id`
-- Fields:
-  - `draft_text` — chunked per §Memory Layer – Full Specification
-  - `visual_references` — image embeddings
-  - `performance_metrics` — platform engagement deltas
-  - `user_feedback_history` — **PII-redacted before storage** (see §Memory Layer – Full Specification)
-  - `style_keywords`
+### `GraphState` (`src/pred17ator/graph/state.py`)
+`GraphState(TypedDict, total=False)` defines **38 typed channels** persisted via `AsyncSqliteSaver` (WAL mode, `checkpoints.sqlite`), covering user intent, dual-provider runtime overrides (`llm_provider`, `reasoning_model`, `image_model`, `video_model`, `thinking_level`), `topic_proposal` + `selected_angle`, `research_brief`, `current_draft` + `draft_history`, `visual_assets` + `visual_attempted`, `critic_history`, `safety_report`, `feedback_history`, `routing_decision`, `iteration_count`, `human_approved`, `dry_run`, `publish_receipts`, `analytics_report`, and cumulative cost tracking. Full channel-by-channel specs live in [Doc #7](07_interface_and_contract_specifications.md).
 
-### Core Mechanisms
-- **Style Consistency:** Reference images embedded via the user-selected diffusion model's reference-image API + style keyword lock. Default provider: Google Imagen 3 (ADR-0035).
-- **Model Routing:** Configurable YAML file (e.g., `we_chat_draft: "zhipu/glm-4-plus"`, `quality_critic: "anthropic/claude-opus-4-7"`, or latest equivalent). OpenRouter primary; LiteLLM fallback. Claude Opus is the designated model for high-stakes tasks: Quality Critic rubric evaluation, Content Safety Agent moderation, and Supervisor routing decisions.
-- **Human Checkpoint:** LangGraph interrupt + push notification (Telegram/Discord/Slack primary, email fallback). Timeout: 30/60/120 min escalation → auto-pause + repeated notifications. No auto-publish.
-- **Quality Critic:** Rubric-based LLM-as-Judge + historical regression model. Scores emitted as structured JSON.
+---
 
-#### Trend/Mood Scanning – Explicit Data Sources
+## 8. Dual-Provider Model Stack, Thinking Level & Cost Model
 
-| Source | Method | Legal/TOS Handling | Frequency |
-|--------|--------|--------------------|-----------|
-| X (Twitter) | Official v2 API (keyword + semantic search) | Rate-limited, authenticated | Real-time / scheduled |
-| WeChat | Public hot-search APIs + respectful scraping | Only public lists, no user data | Hourly |
-| Web/News | Web search tools + RSS feeds | Public content only | On-demand |
-| Sentiment | Grok-4 + local NLP | No storage of raw posts | Aggregated only |
+| Role | OpenRouter Default | Direct Gemini API Default | Pricing & Key Behavior |
+|---|---|---|---|
+| **Reasoning / Agents / Polish** | `google/gemini-4-neon` | `gemini-4-neon` | `$3.00 / 1M` in · `$15.00 / 1M` out+thinking · `1M` ctx / `65K` out · **Default Thinking Level: `"max"`** (resolves to `"xhigh"`, auto-bumping `max_tokens >= 16384` & `timeout_s >= 180s`) |
+| **Image Generation** | `google/gemini-nano-banana-3` | `gemini-nano-banana-3` | `~$0.045 / image` (`1K–8K`, 14 aspect ratios, PNG/WebP Pillow-verified) |
+| **Video Generation** | `google/gemini-omni-1.2-flash` | `gemini-omni-1.2-flash` | Native synchronized audio always on · `3–15s` · `360p` (`$0.023/s`), **`720p` default (`$0.0695/s`, `~$0.28` for 4s)**, `1080p` (`$0.104/s`), `4K` (`$0.209/s`) |
+| **Dynamic Model Catalog** | Live `/api/v1/{models,images/models,videos/models}` (480+ text, 69 image, 36 video) | Live `/v1beta/models` (75 Gemini models) | Cached 5m via `ModelCatalogService` (`GET /api/providers/models`) with curated offline fallback |
 
-**Style Consistency Measurement (US-03)** — see §Evaluation Strategy for the authoritative spec.
-- Primary metric: **CLIP embedding cosine similarity** between reference images and generated output, calibrated threshold **≥ 0.85** (configurable).
-- Secondary validation: independent VLM scorer (LLaVA local or Grok-4 vision). Generator self-evaluation is explicitly **not used** (circularity).
-- Automated test script: `eval/style_calibration/run.py`.
+### Realistic Per-Campaign Cost & Global Budget Guard
 
-**Quality Critic Rubric (Req 6 – Fully Weighted Table)**
+| Component | Typical Cost | Guard Mechanism |
+|---|---|---|
+| Full 11-agent text pipeline (Gemini 4 Neon, Max thinking) | `$0.25 – $0.65` | Pre-flight `CostTracker.check_budget()` + authoritative `usage.cost` / local price table |
+| Images (1–2 Nano Banana 3 stills) | `$0.05 – $0.10` | Deterministic idempotency key `{thread_id}:visual:{iteration}:{idx}` |
+| Video (1× 4s `720p` Omni 1.2 Flash clip w/ native audio) | `~$0.28` (`$0.09` at `360p`) | Pre-flight budget check + HTTP 402 on cap breach |
+| **Typical Full Campaign Total** | **`$0.55 – $1.05`** | **Hard global persistent SQLite cap: `$5.00` (`cost_ledger.sqlite`)** with 80% UI warning |
+
+---
+
+## 9. Quality Critic Rubric (Frozen 7-Dimension Weights — ADR-0017)
 
 | Dimension | Weight | Measurement | Target |
-|-----------|--------|-------------|--------|
-| Engagement Potential | 25% | LLM judge + historical regression | ≥ 85 |
-| Clarity & Readability | 20% | Flesch-Kincaid + sentence variety | 60–75 |
-| Emotional Resonance | 20% | Sentiment arc analysis | Balanced positive curve |
-| Trend/Mood Alignment | 15% | Cosine similarity to current hot posts | ≥ 0.78 |
-| Factual Accuracy | 10% | Source citation check | 100% cited |
-| Platform Optimization | 5% | Adaptation completeness | 100% |
-| Visual Synergy | 5% | CLIP + prompt match (independent VLM secondary) | ≥ 0.85 |
+|---|---:|---|---|
+| `engagement_potential` | 25% | Hook strength, bookmarkability, scroll-stop clarity | `>= 85` |
+| `clarity_readability` | 20% | Sentence variety, scannability, zero fluff | `>= 80` |
+| `emotional_resonance` | 20% | Voice authenticity & narrative arc | `>= 80` |
+| `trend_mood_alignment` | 15% | Relevance to live X conversation & sentiment | `>= 78` |
+| `factual_accuracy` | 10% | Verified `CitationLedger` source backing | `100%` cited |
+| `platform_optimization` | 5% | Strict `<= 280` char pacing, thread flow, clean hashtags | `100%` |
+| `visual_synergy` | 5% | Visual prompt alignment & CLIP style check (`>= 0.85`) | `>= 85` |
 
-**New Content Safety Agent** (pre-Publisher gate)
-- Runs Grok-4 moderation prompt + MiniMax safety tools.
-- Flags or blocks toxicity, bias, or WeChat policy risks.
-- High-risk content auto-rejected with user notification.
+- **Green Quality Gate:** Composite weighted score **`>= 85.0 / 100`** (`critic_quality_min = 85.0` in `config/thresholds.yaml` and `Supervisor`).
+- **Self-Evaluation Policy:** Unified Gemini 4 Neon defaults to `allow_self_eval=True`; operators may optionally select a distinct Critic model via the live OpenRouter model picker.
+- **Calibration Gate:** Spearman correlation `rho >= 0.70` (with bootstrap CI and `NaN -> hard_fail`) against the 50-item X golden dataset in `eval/golden_dataset.json` (`tests/eval/test_critic_calibration.py`).
 
+---
 
-### Tech Stack & Dependencies (Definitive MVP Choices)
-- Orchestration & Visual Editor: LangGraph + LangGraph Studio (free local desktop)
-- LLM Gateway: Native `ChatOpenRouter` (single key, model switching by string) + LiteLLM proxy
-- Memory: **Chroma (local, MVP default)** – migration path to Pinecone documented
-- Media: Grok Imagine (primary); fallback = MiniMax video + cached reference images
-- Frontend: Streamlit (MVP chat + dashboard)
-- Deployment: Docker Compose (local/VPS); optional Kubernetes for >50 daily runs
-- Observability: LangGraph tracing + export to Langfuse (self-hosted)
+## 10. Hybrid X Studio UI/UX Overview
 
+Legacy Streamlit pages and AI-generated mockup JPGs are retired. The production interface is **Hybrid X Studio** (`frontend/studio/` compiled into `src/pred17ator/web/static/`, served by FastAPI on `:8000`) — combining Typefully's calm X composer, Linear's crisp typography, and Runway's visual storyboard:
+- **TopBar & `ModelSettingsModal`:** Provider toggle (`OpenRouter` vs `Google Gemini API`), searchable live pickers for Reasoning / Image / Video models, **Thinking Level** segmented control defaulting to **`Maximum`**, live `$spend / $5.00` badge, dark/light theme toggle.
+- **Core Workspace:** `ZenLauncher` → 3-angle `AnglePicker` → inline `XThreadComposer` (250-amber/280-red `CharRing`, auto-save, AI Polish) + `StoryboardCanvas` (Nano Banana 3 & Omni 1.2 Flash resolution/duration/cost controls) + `CompanionRail` (Critic rubric, Safety gate, Pipeline Inspector `v1 ↔ v2` diff, Budget Drawer) → `PublishModal` (Dry-Run + Live X publish with Cancel initial focus) + `CampaignSidebar` (`?campaign=<id>` URL sync).
+- See [Doc #5](05_ui_ux_design_specifications_and_mockup_deck.md) for full UI/UX specifications, flows, and component contracts.
 
-#### Configuration Versioning
-- All prompts, routing rules, and thresholds live in `config/` directory (YAML).
-- Git-tracked with `.gitignore` for secrets only.
-- Required `CHANGELOG-config.md` for every change.
-- Semantic versioning (e.g., `routing-v1.2.yaml`).
+---
 
-#### Human Checkpoint & Supervisor Resilience
-- **Safer default**: No auto-approve. On timeout (default 30/60/120 min escalations) → **auto-pause + repeated notifications** (Telegram/Discord/Slack + email). WeChat drafts always require explicit user approval.
-- **Supervisor crash mid-workflow**: LangGraph persistent checkpointing allows full subtree re-execution from last stable state.
-- **Memory inputs to the Supervisor**: the deterministic router (see §Supervisor Design) reads (1) style guide, (2) past performance metrics, and (3) user feedback history as *inputs to its rule evaluation*; only ambiguous interrupts fall through to the LLM fallback path.
+## 11. Security, Privacy & Non-Functional Requirements
 
-### Non-Functional Requirements (NFRs)
-- **Latency**: Committed **≤ 45 min full cycle at p50** (text + visuals + video; excludes human review wait); **≤ 12 min p50 when no video is generated**; **stretch ≤ 8 min** for text + 3 images + 1 short video on 8-vCPU/16 GB VPS (see §Non-Functional Requirements & Cost Model).
-- **Supervisor decision latency**: ≤ 200 ms p95 per routing decision (deterministic rule path).
-- **Throughput**: Up to 5 concurrent sessions; 20 full pieces per day on single node.
-- **Availability**: 99.5% uptime target (self-hosted Docker Compose).
-- **Cost Control**: Hard budget cap per campaign (configurable, default $20); real-time LiteLLM dashboard warning at 80% threshold.
-- **Security**: API keys encrypted at rest (Docker secrets / Doppler). **Data residency**: no persistent storage of user content outside user-controlled infrastructure; all model inference uses third-party APIs under their respective DPAs (see §Security & Prompt-Injection Defense).
-- **Scalability**: Horizontal scaling via Kubernetes optional for >50 daily runs.
-- **Observability**: Full LangGraph trace export to self-hosted Langfuse (PII-redacted, 10% sampled in prod); audit log for every agent decision.
-- **Maintainability**: All prompts and routing rules in external YAML files (no hard-coded strings).
+- **Data Residency:** Zero persistent storage of user drafts or memory outside user-controlled infrastructure (local SQLite + ChromaDB); LLM/media inference uses user-selected third-party APIs (`openrouter.ai`, `generativelanguage.googleapis.com`) and X (`api.x.com`) under their respective DPAs.
+- **Prompt-Injection Defense:** Mandatory pre-Supervisor 5-layer `InjectionGuard` (Unicode-tag stripping, pre-HTML injection blocklist, length cap, delimiter isolation, tool allowlist).
+- **Content Safety Agent:** Fail-closed X policy, PII leak, injection, and toxicity screening before `human_checkpoint`.
+- **Latency Budgets:**
+  - Full X campaign with Omni 1.2 Flash video: **`<= 10 min` typical** (`<= 45 min` committed p50 ceiling, excluding human review).
+  - Text + Nano Banana 3 images (no video): **`<= 4 min` typical** (`<= 12 min` committed p50).
+  - Deterministic Supervisor routing decision: **`<= 200 ms` p95**.
+- **Quality & CI Gates:** Single hard-fail CI pipeline (`.github/workflows/pr.yml`) enforcing `ruff`, `black`, `mypy --strict`, `lint-imports` (layered + agent-isolation), `bandit`, `pip-audit`, and `pytest --cov` (`>= 85%` combined line+branch coverage) plus Playwright GUI E2E.
 
-### Error Handling & Resilience
-**Failure Modes & Recovery Strategies**
-- **Invalid agent output** (Pydantic validation fail): Auto-retry with fallback LLM (DeepSeek) up to 3 times; log full trace; notify user.
-- **LLM rate limits / timeouts**: Exponential backoff (OpenRouter native) + automatic model fallback chain (Grok-4 → Claude Opus → Zhipu GLM → MiniMax → DeepSeek). High-stakes agents (Critic, Safety, Supervisor) prefer Claude Opus as primary; others use cost-efficient models.
-- **Primary image provider unavailable**: Fallback to MiniMax video + cached reference images; system queues and retries every 60s. The user-selected diffusion provider is the primary (ADR-0035).
-- **Vector DB / Memory down**: Graceful degradation to in-memory cache; alert user and pause new sessions until restored.
-- **Human reviewer SLA timeout** (default 30/60/120 min escalation): Auto-pause + repeated notifications (Telegram/Discord/Slack + email). WeChat drafts always require explicit user approval regardless of timeout. No content is published without human confirmation.
-- **Publishing failure** (API error): Rollback draft, retry once, then save to local “Drafts” folder with full error report.
-- **General resilience**: Every graph node wrapped in LangGraph retry + circuit-breaker pattern; Supervisor can force partial re-execution of any subtree.
+---
 
-### Visual Mockups (Grok Imagine-Generated – v1.2)
-All mockups follow the consistent dark-mode SaaS style (navy + cyan/purple neon). Mockups #2 and #5 have been re-generated to eliminate any placeholder text and align with cinematic cyber-noir style.
+## 12. Delivery Status & Roadmap
 
-![qonXv.jpg](images/qonXv.jpg)
-![qXtiQ.jpg](images/qXtiQ.jpg)
-![NA80A.jpg](images/NA80A.jpg)
-![NROnG.jpg](images/NROnG.jpg)
-![SY7ix.jpg](images/SY7ix.jpg)
-![0RYwq.jpg](images/0RYwq.jpg)
-
-### Success Metrics / KPIs
-- **Output Quality**: Average Critic score ≥ 88/100; user approval rate ≥ 85%.
-- **Style Consistency**: Automated reference-image similarity ≥ **0.85** CLIP cosine across 10+ generations (calibrated threshold; see §Evaluation Strategy).
-- **Engagement Lift**: Post-publish average engagement 1.5× historical baseline (tracked via platform APIs).
-- **Cycle Time**: End-to-end from demand to publish **≤ 45 minutes** at p50 (committed NFR), **≤ 12 minutes** when no video is generated; **≤ 8 minutes** is a stretch goal for the video path. Excludes human review wait, which is user-dependent.
-- **Cost Efficiency**: Average cost per full piece ≤ $12 (tracked monthly).
-- **User Satisfaction**: Net Promoter Score target ≥ 70 after first 10 pieces.
-
-### Risks & Mitigations (Updated & Prioritized)
-| Risk                                 | Likelihood | Impact | Mitigation (Built-in)                                      | Priority |
-|--------------------------------------|------------|--------|------------------------------------------------------------|----------|
-| WeChat AI-content policies           | Medium     | High   | Human approval gate + notifications before publish         | High     |
-| Observability & debugging            | Low        | Medium | LangGraph Studio + export to Langfuse/Phoenix              | High     |
-| Cost explosion (video gen)           | Medium     | Medium | LiteLLM tracking + visible cost dashboard + budget caps    | High     |
-| Coordination / handoff failures      | Medium     | High   | Strict Pydantic schemas on every node + `RoutingDecision` model + `iteration_count` guard + contract tests | High     |
-| Legal / TOS / scraping issues        | Low        | Medium | Prefer official APIs only                                  | Medium   |
-| Style drift over time                | Low        | Medium | Persistent reference-image vector DB + consistency benchmark | Medium   |
-| No post-publish feedback loop        | Low        | Medium | Auto-pull analytics → closed-loop Analyst                  | Medium   |
-| Security (API keys)                  | Low        | High   | Docker secrets + Doppler/Vault + .env best practices       | High     |
-| Scalability / deployment             | Low        | Medium | Docker base + optional Kubernetes for 50+ daily runs       | Medium   |
-
-### Implementation Phases
-
-The full system is deliberately scoped across three phases to allow iterative delivery and validation.
-
-**Phase 1 – Core Text Pipeline (MVP)**
-- Agents: **Supervisor**, Trend & Mood Scout, Topic Selector, Researcher, Writer, Editor/Refiner, Quality Critic, Publisher
-  (the Supervisor is the deterministic router and is foundational; it cannot be deferred)
-- Single platform (Medium or WeChat — user choice at setup)
-- Text-only output, no visual generation
-- Human checkpoint via push notification
-- Chroma memory layer with backup
-- Streamlit chat + dashboard
-- Target: 4–6 weeks
-
-**Phase 2 – Visuals + Multi-Platform**
-- Adds: Visual Artist agent, Content Safety Agent
-- Visual asset generation with reference-image style consistency (Grok Imagine + MiniMax fallback)
-- All three publishing platforms (Medium, WeChat, X)
-- Expanded Pydantic models for platform-specific adaptations
-- Target: 3–4 weeks after Phase 1
-
-**Phase 3 – Analytics Loop & Advanced Features**
-- Adds: Performance Analyst agent, closed-loop engagement tracking
-- Post-publish analytics auto-pull + performance reports
-- Advanced trend scanning with scheduled + on-demand modes
-- Kubernetes scaling support
-- Target: 3–4 weeks after Phase 2
-
-### Open Questions (Deferred Decisions)
-Tracked here so they don’t block Phase 1 but are not lost.
-
-- **Final video provider mix** — Grok Imagine vs. MiniMax pricing/quality TBD after Phase 2 spike.
-- **CN toxicity classifier** — specific model (e.g., `uer/roberta-base-finetuned-chinanews-chinese` vs. an internal one) TBD; placeholder in `config/safety-cn.yaml`.
-- **Video latency budget** — stretch ≤ 8 min may need an async “notify when ready” UX if provider queues are deep; revisit at end of Phase 2.
-- **Pinecone migration trigger** — the threshold (collection size / QPS) at which we move from Chroma is not yet set; revisit when daily runs exceed 30.
+| Phase | Scope | Status |
+|---|---|---|
+| **Phase 1 & 2 (Delivered in `v0.2.0`)** | 11-agent LangGraph X pipeline, `AsyncSqliteSaver`, 5-layer `InjectionGuard`, fail-closed X `SafetyAgent`, `Nano Banana 3` + `Google Omni 1.2 Flash` visual storyboard, **Dual Provider (OpenRouter + Direct Gemini API)**, **Default Maximum Thinking Level**, live dynamic model catalog, persistent SQLite `$5.00` global budget guard, **Hybrid X Studio** (FastAPI `:8000` + React 19/TS/Vite/Tailwind), Tweepy v2 Dry-Run/Live X publisher, Helm chart (`deploy/helm/pred17ator/`), `>= 85%` coverage & Playwright human-mimicking E2E | **Implemented & Verified** |
+| **Phase 3 (Optional Enterprise Hardening)** | Multi-user OIDC/TOTP auth, Postgres checkpointer HA, Prometheus `/metrics` + Grafana dashboards, SOPS/Vault secret rotation, automated scheduled trend daemons, GDPR `/dsr/*` endpoints, Pinecone scale-out migration | **Deferred / Clearly Labeled Targets** |

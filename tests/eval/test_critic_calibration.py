@@ -63,7 +63,7 @@ def _synthetic_dataset(n: int = 50) -> GoldenDataset:
             GoldenQualityItem(
                 id=f"S-{i:03d}",
                 locale="en",
-                platform="medium",
+                platform="x",
                 topic=f"synthetic {i}",
                 raw_text_redacted=f"draft {i}",
                 rubric_human=RubricHuman(**dims, overall=round(base, 1)),

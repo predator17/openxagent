@@ -131,6 +131,14 @@ class PerformanceAnalyst:
             ),
         )
 
+        if self._memory_store is not None and receipts:
+            from pred17ator.memory.writeback import writeback_to_memory
+
+            try:
+                await writeback_to_memory(report, self._memory_store)
+            except Exception as exc:
+                logger.warning("analyst_memory_writeback_failed", error=str(exc))
+
         logger.info(
             "analyst_complete",
             metrics_fetched=len(metrics_list),

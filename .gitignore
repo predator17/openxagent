@@ -15,48 +15,62 @@ build/
 .idea/
 .vscode/
 
-# Agent tools
+# Agent tools & local harnesses
 .junie/
-.claude/worktrees/
+.claude/
+.opencode/
 
-# Environment
+# Environment & secrets (keep .env.example tracked)
 .env
+.env.*
+!.env.example
+
+# Runtime artifacts, drafts, backups & logs
 drafts/
+backups/
+logs/
+*.log
 .benchmarks/
 
 # Chroma / vector DB
 chroma_data/
 
-# Backups
-backups/
-
 # LangGraph
 .langgraph/
 
-# SQLite checkpoints & ledgers
+# SQLite checkpoints, campaigns, idempotency & cost ledgers
+# (covers checkpoints.sqlite*, campaigns.sqlite*, cost_ledger.sqlite*, idempotency.sqlite*)
 *.sqlite
 *.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
 
-# Frontend SPA (Node deps & Vite cache; built assets live under frontend/studio/dist/ or static/)
+# Frontend SPA (Node deps, Vite cache & standalone build output;
+# production bundle served by FastAPI lives in src/pred17ator/web/static/)
 frontend/studio/node_modules/
 frontend/studio/.vite/
+frontend/studio/dist/
 
-# Coverage
+# Testing, coverage & Playwright artifacts
+.pytest_cache/
 .coverage
+.coverage.*
 htmlcov/
 coverage.xml
+.hypothesis/
+playwright-report/
+test-results/
+.playwright/
 
-# MyPy
+# Linters & typecheck caches
 .mypy_cache/
-
-# Ruff
 .ruff_cache/
-
-# Import-linter
 .import_linter_cache/
 
-# VCR cassettes (large binary)
-tests/cassettes/*.json
+# Docs build output (MkDocs)
+site/
 
 # OS
 .DS_Store

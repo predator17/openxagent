@@ -40,6 +40,11 @@ REDUCERS: dict[str, Callable[[Any, Any], Any]] = {
     "user_demand": _overwrite,
     "thread_id": _overwrite,
     "post_mode": _overwrite,
+    "llm_provider": _overwrite,
+    "reasoning_model": _overwrite,
+    "image_model": _overwrite,
+    "video_model": _overwrite,
+    "thinking_level": _overwrite,
     # Group B: Current artefacts & control flags (overwrite per pass)
     "topic_proposal": _overwrite,
     "topic_alternatives": _overwrite,

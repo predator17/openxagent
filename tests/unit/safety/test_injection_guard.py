@@ -11,6 +11,7 @@ References:
 
 from __future__ import annotations
 
+from pathlib import Path
 import re
 from typing import ClassVar
 from unittest.mock import patch
@@ -332,41 +333,38 @@ class TestCleanPassthrough:
 class TestP30Integration:
     """P-30 YAML prompt file integration checks."""
 
+    @staticmethod
+    def _p30_yaml_path() -> Path:
+        path = (
+            Path(__file__).resolve().parents[3]
+            / "prompts"
+            / "v1.0"
+            / "guardrails"
+            / "injection_check.yaml"
+        )
+        assert path.is_file(), f"P-30 YAML missing at {path}"
+        return path
+
     def test_yaml_loadable(self) -> None:
         """The injection_check.yaml must be loadable via PromptLoader."""
-        from pathlib import Path
-
         import yaml
 
-        yaml_path = Path("prompts/v1.0/guardrails/injection_check.yaml")
-        if not yaml_path.exists():
-            pytest.skip("P-30 YAML not found in CWD")
-        data = yaml.safe_load(yaml_path.read_text())
+        data = yaml.safe_load(self._p30_yaml_path().read_text(encoding="utf-8"))
         assert data["id"] == "P-30.guardrails.injection_check"
 
     def test_yaml_has_untrusted_text_variable(self) -> None:
         """P-30 YAML must declare untrusted_text variable."""
-        from pathlib import Path
-
         import yaml
 
-        yaml_path = Path("prompts/v1.0/guardrails/injection_check.yaml")
-        if not yaml_path.exists():
-            pytest.skip("P-30 YAML not found in CWD")
-        data = yaml.safe_load(yaml_path.read_text())
+        data = yaml.safe_load(self._p30_yaml_path().read_text(encoding="utf-8"))
         var_names = [v["name"] for v in data["variables"]]
         assert "untrusted_text" in var_names
 
     def test_yaml_agent_is_guardrails(self) -> None:
         """P-30 YAML agent field must be 'guardrails'."""
-        from pathlib import Path
-
         import yaml
 
-        yaml_path = Path("prompts/v1.0/guardrails/injection_check.yaml")
-        if not yaml_path.exists():
-            pytest.skip("P-30 YAML not found in CWD")
-        data = yaml.safe_load(yaml_path.read_text())
+        data = yaml.safe_load(self._p30_yaml_path().read_text(encoding="utf-8"))
         assert data["agent"] == "guardrails"
 
 

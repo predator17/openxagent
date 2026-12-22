@@ -148,7 +148,7 @@ export function CompanionRail({
                 )}
               </div>
 
-              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5" data-testid="safety-badge">
                 {safety ? (
                   safety.recommended_action === 'block' ? (
                     <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2 py-0.5 text-[11px] font-medium text-rose-400">
@@ -180,6 +180,7 @@ export function CompanionRail({
             <div className="mt-3 border-t border-[var(--border-subtle)] pt-2.5">
               <button
                 type="button"
+                data-testid="rubric-toggle-btn"
                 onClick={() => setRubricOpen((v) => !v)}
                 aria-expanded={rubricOpen}
                 className="flex w-full items-center justify-between text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -193,7 +194,7 @@ export function CompanionRail({
               </button>
 
               {rubricOpen && (
-                <div className="mt-3 space-y-3">
+                <div className="mt-3 space-y-3" data-testid="rubric-breakdown">
                   {/* Rubric Bars */}
                   {critic?.rubric && critic.rubric.length > 0 && (
                     <div className="space-y-2">
@@ -275,7 +276,10 @@ export function CompanionRail({
             </div>
 
             {polishTargetIndex !== null && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-[#1D9BF0]/15 px-2 py-0.5 text-[11px] font-medium text-[#1D9BF0]">
+              <span
+                data-testid="polish-target-pill"
+                className="inline-flex items-center gap-1 rounded-full bg-[#1D9BF0]/15 px-2 py-0.5 text-[11px] font-medium text-[#1D9BF0]"
+              >
                 <span>Tweet #{polishTargetIndex + 1}</span>
                 <button
                   type="button"
@@ -295,6 +299,7 @@ export function CompanionRail({
               <button
                 key={pill}
                 type="button"
+                data-testid={`polish-pill-${pill.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
                 disabled={polishing || posts.length === 0}
                 onClick={() => void onPolish(pill, polishTargetIndex)}
                 className="rounded-full border border-[var(--border-subtle)] bg-[var(--surface-panel)] px-2.5 py-1 text-[12px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[#1D9BF0]/40 hover:text-[var(--text-primary)] disabled:opacity-45"

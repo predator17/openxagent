@@ -1,8 +1,8 @@
 """LLM Gateway request/response models (Doc #7 section 20).
 
-Typed envelopes for LLM calls with strict validation, cost tracking,
-and fallback-chain metadata. Also provides the structured-output
-validation helper extracted from the gateway.
+Typed envelopes for LLM calls with strict validation, dual-provider support
+(``openrouter`` | ``gemini``), maximum-first reasoning effort control, cost
+tracking, and fallback-chain metadata.
 
 References:
     - Doc #7 section 20
@@ -17,16 +17,26 @@ from typing import Any, Literal
 
 from pydantic import Field, ValidationError
 
-from pred17ator.llm._json_fixer import extract_and_fix_json, parse_llm_json
+from pred17ator.llm._json_fixer import (
+    extract_and_fix_json,
+    parse_llm_json,
+    strip_thinking_tags,
+)
 from pred17ator.models.base import CostBreakdown, ModelId, StrictModel
 from pred17ator.models.errors import ErrorEnvelope, LLMError
 
+LLMProvider = Literal["openrouter", "gemini"]
+ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+
 __all__ = [
+    "LLMProvider",
     "LLMRequest",
     "LLMResponse",
+    "ReasoningEffort",
     "extract_and_fix_json",
     "map_finish_reason",
     "parse_llm_json",
+    "strip_thinking_tags",
     "validate_structured_output",
 ]
 
@@ -44,8 +54,10 @@ class LLMRequest(StrictModel):
         response_schema_name: Class name string for structured output
             (not a type field -- Pydantic strict can't serialize type objects).
         seed: Optional deterministic sampling seed.
-        reasoning_effort: Reasoning effort level forwarded to OpenRouter
-            reasoning models (``"low"`` by default; ``None`` omits parameter).
+        reasoning_effort: Reasoning/thinking effort level. ``None`` inherits
+            ``LLMGateway.thinking_level`` (which defaults to ``"max"``).
+        provider: Optional provider override (``"openrouter"`` | ``"gemini"``).
+            ``None`` inherits ``LLMGateway.provider``.
     """
 
     messages: list[dict[str, str]] = Field(min_length=1)
@@ -56,7 +68,8 @@ class LLMRequest(StrictModel):
     tags: list[str] = Field(default_factory=list)
     response_schema_name: str | None = None
     seed: int | None = None
-    reasoning_effort: Literal["none", "minimal", "low", "medium", "high"] | None = "low"
+    reasoning_effort: ReasoningEffort | None = None
+    provider: LLMProvider | None = None
 
 
 class LLMResponse(StrictModel):
@@ -67,7 +80,7 @@ class LLMResponse(StrictModel):
         model_used: The model that actually responded (may differ from
             request due to fallback).
         tool_calls: Any tool calls in the response.
-        cost: Detailed cost breakdown from OpenRouter/LiteLLM.
+        cost: Detailed cost breakdown from OpenRouter/Gemini/LiteLLM.
         finish_reason: Why the model stopped generating.
         fallback_chain_used: Models attempted before the successful one.
     """
@@ -118,10 +131,10 @@ def validate_structured_output(
 ) -> dict[str, Any]:
     """Validate parsed JSON against a Pydantic model.
 
-    Applies resilient JSON extraction (stripping markdown fences, surrounding
-    prose, and trailing commas) before strict Pydantic validation. Attaches
-    ``cost_usd`` to raised ``LLMError`` instances so retry loops can account
-    for wasted spend.
+    Applies resilient JSON extraction (stripping ``<thinking>`` blocks,
+    markdown fences, surrounding prose, and trailing commas) before strict
+    Pydantic validation. Attaches ``cost_usd`` to raised ``LLMError`` instances
+    so retry loops can account for wasted spend.
 
     Args:
         content: Raw JSON string from LLM response.

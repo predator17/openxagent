@@ -1,6 +1,0 @@
-# QA Engineer Agent Memory
-
-- [Rejected test types](rejected_test_types.md) — 16 categories of tests that are strictly forbidden in the pred17ator project, with source references.
-- [Project-level memory only](feedback_memory_location.md) — Read/write all memory in project `.opencode/agent-memory/` only. Never touch global `~/.opencode/.../memory/`. AGENTS.md reference copy at `.opencode/AGENTS.md`.
-- [Project-scoped files only](feedback_project_scoped_only.md) — All files must live under the project directory. Never write outside the project directory.
-- [Review main repo, not worktrees](feedback_review_main_repo.md) — QA must review the main repo working directory using `git diff HEAD`, not worktrees. Worktrees are isolated clones missing uncommitted changes.

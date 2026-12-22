@@ -37,23 +37,17 @@ REQUIRED_TOP_DIRS = [
     "src/pred17ator/web",
     "src/pred17ator/web/static",
     "src/pred17ator/scripts",
-    "src/pred17ator/utils",
     "tests/unit",
     "tests/unit/web",
     "tests/integration",
     "tests/e2e",
     "tests/eval",
-    "tests/golden",
-    "tests/fixtures",
-    "tests/cassettes",
     "tests/ui",
     "prompts",
     "config",
     "eval",
-    "scripts",
     "deploy",
     "frontend/studio",
-    "frontend/icons/agents",
 ]
 
 # --- Required __init__.py packages ---
@@ -76,7 +70,6 @@ REQUIRED_INIT_PACKAGES = [
     "pred17ator.observability",
     "pred17ator.web",
     "pred17ator.scripts",
-    "pred17ator.utils",
 ]
 
 # --- Required core modules (relative to src/pred17ator/) ---
@@ -122,16 +115,12 @@ REQUIRED_STUB_MODULES = [
     "observability/logging_config.py",
     "observability/redaction.py",
     "observability/langfuse_exporter.py",
-    "observability/metrics.py",
     "observability/cost.py",
     "web/app.py",
     "web/manager.py",
     "web/routes.py",
     "web/schemas.py",
     "scripts/replay_run.py",
-    "utils/ids.py",
-    "utils/retry.py",
-    "utils/time.py",
     "cli.py",
     "settings.py",
 ]

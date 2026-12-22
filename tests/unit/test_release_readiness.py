@@ -15,6 +15,7 @@ from pathlib import Path
 import typing
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DOCS_DIR = REPO_ROOT / "docs"
@@ -86,16 +87,26 @@ class TestReleaseReadinessChecklist:
         assert (REPO_ROOT / "tests" / "acceptance" / "at_catalogue.yaml").exists()
 
 
-class TestImplementationPlan:
-    """implementation_plan.md covers all phases."""
+class TestLivingDocsAndCatalogueIntegrity:
+    """Supporting living docs exist and every AT catalogue pointer resolves."""
 
-    def test_all_phases_present(self) -> None:
-        content = (DOCS_DIR / "implementation_plan.md").read_text()
-        assert "Phase 0" in content
-        assert "Phase 1" in content
-        assert "Phase 2" in content
-        assert "Phase 3" in content
+    def test_supporting_living_docs_exist(self) -> None:
+        assert (REPO_ROOT / "README.md").is_file()
+        assert (DOCS_DIR / "document_inventory.md").is_file()
+        assert (DOCS_DIR / "forensic_auditor_report.md").is_file()
+        assert (DOCS_DIR / "notes" / "x-api-firewall-block.md").is_file()
 
-    def test_all_tasks_through_049(self) -> None:
-        content = (DOCS_DIR / "implementation_plan.md").read_text()
-        assert "TASK-049" in content
+    def test_at_catalogue_pointers_exist_on_disk(self) -> None:
+        raw = yaml.safe_load(
+            (REPO_ROOT / "tests" / "acceptance" / "at_catalogue.yaml").read_text(encoding="utf-8")
+        )
+        entries = [
+            *raw.get("phase1_e2e_marker", []),
+            *raw.get("phase1_coverage_pointers", []),
+            *raw.get("phase2_coverage_pointers", []),
+        ]
+        assert entries, "at_catalogue.yaml must contain coverage entries"
+        for entry in entries:
+            file_part = str(entry["test_path"]).split("::", 1)[0]
+            msg = f"{entry['at_id']} points to missing test file: {file_part}"
+            assert (REPO_ROOT / file_part).is_file(), msg

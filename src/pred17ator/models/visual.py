@@ -1,7 +1,8 @@
 """Visual Artist output contracts — VisualAsset and VisualOutput.
 
-Supports OpenRouter Google Nano Banana 3 (images), Google Veo 3.1 Lite (video),
-and explicit offline fallback adapters without hardcoded legacy provider locks.
+Supports OpenRouter & Direct Google Gemini API — Nano Banana 3 (images),
+Gemini Omni 1.2 Flash (video), and explicit offline fallback adapters without
+hardcoded legacy provider locks.
 
 References:
     - PRD §Visual Artist

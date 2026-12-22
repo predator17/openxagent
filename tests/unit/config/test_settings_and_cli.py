@@ -41,6 +41,8 @@ class TestNotificationSettingsC10Fix:
 class TestApplicationSettings:
     def test_defaults_unified_and_capped_at_5_usd(self, monkeypatch: Any) -> None:
         for var in (
+            "PRED17_LLM_PROVIDER",
+            "PRED17_THINKING_LEVEL",
             "PRED17_COST_CAP_USD",
             "PRED17_GLOBAL_COST_CAP_USD",
             "PRED17_REASONING_MODEL",
@@ -51,9 +53,11 @@ class TestApplicationSettings:
         ):
             monkeypatch.delenv(var, raising=False)
         s = Settings(_env_file=None)
+        assert s.llm_provider == "openrouter"
+        assert s.thinking_level == "max"
         assert s.reasoning_model == "google/gemini-4-neon"
         assert s.image_model == "google/gemini-nano-banana-3"
-        assert s.video_model == "google/veo-3.1-lite"
+        assert s.video_model == "google/gemini-omni-1.2-flash"
         assert s.cost_cap_usd == 5.0
         assert s.global_cost_cap_usd == 5.0
         assert not hasattr(s, "publisher_drafts_dir")
@@ -62,10 +66,12 @@ class TestApplicationSettings:
         s = Settings(
             _env_file=None,
             openrouter_api_key="test-secret-key-xyz",  # pragma: allowlist secret
+            gemini_api_key="test-gemini-secret-abc",  # pragma: allowlist secret
             hmac_secret="test-hmac-secret",  # noqa: S106  # pragma: allowlist secret
         )
         rendered = repr(s)
         assert "test-secret-key-xyz" not in rendered
+        assert "test-gemini-secret-abc" not in rendered
         assert "test-hmac-secret" not in rendered
 
 
@@ -77,11 +83,38 @@ class TestCliCommands:
         json_start = result.output.index("{")
         payload = json.loads(result.output[json_start:])
         assert payload["status"] == "ok"
+        assert payload["version"] == "0.2.0"
+        assert payload["thinking_level"] == "max"
         assert payload["issues"] == []
         assert payload["models"]["reasoning"] == "google/gemini-4-neon"
         assert payload["models"]["image"] == "google/gemini-nano-banana-3"
-        assert payload["models"]["video"] == "google/veo-3.1-lite"
+        assert payload["models"]["video"] == "google/gemini-omni-1.2-flash"
+        assert "gemini_key_configured" in payload
         assert payload["global_cost_cap_usd"] == 5.0
+
+    def test_cli_tool_registry_wires_real_tools(self) -> None:
+        from pred17ator.cli import _build_cli_tool_registry
+        from pred17ator.llm.gateway import LLMGateway
+        from pred17ator.observability.cost import CostTracker
+
+        registry = _build_cli_tool_registry(
+            gateway=LLMGateway(),
+            tracker=CostTracker(),
+            thread_id="t-cli",
+            image_model="google/gemini-nano-banana-3",
+            video_model="google/gemini-omni-1.2-flash",
+        )
+        names = {name for name, _ver in registry.list()}  # type: ignore[attr-defined]
+        assert {
+            "x.search",
+            "openrouter.image",
+            "openrouter.video",
+            "gemini.image",
+            "gemini.video",
+            "llm.image_gen",
+            "ffmpeg.video",
+            "publisher.x",
+        }.issubset(names)
 
     def test_status_on_empty_db(self, tmp_path: Path) -> None:
         db = tmp_path / "empty.sqlite"

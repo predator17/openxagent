@@ -1,29 +1,129 @@
 """Typer CLI — studio server, campaign run, checkpoint status, budget, doctor.
 
-Fixes audit C-09: replaces the 5-line docstring stub with a real Typer CLI
-matching ``pyproject.toml`` ``pred17ator = "pred17ator.cli:app"``.
+Supports dual providers (OpenRouter + Direct Google Gemini API), maximum
+default thinking level (``max``), latest Google Omni video
+(``google/gemini-omni-1.2-flash``), and full ``ToolRegistry`` wiring
+(XSearchTool, OpenRouter + Gemini image/video adapters, local fallbacks, and
+XPublisher).
 """
 
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 import json
 from pathlib import Path
 import sys
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated, cast
 from uuid import uuid4
 
+from dotenv import load_dotenv
 import typer
 
+from pred17ator import __version__
 from pred17ator.config.loader import get_config, validate_changelog
 from pred17ator.graph.checkpointer import list_checkpoint_threads
-from pred17ator.settings import get_settings
+from pred17ator.settings import (
+    LLMProvider,
+    ThinkingLevel,
+    get_settings,
+    resolve_gemini_api_key,
+    resolve_openrouter_api_key,
+)
+
+if TYPE_CHECKING:
+    from pred17ator.tools.registry import ToolRegistry
 
 app = typer.Typer(
     name="pred17ator",
-    help="pred17ator — X-only AI Content Studio CLI (Gemini 4 Neon + Nano Banana 3 + Veo 3.1).",
+    help=(
+        f"pred17ator v{__version__} — X-only AI Content Studio CLI "
+        "(Gemini 4 Neon + Nano Banana 3 + Gemini Omni 1.2 Flash)."
+    ),
     no_args_is_help=True,
 )
+
+
+@app.callback()
+def _init_env() -> None:
+    """Propagate .env secrets and HTTPS_PROXY before running any CLI command."""
+    load_dotenv(override=False)
+
+
+_VALID_PROVIDERS: frozenset[str] = frozenset({"openrouter", "gemini"})
+_VALID_THINKING_LEVELS: frozenset[str] = frozenset(
+    {"minimal", "low", "medium", "high", "xhigh", "max"}
+)
+
+
+def _build_cli_tool_registry(
+    *,
+    gateway: object,
+    tracker: object,
+    thread_id: str,
+    image_model: str,
+    video_model: str,
+) -> object:
+    """Wire real search, image, video, fallback, and publishing tools for CLI runs."""
+    from pred17ator.tools.images.gemini_image import GeminiImageAdapter  # noqa: PLC0415
+    from pred17ator.tools.images.llm_image_gen import LLMImageAdapter  # noqa: PLC0415
+    from pred17ator.tools.images.openrouter_image import OpenRouterImageAdapter  # noqa: PLC0415
+    from pred17ator.tools.publishing.x import XPublisher  # noqa: PLC0415
+    from pred17ator.tools.registry import ToolRegistry  # noqa: PLC0415
+    from pred17ator.tools.search.x_search import XSearchTool  # noqa: PLC0415
+    from pred17ator.tools.videos.ffmpeg_video_gen import FFmpegVideoAdapter  # noqa: PLC0415
+    from pred17ator.tools.videos.gemini_video import GeminiVideoAdapter  # noqa: PLC0415
+    from pred17ator.tools.videos.openrouter_video import OpenRouterVideoAdapter  # noqa: PLC0415
+
+    registry = ToolRegistry()
+    or_key = resolve_openrouter_api_key()
+    gemini_key = resolve_gemini_api_key()
+
+    with suppress(Exception):
+        registry.register(XSearchTool())
+    with suppress(Exception):
+        registry.register(
+            OpenRouterImageAdapter(
+                api_key=or_key,
+                model=image_model,
+                cost_tracker=tracker,
+                thread_id=thread_id,
+            )
+        )
+    with suppress(Exception):
+        registry.register(
+            OpenRouterVideoAdapter(
+                api_key=or_key,
+                model=video_model,
+                cost_tracker=tracker,
+                thread_id=thread_id,
+            )
+        )
+    with suppress(Exception):
+        registry.register(
+            GeminiImageAdapter(
+                api_key=gemini_key,
+                model=image_model,
+                cost_tracker=tracker,
+                thread_id=thread_id,
+            )
+        )
+    with suppress(Exception):
+        registry.register(
+            GeminiVideoAdapter(
+                api_key=gemini_key,
+                model=video_model,
+                cost_tracker=tracker,
+                thread_id=thread_id,
+            )
+        )
+    with suppress(Exception):
+        registry.register(LLMImageAdapter(gateway=gateway))  # type: ignore[arg-type]
+    with suppress(Exception):
+        registry.register(FFmpegVideoAdapter(gateway=gateway))  # type: ignore[arg-type]
+    with suppress(Exception):
+        registry.register(XPublisher())
+    return registry
 
 
 @app.command()
@@ -70,7 +170,7 @@ def budget(
         typer.Option("--ledger", help="Path to SQLite cost ledger DB"),
     ] = None,
 ) -> None:
-    """Display cumulative OpenRouter spend against the global budget cap."""
+    """Display cumulative spend against the global budget cap."""
     from pred17ator.observability.cost import CostTracker  # noqa: PLC0415
 
     settings = get_settings()
@@ -131,14 +231,18 @@ def doctor() -> None:
                 issues.append(f"prompt:{pid} invalid: {exc}")
 
     report = {
+        "version": __version__,
         "python": sys.version.split()[0],
+        "llm_provider": settings.llm_provider,
+        "thinking_level": settings.thinking_level,
         "models": {
             "reasoning": settings.reasoning_model,
             "image": settings.image_model,
             "video": settings.video_model,
         },
         "global_cost_cap_usd": settings.global_cost_cap_usd,
-        "openrouter_key_configured": bool(settings.openrouter_api_key.strip()),
+        "openrouter_key_configured": resolve_openrouter_api_key(settings) is not None,
+        "gemini_key_configured": resolve_gemini_api_key(settings) is not None,
         "x_bearer_configured": bool(settings.x_bearer_token.strip()),
         "checkpoint_db": settings.checkpointer.sqlite_path,
         "status": "ok" if not issues else "error",
@@ -153,6 +257,21 @@ def doctor() -> None:
 def run(  # noqa: PLR0917
     demand: Annotated[str, typer.Argument(help="Content demand prompt for X")],
     mode: Annotated[str, typer.Option("--mode", help="'thread' or 'single'")] = "thread",
+    provider: Annotated[
+        str | None,
+        typer.Option("--provider", help="AI provider: 'openrouter' or 'gemini'"),
+    ] = None,
+    thinking_level: Annotated[
+        str | None,
+        typer.Option(
+            "--thinking-level",
+            help="Thinking depth: minimal|low|medium|high|xhigh|max (default: max)",
+        ),
+    ] = None,
+    model: Annotated[
+        str | None,
+        typer.Option("--model", help="Optional reasoning model slug override"),
+    ] = None,
     dry_run: Annotated[bool, typer.Option("--dry-run/--live", help="Dry-run X publish")] = True,
     images: Annotated[bool, typer.Option("--images/--no-images")] = True,
     video: Annotated[bool, typer.Option("--video/--no-video")] = False,
@@ -162,6 +281,20 @@ def run(  # noqa: PLR0917
     """Launch a single X content campaign run from the command line."""
     if mode not in ("thread", "single"):
         typer.echo("Error: --mode must be 'thread' or 'single'", err=True)
+        raise typer.Exit(code=2)
+
+    settings = get_settings()
+    resolved_provider = (provider or settings.llm_provider).strip().lower()
+    if resolved_provider not in _VALID_PROVIDERS:
+        typer.echo("Error: --provider must be 'openrouter' or 'gemini'", err=True)
+        raise typer.Exit(code=2)
+
+    resolved_thinking = (thinking_level or settings.thinking_level).strip().lower()
+    if resolved_thinking not in _VALID_THINKING_LEVELS:
+        typer.echo(
+            "Error: --thinking-level must be one of minimal|low|medium|high|xhigh|max",
+            err=True,
+        )
         raise typer.Exit(code=2)
 
     repo_root = Path(__file__).resolve().parents[2]
@@ -189,18 +322,23 @@ def run(  # noqa: PLR0917
         from pred17ator.memory.chroma_store import ChromaStore  # noqa: PLC0415
         from pred17ator.observability.cost import CostTracker  # noqa: PLC0415
         from pred17ator.safety.injection_guard import InjectionGuard  # noqa: PLC0415
-        from pred17ator.tools.registry import ToolRegistry  # noqa: PLC0415
 
-        settings = get_settings()
         thread_id = str(uuid4())
+        provider_lit = cast("LLMProvider", resolved_provider)
+        thinking_lit = cast("ThinkingLevel", resolved_thinking)
+        reasoning_model = model or settings.reasoning_model
 
         tracker = CostTracker(
             db_path=Path(settings.cost_ledger_path),
             global_cap_usd=min(budget_cap, settings.global_cost_cap_usd),
         )
-        gateway = LLMGateway()
-        gateway.cost_tracker = tracker
-        gateway.thread_id = thread_id
+        gateway = LLMGateway(
+            cost_tracker=tracker,
+            thread_id=thread_id,
+            provider=provider_lit,
+            model_override=reasoning_model,
+            thinking_level=thinking_lit,
+        )
 
         prompt_loader = PromptLoader(
             root=repo_root / "prompts" / "v1.0",
@@ -208,7 +346,16 @@ def run(  # noqa: PLR0917
         )
         guard = InjectionGuard()
         memory = ChromaStore()
-        tools = ToolRegistry()
+        tools = cast(
+            "ToolRegistry",
+            _build_cli_tool_registry(
+                gateway=gateway,
+                tracker=tracker,
+                thread_id=thread_id,
+                image_model=settings.image_model,
+                video_model=settings.video_model,
+            ),
+        )
         cfg = get_config("models")
         models_cfg = cfg if isinstance(cfg, ModelsConfig) else None
         rule_engine = _RuleEngine(repo_root / "config" / "routing-v1.0.yaml")
@@ -249,6 +396,11 @@ def run(  # noqa: PLR0917
                 "user_demand": demand,
                 "thread_id": thread_id,
                 "post_mode": mode,
+                "llm_provider": provider_lit,
+                "reasoning_model": reasoning_model,
+                "image_model": settings.image_model,
+                "video_model": settings.video_model,
+                "thinking_level": thinking_lit,
                 "dry_run": dry_run,
                 "generate_images": images,
                 "generate_video": video,
@@ -262,6 +414,8 @@ def run(  # noqa: PLR0917
             )
             return {
                 "thread_id": thread_id,
+                "provider": provider_lit,
+                "thinking_level": thinking_lit,
                 "published": bool(out.get("published")),
                 "interrupted": "__interrupt__" in out,
                 "has_draft": out.get("current_draft") is not None,

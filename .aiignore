@@ -1,6 +1,0 @@
-# .aiignore — files excluded from AI assistant (Junie / AI Assistant) access.
-# Syntax follows .gitignore conventions.
-
-# Audit review summaries (excluded from AI context)
-docs/review_summary.md
-docs/review_summary_opus4.8.md

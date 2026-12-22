@@ -14,12 +14,15 @@ import os
 from pathlib import Path
 import platform
 import re
-from typing import Protocol, cast
+from typing import TYPE_CHECKING, Protocol, cast
 from uuid import UUID, uuid4
 
 import aiosqlite
 from langgraph.types import Command
 import structlog
+
+if TYPE_CHECKING:
+    from pred17ator.llm.gateway import LLMGateway
 
 from pred17ator.config.models import CostConfig
 from pred17ator.models.base import TraceMetadata
@@ -35,8 +38,13 @@ from pred17ator.tools.notifications import generate_hmac_token, verify_hmac_toke
 from pred17ator.web.schemas import (
     DEFAULT_BUDGET_CAP_USD,
     DEFAULT_IMAGE_MODEL,
+    DEFAULT_PROVIDER,
     DEFAULT_REASONING_MODEL,
+    DEFAULT_THINKING_LEVEL,
+    DEFAULT_VIDEO_DURATION_S,
     DEFAULT_VIDEO_MODEL,
+    DEFAULT_VIDEO_RESOLUTION,
+    THINKING_LEVELS,
     X_POST_CHAR_LIMIT,
     BudgetCallItem,
     BudgetResponse,
@@ -46,6 +54,8 @@ from pred17ator.web.schemas import (
     CampaignListResponse,
     CampaignStatus,
     CampaignSummary,
+    CatalogDefaultsInfo,
+    CatalogModelItem,
     CitationItem,
     CreateCampaignRequest,
     CreateCampaignResponse,
@@ -63,6 +73,10 @@ from pred17ator.web.schemas import (
     PatchThreadRequest,
     PipelineEventItem,
     PolishRequest,
+    ProviderModelsResponse,
+    ProviderName,
+    ProvidersStatusInfo,
+    ProviderStatusInfo,
     PublishCampaignRequest,
     PublishReceiptItem,
     RegenerateMediaRequest,
@@ -73,16 +87,24 @@ from pred17ator.web.schemas import (
     SafetyFlagItem,
     ScoutSignalItem,
     SelectTopicRequest,
+    ThinkingLevel,
     TopicAlternativeItem,
     XThreadDetail,
+    default_models_for_provider,
     utc_now_iso,
 )
 
 logger = structlog.get_logger(__name__)
 
 _DEFAULT_IMAGE_ESTIMATE_USD = 0.025
-_DEFAULT_VIDEO_ESTIMATE_USD = 0.12
+_DEFAULT_VIDEO_ESTIMATE_USD = 0.278
 _DEFAULT_POLISH_ESTIMATE_USD = 0.005
+_OMNI_PER_SECOND_USD: dict[str, float] = {
+    "360p": 0.023172,
+    "720p": 0.069504,
+    "1080p": 0.104256,
+    "4K": 0.208512,
+}
 _COST_EPSILON = 1e-9
 _MIN_SAFETY_DESC_LEN = 5
 _TITLE_PREVIEW_LEN = 72
@@ -163,6 +185,19 @@ class CompiledGraphProtocol(Protocol):
         ...
 
 
+class ModelCatalogProtocol(Protocol):
+    """Minimal catalog service interface consumed by ``CampaignManager``."""
+
+    async def get_catalog(
+        self,
+        provider: ProviderName = "openrouter",
+        *,
+        refresh: bool = False,
+    ) -> object:
+        """Fetch reasoning, image, and video model entries for ``provider``."""
+        ...
+
+
 GraphFactory = Callable[
     [str, CampaignConfig, object],
     CompiledGraphProtocol | Awaitable[CompiledGraphProtocol],
@@ -170,7 +205,7 @@ GraphFactory = Callable[
 PolishFn = Callable[[list[str], str, int | None, str], Awaitable[list[str]]]
 MediaGeneratorFn = Callable[[RegenerateMediaRequest, str, Path], Awaitable[MediaAssetItem]]
 XPublishFn = Callable[[CampaignDetail, bool, str], Awaitable[PublishReceiptItem]]
-EnvStatusFn = Callable[[], tuple[bool, bool]]
+EnvStatusFn = Callable[[], tuple[bool, bool] | tuple[bool, bool, bool]]
 
 
 # ---------------------------------------------------------------------------
@@ -184,9 +219,26 @@ def _resolve_openrouter_key() -> str | None:
     return key or None
 
 
-def _default_env_status() -> tuple[bool, bool]:
-    """Detect whether OpenRouter and X credentials are present without reading secrets."""
+def _resolve_gemini_key() -> str | None:
+    """Resolve Direct Google Gemini API key from environment without logging its value."""
+    key = (
+        os.getenv("PRED17_GEMINI_API_KEY")
+        or os.getenv("GEMINI_API_KEY")
+        or os.getenv("GOOGLE_API_KEY")
+        or ""
+    ).strip()
+    return key or None
+
+
+def _resolve_provider_api_key(provider: ProviderName) -> str | None:
+    """Return the configured API key for ``provider``."""
+    return _resolve_gemini_key() if provider == "gemini" else _resolve_openrouter_key()
+
+
+def _default_env_status() -> tuple[bool, bool, bool]:
+    """Detect OpenRouter, Direct Gemini, and X credentials without reading secrets."""
     openrouter_ok = _resolve_openrouter_key() is not None
+    gemini_ok = _resolve_gemini_key() is not None
     x_access_secret = os.getenv("PRED17_X_ACCESS_TOKEN_SECRET") or os.getenv(
         "PRED17_X_ACCESS_SECRET"
     )
@@ -197,7 +249,225 @@ def _default_env_status() -> tuple[bool, bool]:
         and x_access_secret
     )
     x_oauth2 = bool(os.getenv("PRED17_X_OAUTH2_ACCESS_TOKEN"))
-    return openrouter_ok, (x_oauth1 or x_oauth2)
+    return openrouter_ok, gemini_ok, (x_oauth1 or x_oauth2)
+
+
+def _unpack_env_status(
+    raw: tuple[bool, bool] | tuple[bool, bool, bool],
+) -> tuple[bool, bool, bool]:
+    """Normalize 2-tuple ``(openrouter, x)`` or 3-tuple ``(openrouter, gemini, x)``."""
+    if len(raw) == 2:  # noqa: PLR2004
+        openrouter_ok, x_ok = raw
+        return openrouter_ok, False, x_ok
+    return raw
+
+
+def _estimate_video_usd(resolution: str | None, duration_s: int | None) -> float:
+    """Estimate Google Omni 1.2 Flash clip cost from resolution and duration."""
+    res = resolution or DEFAULT_VIDEO_RESOLUTION
+    dur = duration_s if duration_s is not None else DEFAULT_VIDEO_DURATION_S
+    rate = _OMNI_PER_SECOND_USD.get(res, _OMNI_PER_SECOND_USD[DEFAULT_VIDEO_RESOLUTION])
+    return round(rate * max(3, min(15, dur)), 6)
+
+
+def _curated_fallback_catalog(provider: ProviderName) -> ProviderModelsResponse:
+    """Return curated offline model defaults when live provider metadata is unavailable."""
+    def_reasoning, def_image, def_video = default_models_for_provider(provider)
+    prefix = "" if provider == "gemini" else "google/"
+    reasoning = [
+        CatalogModelItem(
+            id=f"{prefix}gemini-4-neon",
+            name="Gemini 4 Neon",
+            provider=provider,
+            modality="reasoning",
+            description="Google flagship reasoning model for X threads, critic, and safety.",
+            context_length=1_048_576,
+            max_output_tokens=65_536,
+            input_cost_per_1m=3.0,
+            output_cost_per_1m=15.0,
+            pricing_summary="$3.00 / $15.00 per 1M",
+            supports_reasoning=True,
+            supported_efforts=["xhigh", "high", "medium", "low"],
+            max_effort="xhigh",
+            recommended=True,
+        ),
+        CatalogModelItem(
+            id=f"{prefix}gemini-4-hydrogen",
+            name="Gemini 4 Hydrogen",
+            provider=provider,
+            modality="reasoning",
+            description="Fast high-efficiency Gemini 4 reasoning model.",
+            context_length=1_048_576,
+            max_output_tokens=65_536,
+            input_cost_per_1m=1.5,
+            output_cost_per_1m=7.5,
+            pricing_summary="$1.50 / $7.50 per 1M",
+            supports_reasoning=True,
+            supported_efforts=["xhigh", "high", "medium", "low"],
+            max_effort="xhigh",
+            recommended=False,
+        ),
+        CatalogModelItem(
+            id=f"{prefix}gemini-4-carbon",
+            name="Gemini 4 Carbon",
+            provider=provider,
+            modality="reasoning",
+            description="High-precision Gemini 4 reasoning model.",
+            context_length=1_048_576,
+            max_output_tokens=32_768,
+            input_cost_per_1m=4.0,
+            output_cost_per_1m=20.0,
+            pricing_summary="$4.00 / $20.00 per 1M",
+            supports_reasoning=True,
+            supported_efforts=["high", "medium", "low"],
+            max_effort="high",
+            recommended=False,
+        ),
+    ]
+    image = [
+        CatalogModelItem(
+            id=f"{prefix}gemini-nano-banana-3",
+            name="Nano Banana 3",
+            provider=provider,
+            modality="image",
+            description="Latest Google raster image generation model (1K-8K).",
+            pricing_summary="~$0.025 / 1K image",
+            supported_resolutions=["1K", "2K", "4K", "8K"],
+            supported_aspect_ratios=["16:9", "1:1", "9:16", "4:5", "3:4", "4:3"],
+            recommended=True,
+        ),
+    ]
+    video = [
+        CatalogModelItem(
+            id=f"{prefix}gemini-omni-1.2-flash",
+            name="Google Omni 1.2 Flash",
+            provider=provider,
+            modality="video",
+            description="Latest Google Omni multimodal video model with native synchronized audio.",
+            pricing_summary="$0.070/s @ 720p (~$0.28 / 4s)",
+            supported_resolutions=["360p", "720p", "1080p", "4K"],
+            supported_aspect_ratios=["16:9", "9:16"],
+            supported_durations=list(range(3, 16)),
+            has_native_audio=True,
+            recommended=True,
+        ),
+    ]
+    return ProviderModelsResponse(
+        provider=provider,
+        fetched_at=utc_now_iso(),
+        from_cache=False,
+        live=False,
+        defaults=CatalogDefaultsInfo(
+            reasoning=def_reasoning,
+            image=def_image,
+            video=def_video,
+            thinking_level=DEFAULT_THINKING_LEVEL,
+        ),
+        thinking_levels=list(THINKING_LEVELS),
+        reasoning=reasoning,
+        image=image,
+        video=video,
+    )
+
+
+def _coerce_catalog_item(
+    raw: object,
+    provider: ProviderName,
+    modality: str,
+) -> CatalogModelItem | None:
+    """Convert an arbitrary catalog entry object/dict into ``CatalogModelItem``."""
+    data = _to_plain_dict(raw)
+    if data is None or not data.get("id"):
+        return None
+    norm_modality = (
+        "image" if modality == "image" else ("video" if modality == "video" else "reasoning")
+    )
+    raw_durs = data.get("supported_durations")
+    durations = (
+        [int(d) for d in raw_durs if isinstance(d, int | float)]
+        if isinstance(raw_durs, list)
+        else []
+    )
+    created_raw = data.get("created")
+    ctx_raw = data.get("context_length")
+    out_raw = data.get("max_output_tokens")
+    in_cost_raw = data.get("input_cost_per_1m")
+    out_cost_raw = data.get("output_cost_per_1m")
+    max_eff_raw = data.get("max_effort")
+    return CatalogModelItem(
+        id=str(data["id"]),
+        name=str(data.get("name") or data["id"]),
+        provider=provider,
+        modality=norm_modality,
+        description=str(data.get("description") or ""),
+        created=_as_int(created_raw) if created_raw is not None else None,
+        context_length=_as_int(ctx_raw) if ctx_raw is not None else None,
+        max_output_tokens=_as_int(out_raw) if out_raw is not None else None,
+        input_cost_per_1m=_as_float(in_cost_raw) if in_cost_raw is not None else None,
+        output_cost_per_1m=_as_float(out_cost_raw) if out_cost_raw is not None else None,
+        pricing_summary=str(data.get("pricing_summary") or ""),
+        supports_reasoning=bool(data.get("supports_reasoning", norm_modality == "reasoning")),
+        supported_efforts=_as_str_list(data.get("supported_efforts")),
+        max_effort=str(max_eff_raw) if max_eff_raw is not None else None,
+        supported_resolutions=_as_str_list(data.get("supported_resolutions")),
+        supported_aspect_ratios=_as_str_list(data.get("supported_aspect_ratios")),
+        supported_durations=durations,
+        has_native_audio=bool(data.get("has_native_audio", False)),
+        recommended=bool(data.get("recommended", False)),
+    )
+
+
+def _coerce_catalog_response(
+    raw: object,
+    provider: ProviderName,
+) -> ProviderModelsResponse:
+    """Convert ``ProviderModelCatalog`` or plain mapping into ``ProviderModelsResponse``."""
+    if isinstance(raw, ProviderModelsResponse):
+        return raw
+    data = _to_plain_dict(raw)
+    if data is None:
+        return _curated_fallback_catalog(provider)
+    def_reasoning, def_image, def_video = default_models_for_provider(provider)
+    raw_defaults = _to_plain_dict(data.get("defaults")) or {}
+    raw_tl = str(raw_defaults.get("thinking_level") or DEFAULT_THINKING_LEVEL)
+    norm_tl: ThinkingLevel = raw_tl if raw_tl in THINKING_LEVELS else DEFAULT_THINKING_LEVEL
+    defaults = CatalogDefaultsInfo(
+        reasoning=str(raw_defaults.get("reasoning") or def_reasoning),
+        image=str(raw_defaults.get("image") or def_image),
+        video=str(raw_defaults.get("video") or def_video),
+        thinking_level=norm_tl,
+    )
+    raw_levels = data.get("thinking_levels")
+    parsed_levels: list[ThinkingLevel] = []
+    if isinstance(raw_levels, list):
+        for lvl in raw_levels:
+            s_lvl = str(lvl)
+            if s_lvl in THINKING_LEVELS:
+                parsed_levels.append(s_lvl)
+    if not parsed_levels:
+        parsed_levels = list(THINKING_LEVELS)
+
+    def _convert_list(key: str) -> list[CatalogModelItem]:
+        entries = data.get(key)
+        if not isinstance(entries, list):
+            return []
+        return [
+            item
+            for entry in entries
+            if (item := _coerce_catalog_item(entry, provider, key)) is not None
+        ]
+
+    return ProviderModelsResponse(
+        provider=provider,
+        fetched_at=str(data.get("fetched_at") or utc_now_iso()),
+        from_cache=bool(data.get("from_cache", False)),
+        live=bool(data.get("live", False)),
+        defaults=defaults,
+        thinking_levels=parsed_levels,
+        reasoning=_convert_list("reasoning"),
+        image=_convert_list("image"),
+        video=_convert_list("video"),
+    )
 
 
 def _build_default_cost_tracker(db_path: Path | None, global_cap_usd: float) -> CostTracker:
@@ -714,6 +984,7 @@ class CampaignManager:
         hmac_generator: Callable[[str], str] | None = None,
         hmac_verifier: Callable[[str, str | None], bool] | None = None,
         env_status_fn: EnvStatusFn | None = None,
+        catalog_service: ModelCatalogProtocol | None = None,
     ) -> None:
         """Initialise the manager without performing disk I/O until ``startup()``."""
         self._campaigns_db_path = str(campaigns_db_path)
@@ -734,6 +1005,7 @@ class CampaignManager:
         self._generate_hmac = hmac_generator or generate_hmac_token
         self._verify_hmac = hmac_verifier or verify_hmac_token
         self._env_status_fn = env_status_fn or _default_env_status
+        self._catalog_service: ModelCatalogProtocol | None = catalog_service
 
         self._db: aiosqlite.Connection | None = None
         self._db_lock = asyncio.Lock()
@@ -973,6 +1245,42 @@ class CampaignManager:
             cap = self._global_budget_cap_usd
         return round(spend, 6), round(cap, 6)
 
+    def set_catalog_service(self, service: ModelCatalogProtocol) -> None:
+        """Inject or replace the ``ModelCatalogService`` (used by ``create_app`` DI)."""
+        self._catalog_service = service
+
+    def _get_or_create_catalog_service(self) -> ModelCatalogProtocol | None:
+        """Return the injected or lazily constructed ``ModelCatalogService``."""
+        if self._catalog_service is not None:
+            return self._catalog_service
+        try:
+            mod = importlib.import_module("pred17ator.llm.catalog")
+            cls = getattr(mod, "ModelCatalogService", None)
+            if cls is not None:
+                self._catalog_service = cast("ModelCatalogProtocol", cls())
+                return self._catalog_service
+        except Exception:
+            logger.debug("model_catalog_service_unavailable_falling_back")
+        return None
+
+    async def get_provider_models(
+        self,
+        *,
+        provider: ProviderName = DEFAULT_PROVIDER,
+        refresh: bool = False,
+    ) -> ProviderModelsResponse:
+        """Fetch live or cached reasoning, image, and video models for ``provider``."""
+        await self._ensure_started()
+        service = self._get_or_create_catalog_service()
+        if service is None:
+            return _curated_fallback_catalog(provider)
+        try:
+            raw = await service.get_catalog(provider=provider, refresh=refresh)
+        except Exception:
+            logger.warning("provider_catalog_fetch_failed", provider=provider)
+            return _curated_fallback_catalog(provider)
+        return _coerce_catalog_response(raw, provider)
+
     def _summarize(self, campaign: CampaignDetail) -> CampaignSummary:
         """Build a compact ``CampaignSummary`` for the sidebar list."""
         title = (
@@ -988,6 +1296,8 @@ class CampaignManager:
             mode=campaign.mode,
             status=campaign.status,
             active_node=campaign.active_node,
+            provider=campaign.provider,
+            thinking_level=campaign.thinking_level,
             tweet_count=tweet_count,
             media_count=len(campaign.media),
             critic_score=campaign.critic.overall_score if campaign.critic is not None else None,
@@ -1001,18 +1311,36 @@ class CampaignManager:
     # -----------------------------------------------------------------------
 
     async def get_health(self) -> HealthResponse:
-        """Return runtime version, configured models, and credential readiness."""
+        """Return runtime version, default models/thinking level, and credential readiness."""
         await self._ensure_started()
-        openrouter_ok, x_ok = self._env_status_fn()
+        openrouter_ok, gemini_ok, x_ok = _unpack_env_status(self._env_status_fn())
+        default_provider: ProviderName = DEFAULT_PROVIDER
+        default_thinking: ThinkingLevel = DEFAULT_THINKING_LEVEL
+        with suppress(Exception):
+            settings_mod = importlib.import_module("pred17ator.settings")
+            settings = settings_mod.get_settings()
+            raw_prov = str(getattr(settings, "llm_provider", DEFAULT_PROVIDER))
+            if raw_prov in {"openrouter", "gemini"}:
+                default_provider = cast("ProviderName", raw_prov)
+            raw_think = str(getattr(settings, "thinking_level", DEFAULT_THINKING_LEVEL))
+            if raw_think in THINKING_LEVELS:
+                default_thinking = raw_think
         return HealthResponse(
             status="ok",
             python=platform.python_version(),
+            default_provider=default_provider,
+            default_thinking_level=default_thinking,
             models=ModelsInfo(
                 reasoning=DEFAULT_REASONING_MODEL,
                 image=DEFAULT_IMAGE_MODEL,
                 video=DEFAULT_VIDEO_MODEL,
             ),
+            providers=ProvidersStatusInfo(
+                openrouter=ProviderStatusInfo(configured=openrouter_ok),
+                gemini=ProviderStatusInfo(configured=gemini_ok),
+            ),
             openrouter_configured=openrouter_ok,
+            gemini_configured=gemini_ok,
             x_configured=x_ok,
         )
 
@@ -1054,6 +1382,11 @@ class CampaignManager:
             raise CampaignBudgetError(msg) from exc
 
         now = utc_now_iso()
+        def_reasoning, def_image, def_video = default_models_for_provider(req.provider)
+        reasoning_model = (req.reasoning_model or "").strip() or def_reasoning
+        image_model = (req.image_model or "").strip() or def_image
+        video_model = (req.video_model or "").strip() or def_video
+
         config = CampaignConfig(
             mode=req.mode,
             pause_for_topic=req.pause_for_topic,
@@ -1061,6 +1394,13 @@ class CampaignManager:
             generate_video=req.generate_video,
             image_count=req.image_count,
             budget_cap_usd=min(req.budget_cap_usd, self._global_budget_cap_usd),
+            provider=req.provider,
+            reasoning_model=reasoning_model,
+            image_model=image_model,
+            video_model=video_model,
+            thinking_level=req.thinking_level,
+            video_resolution=req.video_resolution,
+            video_duration_s=req.video_duration_s,
         )
         campaign = CampaignDetail(
             thread_id=thread_id,
@@ -1068,6 +1408,11 @@ class CampaignManager:
             mode=req.mode,
             status="running",
             active_node="guard",
+            provider=config.provider,
+            reasoning_model=config.reasoning_model,
+            image_model=config.image_model,
+            video_model=config.video_model,
+            thinking_level=config.thinking_level,
             created_at=now,
             updated_at=now,
             config=config,
@@ -1078,7 +1423,12 @@ class CampaignManager:
             "node_start",
             node="guard",
             message="Campaign started",
-            data={"mode": req.mode, "pause_for_topic": req.pause_for_topic},
+            data={
+                "mode": req.mode,
+                "pause_for_topic": req.pause_for_topic,
+                "provider": config.provider,
+                "thinking_level": config.thinking_level,
+            },
         )
         await self._persist_campaign(campaign)
 
@@ -1086,6 +1436,11 @@ class CampaignManager:
             "thread_id": thread_id,
             "user_demand": campaign.demand,
             "post_mode": config.mode,
+            "llm_provider": config.provider,
+            "reasoning_model": config.reasoning_model,
+            "image_model": config.image_model,
+            "video_model": config.video_model,
+            "thinking_level": config.thinking_level,
             "messages": [],
             "iteration_count": {
                 "editor_critic": 0,
@@ -1244,10 +1599,9 @@ class CampaignManager:
                 )
             else:
                 polished_posts = await self._default_polish(
+                    campaign,
                     posts,
-                    req.instruction,
-                    req.tweet_index,
-                    thread_id,
+                    req,
                 )
         except BudgetExceededError as exc:
             campaign.status = "capped"
@@ -1291,11 +1645,16 @@ class CampaignManager:
         thread_id: str,
         req: RegenerateMediaRequest,
     ) -> RegenerateMediaResponse:
-        """Generate or regenerate a Nano Banana 3 image or Veo 3.1 Lite video asset."""
+        """Generate or regenerate a Nano Banana 3 image or Google Omni 1.2 Flash video asset."""
         await self._ensure_started()
         campaign = self._require_campaign(thread_id)
         estimate = (
-            _DEFAULT_VIDEO_ESTIMATE_USD if req.kind == "video" else _DEFAULT_IMAGE_ESTIMATE_USD
+            _estimate_video_usd(
+                req.resolution or campaign.config.video_resolution,
+                req.duration_s or campaign.config.video_duration_s,
+            )
+            if req.kind == "video"
+            else _DEFAULT_IMAGE_ESTIMATE_USD
         )
         try:
             _check_tracker_budget(self.cost_tracker, thread_id, estimated_usd=estimate)
@@ -1337,10 +1696,10 @@ class CampaignManager:
             if req.kind == "image":
                 if self._image_generator is not None:
                     return await self._image_generator(req, thread_id, self.drafts_dir)
-                return await self._default_generate_image(req, thread_id)
+                return await self._default_generate_image(campaign, req)
             if self._video_generator is not None:
                 return await self._video_generator(req, thread_id, self.drafts_dir)
-            return await self._default_generate_video(req, thread_id)
+            return await self._default_generate_video(campaign, req)
         except BudgetExceededError as exc:
             campaign.status = "capped"
             campaign.error = str(exc)
@@ -2205,7 +2564,6 @@ class CampaignManager:
         from pred17ator.config.models import ModelsConfig  # noqa: PLC0415
         from pred17ator.graph.builder import build_graph  # noqa: PLC0415
         import pred17ator.graph.interrupts as intr_mod  # noqa: PLC0415
-        from pred17ator.llm.gateway import LLMGateway  # noqa: PLC0415
         from pred17ator.llm.prompts import PromptLoader  # noqa: PLC0415
         from pred17ator.memory.chroma_store import ChromaStore  # noqa: PLC0415
         from pred17ator.safety.injection_guard import InjectionGuard  # noqa: PLC0415
@@ -2213,9 +2571,12 @@ class CampaignManager:
         from pred17ator.tools.registry import ToolRegistry  # noqa: PLC0415
         from pred17ator.tools.search.x_search import XSearchTool  # noqa: PLC0415
 
-        gateway = LLMGateway()
-        gateway.cost_tracker = self.cost_tracker
-        gateway.thread_id = campaign.thread_id
+        gateway = self._build_llm_gateway(
+            thread_id=campaign.thread_id,
+            provider=campaign.provider,
+            model_override=campaign.reasoning_model,
+            thinking_level=campaign.thinking_level,
+        )
 
         prompt_loader = PromptLoader(
             root=_REPO_ROOT / "prompts" / "v1.0",
@@ -2226,7 +2587,7 @@ class CampaignManager:
         tools = ToolRegistry()
         with suppress(Exception):
             tools.register(XSearchTool())
-        self._register_media_tools(tools, campaign.thread_id)
+        self._register_media_tools(tools, campaign)
 
         cfg = get_config("models")
         models_config = cfg if isinstance(cfg, ModelsConfig) else None
@@ -2358,46 +2719,115 @@ class CampaignManager:
         if "topic_checkpoint_fn" in build_params and callable(topic_cp_fn):
             build_kwargs["topic_checkpoint_fn"] = topic_cp_fn
 
-    def _register_media_tools(self, tools: object, thread_id: str) -> None:
-        """Register OpenRouter Nano Banana 3 & Veo 3.1 Lite adapters on ToolRegistry."""
+    def _build_llm_gateway(
+        self,
+        *,
+        thread_id: str,
+        provider: ProviderName,
+        model_override: str | None,
+        thinking_level: ThinkingLevel,
+    ) -> LLMGateway:
+        """Construct an ``LLMGateway`` wired with provider, model override, and thinking level."""
+        from pred17ator.llm.gateway import LLMGateway  # noqa: PLC0415
+
+        params = inspect.signature(LLMGateway.__init__).parameters
+        accepts_any = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        kwargs: dict[str, object] = {}
+        if accepts_any or "cost_tracker" in params:
+            kwargs["cost_tracker"] = self.cost_tracker
+        if accepts_any or "thread_id" in params:
+            kwargs["thread_id"] = thread_id
+        if accepts_any or "provider" in params:
+            kwargs["provider"] = provider
+        if (accepts_any or "model_override" in params) and model_override:
+            kwargs["model_override"] = model_override
+        if accepts_any or "thinking_level" in params:
+            kwargs["thinking_level"] = thinking_level
+        if accepts_any or "api_key" in params:
+            api_key = _resolve_provider_api_key(provider)
+            if api_key:
+                kwargs["api_key"] = api_key
+        gateway = LLMGateway(**kwargs)  # type: ignore[arg-type]
+        gateway.cost_tracker = self.cost_tracker
+        gateway.thread_id = thread_id
+        return gateway
+
+    def _register_media_tools(self, tools: object, campaign: CampaignDetail) -> None:
+        """Register OpenRouter and Direct Gemini image & video adapters on ToolRegistry."""
         register = getattr(tools, "register", None)
         if not callable(register):
             return
-        for mod_name, cls_name, subdir in (
-            ("pred17ator.tools.images.openrouter_image", "OpenRouterImageAdapter", "images"),
-            ("pred17ator.tools.videos.openrouter_video", "OpenRouterVideoAdapter", "videos"),
-        ):
+        specs: tuple[tuple[str, str, str, ProviderName, str], ...] = (
+            (
+                "pred17ator.tools.images.openrouter_image",
+                "OpenRouterImageAdapter",
+                "images",
+                "openrouter",
+                campaign.image_model,
+            ),
+            (
+                "pred17ator.tools.videos.openrouter_video",
+                "OpenRouterVideoAdapter",
+                "videos",
+                "openrouter",
+                campaign.video_model,
+            ),
+            (
+                "pred17ator.tools.images.gemini_image",
+                "GeminiImageAdapter",
+                "images",
+                "gemini",
+                campaign.image_model,
+            ),
+            (
+                "pred17ator.tools.videos.gemini_video",
+                "GeminiVideoAdapter",
+                "videos",
+                "gemini",
+                campaign.video_model,
+            ),
+        )
+        for mod_name, cls_name, subdir, adapter_provider, chosen_model in specs:
             try:
                 module = importlib.import_module(mod_name)
                 adapter_cls = getattr(module, cls_name)
                 params = inspect.signature(adapter_cls.__init__).parameters
                 kwargs: dict[str, object] = {}
                 if "api_key" in params:
-                    kwargs["api_key"] = _resolve_openrouter_key()
+                    kwargs["api_key"] = _resolve_provider_api_key(adapter_provider)
+                if "model" in params and chosen_model and campaign.provider == adapter_provider:
+                    kwargs["model"] = chosen_model
                 if "cost_tracker" in params:
                     kwargs["cost_tracker"] = self.cost_tracker
                 if "thread_id" in params:
-                    kwargs["thread_id"] = thread_id
+                    kwargs["thread_id"] = campaign.thread_id
                 if "output_dir" in params:
                     kwargs["output_dir"] = self.drafts_dir / subdir
                 register(adapter_cls(**kwargs))
             except Exception:
-                logger.debug("openrouter_media_adapter_not_registered", adapter=cls_name)
+                logger.debug("media_adapter_not_registered", adapter=cls_name)
 
     async def _default_polish(
         self,
+        campaign: CampaignDetail,
         posts: list[str],
-        instruction: str,
-        tweet_index: int | None,
-        thread_id: str,
+        req: PolishRequest,
     ) -> list[str]:
-        """Invoke Gemini Neon via LLMGateway to polish the full X thread or a single tweet."""
+        """Invoke the campaign's reasoning model via LLMGateway to polish an X thread."""
         from pred17ator.llm._gateway_types import LLMRequest  # noqa: PLC0415
-        from pred17ator.llm.gateway import LLMGateway  # noqa: PLC0415
 
-        gateway = LLMGateway()
-        gateway.cost_tracker = self.cost_tracker
-        gateway.thread_id = thread_id
+        provider = req.provider or campaign.provider
+        def_reasoning, _, _ = default_models_for_provider(provider)
+        model_id = (req.reasoning_model or "").strip() or campaign.reasoning_model or def_reasoning
+        thinking_level: ThinkingLevel = req.thinking_level or campaign.thinking_level
+        tweet_index = req.tweet_index
+
+        gateway = self._build_llm_gateway(
+            thread_id=campaign.thread_id,
+            provider=provider,
+            model_override=model_id,
+            thinking_level=thinking_level,
+        )
 
         if tweet_index is not None:
             system_prompt = (
@@ -2406,7 +2836,7 @@ class CampaignManager:
                 'instruction. Respond ONLY with JSON: {"post": "<rewritten tweet>"}.'
             )
             user_prompt = (
-                f"Instruction: {instruction}\n"
+                f"Instruction: {req.instruction}\n"
                 f"Target tweet index: {tweet_index}\n"
                 f"Full thread JSON: {json.dumps(posts)}"
             )
@@ -2416,20 +2846,22 @@ class CampaignManager:
                 f"user's instruction. Keep every post <= {X_POST_CHAR_LIMIT} characters. "
                 'Respond ONLY with JSON: {"posts": ["tweet 1", "tweet 2", ...]}.'
             )
-            user_prompt = f"Instruction: {instruction}\nThread JSON: {json.dumps(posts)}"
+            user_prompt = f"Instruction: {req.instruction}\nThread JSON: {json.dumps(posts)}"
 
         req_kwargs: dict[str, object] = {
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
-            "model_id": DEFAULT_REASONING_MODEL,
+            "model_id": model_id,
             "temperature": 0.4,
-            "max_tokens": 2048,
+            "max_tokens": 4096,
             "tags": ["web_polish"],
         }
+        if "provider" in LLMRequest.model_fields:
+            req_kwargs["provider"] = provider
         if "reasoning_effort" in LLMRequest.model_fields:
-            req_kwargs["reasoning_effort"] = "low"
+            req_kwargs["reasoning_effort"] = thinking_level
         response = await gateway.complete(LLMRequest.model_validate(req_kwargs))
 
         raw_content = response.content
@@ -2459,28 +2891,58 @@ class CampaignManager:
             raise CampaignValidationError(msg)
         return [str(p).strip()[:X_POST_CHAR_LIMIT] for p in raw_posts if str(p).strip()]
 
+    def _instantiate_media_adapter(
+        self,
+        *,
+        mod_name: str,
+        cls_name: str,
+        provider: ProviderName,
+        model_id: str,
+        subdir: str,
+        thread_id: str,
+    ) -> object:
+        """Dynamically import and instantiate an image or video provider adapter."""
+        module = importlib.import_module(mod_name)
+        adapter_cls = getattr(module, cls_name)
+        init_params = inspect.signature(adapter_cls.__init__).parameters
+        accepts_any = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in init_params.values())
+        init_kwargs: dict[str, object] = {}
+        if accepts_any or "api_key" in init_params:
+            init_kwargs["api_key"] = _resolve_provider_api_key(provider)
+        if (accepts_any or "model" in init_params) and model_id:
+            init_kwargs["model"] = model_id
+        if accepts_any or "cost_tracker" in init_params:
+            init_kwargs["cost_tracker"] = self.cost_tracker
+        if accepts_any or "thread_id" in init_params:
+            init_kwargs["thread_id"] = thread_id
+        if accepts_any or "output_dir" in init_params:
+            init_kwargs["output_dir"] = self.drafts_dir / subdir
+        return adapter_cls(**init_kwargs)
+
     async def _default_generate_image(
         self,
+        campaign: CampaignDetail,
         req: RegenerateMediaRequest,
-        thread_id: str,
     ) -> MediaAssetItem:
-        """Invoke real ``OpenRouterImageAdapter`` (Google Nano Banana 3)."""
-        module = importlib.import_module("pred17ator.tools.images.openrouter_image")
-        adapter_cls = module.OpenRouterImageAdapter
-
+        """Invoke ``OpenRouterImageAdapter`` or ``GeminiImageAdapter`` (Nano Banana 3)."""
+        thread_id = campaign.thread_id
+        provider = req.provider or campaign.provider
+        _, def_image, _ = default_models_for_provider(provider)
+        model_id = (req.model or req.image_model or "").strip() or campaign.image_model or def_image
+        mod_name, cls_name = (
+            ("pred17ator.tools.images.gemini_image", "GeminiImageAdapter")
+            if provider == "gemini"
+            else ("pred17ator.tools.images.openrouter_image", "OpenRouterImageAdapter")
+        )
+        adapter = self._instantiate_media_adapter(
+            mod_name=mod_name,
+            cls_name=cls_name,
+            provider=provider,
+            model_id=model_id,
+            subdir="images",
+            thread_id=thread_id,
+        )
         prompt = f"{req.prompt}. Visual style: {req.style}." if req.style else req.prompt
-        init_params = inspect.signature(adapter_cls.__init__).parameters
-        init_kwargs: dict[str, object] = {}
-        if "api_key" in init_params:
-            init_kwargs["api_key"] = _resolve_openrouter_key()
-        if "cost_tracker" in init_params:
-            init_kwargs["cost_tracker"] = self.cost_tracker
-        if "thread_id" in init_params:
-            init_kwargs["thread_id"] = thread_id
-        if "output_dir" in init_params:
-            init_kwargs["output_dir"] = self.drafts_dir / "images"
-        adapter = adapter_cls(**init_kwargs)
-
         gen_fn = getattr(adapter, "generate_image", None)
         if callable(gen_fn):
             gen_params = inspect.signature(gen_fn).parameters
@@ -2493,9 +2955,9 @@ class CampaignManager:
                 gen_kwargs["thread_id"] = thread_id
             asset_obj = await cast("Awaitable[object]", gen_fn(**gen_kwargs))
         else:
-            from pred17ator.models.tools import GrokImagineInput  # noqa: PLC0415
+            from pred17ator.models.tools import ImageGenInput  # noqa: PLC0415
 
-            payload = GrokImagineInput.model_validate(
+            payload = ImageGenInput.model_validate(
                 {
                     "prompt": prompt,
                     "kind": "image",
@@ -2503,72 +2965,93 @@ class CampaignManager:
                     "style_keywords": [req.style] if req.style else [],
                 }
             )
-            env = await adapter(payload, idempotency_key=f"{thread_id}:img:{uuid4().hex[:8]}")
-            if not env.ok or env.value is None:
-                err_msg = env.error.message if env.error is not None else "Image generation failed"
-                raise MediaGenerationError(err_msg)
-            asset_obj = env.value.asset
+            call_adapter = cast("Callable[..., Awaitable[object]]", adapter)
+            env = await call_adapter(payload, idempotency_key=f"{thread_id}:img:{uuid4().hex[:8]}")
+            if not getattr(env, "ok", False) or getattr(env, "value", None) is None:
+                err_obj = getattr(env, "error", None)
+                err_msg = getattr(err_obj, "message", None) or "Image generation failed"
+                raise MediaGenerationError(str(err_msg))
+            asset_obj = getattr(env.value, "asset", None)  # type: ignore[attr-defined]
 
         parsed = _parse_media_assets([asset_obj])
         if not parsed:
-            msg = "OpenRouterImageAdapter returned an unparseable asset"
+            msg = f"{cls_name} returned an unparseable asset"
             raise MediaGenerationError(msg)
         return parsed[0]
 
     async def _default_generate_video(
         self,
+        campaign: CampaignDetail,
         req: RegenerateMediaRequest,
-        thread_id: str,
     ) -> MediaAssetItem:
-        """Invoke real ``OpenRouterVideoAdapter`` (Google Veo 3.1 Lite)."""
-        module = importlib.import_module("pred17ator.tools.videos.openrouter_video")
-        adapter_cls = module.OpenRouterVideoAdapter
-
+        """Invoke ``OpenRouterVideoAdapter`` or ``GeminiVideoAdapter`` (Omni 1.2 Flash)."""
+        thread_id = campaign.thread_id
+        provider = req.provider or campaign.provider
+        _, _, def_video = default_models_for_provider(provider)
+        model_id = (req.model or req.video_model or "").strip() or campaign.video_model or def_video
+        resolution = req.resolution or campaign.config.video_resolution
+        duration_s = (
+            req.duration_s
+            if req.duration_s is not None
+            else (campaign.config.video_duration_s or DEFAULT_VIDEO_DURATION_S)
+        )
+        mod_name, cls_name = (
+            ("pred17ator.tools.videos.gemini_video", "GeminiVideoAdapter")
+            if provider == "gemini"
+            else ("pred17ator.tools.videos.openrouter_video", "OpenRouterVideoAdapter")
+        )
+        adapter = self._instantiate_media_adapter(
+            mod_name=mod_name,
+            cls_name=cls_name,
+            provider=provider,
+            model_id=model_id,
+            subdir="videos",
+            thread_id=thread_id,
+        )
         prompt = f"{req.prompt}. Visual style: {req.style}." if req.style else req.prompt
-        init_params = inspect.signature(adapter_cls.__init__).parameters
-        init_kwargs: dict[str, object] = {}
-        if "api_key" in init_params:
-            init_kwargs["api_key"] = _resolve_openrouter_key()
-        if "cost_tracker" in init_params:
-            init_kwargs["cost_tracker"] = self.cost_tracker
-        if "thread_id" in init_params:
-            init_kwargs["thread_id"] = thread_id
-        if "output_dir" in init_params:
-            init_kwargs["output_dir"] = self.drafts_dir / "videos"
-        adapter = adapter_cls(**init_kwargs)
-
         gen_fn = getattr(adapter, "generate_video", None)
         if callable(gen_fn):
             gen_params = inspect.signature(gen_fn).parameters
-            gen_kwargs: dict[str, object] = {"prompt": prompt}
-            if "aspect_ratio" in gen_params:
-                gen_kwargs["aspect_ratio"] = req.aspect_ratio
+            gen_kwargs: dict[str, object] = {
+                "prompt": prompt,
+                **{
+                    k: v
+                    for k, v in (
+                        ("duration_s", duration_s),
+                        ("resolution", resolution),
+                        ("aspect_ratio", req.aspect_ratio),
+                        ("thread_id", thread_id),
+                    )
+                    if k in gen_params
+                },
+            }
             if "style_keywords" in gen_params and req.style:
                 gen_kwargs["style_keywords"] = [req.style]
-            if "thread_id" in gen_params:
-                gen_kwargs["thread_id"] = thread_id
             asset_obj = await cast("Awaitable[object]", gen_fn(**gen_kwargs))
         else:
-            from pred17ator.models.tools import GrokImagineInput  # noqa: PLC0415
+            from pred17ator.models.tools import ImageGenInput  # noqa: PLC0415
 
-            payload = GrokImagineInput.model_validate(
+            payload = ImageGenInput.model_validate(
                 {
                     "prompt": prompt,
                     "kind": "video",
                     "aspect_ratio": req.aspect_ratio,
-                    "duration_s": 4.0,
+                    "duration_s": float(duration_s),
+                    "resolution": resolution,
                     "style_keywords": [req.style] if req.style else [],
                 }
             )
-            env = await adapter(payload, idempotency_key=f"{thread_id}:vid:{uuid4().hex[:8]}")
-            if not env.ok or env.value is None:
-                err_msg = env.error.message if env.error is not None else "Video generation failed"
-                raise MediaGenerationError(err_msg)
-            asset_obj = env.value.asset
+            call_adapter = cast("Callable[..., Awaitable[object]]", adapter)
+            env = await call_adapter(payload, idempotency_key=f"{thread_id}:vid:{uuid4().hex[:8]}")
+            if not getattr(env, "ok", False) or getattr(env, "value", None) is None:
+                err_obj = getattr(env, "error", None)
+                err_msg = getattr(err_obj, "message", None) or "Video generation failed"
+                raise MediaGenerationError(str(err_msg))
+            asset_obj = getattr(env.value, "asset", None)  # type: ignore[attr-defined]
 
         parsed = _parse_media_assets([asset_obj])
         if not parsed:
-            msg = "OpenRouterVideoAdapter returned an unparseable asset"
+            msg = f"{cls_name} returned an unparseable asset"
             raise MediaGenerationError(msg)
         return parsed[0]
 

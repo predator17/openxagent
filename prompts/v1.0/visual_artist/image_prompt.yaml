@@ -1,11 +1,11 @@
-# P-13 -- Visual Artist: Image & Video Prompt Composer (Nano Banana 3 + Veo 3.1 Lite)
+# P-13 -- Visual Artist: Image & Video Prompt Composer (Nano Banana 3 + Gemini Omni 1.2 Flash)
 id: P-13.visual_artist.image_prompt
 version: "1.0"
 title: "Visual Artist -- X Media Prompt Composer"
 agent: visual_artist
 purpose: |
   Compose high-craft editorial image prompts (for Google Nano Banana 3) and
-  optional short 4s promo video prompt (for Google Veo 3.1 Lite) aligned with
+  optional short 4s promo video prompt (for Google Gemini Omni 1.2 Flash) aligned with
   an X thread's hook and narrative arc.
 prd_refs:
   - "PRD Visual Artist"
@@ -47,7 +47,7 @@ messages:
     content: |
       You are the Visual Director for an X (Twitter) content creation studio.
       Design crisp, thumb-stopping visual prompts for Google Nano Banana 3 (images)
-      and optionally Google Veo 3.1 Lite (4-second 720p motion clip).
+      and optionally Google Gemini Omni 1.2 Flash (4-second 720p motion clip with native audio).
       Rules:
       - Never depict recognizable real people's faces.
       - Avoid cluttered illegible text inside images; prefer strong editorial photography,

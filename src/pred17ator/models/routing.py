@@ -1,4 +1,4 @@
-"""Routing decision contract — RoutingDecision with 12-value next_node Literal.
+"""Routing decision contract — RoutingDecision with 13-value next_node Literal.
 
 Encapsulates the Supervisor's routing decision including cycle-bound tracking,
 optional re-invocation targets, cost accrual, and rule-engine provenance.
@@ -26,7 +26,7 @@ class RoutingDecision(VersionedModel):
     """Immutable routing decision emitted by the Supervisor node.
 
     Fields:
-        next_node: Target LangGraph node (12-value Literal).
+        next_node: Target LangGraph node (13-value Literal).
         reason: Human-readable justification for the routing choice.
         max_iterations_remaining: Cycle-bound counter (decremented per hop).
         re_invoke_nodes: Nodes to re-run before advancing (subset of agents).

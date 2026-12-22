@@ -1,13 +1,14 @@
 import { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
-import { formatRelativeTime } from '../api';
-import type { CampaignSummary, HealthResponse } from '../types';
+import { formatRelativeTime, formatShortModelName } from '../api';
+import type { CampaignSummary, HealthResponse, StudioModelPreferences } from '../types';
 
 interface SidebarProps {
   open: boolean;
   campaigns: CampaignSummary[];
   activeThreadId: string | null;
   health: HealthResponse | null;
+  modelPrefs: StudioModelPreferences;
   onNewPost: () => void;
   onSelectCampaign: (threadId: string) => void;
   onDeleteCampaign: (threadId: string) => Promise<void>;
@@ -52,6 +53,7 @@ export function Sidebar({
   campaigns,
   activeThreadId,
   health,
+  modelPrefs,
   onNewPost,
   onSelectCampaign,
   onDeleteCampaign,
@@ -115,6 +117,7 @@ export function Sidebar({
                   <div
                     role="button"
                     tabIndex={0}
+                    data-testid={`sidebar-campaign-${item.thread_id}`}
                     onClick={() => {
                       setConfirmingId(null);
                       onSelectCampaign(item.thread_id);
@@ -151,6 +154,7 @@ export function Sidebar({
                   {/* Hover delete button */}
                   <button
                     type="button"
+                    data-testid={`delete-campaign-${item.thread_id}`}
                     onClick={(e) => void handleDeleteClick(e, item.thread_id)}
                     onBlur={() => {
                       if (isConfirming) setConfirmingId(null);
@@ -175,17 +179,30 @@ export function Sidebar({
 
       {/* Quiet Connection Status Footer */}
       <div className="border-t border-[var(--border-subtle)] px-3.5 py-2.5 text-[11.5px] text-[var(--text-muted)]">
-        <div className="flex items-center justify-between">
-          <span className="flex items-center gap-1.5">
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                health?.openrouter_configured === false ? 'bg-amber-400' : 'bg-emerald-500'
-              }`}
-            />
-            <span>{health?.openrouter_configured === false ? 'OpenRouter key missing' : 'Gemini Neon ready'}</span>
-          </span>
+        <div className="flex items-center justify-between gap-2">
+          {(() => {
+            const isGemini = modelPrefs.provider === 'gemini';
+            const ready = isGemini
+              ? (health?.providers?.gemini?.configured ?? health?.gemini_configured ?? false)
+              : (health?.providers?.openrouter?.configured ?? health?.openrouter_configured ?? true);
+            const label = ready
+              ? `${formatShortModelName(modelPrefs.reasoning_model)} ready`
+              : isGemini
+                ? 'Gemini key missing'
+                : 'OpenRouter key missing';
+            return (
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                    ready ? 'bg-emerald-500' : 'bg-amber-400'
+                  }`}
+                />
+                <span className="truncate">{label}</span>
+              </span>
+            );
+          })()}
           <span
-            className="text-[11px] opacity-80"
+            className="shrink-0 text-[11px] opacity-80"
             title={health?.x_configured ? 'X API credentials configured' : 'Dry-Run mode ready'}
           >
             {health?.x_configured ? 'X Live' : 'X Dry-Run'}

@@ -226,12 +226,17 @@ class TestGraphStateStructure:
         """draft_history field must be present on GraphState."""
         assert "draft_history" in GraphState.__annotations__
 
-    def test_total_fields_is_33(self) -> None:
-        """GraphState declares all 33 X-studio checkpointed channels (zero ghost keys)."""
-        assert len(GraphState.__annotations__) == 33
+    def test_total_fields_is_38(self) -> None:
+        """GraphState declares all 38 X-studio checkpointed channels (zero ghost keys)."""
+        assert len(GraphState.__annotations__) == 38
         for required_channel in (
             "thread_id",
             "post_mode",
+            "llm_provider",
+            "reasoning_model",
+            "image_model",
+            "video_model",
+            "thinking_level",
             "topic_alternatives",
             "selected_topic_index",
             "topic_confirmed",

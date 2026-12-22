@@ -91,6 +91,7 @@ export function PublishModal({
           <button
             ref={cancelBtnRef}
             type="button"
+            data-testid="cancel-live-publish-btn"
             disabled={publishing}
             onClick={onCancel}
             className="rounded-full border border-[var(--border-strong)] px-4 py-2 text-[13px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-card)]"

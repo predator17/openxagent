@@ -1,37 +1,39 @@
-<!-- Doc version: 1.1 · Last updated: 2026-05-05 · Status: Implementation-ready (Phase 1) · Owner: Lead Data Architect / LangGraph Specialist · Source of truth: docs/product_requirements_document.md v1.4 + docs/02_system_architecture_hld.md v1.1 -->
-# Data Pipeline & Flow Specification — pred17ator
-> **Scope.** This document is the authoritative **end-to-end data flow** specification for **pred17ator**. It is document **#3** of the project inventory and the binding contract between the **HLD** (logical components) and the downstream **Interface & Contract Specifications (#7)**, **Prompt Library Catalog (#8)**, **Test Strategy (#9)**, **Deployment Runbook (#11)**, **Security & Compliance Spec (#12)**, and **Evaluation & Monitoring Plan (#13)**.
+<!-- Doc version: 2.0 · Last updated: 2026-12-22 · Status: Production-synced (Round 2 · X-Only · Dual Provider · Hybrid X Studio) · Owner: Lead Data Architect / LangGraph Specialist · Source of truth: docs/product_requirements_document.md v2.0 + docs/02_system_architecture_hld.md v2.0 -->
+<!-- v2.0 changelog: Reconciled 100% with pred17ator v0.2.0: X-only pipeline, 13-value NextNode adding topic_checkpoint, 38-field GraphState, AsyncSqliteSaver (WAL mode), FastAPI WebSocket live streaming (web/manager.py), inline X thread PATCH + targeted AI Polish + Storyboard media regeneration loops, Dry-Run default publish flow, Dual-Provider LLMGateway (OpenRouter + Direct Google Gemini API) with default "max" Thinking Level, Nano Banana 3 images & Google Omni 1.2 Flash native-audio video, 5-point Critic delta (0-100 scale, green gate >= 85.0), and persistent SQLite $5.00 global budget ledger. -->
+
+# Data Pipeline & Flow Specification — `pred17ator`
+
+> **Scope.** Document **#3** of the project inventory — the authoritative **end-to-end data flow** specification for **`pred17ator` v0.2.0** (100% X-only, Dual Provider, Hybrid X Studio). Bridges [02_system_architecture_hld.md](file:///mnt/wd_hdd_18t/rd/github/pred17ator/docs/02_system_architecture_hld.md) (HLD v2.0) and [07_interface_and_contract_specifications.md](file:///mnt/wd_hdd_18t/rd/github/pred17ator/docs/07_interface_and_contract_specifications.md) (Contracts v2.0).
 >
-> **Fidelity rule.** Every stage, schema, transformation, checkpoint, reducer, retry policy, and threshold below is derived **verbatim** from PRD v1.3 (2026-05-03) and the HLD v1.0. Where this document elaborates (data-transformation tables, per-stage Mermaid sequence diagrams, replay semantics, idempotency keys), it does so **without contradicting** the PRD; on conflict, the PRD wins, the HLD breaks ties.
->
-> **Audience.** Data engineers, LangGraph implementers, SRE / observability owners, security reviewers, and future AI coding agents wiring nodes against `GraphState`.
+> **Fidelity rule.** Every stage, state channel, reducer, tool identifier, WebSocket event, retry policy, and threshold matches the live Python 3.14.11 codebase (`src/pred17ator/`). On conflict: **PRD > HLD > this document**.
+
 ---
 
 ### 1. Document Map & Reading Order
 
-| § | Section | Answers the question… | PRD anchor | HLD anchor |
-|---|---------|-----------------------|------------|------------|
-| 2 | Terminology & Conventions | "What does each term mean?" | Glossary | §Glossary |
-| 3 | Pipeline Topology Overview | "What are the macro-stages?" | High-Level Architecture | §5 |
-| 4 | Stage Catalog (12 stages) | "What does each stage read/write/transform?" | Data Models & Schemas, Core Mechanisms | §4, §6 |
-| 5 | GraphState Lifecycle | "How does state evolve over time?" | Data Models & Schemas | §6 |
-| 6 | Reducer & Concurrency Semantics | "Who can write what, and in what order?" | Data Models & Schemas | §6.3 |
-| 7 | Checkpointing & Replay | "Where can we resume from?" | Human Checkpoint & Supervisor Resilience | §15 |
-| 8 | End-to-End Mermaid Diagrams | "How does it look in motion?" | High-Level Architecture | §5 |
-| 9 | Data Transformations (in→out tables) | "What is the exact shape change at each hop?" | Data Models & Schemas | §6 |
-| 10 | Memory Layer Data Flow | "How is memory written, read, redacted, expired?" | Memory Layer – Full Specification | §8 |
-| 11 | Tool I/O Contracts & Side Effects | "What touches the outside world?" | Agent Tool Registry | §9 |
-| 12 | Cycle Data Semantics | "What flows on each iteration of a bounded cycle?" | Cycle Bounds | §7 |
-| 13 | Human Checkpoint Data Flow | "What is sent to the user, what comes back?" | Human Checkpoint | §11 |
-| 14 | Content Safety & WeChat Policy Flow | "How is unsafe data quarantined?" | Content Safety Agent, WeChat Policy Engine | §12 |
-| 15 | Analytics Closed-Loop Flow | "How do post-publish metrics feed back?" | Performance Analyst | §4.7 |
-| 16 | PII Redaction & Prompt-Injection Sanitization Pipeline | "Where is sensitive data scrubbed?" | Security & Prompt-Injection Defense | §17 |
-| 17 | Failure Modes, Retries, Fallbacks (data view) | "What happens to in-flight data on failure?" | Error Handling & Resilience | §15 |
-| 18 | Latency & Cost Budget per Stage | "Where is the time/money spent?" | NFRs & Cost Model | §3.2, §10 |
-| 19 | Idempotency, Ordering & Replay Guarantees | "Is the pipeline safe to re-run?" | — (HLD) | §15.3 |
-| 20 | Configuration & Versioning of Flow Artifacts | "How do flow rules evolve?" | Configuration Versioning | §18 |
-| 21 | Phase 1 / 2 / 3 Flow Differences | "What ships when?" | Implementation Phases | §19 |
-| 22 | PRD ↔ Pipeline Traceability Matrix | "Where is requirement N implemented?" | All | — |
+| § | Section | Answers the question… | HLD Anchor |
+|---|---------|-----------------------|------------|
+| 2 | Terminology & Conventions | "What does each term mean?" | Appendix A |
+| 3 | Pipeline Topology Overview | "What are the macro-stages & live studio loops?" | §5 |
+| 4 | Stage Catalog (13 stages + Studio interactive loops) | "What does each stage read, write, and emit?" | §4, §6 |
+| 5 | `GraphState` Lifecycle | "How do the 38 fields evolve across checkpoints?" | §6.1 |
+| 6 | Reducer & Concurrency Semantics | "Who can write what, and in what order?" | §6.1, §4.3 |
+| 7 | Checkpointing & Replay (`AsyncSqliteSaver` WAL) | "Where and how can we resume?" | §15, §16 |
+| 8 | End-to-End Mermaid Diagrams | "How does data move through happy, cycle, safety, and WS flows?" | §5 |
+| 9 | Data Transformations (in → out) | "What is the exact typed shape change at each hop?" | §6.2 |
+| 10 | Memory Layer Data Flow (ChromaDB) | "How is memory redacted, chunked, embedded, and backed up?" | §8 |
+| 11 | Tool I/O Contracts & Side-Effect Boundary | "Which tools touch external APIs?" | §9.2 |
+| 12 | Cycle Data Semantics | "What flows on each iteration of the 4 bounded cycles?" | §7.2 |
+| 13 | Human Checkpoint & Studio Interactive Loops | "How do `topic_checkpoint`, inline edits, AI Polish, and `human_checkpoint` work?" | §11 |
+| 14 | Content Safety & X Policy Flow | "How is unsafe content revised or quarantined?" | §12 |
+| 15 | Analytics Closed-Loop Flow | "How do post-publish X metrics feed future campaigns?" | §4.1 |
+| 16 | PII Redaction & 5-Layer Injection Sanitization | "Where is untrusted or sensitive text scrubbed?" | §9.3, §17 |
+| 17 | Failure Modes, Retries & Fallbacks (Data View) | "What happens to state and spend on failure?" | §15 |
+| 18 | Latency & Cost Budget per Stage (`$5.00` Global Cap) | "Where is time and money spent?" | §10.4 |
+| 19 | Idempotency, Ordering & Replay Guarantees | "Why are replays safe from double-publish and double-spend?" | §15 |
+| 20 | Configuration & Versioning of Flow Artifacts | "How do routing, rubric, and prompt YAMLs evolve?" | §18 |
+| 21 | Phase 1 / 2 / 3 Flow Status | "What is live in v0.2.0 vs deferred?" | §19 |
+| 22 | PRD ↔ Pipeline Traceability Matrix | "Where is each requirement implemented?" | Appendix B |
 
 ---
 
@@ -39,621 +41,463 @@
 
 | Term | Definition |
 |------|------------|
-| **Stage** | A logical step in the pipeline; usually maps 1:1 to a LangGraph node, occasionally to a sub-graph (e.g., Editor↔Critic cycle). |
-| **Hop** | A single edge traversal in the LangGraph; produces exactly one `GraphState` checkpoint when the target node returns. |
-| **Artefact** | A typed Pydantic v2 object written into `GraphState` (e.g., `TopicProposal`, `WriterOutput`). |
-| **Reducer** | A LangGraph state-merge function: `add_messages` (messages), `operator.add` (list concat), or **overwrite** (default). |
-| **Checkpoint** | A persisted snapshot of `GraphState` keyed by `(thread_id, checkpoint_id)` written by `SqliteSaver` (MVP) or `PostgresSaver` (prod) after every node return. |
-| **Thread** | A single user campaign (one run of the graph from `User Demand` to `Performance Analyst → Memory`). `thread_id` is the canonical correlation key in logs and traces. |
-| **Idempotency key** | `f"{thread_id}:{stage}:{iteration_count[stage]}"` — used by every external-side-effect tool (publishers, image gen, notifications). |
-| **Bounded cycle** | A loop with explicit termination guard; see PRD §Cycle Bounds. |
-| **PII-redacted** | Data passed through the redaction middleware (regex blocklist + Grok-4 moderation prompt) before storage or trace export. |
-| **Single writer** | A field whose only writer is the Supervisor (currently: `routing_decision`, `iteration_count`). |
+| **Stage** | A LangGraph node or interactive checkpoint in the X pipeline. |
+| **Hop** | One edge traversal through `supervisor` → spoke → `supervisor`; persists a `GraphState` checkpoint upon node completion. |
+| **Artefact** | A frozen Pydantic v2 `StrictModel` written into `GraphState` (e.g., `TopicProposal`, `WriterOutput`, `VisualOutput`). |
+| **Reducer** | State-merge function: `add_messages` (`messages`), `operator.add` (`critic_history`, `feedback_history`, `draft_history`), or overwrite (remaining 34 fields). |
+| **Checkpoint** | Persisted snapshot of `GraphState` keyed by `(thread_id, checkpoint_id)` written by **`AsyncSqliteSaver`** (`checkpoints.sqlite`, WAL mode) or optional PostgreSQL checkpointer. |
+| **Campaign / Thread** | One end-to-end X post/thread run identified by `thread_id`, tracked simultaneously in `campaigns.sqlite` (studio metadata) and `checkpoints.sqlite` (LangGraph state). |
+| **Idempotency key** | `f"{thread_id}:{stage}:{iteration}"` (`make_idempotency_key` in `models/tools.py`) guarding external publishes, media generation, and notifications. |
+| **Bounded cycle** | Loop guarded by `config/cycle-policy-v1.0.yaml` (`editor_critic <= 3` & `Δscore >= 5 pts`, `researcher <= 2`, `human_editor <= 5`, `safety <= 2`). |
+| **PII-redacted** | Content scrubbed by `PIIScrubber` (`config/pii-rules-v1.0.yaml`) + optional `P-28` moderation before ChromaDB write or Langfuse export. |
+| **Single-writer field** | `routing_decision` and `iteration_count` — writable **only** by `supervisor` (BR-02). |
 
-**Notation.**
-- `GraphState.X` — a field of the checkpointed state.
-- `Ephemeral.X` — a field of `EphemeralState` (NOT checkpointed; rebuilt on resume).
-- `tool:<name>` — a registered tool invocation (see PRD §Agent Tool Registry).
-- `event:<name>` — an observability event emitted to Langfuse.
+**Notation:** `GraphState.<field>` · `EphemeralState.<field>` · `tool:<name>` (exact `Tool.name` in `ToolRegistry`) · `ws:<event_type>` (FastAPI WebSocket `PipelineEventItem.type`).
 
 ---
 
 ### 3. Pipeline Topology Overview
 
-The pipeline is a **directed cyclic graph** with one **deterministic Supervisor hub**, three **bounded cycles** (Editor↔Critic, Researcher re-invoke, Human↔Editor, Safety re-run), and exactly **one externalisation gate** (Human Checkpoint → Publisher). All persistent state lives in `GraphState`; all volatile artefacts live in `EphemeralState`.
+The pipeline is a **hub-and-spoke directed cyclic graph** (`src/pred17ator/graph/builder.py`) driven by a deterministic YAML Supervisor, containing **four bounded cycles**, **two interactive LangGraph `interrupt()` checkpoints** (`topic_checkpoint` and `human_checkpoint`), and **three live Studio interactive loops** (inline thread `PATCH`, targeted AI Polish, and Storyboard media regeneration) coordinated by `CampaignManager` (`src/pred17ator/web/manager.py`).
 
 ```mermaid
 flowchart LR
     classDef gate fill:#FF4444,stroke:#FF4444,color:#fff
-    classDef human fill:#FFC857,stroke:#A07800,color:#000
-    classDef hub fill:#1F6FEB,stroke:#0B3D91,color:#fff
-    U([User Demand / Chat]) --> IG[Ingress &<br/>Injection Guard]
-    IG --> SUP{{Supervisor<br/>deterministic router}}:::hub
-    SUP --> SC[Trend & Mood Scout]
-    SC --> TS[Topic Selector]
-    TS --> RE[Researcher]
-    RE --> WR[Writer]
-    WR --> VA[Visual Artist]
-    VA --> ED[Editor / Refiner]
-    ED <--> CR[Quality Critic]
-    CR --> SF[Content Safety Agent]:::gate
-    SF --> HC{{Human Review<br/>Checkpoint}}:::human
-    HC -->|Feedback| ED
-    HC -->|Approved| PB[Publisher]
-    PB --> AN[Performance Analyst]
-    AN --> MEM[(Shared Memory<br/>Chroma)]
+    classDef human fill:#F59E0B,stroke:#B45309,color:#111
+    classDef hub fill:#1D9BF0,stroke:#0C4A6E,color:#fff
+
+    U([Creator: Hybrid X Studio / CLI]) --> IG[Stage 0: 5-Layer<br/>Injection Guard]
+    IG --> SUP{{Stage 1: Supervisor<br/>YAML Router}}:::hub
+    SUP --> SC[Stage 2: X Scout]
+    SC --> TS[Stage 3: Topic Selector]
+    TS --> TC{{Stage 3b: topic_checkpoint<br/>3-Angle Picker}}:::human
+    TC --> RE[Stage 4: Researcher]
+    RE --> WR[Stage 5: X Writer]
+    WR --> VA[Stage 6: Visual Artist<br/>Nano Banana 3 / Omni 1.2]
+    VA --> CR[Stage 8: Quality Critic<br/>7-Dim · >= 85.0]
+    CR <--> ED[Stage 7: Editor / Refiner]
+    CR --> SF[Stage 9: X Safety Gate]:::gate
+    SF --> HC{{Stage 10: human_checkpoint<br/>HMAC Review + Studio Loops}}:::human
+    HC -->|Revise| ED
+    HC -->|Approve + Dry-Run/Live| PB[Stage 11: X Publisher]
+    PB -.->|phase3_enabled| AN[Stage 12: X Analyst]
+    AN -.-> MEM[(ChromaDB Memory)]
     MEM --> SUP
-    SUP -.->|crash / re-route| CKPT[(LangGraph<br/>Checkpointer)]
+    SUP -.-> CKPT[(AsyncSqliteSaver<br/>checkpoints.sqlite WAL)]
+    SUP -.-> LEDGER[(SQLite CostTracker<br/>$5.00 Global Cap)]
 ```
 
-**Macro-stages (12).** Each is fully specified in §4.
+**Macro-stages (13 graph stages):**
 
-| # | Stage | Type | Persisted Artefact(s) | External Side Effect? |
-|---|-------|------|----------------------|------------------------|
-| 0 | Ingress & Injection Guard | gate | `messages`, `user_demand` | no |
-| 1 | Supervisor (router) | hub | `routing_decision`, `iteration_count` | no |
-| 2 | Trend & Mood Scout | producer | `topic_proposal.candidates[]` (raw trends) | yes (X API, RSS, WeChat hot lists) |
-| 3 | Topic Selector | reducer | `topic_proposal` (ranked) | no |
-| 4 | Researcher | producer | `research_brief` | yes (web search, RAG) |
-| 5 | Writer | producer | `current_draft: WriterOutput` | no |
-| 6 | Visual Artist | producer | `visual_assets: VisualOutput` | yes (Grok Imagine / MiniMax) |
-| 7 | Editor / Refiner | transformer | `current_draft` (overwrite) | no |
-| 8 | Quality Critic | judge | `critic_history` (append) | no |
-| 9 | Content Safety Agent | gate | `safety_report: SafetyOutput` | yes (moderation tools) |
-| 10 | Human Checkpoint | gate | `feedback_history` (append), `messages` | yes (Telegram/Discord/Slack/email) |
-| 11 | Publisher | sink | `publish_receipt` (in `messages`) | yes (Medium/WeChat/X) |
-| 12 | Performance Analyst → Memory | sink | `performance_metrics` in Chroma | yes (platform analytics APIs) |
+| # | Stage (`NextNode`) | Type | Persisted State Output | External Side Effect? |
+|---|--------------------|------|------------------------|-----------------------|
+| 0 | `guard` (5-Layer Injection Guard) | gate | `user_demand` (sanitized) | optional (`P-30` LLM check) |
+| 1 | `supervisor` (YAML Router) | hub | `routing_decision`, `iteration_count`, `last_best_draft` | no (LLM fallback only on ambiguity) |
+| 2 | `scout` (Trend & Mood Scout) | producer | `messages` (`ScoutOutput` signals) | yes (`tool:x.search` + LLM) |
+| 3 | `topic` (Topic Selector) | ranker | `topic_proposal`, `topic_alternatives[3]` | LLM (`P-05`) |
+| 3b | `topic_checkpoint` (Angle Picker) | human gate | `selected_topic_index`, `topic_proposal`, `topic_confirmed` | `ws:interrupt` (`awaiting_topic`) |
+| 4 | `researcher` (Researcher) | producer | `research_brief` | ChromaDB RAG + LLM (`P-06`/`P-07`) |
+| 5 | `writer` (X Thread Writer) | producer | `current_draft: WriterOutput` | LLM (`P-09`/`P-12`) |
+| 6 | `visual` (Visual Artist) | producer | `visual_assets: VisualOutput`, `visual_attempted` | OpenRouter / Direct Gemini media + disk save |
+| 7 | `editor` (Editor / Refiner) | transformer | `current_draft`, `draft_history` (append) | LLM (`P-08`/`P-08b`) |
+| 8 | `critic` (Quality Critic) | judge | `critic_history` (append) | LLM (`P-14`/`P-15`) |
+| 9 | `safety` (Content Safety Agent) | gate | `safety_report: SafetyOutput` | LLM (`P-21`, fail-closed) |
+| 10 | `human` (`human_checkpoint`) | human gate | `human_approved`, `revision_requested`, `edited_thread_posts`, `feedback_history` | `ws:interrupt` + webhooks/email (`P-27`) |
+| 11 | `publisher` (X Publisher) | sink | `published`, `messages` (`PublishReceipt`) | Dry-Run verify OR Tweepy v2 live POST |
+| 12 | `analyst` (Performance Analyst) | sink (Phase 3) | `analytics_report`, ChromaDB writeback | X Analytics API + ChromaDB |
 
 ---
 
 ### 4. Stage Catalog
 
-Each stage is specified with the same six-row template: **Trigger · Inputs · Processing · Outputs · Side Effects · Failure Mode**. All schema names match PRD §Data Models & Schemas verbatim.
+#### 4.0 Stage 0 — Ingress & 5-Layer Injection Guard (`guard`)
+- **Trigger:** `POST /api/campaigns` (Hybrid X Studio) or `pred17ator run` (CLI).
+- **Inputs:** Raw `user_demand`, `post_mode` (`"thread" | "single"`), `llm_provider` (`"openrouter" | "gemini"`), `reasoning_model`, `image_model`, `video_model`, `thinking_level` (default `"max"`), media flags, and per-run budget cap (`<= $5.00`).
+- **Processing:** `InjectionGuard.check()` strips Unicode Tag/BiDi chars, decodes suspicious Base64, checks deterministic regex rules, optionally scores via `P-30.guardrails.injection_check`, and strips untrusted delimiters (`strip_untrusted_wrapper`).
+- **Outputs:** Sanitized `GraphState.user_demand`; emits `ws:node_start` / `ws:node_end`.
+- **Failure mode:** Raises `InjectionBlockedError` (`code="safety.prompt_injection"`); campaign marked `failed`, state does not advance.
 
-#### 4.0 Stage 0 — Ingress & Injection Guard
-- **Trigger.** New user message arrives via Streamlit chat (or scheduled trend-scan cron).
-- **Inputs.** Raw `HumanMessage(content=str)`; (optional) attached reference images (Phase 2+).
-- **Processing.** (1) Llama-Guard-style classifier + regex blocklist on user text; (2) tool-call whitelist preflight; (3) reference-image MIME / size validation; (4) attach `thread_id`, `trace_id`, `correlation_id`.
-- **Outputs.** `GraphState.messages` += sanitised message; `GraphState.user_demand` ← extracted intent string.
-- **Side effects.** `event:ingress.received`, `event:injection.flagged` (if any).
-- **Failure mode.** Injection score ≥ 0.7 → reject before Supervisor; respond to user with a safe-mode message; do **not** advance state.
+#### 4.1 Stage 1 — Supervisor (`supervisor`)
+- **Trigger:** Entry after `guard` and after every spoke node return.
+- **Inputs:** Full 38-field `GraphState` + `config/routing-v1.0.yaml` + `config/cycle-policy-v1.0.yaml` + `CostTracker` spend.
+- **Processing:** (1) Bumps `iteration_count` for the just-completed cyclic node; (2) computes `delta_critic_pct` (point delta on 0–100 scale) and `last_best_draft`; (3) evaluates 21 priority-ordered YAML rules; (4) invokes `P-03.supervisor.route` (Gemini 4 Neon, `temp=0.0`) only if no rule matches; (5) enforces cycle bounds & `$5.00` global budget cap.
+- **Outputs:** `routing_decision: RoutingDecision` + updated `iteration_count` (BR-02 single-writer).
+- **Failure mode:** Cycle exhaustion routes to `human` (or `end` for `human_editor`); budget exhaustion stops further LLM/media spend (`status="capped"`).
 
-#### 4.1 Stage 1 — Supervisor (Deterministic Router)
-- **Trigger.** Every node return (LangGraph routes back to Supervisor in hub-and-spoke).
-- **Inputs.** Full `GraphState` (read-only) + `config/routing-v1.0.yaml` rules + memory inputs (style guide, past performance metrics, user feedback history) per PRD §Human Checkpoint & Supervisor Resilience.
-- **Processing.** Evaluate YAML rule cascade in order; first match wins. On no-match, fallback to LLM router (Claude Opus per PRD §Core Mechanisms) with rubric prompt; validate output against `RoutingDecision` schema; enforce `iteration_count` guards.
-- **Outputs.** `routing_decision: RoutingDecision`; mutate `iteration_count[next_node]` (single-writer).
-- **Side effects.** `event:supervisor.decision` with reason + remaining iterations.
-- **Failure mode.** Cycle guard exceeded → force `next_node="human"` with escalation reason; LLM fallback invalid → retry once with DeepSeek; second failure → escalate.
+#### 4.2 Stage 2 — Trend & Mood Scout (`scout`)
+- **Trigger:** `routing_decision.next_node == "scout"`.
+- **Inputs:** `user_demand`, `messages`.
+- **Processing:** Queries `tool:x.search` (`XSearchTool`, honoring `HTTPS_PROXY`) for recent X discourse, sanitizes external snippets through `InjectionGuard`, and extracts structured `TrendSignal[]` via `P-01.scout.signal_extract` (Gemini 4 Neon, `thinking_level`).
+- **Outputs:** `ScoutOutput` recorded into `messages` and surfaced in `CampaignDetail.scout_signals`.
+- **Failure mode:** If `X_BEARER_TOKEN` is absent or X API is rate-limited/firewalled, degrades gracefully to LLM-synthesized trend hypotheses flagged in telemetry.
 
-#### 4.2 Stage 2 — Trend & Mood Scout
-- **Trigger.** `routing_decision.next_node == "scout"` (typically first hop after Supervisor on a fresh thread).
-- **Inputs.** `user_demand`, optional schedule context (`cron_tag`).
-- **Processing.** Parallel calls to: X API v2 (keyword + semantic), WeChat public hot-search, web/news search + RSS, Grok-4 sentiment aggregator (no raw-post storage). Each adapter returns a typed `TrendCandidate`. Output is sanitised (downstream injection-guard pass) before joining the state.
-- **Outputs.** Provisional `topic_proposal.candidates: list[TrendCandidate]` (overwrite).
-- **Side effects.** External API calls (rate-limited, authenticated); cost tagged via LiteLLM.
-- **Failure mode.** Source unavailable → degrade to remaining sources, mark `source_health` flags; full outage → Supervisor routes to Human with notice.
+#### 4.3 Stage 3 — Topic Selector (`topic`)
+- **Inputs:** `ScoutOutput` signals, `user_demand`, ChromaDB `style_keywords` / `performance_metrics`.
+- **Processing:** Generates and ranks 3 X angles (`P-05.topic.select`) via composite score `0.5 * virality_score + 0.3 * ((mood_alignment + 1) / 2) + 0.2 * novelty` (`config/thresholds.yaml`), each with `>=1` `Citation`.
+- **Outputs:** `topic_proposal` (#1 ranked) and `topic_alternatives` (all 3 ranked options).
+- **Failure mode:** Schema retry via `LLMGateway` (up to 3 corrective passes); if unrecoverable, escalates to `human`.
 
-#### 4.3 Stage 3 — Topic Selector
-- **Inputs.** `topic_proposal.candidates`, memory `style_keywords`, historical `performance_metrics`.
-- **Processing.** Score each candidate by virality × mood-fit × style-fit; rank top-N (default 3 per US-01); attach citations and projected engagement proxy.
-- **Outputs.** `topic_proposal: TopicProposal` (overwrite) — ranked list with reasons + citations.
-- **Failure mode.** Empty candidate set → escalate to Human with "no viable topics" reason.
+#### 4.3b Stage 3b — Topic Selection Checkpoint (`topic_checkpoint`)
+- **Trigger:** `pause_for_topic_selection == True` and `topic_confirmed == False`.
+- **Inputs:** `topic_alternatives[3]`, `scout_signals`.
+- **Processing:** Executes LangGraph `interrupt({"kind": "topic_selection", ...})`. `CampaignManager` transitions campaign status to `awaiting_topic` and broadcasts `ws:interrupt`. User selects an index (`0..2`) or submits `custom_title` / `custom_angle` via `POST /api/campaigns/{thread_id}/select-topic`, resuming via `Command(resume=TopicSelectionDecision)`.
+- **Outputs:** `selected_topic_index`, updated `topic_proposal`, `topic_confirmed = True`.
 
-#### 4.4 Stage 4 — Researcher
-- **Inputs.** Selected `topic_proposal.selected`, `user_demand`, RAG over Chroma (`draft_text`, `style_keywords`).
-- **Processing.** Web search + Chroma retrieval; produce `ResearchBrief` (claims, sources, quotes, suggested angles); enforce 100 % source-citation guarantee for downstream Critic check.
-- **Outputs.** `research_brief: ResearchBrief` (overwrite).
-- **Failure mode.** Critic later flags `factual_accuracy < 100%` → bounded re-invoke (`iteration_count["researcher"] ≤ 2`).
+#### 4.4 Stage 4 — Researcher (`researcher`)
+- **Inputs:** Confirmed `topic_proposal`, `user_demand`, optional `current_draft` (in citation-gap-fill mode), ChromaDB RAG.
+- **Processing:** Retrieves prior relevant chunks from ChromaDB, synthesizes cited claims (`P-06.researcher.brief_compose` or `P-07.researcher.citation_fix`), and verifies citation provenance in `_citation_ledger.py`.
+- **Outputs:** `research_brief: ResearchBrief` (`>=3` `ResearchClaim` entries, each citing `>=1` `Citation`).
+- **Failure mode:** Critic flagging factual gaps re-invokes `researcher` up to `2` times (`cycle-policy-v1.0.yaml`); exhaustion escalates to `human` (`publish-blocked`).
 
-#### 4.5 Stage 5 — Writer
-- **Inputs.** `research_brief`, `topic_proposal.selected`, `style_keywords`, prior `feedback_history` (Editor passes only the relevant slice).
-- **Processing.** Generate `draft_markdown` + per-platform `MediumAdaptation`, `WeChatAdaptation`, `XThreadAdaptation` (PRD verbatim).
-- **Outputs.** `current_draft: WriterOutput` (overwrite).
-- **Failure mode.** Pydantic validation fail → fallback LLM (DeepSeek) up to 3 attempts → user notification.
+#### 4.5 Stage 5 — X Thread Writer (`writer`)
+- **Inputs:** `research_brief`, `topic_proposal`, `post_mode` (`"thread" | "single"`), `feedback_history`.
+- **Processing:** Calls `P-09.writer.draft_x` (or `P-12.writer.partial_regen` for targeted rewrites) with the campaign's selected provider, reasoning model, and thinking level (default `"max"`). Enforces `1..280` chars per tweet via `XThreadAdaptation._within_x_limit` and `_writer_adapters.py`.
+- **Outputs:** `current_draft: WriterOutput` (`draft_markdown`, `x_thread`, `confidence_score`, `sources`, `citations`, auto-derived `word_count`).
 
-#### 4.6 Stage 6 — Visual Artist (Phase 2+)
-- **Inputs.** `current_draft.draft_markdown`, reference-image embeddings from memory (`visual_references`), `style_keywords`.
-- **Processing.** User-selectable diffusion provider API call (primary; default: Google Imagen 3) → MiniMax fallback (ADR-0035). CLIP cosine self-check ≥ 0.85; secondary independent VLM (LLaVA / Grok-4 vision) — no generator self-evaluation.
-- **Outputs.** `visual_assets: VisualOutput` (overwrite) — image/video URIs, prompts, similarity scores.
-- **Side effects.** External media generation API; cached locally; cost tagged.
-- **Failure mode.** Provider unavailable → MiniMax fallback + cached references; queue retry every 60 s; budget cap enforced.
+#### 4.6 Stage 6 — Visual Artist (`visual`)
+- **Trigger:** `generate_images == True` or `generate_video == True`, and `visual_attempted == False`.
+- **Inputs:** `current_draft`, `llm_provider`, `image_model`, `video_model`, `image_count`, `visual_references`.
+- **Processing:**
+  1. Crafts visual prompts (`P-13.visual_artist.image_prompt`).
+  2. Routes by `state["llm_provider"]`:
+     - **Images:** `tool:openrouter.image` (`google/gemini-nano-banana-3`, `POST /api/v1/images`) or `tool:gemini.image` (`gemini-nano-banana-3`, `POST /v1beta/models/{m}:generateContent`, omitting unsupported sampling parameters); verifies magic bytes & pixel dimensions with Pillow; falls back to `tool:llm.image_gen` (SVG) if configured.
+     - **Video:** `tool:openrouter.video` (`google/gemini-omni-1.2-flash`, `POST /api/v1/videos` -> poll `GET /api/v1/videos/{id}`) or `tool:gemini.video` (`gemini-omni-1.2-flash`, `POST /v1beta/interactions` -> poll `GET /v1beta/interactions/{id}` -> download URI); defaults to `4s`, `720p`, `16:9`, native synchronized audio always on (`generate_audio` omitted); falls back to `tool:ffmpeg.video` if configured.
+  3. Persists assets under `drafts/images/` and `drafts/videos/` with deterministic idempotency keys (`{thread_id}:{provider_tool}:{idx}`); runs `tool:clip.similarity` when `visual_references` are supplied (`>= 0.85`).
+- **Outputs:** `visual_assets: VisualOutput`, `visual_attempted = True`; emits `ws:cost_tick`.
 
-#### 4.7 Stage 7 — Editor / Refiner
-- **Inputs.** `current_draft`, latest `critic_history[-1]`, latest `feedback_history[-1]` (if any), `visual_assets` (Phase 2+).
-- **Processing.** Apply targeted edits per Critic rubric and/or user feedback; supports **partial re-generation** (US-02) — only sections referenced by the feedback are mutated; the rest are byte-identical for diff stability.
-- **Outputs.** `current_draft: WriterOutput` (overwrite). `iteration_count["editor_critic"]` is incremented by Supervisor on next hop.
-- **Failure mode.** No measurable improvement (ΔCritic < 5 %) → cycle guard fires → Human escalation.
+#### 4.7 Stage 7 — Editor / Refiner (`editor`)
+- **Inputs:** `current_draft`, latest `critic_history[-1]` and/or `feedback_history[-1]`, `edited_thread_posts`.
+- **Processing:** Applies structured Critic recommendations (`P-08.editor.refine`) or creator feedback (`P-08b.editor.apply_feedback`) while preserving untouched tweets for clean `v1 ↔ v2` word diffs.
+- **Outputs:** Overwrites `current_draft`; appends prior/revised snapshot to `draft_history`.
 
-#### 4.8 Stage 8 — Quality Critic
-- **Inputs.** `current_draft`, `research_brief` (for fact-check), rubric YAML.
-- **Processing.** LLM-as-Judge (Claude Opus per PRD) using the **7-dimension rubric** (Engagement 25 %, Clarity 20 %, Emotional Resonance 20 %, Trend/Mood 15 %, Factual 10 %, Platform Opt 5 %, Visual Synergy 5 %); outputs structured JSON.
-- **Outputs.** `critic_history` += `CriticOutput` (append reducer).
-- **Failure mode.** Schema fail → DeepSeek retry × 3 → notify; Spearman regression < 0.7 on golden set → block model rollout (offline gate, not runtime).
+#### 4.8 Stage 8 — Quality Critic (`critic`)
+- **Inputs:** `current_draft`, `research_brief`, `visual_assets?`, `config/critic-rubric-v1.0.yaml`.
+- **Processing:** Evaluates draft against the 7 frozen weighted dimensions (`P-14.critic.rubric_eval` + `P-15.critic.delta_explain`) using unified Gemini 4 Neon (`allow_self_eval=True` default, optional cross-family override). Validates `weighted_average` within `±0.5` of `Σ(weight * score)`. Green gate = **`>= 85.0`**.
+- **Outputs:** Appends `CriticOutput` to `critic_history`.
+- **Cycle exit:** Exits to `safety` when `overall_score >= 85.0`, OR `Δscore < 5.0` points (0–100 scale), OR `iteration_count["editor_critic"] >= 3`.
 
-#### 4.9 Stage 9 — Content Safety Agent (Phase 2+)
-- **Inputs.** Final `current_draft` + `visual_assets`.
-- **Processing.** Grok-4 moderation prompt + MiniMax safety tools + (for WeChat) Zhipu GLM-5.1 + local CN toxicity classifier (hybrid keyword + local model; ADR-0022).
-- **Outputs.** `safety_report: SafetyOutput` (overwrite, PRD verbatim schema).
-- **Failure mode.** `recommended_action == "revise"` ≤ 2 times → on third pass force `block` → Human escalation.
+#### 4.9 Stage 9 — Content Safety Agent (`safety`)
+- **Inputs:** `current_draft`, `visual_assets?`.
+- **Processing:** Runs fail-closed X moderation (`P-21.safety.safety_eval`, `temperature=0.0`) checking `toxicity`, `bias`, `policy_risk`, `misinformation`, `x_policy`, `pii_leak`, and `prompt_injection`. Any HIGH-severity flag forces `recommended_action = "block"`.
+- **Outputs:** `safety_report: SafetyOutput`.
+- **Failure mode:** `revise` loops back to `editor` up to `2` times; 3rd failure or any safety model error forces `block` → `human`.
 
-#### 4.10 Stage 10 — Human Checkpoint
-- **Trigger.** `safety_report.recommended_action == "approve"` (or any explicit Supervisor escalation).
-- **Inputs.** `current_draft`, `visual_assets`, `safety_report`, latest `critic_history`.
-- **Processing.** LangGraph `interrupt()`; push notification (Telegram/Discord/Slack primary, email fallback) within < 30 s SLA (US-04). Timeouts: 30 / 60 / 120 min escalations → auto-pause, never auto-publish.
-- **Outputs (on resume).** `feedback_history` += `UserFeedback`; `messages` += user reply; `routing_decision` set by Supervisor on next hop.
-- **Failure mode.** No-show timeout → repeated notifications; WeChat drafts always require explicit approval regardless.
+#### 4.10 Stage 10 — Human Review Checkpoint (`human`) & Interactive Studio Loops
+- **Trigger:** Safety passed (or blocked/escalated).
+- **Processing:** Calls LangGraph `interrupt({"kind": "human_review", "idempotency_key": ..., ...})`. Broadcasts `ws:interrupt` (`status="awaiting_review"`) and dispatches optional webhook/email notification (`P-27.human_checkpoint.notification`, `< 30s` SLA) with HMAC-SHA256-signed `/approve` and `/reject` links.
+- **Live Interactive Studio Loops (while paused at `awaiting_review`):**
+  - **Inline Edit Auto-Save:** `PATCH /api/campaigns/{id}/thread` persists edited tweets & tweet-to-media attachments (`draft_history` source `"user_edit"`).
+  - **Targeted AI Polish:** `POST /api/campaigns/{id}/polish` refines the full thread or a single `tweet_index` using the campaign's provider/model/thinking level (`draft_history` source `"polish"`).
+  - **Storyboard Media Regeneration:** `POST /api/campaigns/{id}/media/regenerate` generates or replaces an individual Nano Banana 3 image or Google Omni 1.2 Flash video (with custom resolution/duration/aspect ratio/style/prompt) without re-running the text graph.
+- **Outputs (on resume):** `human_approved`, `revision_requested`, `edited_thread_posts`, `feedback_history` append. Timeout tiers (`30 / 60 / 120 min`) auto-pause (`next_node="end"`) with zero auto-publish.
 
-#### 4.11 Stage 11 — Publisher
-- **Inputs.** Approved `current_draft` + `visual_assets`.
-- **Processing.** Platform adapter (Medium / WeChat / X) writes; idempotency key `f"{thread_id}:publish:{platform}"`.
-- **Outputs.** `publish_receipt` appended into `messages` (`AIMessage` with structured payload: URL, post_id, timestamp).
-- **Side effects.** External publish API calls.
-- **Failure mode.** API error → rollback draft, retry once, then save to local "Drafts/" with full error report (PRD §Error Handling).
+#### 4.11 Stage 11 — X Publisher (`publisher`)
+- **Inputs:** Human-approved `current_draft`, `visual_assets?`, `safety_report` (`recommended_action == "approve"`), `dry_run` (default `True`).
+- **Processing:** Formats tweets (`P-24.publisher.x_format` / `XPublisher`), enforces deterministic `idempotency_key` (`{thread_id}:publisher.x:{iter}`), and either:
+  - **`dry_run=True` (default):** Validates tweet lengths, media file existence, MIME types, and safety gate locally; emits `PublishReceipt(status="dry_run_ok")`.
+  - **`dry_run=False` (Live X Publish):** Uploads attached images/video via Tweepy v1.1 media upload and posts chained reply tweets via X API v2 (`POST /2/tweets`, honoring `HTTPS_PROXY`); emits `PublishReceipt(status="published", url=...)`.
+- **Outputs:** `published = True`, `PublishReceipt` appended to `messages` and stored in `CampaignDetail.publish_receipt`.
+- **Failure mode:** Rolls back state, retries once, persists error report to `drafts/`, and returns `PublishReceipt(status="failed", error=...)`.
 
-#### 4.12 Stage 12 — Performance Analyst → Memory
-- **Inputs.** `publish_receipt`, platform analytics APIs (≤ 24 h SLA per US-05).
-- **Processing.** Pull engagement metrics, compute deltas vs. historical baseline, write `performance_metrics` row keyed by `content_id`; update `style_keywords` weights.
-- **Outputs.** Memory write to Chroma; report message back into `messages`.
-- **Failure mode.** Analytics API down → exponential backoff; partial metrics persisted with `is_partial=true`.
+#### 4.12 Stage 12 — Performance Analyst (`analyst`, Phase 3)
+- **Trigger:** `published == True` and `phase3_enabled == True` and `analytics_complete == False`.
+- **Inputs:** `PublishReceipt`, X API v2 public metrics, ChromaDB historical baseline.
+- **Processing:** Pulls real X engagement metrics (impressions, likes, replies, reposts, bookmarks), computes `delta_vs_baseline`, synthesizes learnings, and writes PII-redacted `performance_metrics` & `style_keywords` back to ChromaDB.
+- **Outputs:** `analytics_report: AnalyticsReport`.
 
 ---
 
-### 5. GraphState Lifecycle
+### 5. `GraphState` Lifecycle
 
-`GraphState` evolves monotonically per checkpoint. Append-only fields (`messages`, `critic_history`, `feedback_history`) accumulate; overwrite fields (`topic_proposal`, `research_brief`, `current_draft`, `visual_assets`, `safety_report`, `routing_decision`) reflect the most recent producer. `iteration_count` is mutated only by the Supervisor.
+`GraphState` (`src/pred17ator/graph/state.py`, 38 fields) progresses monotonically through checkpoints:
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Empty: thread created
-    Empty --> Demanded: ingress writes user_demand + messages
-    Demanded --> Scouted: topic_proposal.candidates set
-    Scouted --> Topiced: topic_proposal ranked
-    Topiced --> Researched: research_brief set
-    Researched --> Drafted: current_draft set
-    Drafted --> Visualised: visual_assets set (Phase 2+)
-    Visualised --> Critiqued: critic_history append
-    Critiqued --> Drafted: editor refine (cycle, ≤3)
-    Critiqued --> Safetied: safety_report set
-    Safetied --> AwaitingHuman: interrupt()
-    AwaitingHuman --> Drafted: feedback_history append (cycle, ≤5)
-    AwaitingHuman --> Approved: user approves
-    Approved --> Published: publish_receipt in messages
-    Published --> Analysed: performance_metrics in memory
-    Analysed --> [*]
+    [*] --> Created: POST /api/campaigns
+    Created --> Guarded: guard sanitizes user_demand
+    Guarded --> Scouted: scout emits X signals
+    Scouted --> AnglesProposed: topic writes topic_alternatives[3]
+    AnglesProposed --> AwaitingTopic: topic_checkpoint interrupt()
+    AwaitingTopic --> TopicConfirmed: select-topic resume
+    TopicConfirmed --> Researched: researcher writes research_brief
+    Researched --> Drafted: writer writes current_draft (XThreadAdaptation)
+    Drafted --> Visualized: visual writes visual_assets (optional)
+    Visualized --> Critiqued: critic appends critic_history
+    Drafted --> Critiqued: critic (when visuals disabled)
+    Critiqued --> Drafted: editor refines (<=3, delta >= 5 pts)
+    Critiqued --> SafetyChecked: safety writes safety_report
+    SafetyChecked --> AwaitingReview: human_checkpoint interrupt()
+    AwaitingReview --> AwaitingReview: PATCH /thread · POST /polish · POST /media/regenerate
+    AwaitingReview --> Drafted: revise decision (<=5)
+    AwaitingReview --> Approved: HMAC-verified approve
+    Approved --> Published: publisher (dry_run_ok or live X)
+    Published --> Analyzed: analyst (if phase3_enabled)
+    Analyzed --> [*]
+    Published --> [*]
 ```
-
-#### 5.1 Per-stage Read/Write Matrix
-
-| Stage | Reads | Writes (reducer) |
-|-------|-------|------------------|
-| Ingress | — | `messages` (add_messages), `user_demand` (overwrite) |
-| Supervisor | all | `routing_decision` (overwrite), `iteration_count` (overwrite, single-writer) |
-| Scout | `user_demand` | `topic_proposal.candidates` (overwrite) |
-| Topic Selector | `topic_proposal.candidates`, memory | `topic_proposal` (overwrite) |
-| Researcher | `topic_proposal`, memory | `research_brief` (overwrite) |
-| Writer | `research_brief`, `topic_proposal`, `feedback_history` | `current_draft` (overwrite) |
-| Visual Artist | `current_draft`, memory | `visual_assets` (overwrite) |
-| Editor | `current_draft`, `critic_history[-1]`, `feedback_history[-1]`, `visual_assets` | `current_draft` (overwrite) |
-| Critic | `current_draft`, `research_brief` | `critic_history` (append) |
-| Safety | `current_draft`, `visual_assets` | `safety_report` (overwrite) |
-| Human | full state | `feedback_history` (append), `messages` (add_messages) |
-| Publisher | `current_draft`, `visual_assets` | `messages` (add_messages — receipt) |
-| Analyst | `messages` (receipt), platform APIs | memory (Chroma) — out-of-band |
 
 ---
 
 ### 6. Reducer & Concurrency Semantics
 
-- **Append reducers** (`messages`, `critic_history`, `feedback_history`) are **commutative** under LangGraph's per-step batching but **NOT** order-independent across cycles; ordering is preserved by the checkpointer's monotonic `checkpoint_id`.
-- **Overwrite fields** are last-write-wins per superstep. Two concurrent producers writing the same field is a **bug**: the only legitimate concurrent producers are Visual Artist and Critic, which write to disjoint fields.
-- **Single-writer invariant.** `iteration_count` and `routing_decision` are mutated **only** by the Supervisor (PRD §Data Models — reducer notes). Any other mutation is rejected by a runtime invariant check.
-- **Concurrency model.** LangGraph runs nodes in **supersteps**; one superstep = one checkpoint. Within a superstep, parallel branches (Phase 2: Visual Artist may run in parallel with a no-op pass-through after Writer) merge through declared reducers.
-- **Ephemeral state** (`tool_cache`, `prompt_render_buffer`, in-flight LLM futures) lives in `EphemeralState` (PRD verbatim) and is **rebuilt** on resume — never checkpointed.
+- **Append reducers:** `messages` (`add_messages`, deduplicated by message ID) and `critic_history`, `feedback_history`, `draft_history` (`operator.add`). Total chronological order is preserved by monotonic LangGraph checkpoint IDs.
+- **Overwrite fields:** All other 34 fields use last-write-wins per superstep.
+- **Single-writer invariant (BR-02):** `merge_state()` and `_make_agent_node()` raise `RuntimeError` if any caller other than `supervisor` includes `iteration_count` or `routing_decision` in its partial state dict.
+- **Studio concurrency:** `CampaignManager` coordinates an `asyncio.Task` per running `thread_id`, fan-out `asyncio.Queue` subscribers for WebSocket clients (`/api/campaigns/{thread_id}/stream`), and serialized SQLite writes (`campaigns.sqlite`, `checkpoints.sqlite`, `cost_ledger.sqlite` all in WAL mode).
+- **Ephemeral state:** `EphemeralState` (`tool_cache`, `prompt_render_buffer`) is never checkpointed and is reconstructed cleanly on resume.
 
 ---
 
-### 7. Checkpointing & Replay
+### 7. Checkpointing & Replay (`AsyncSqliteSaver` WAL)
 
-- **Backend.** `SqliteSaver` (MVP, file `./checkpoints/pred17ator.sqlite`) → `PostgresSaver` (prod, schema `pred17ator_ckpt`).
-- **Granularity.** One checkpoint per node return (LangGraph default). `thread_id` = campaign id; `checkpoint_id` = monotonic ULID.
-- **Resume points.** Any checkpoint is a valid resume point. The Supervisor on resume re-reads the latest checkpoint and re-derives `routing_decision` deterministically from the YAML rules; the LLM fallback is only used when rules don't match.
-- **Crash recovery.** Per PRD §Error Handling, "Supervisor crash mid-workflow → LangGraph persistent checkpointing allows full subtree re-execution from last stable state."
-- **Retention.** Checkpoints retained 30 days post-publish (configurable). Memory artefacts retained indefinitely (style refs / feedback) or 90 days (drafts) per PRD §Memory Layer.
+- **Default Runtime Backend:** `create_async_sqlite_checkpointer("checkpoints.sqlite")` (`src/pred17ator/graph/checkpointer.py`) wraps `aiosqlite` + LangGraph `AsyncSqliteSaver` in WAL mode, eliminating synchronous `SqliteSaver` `NotImplementedError` failures under `ainvoke`/`astream`.
+- **Optional Scaled Backend:** `src/pred17ator/graph/postgres_checkpointer.py` supports PostgreSQL via `PRED17_CHECKPOINTER__BACKEND=postgres`.
+- **Real-Time WebSocket Streaming:** As `CampaignManager` streams graph execution (`astream`), every node transition, cost increment, interrupt, completion, or error is published as a typed `PipelineEventItem` (`node_start | node_end | state_update | cost_tick | interrupt | done | error`) over `WS /api/campaigns/{thread_id}/stream`. Reconnecting clients receive an immediate `state_update` snapshot.
+- **Replay CLI:** `uv run pred17ator-replay --thread-id <id>` inspects persisted checkpoints and replays subtrees deterministically without duplicating external side effects.
 
 ---
 
 ### 8. End-to-End Mermaid Diagrams
 
-#### 8.1 Happy Path — Demand → Publish (Phase 2 full pipeline)
+#### 8.1 WebSocket Live Streaming & Interactive Studio Loop
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor U as User (Streamlit)
-    participant IG as Ingress + Injection Guard
-    participant SUP as Supervisor (YAML rules)
-    participant SC as Trend & Mood Scout
-    participant TS as Topic Selector
-    participant RE as Researcher
-    participant WR as Writer
-    participant VA as Visual Artist
-    participant ED as Editor
-    participant CR as Critic
-    participant SF as Safety Agent
-    participant HC as Human Checkpoint
-    participant PB as Publisher
-    participant AN as Analyst
-    participant MEM as Memory (Chroma)
-    participant CKPT as Checkpointer
+    actor U as Creator (React 19 SPA)
+    participant WS as FastAPI WS /stream
+    participant REST as FastAPI REST /api/*
+    participant MGR as CampaignManager
+    participant LG as LangGraph (AsyncSqliteSaver)
 
-    U->>IG: "next topic on AI agents for WeChat"
-    IG->>SUP: sanitised messages + user_demand
-    SUP->>CKPT: persist routing_decision(scout)
-    SUP->>SC: invoke
-    SC->>SUP: topic_proposal.candidates
-    SUP->>TS: invoke
-    TS->>SUP: topic_proposal (top-3)
-    SUP->>RE: invoke
-    RE->>SUP: research_brief
-    SUP->>WR: invoke
-    WR->>SUP: current_draft (WriterOutput)
-    SUP->>VA: invoke
-    VA->>SUP: visual_assets (CLIP ≥ 0.85)
-    SUP->>ED: invoke (first pass = no-op refine)
-    ED->>SUP: current_draft
-    SUP->>CR: invoke
-    CR->>SUP: critic_history += CriticOutput
-    alt Critic score ≥ target
-        SUP->>SF: invoke
-        SF->>SUP: safety_report (approve)
-        SUP->>HC: interrupt()
-        HC-->>U: push notification (≤30s)
-        U->>HC: "Approved"
-        HC->>SUP: feedback_history += approval
-        SUP->>PB: invoke
-        PB->>SUP: publish_receipt (URL)
-        SUP->>AN: invoke
-        AN->>MEM: write performance_metrics (≤24h)
-    else Critic score < target
-        SUP->>ED: re-invoke (cycle, ≤3)
+    U->>REST: POST /api/campaigns {demand, provider, models, thinking_level:"max"}
+    REST->>MGR: create_campaign() -> persist in campaigns.sqlite
+    MGR->>LG: spawn async task (astream)
+    REST-->>U: 201 {thread_id, status:"running"}
+    U->>WS: connect /api/campaigns/{thread_id}/stream
+    WS-->>U: state_update snapshot
+    loop Each LangGraph Node
+        LG-->>MGR: node transition / cost update
+        MGR-->>WS: node_start · node_end · cost_tick
     end
+    LG-->>MGR: interrupt(topic_selection)
+    MGR-->>WS: interrupt {status:"awaiting_topic"}
+    U->>REST: POST /select-topic {index: 0}
+    REST->>MGR: Command(resume=TopicSelectionDecision)
+    LG-->>MGR: interrupt(human_review)
+    MGR-->>WS: interrupt {status:"awaiting_review"}
+    U->>REST: PATCH /thread (debounced 650ms inline edit)
+    U->>REST: POST /polish {instruction:"Sharpen hook", tweet_index:0}
+    U->>REST: POST /media/regenerate {kind:"video", resolution:"720p", duration_s:4}
+    U->>REST: POST /publish {dry_run: true}
+    REST-->>U: CampaignDetail {publish_receipt: {status:"dry_run_ok"}}
 ```
 
-#### 8.2 Editor ↔ Critic Bounded Cycle
+#### 8.2 Editor ↔ Critic Bounded Cycle (5-Point Delta, 85.0 Green Gate)
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant SUP as Supervisor
+    participant CR as Quality Critic
     participant ED as Editor
-    participant CR as Critic
-    Note over SUP: iteration_count["editor_critic"] = 0
-    SUP->>ED: refine pass 1
-    ED->>SUP: current_draft v2
-    SUP->>CR: judge
-    CR->>SUP: CriticOutput (Δ +12%)
-    Note over SUP: iter=1, ΔCritic ≥ 5% → continue
-    SUP->>ED: refine pass 2
-    ED->>SUP: current_draft v3
-    SUP->>CR: judge
-    CR->>SUP: CriticOutput (Δ +3%)
-    Note over SUP: iter=2, ΔCritic < 5% → exit
-    SUP->>SUP: route to Safety with last-best draft
+    Note over SUP: iteration_count["editor_critic"] = 0 · green >= 85.0
+    SUP->>CR: evaluate v1
+    CR-->>SUP: CriticOutput (overall_score=74.0)
+    SUP->>ED: refine pass 1 (iter -> 1)
+    ED-->>SUP: current_draft v2 (+ draft_history)
+    SUP->>CR: evaluate v2
+    CR-->>SUP: CriticOutput (overall_score=82.0, Δ=+8.0 pts >= 5.0)
+    SUP->>ED: refine pass 2 (iter -> 2)
+    ED-->>SUP: current_draft v3
+    SUP->>CR: evaluate v3
+    CR-->>SUP: CriticOutput (overall_score=84.0, Δ=+2.0 pts < 5.0 -> early exit)
+    SUP->>SUP: route=safety with last_best_draft (v3)
 ```
 
-#### 8.3 Safety Block + Human Escalation
+#### 8.3 Safety Revision & Escalation Flow
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant SUP as Supervisor
-    participant SF as Safety
+    participant SF as X Safety Agent
     participant ED as Editor
-    participant HC as Human Checkpoint
-    actor U as User
-    SUP->>SF: invoke
-    SF->>SUP: safety_report.recommended_action="revise" (iter=1)
-    SUP->>ED: re-invoke (Safety cycle ≤2)
-    ED->>SUP: current_draft v2
-    SUP->>SF: invoke
-    SF->>SUP: recommended_action="revise" (iter=2)
-    SUP->>SF: invoke (3rd pass forces block)
-    SF->>SUP: recommended_action="block"
-    SUP->>HC: escalate with safety flags
-    HC-->>U: high-risk notification (Telegram)
-    U->>HC: decision (revise / abandon)
-```
-
-#### 8.4 Crash & Replay
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant CKPT as Checkpointer
-    participant SUP as Supervisor (new process)
-    participant ED as Editor
-    Note over CKPT: last good checkpoint = after Editor pass 2
-    SUP->>CKPT: load(thread_id)
-    CKPT->>SUP: GraphState @ checkpoint_id=01HX...
-    SUP->>SUP: re-derive routing from YAML rules
-    SUP->>ED: idempotent re-invoke (key=thread:editor:2)
-    Note over ED: tool_cache rebuilt from EphemeralState=∅
-```
-
-#### 8.5 Analytics Closed Loop
-
-```mermaid
-flowchart LR
-    PB[Publisher] -->|publish_receipt| AN[Analyst]
-    AN -->|GET /analytics| API1[(Medium API)]
-    AN -->|GET /analytics| API2[(WeChat API)]
-    AN -->|GET /analytics| API3[(X API)]
-    AN -->|deltas vs baseline| MEM[(Chroma · performance_metrics)]
-    MEM -->|read at next thread| TS[Topic Selector]
-    MEM -->|read at next thread| SUP[Supervisor]
+    participant HC as human_checkpoint
+    actor U as Creator
+    SUP->>SF: evaluate draft + visuals
+    SF-->>SUP: SafetyOutput (recommended_action="revise", iter=1)
+    SUP->>ED: apply safety fixes (safety cycle <= 2)
+    ED-->>SUP: revised draft
+    SUP->>SF: re-evaluate
+    SF-->>SUP: SafetyOutput (recommended_action="revise", iter=2)
+    Note over SUP: safety_iterations == 2 -> force block
+    SUP->>HC: escalate with SafetyFlag[]
+    HC-->>U: WS interrupt + notification (publish blocked)
 ```
 
 ---
 
-### 9. Data Transformations (in → out)
+### 9. Data Transformations (In → Out)
 
-Every hop is a **pure typed transformation**. The table below is the canonical reference for the Interface & Contract Specifications (#7).
-
-| Hop | Input Schema | Output Schema | Transformation Notes |
-|-----|--------------|---------------|----------------------|
-| Ingress → Supervisor | `HumanMessage` | `messages[]`, `user_demand: str` | Sanitisation + intent extraction |
-| Supervisor → Scout | `GraphState` (read) | `RoutingDecision(next_node="scout")` | Pure rule evaluation |
-| Scout → Topic Selector | `user_demand` | `list[TrendCandidate]` | Multi-source fan-out + sanitisation |
-| Topic Selector → Researcher | `list[TrendCandidate]` + memory | `TopicProposal` | Ranking by virality × mood × style |
-| Researcher → Writer | `TopicProposal` + RAG | `ResearchBrief` | Web/RAG; 100 % cited claims |
-| Writer → Visual Artist | `ResearchBrief` + style | `WriterOutput` | Markdown + 3 platform adaptations |
-| Visual Artist → Editor | `WriterOutput` + refs | `VisualOutput` | Grok Imagine + CLIP gate ≥ 0.85 |
-| Editor → Critic | `WriterOutput` v_n + Critic_{n-1} | `WriterOutput` v_{n+1} | Partial regen (US-02) |
-| Critic → Supervisor | `WriterOutput` | `CriticOutput` (rubric JSON) | LLM-as-Judge, Claude Opus |
-| Safety → Supervisor | `WriterOutput`+`VisualOutput` | `SafetyOutput` | Mod prompt + tools |
-| Human → Editor/Publisher | NL reply | `UserFeedback` | Routed by Supervisor |
-| Publisher → Analyst | approved bundle | `PublishReceipt` (in messages) | Idempotent post |
-| Analyst → Memory | `PublishReceipt` + APIs | `PerformanceMetrics` row | Delta vs baseline |
-
-#### 9.1 Verbatim Pydantic Anchors (PRD-derived)
-The schemas `WriterOutput`, `MediumAdaptation`, `WeChatAdaptation`, `XThreadAdaptation`, `SafetyOutput`, `SafetyFlag`, `RoutingDecision`, and the `GraphState` `TypedDict` are **defined verbatim in PRD §Data Models & Schemas** and re-used here without modification. The Interface & Contract Specifications (#7) is the single normative source for any schema field additions.
+| Hop | Input Contract | Output Contract | Transformation Notes |
+|-----|----------------|-----------------|----------------------|
+| Studio/CLI → Guard | `CreateCampaignRequest` | Sanitized `user_demand` | 5-layer injection strip |
+| Supervisor → Spoke | `GraphState` (38 fields) | `RoutingDecision` (13-val `NextNode`) | Priority YAML rules + cycle/budget check |
+| Scout → Topic Selector | `user_demand` | `ScoutOutput` (`TrendSignal[]`) | X v2 search + sanitization + sentiment |
+| Topic Selector → `topic_checkpoint` | `TrendSignal[]` + Memory | `topic_alternatives[3]` (`TopicProposal[]`) | `0.5*virality + 0.3*mood_norm + 0.2*novelty` |
+| `topic_checkpoint` → Researcher | `SelectTopicRequest` | `TopicSelectionDecision` + `topic_confirmed=True` | Human choice or custom title/angle |
+| Researcher → Writer | `TopicProposal` + Chroma RAG | `ResearchBrief` (`>=3` cited claims) | `CitationLedger` verification |
+| Writer → Visual / Critic | `ResearchBrief` + `post_mode` | `WriterOutput` (`XThreadAdaptation`) | Single `<=280` chars or 3–7 tweet thread |
+| Visual Artist → Critic | `WriterOutput` + `llm_provider` | `VisualOutput` (`VisualAsset[]`) | Nano Banana 3 / Omni 1.2 Flash + CLIP check |
+| Critic ↔ Editor | `WriterOutput` + `CriticOutput` | Revised `WriterOutput` + `draft_history` | Bounded `<=3` passes, `Δ >= 5.0` pts |
+| Safety → `human_checkpoint` | `WriterOutput` + `VisualOutput?` | `SafetyOutput` (`x_policy` + PII) | Fail-closed; HIGH flag forces `block` |
+| `human_checkpoint` → Publisher | `ReviewRequest` + `PublishCampaignRequest` | `HumanCheckpointDecision` (`hmac_token`) | Zero auto-publish; Dry-Run default |
+| Publisher → Analyst | `PublishRequest` (`dry_run`) | `PublisherOutput` (`PublishReceipt[]`) | `dry_run_ok` or live Tweepy v2 tweet URLs |
+| Analyst → Memory | `PublishReceipt` + X metrics | `AnalyticsReport` + Chroma upsert | PII-redacted learnings writeback |
 
 ---
 
-### 10. Memory Layer Data Flow
+### 10. Memory Layer Data Flow (`src/pred17ator/memory/`)
 
 ```mermaid
 flowchart TB
-    subgraph Ingress
-      RAW[Raw user content]
-    end
-    RAW --> RD["PII Redactor<br/>regex + Grok-4 mod"]
-    RD --> CHUNK["Recursive Splitter<br/>≤512 tokens"]
-    CHUNK --> EMB["MiniLM-L6-v2<br/>384-dim"]
-    EMB --> COL[("Chroma collection<br/>pred17ator_v{N}")]
-    COL --> RET["Retriever<br/>top-k similarity"]
-    RET --> AGENTS["Researcher / Topic / Visual / Supervisor"]
-    COL -.->|daily| BAK[("./backups/chroma_YYYYMMDD.tar.gz")]
-    COL -.->|weekly| EXP[("./backups/json/")]
+    RAW["Campaign Draft / Feedback / X Analytics"] --> PII["PIIScrubber (config/pii-rules-v1.0.yaml)<br/>+ optional P-28 Gemini Neon check"]
+    PII --> CHUNK["RecursiveCharacterTextSplitter (<=512 tokens)"]
+    CHUNK --> EMB["all-MiniLM-L6-v2 (384-dim)<br/>or deterministic offline embedder"]
+    EMB --> COL[("ChromaDB pred17ator_v{N}_{field}")]
+    COL --> RET["Top-k Similarity Retriever"]
+    RET --> AGENTS["Researcher · Topic Selector · Visual Artist"]
+    COL -.->|snapshot| BAK[("./backups/chroma_YYYYMMDD.tar.gz")]
+    COL -.->|JSON export| EXP[("Validated by schemas/memory_export.schema.json")]
 ```
 
-#### 10.1 Memory Operations
-
-| Operation | Trigger | Source Stage | Target Field | Reducer | Retention |
-|-----------|---------|--------------|--------------|---------|-----------|
-| `mem.write_draft_chunk` | Writer success | 5 | `draft_text` | append | 90 d |
-| `mem.write_visual_ref` | Visual Artist success | 6 | `visual_references` | append | indefinite |
-| `mem.write_feedback` | Human resume | 10 | `user_feedback_history` (PII-redacted) | append | indefinite |
-| `mem.write_metrics` | Analyst | 12 | `performance_metrics` | upsert by `content_id` | indefinite |
-| `mem.update_style_keywords` | Analyst | 12 | `style_keywords` | weighted merge | indefinite |
-| `mem.read_style` | Topic / Writer / Visual | 3, 5, 6 | read | — | — |
-| `mem.read_metrics` | Topic / Supervisor | 3, 1 | read | — | — |
-| `mem.read_feedback` | Writer / Editor / Supervisor | 5, 7, 1 | read | — | — |
-
-#### 10.2 PII Redaction at Memory Boundary
-All writes that originate from user-authored content (`user_feedback_history`, `draft_text` containing user quotes) pass through the redaction middleware **before** embedding. The middleware is idempotent and emits `event:pii.redacted` with redaction counts (no content) for observability.
-
-#### 10.3 Backup & Restore Flow
-- **Daily** cron writes `./backups/chroma_YYYYMMDD.tar.gz` (full collection snapshot).
-- **Weekly** JSON export to `./backups/json/` for portability and Pinecone migration path.
-- **Restore.** Single command per PRD §Memory Layer: `chroma restore --backup backups/xxx.tar.gz`.
+| Operation | Trigger | Field | Retention |
+|-----------|---------|-------|-----------|
+| `mem.write_draft_chunk` | Post-publish / archive | `draft_text` | 90 days auto-archive |
+| `mem.write_visual_ref` | Reference upload / Visual Artist | `visual_references` | Indefinite |
+| `mem.write_feedback` | `human_checkpoint` resume | `user_feedback_history` (`pii_redacted=True`) | Indefinite |
+| `mem.write_metrics` | Performance Analyst | `performance_metrics` | Indefinite |
+| `mem.update_style_keywords` | Analyst / Creator settings | `style_keywords` | Indefinite |
 
 ---
 
 ### 11. Tool I/O Contracts & Side-Effect Boundary
 
-All external side effects are mediated by the **Agent Tool Registry** (`tools/registry.py`). Every tool is Pydantic-validated, mockable, idempotent (where the underlying API permits), and tagged for cost attribution.
+Every external side effect passes through `ToolRegistry` (`src/pred17ator/tools/registry.py`) enforcing BR-14 per-agent whitelists and `ToolEnvelope[Out_]` validation:
 
-| Tool | Caller Stage | Input | Output | Idempotency Strategy | Failure Handling |
-|------|--------------|-------|--------|----------------------|------------------|
-| `tool:x_search` | Scout | `XSearchRequest` | `list[TrendCandidate]` | Query + window hash | Skip + degrade |
-| `tool:wechat_hot` | Scout | `WeChatHotRequest` | `list[TrendCandidate]` | Hourly cache key | Skip + degrade |
-| `tool:web_search` | Scout/Researcher | `WebSearchRequest` | `list[Source]` | Query hash | Retry × 3 |
-| `tool:rag_retrieve` | Researcher | `RagQuery` | `list[Chunk]` | Query+collection | Degrade to in-mem |
-| `tool:grok_imagine` | Visual Artist | `ImageGenRequest` (refs) | `VisualOutput` | `f"{thread}:visual:{iter}"` | MiniMax fallback |
-| `tool:minimax_video` | Visual Artist | `VideoGenRequest` | `VisualOutput` | same | Cached refs |
-| `tool:clip_score` | Visual Artist | image+ref | float | Hash-pair | Block on < 0.85 |
-| `tool:vlm_secondary` | Visual Artist | image+ref | float | Hash-pair | Independent VLM |
-| `tool:safety_moderate` | Safety | text/image | `SafetyOutput` | Content hash | Conservative-fail |
-| `tool:wechat_policy` | Safety | text | `WeChatPolicyResult` | Content hash | Conservative-fail |
-| `tool:publish_medium` | Publisher | `MediumAdaptation` | `PublishReceipt` | `f"{thread}:publish:medium"` | Retry × 1 → drafts/ |
-| `tool:publish_wechat` | Publisher | `WeChatAdaptation` | `PublishReceipt` | same | Retry × 1 → drafts/ |
-| `tool:publish_x` | Publisher | `XThreadAdaptation` | `PublishReceipt` | same | Retry × 1 → drafts/ |
-| `tool:analytics_pull` | Analyst | `AnalyticsQuery` | `PerformanceMetrics` | `f"{content_id}:{date}"` | Backoff + partial |
-| `tool:notify_human` | Human Checkpoint | `Notification` | `Ack` | `f"{thread}:notify:{seq}"` | Multi-channel fanout |
-
-**Tool-call validation**: only whitelisted tools allowed by Injection Guard preflight. Tool outputs are Pydantic-validated; any validation failure goes through the §17 retry/fallback chain.
+| Tool Identifier | Caller Stage | Input Model | Output Model | Idempotency Key | Failure Handling |
+|-----------------|--------------|-------------|--------------|-----------------|------------------|
+| `tool:x.search` | Scout / Researcher | `XSearchInput` | `XSearchOutput` | Query + window hash | Honor `HTTPS_PROXY`; degrade to LLM synthesis |
+| `tool:openrouter.image` | Visual Artist (`provider="openrouter"`) | `ImageGenInput` | `ImageGenOutput` | `{thread}:openrouter.image:{iter}` | Pillow verify; fallback `llm.image_gen` (SVG) |
+| `tool:gemini.image` | Visual Artist (`provider="gemini"`) | `ImageGenInput` | `ImageGenOutput` | `{thread}:gemini.image:{iter}` | `:generateContent` (no temp/seed); fallback SVG |
+| `tool:openrouter.video` | Visual Artist (`provider="openrouter"`) | `ImageGenInput` | `ImageGenOutput` | `{thread}:openrouter.video:{iter}` | Poll `/api/v1/videos/{id}`; fallback `ffmpeg.video` |
+| `tool:gemini.video` | Visual Artist (`provider="gemini"`) | `ImageGenInput` | `ImageGenOutput` | `{thread}:gemini.video:{iter}` | Interactions API poll; fallback `ffmpeg.video` |
+| `tool:llm.image_gen` | Visual Artist (fallback) | `ImageGenInput` | `ImageGenOutput` | `{thread}:llm.image_gen:{iter}` | Generates local SVG (`image/svg+xml`) |
+| `tool:ffmpeg.video` | Visual Artist (fallback) | `ImageGenInput` | `ImageGenOutput` | `{thread}:ffmpeg.video:{iter}` | Local PIL + FFmpeg MP4 mux |
+| `tool:clip.similarity` | Visual Artist / Critic | `ClipSimilarityInput` | `ClipSimilarityOutput` | Hash pair | Flags `< 0.85` cosine |
+| `tool:safety.moderate` | Safety Agent | `SafetyModerationInput` | `SafetyModerationOutput` | Content hash | Fail-closed (`block`) |
+| `tool:publisher.x` | X Publisher | `PublisherInput` | `PublisherOutputEnvelope` | `{thread}:publisher.x:{iter}` | Dry-Run default; retry ×1 → save `drafts/` |
+| `tool:memory.query` / `upsert` | Researcher / Analyst | `MemoryQueryInput` / `MemoryUpsertInput` | `MemoryQueryOutput` | `content_id:field` | Degrade to in-memory cache |
+| `tool:notify.human` | `human_checkpoint` | Notification payload | Delivery ack | `{thread}:notify:{seq}` | Multi-channel fanout + email fallback |
 
 ---
 
 ### 12. Cycle Data Semantics
 
-For every bounded cycle (PRD §Cycle Bounds), the table specifies **what flows on each iteration**, **what increments**, and **what terminates the cycle**.
-
-| Cycle | Flowing artefact (per iter) | State increments | Per-iter cost guard | Termination |
-|-------|-----------------------------|------------------|---------------------|-------------|
-| Editor↔Critic (≤3) | `current_draft` (overwrite), `critic_history` (append) | `iteration_count["editor_critic"] += 1` | LLM tier check | iter > 3 OR ΔCritic < 5% OR target met |
-| Researcher re-invoke (≤2) | `research_brief` (overwrite) | `iteration_count["researcher"] += 1` | search-API budget | iter > 2 OR factual_accuracy = 100% |
-| Human↔Editor (≤5) | `feedback_history` (append), `current_draft` (overwrite) | `iteration_count["human_editor"] += 1` | none (human-paced) | iter > 5 OR user "approve" |
-| Safety re-run (≤2) | `safety_report` (overwrite) | `iteration_count["safety"] += 1` | none | iter > 2 → force `block` |
-
-**Anti-thrash guarantee.** Because `iteration_count` is single-writer (Supervisor) and each cycle requires a Supervisor hop, no cycle can advance without a guard check.
+| Cycle Key | Flowing Artefacts | Counter Increment | Termination Guard |
+|-----------|-------------------|-------------------|-------------------|
+| `editor_critic` (`<= 3`) | `current_draft` (overwrite), `draft_history` & `critic_history` (append) | `iteration_count["editor_critic"] += 1` | `overall_score >= 85.0` OR `Δscore < 5.0` pts OR `iter >= 3` |
+| `researcher` (`<= 2`) | `research_brief` (overwrite) | `iteration_count["researcher"] += 1` | `re_invoke_researcher == False` OR `iter >= 2` |
+| `human_editor` (`<= 5`) | `feedback_history` (append), `current_draft` (overwrite) | `iteration_count["human_editor"] += 1` | `human_approved == True` OR `iter >= 5` (auto-pause) |
+| `safety` (`<= 2`) | `safety_report` (overwrite), `current_draft` (overwrite) | `iteration_count["safety"] += 1` | `recommended_action == "approve"` OR `iter >= 2` (force `block`) |
 
 ---
 
-### 13. Human Checkpoint Data Flow
+### 13. Human Checkpoint & Interactive Studio Data Flow
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant SUP as Supervisor
-    participant HC as Human Checkpoint (interrupt)
-    participant NOT as Notifier (Telegram/Discord/Slack/email)
-    actor U as User
-    SUP->>HC: invoke (full bundle: draft+visuals+safety+critic_history)
-    HC->>NOT: send compact summary + deep-link
-    NOT-->>U: push (≤30s SLA per US-04)
-    alt User responds within 30 min
-        U->>HC: approve | feedback NL
-        HC->>SUP: feedback_history += UserFeedback
-    else 30 min timeout
-        NOT-->>U: re-notify (escalation 1)
-    else 60 min timeout
-        NOT-->>U: re-notify (escalation 2)
-    else 120 min timeout
-        HC->>SUP: auto-pause (no auto-publish)
-    end
-```
-
-**Payload to user (compact).** title, top-line metrics (Critic score, CLIP, Safety risk_score), 3 best-paragraph excerpts, image thumbnails, deep-link to full draft. **No raw PII** in notifications.
-
-**Payload from user.** Free-form NL → parsed by Supervisor's LLM fallback into one of: `{approve, revise(target_section, instruction), reject, escalate}`.
+1. **Topic Selection (`topic_checkpoint`):** Sends top-3 `TopicAlternativeItem` cards (virality %, mood alignment, rationale, clickable citations) plus X trend chips. User picks an angle or enters a custom direction → resumes `Researcher`.
+2. **Human Review (`human_checkpoint`):** Sends complete `CampaignDetail` over WebSocket + optional signed webhook/email (`P-27.human_checkpoint.notification`).
+3. **Zero-Re-Run Studio Actions:**
+   - Inline edits debounce (650 ms) into `PATCH /api/campaigns/{id}/thread`, updating both `campaigns.sqlite` and `edited_thread_posts`.
+   - AI Polish (`POST /polish`) calls `LLMGateway` with the campaign's active provider/model/thinking level (or per-request override), appends a version to `draft_history`, and keeps untouched tweets intact.
+   - Storyboard regen (`POST /media/regenerate`) invokes `OpenRouterImageAdapter` / `GeminiImageAdapter` or `OpenRouterVideoAdapter` / `GeminiVideoAdapter`, streams the saved file via `GET /api/media/{kind}/{filename}` (with HTTP `Range` support for MP4 scrubbing), and updates `cost_ledger.sqlite`.
+4. **Publish Gate:** `POST /publish` defaults to `dry_run=True` (`status="dry_run_ok"`). Switching to Live Publish opens `PublishModal` (Cancel button auto-focused), verifies HMAC approval & Safety pass, and dispatches `XPublisher`.
 
 ---
 
-### 14. Content Safety & WeChat Policy Flow
+### 14. Content Safety & X Policy Flow
 
 ```mermaid
 flowchart LR
-    DRAFT[current_draft + visual_assets] --> MOD[Grok-4 moderation]
-    DRAFT --> MM[MiniMax safety tools]
-    DRAFT --> CN{Target = WeChat?}
-    CN -- yes --> ZH[Zhipu GLM-5.1 + CN toxicity classifier]
-    CN -- no --> SKIP[skip CN gate]
-    MOD --> AGG[Aggregator]
-    MM --> AGG
-    ZH --> AGG
-    SKIP --> AGG
-    AGG --> SO[SafetyOutput<br/>passed, risk_score, flags, wechat_policy_safe, recommended_action]
-    SO -->|approve| HC[Human Checkpoint]
-    SO -->|revise iter≤2| ED[Editor]
-    SO -->|block / 3rd revise| ESC[Force escalate to Human]
+    DRAFT["current_draft (XThreadAdaptation) + visual_assets"] --> PII["Deterministic PIIScrubber + InjectionGuard"]
+    DRAFT --> LLM["P-21.safety.safety_eval<br/>(Gemini 4 Neon · temp=0.0)"]
+    PII --> AGG["Safety Aggregator (Fail-Closed)"]
+    LLM --> AGG
+    AGG --> SO["SafetyOutput<br/>passed, risk_score, flags[7 categories incl. x_policy], recommended_action"]
+    SO -->|approve| HC["human_checkpoint"]
+    SO -->|"revise (iter < 2)"| ED["Editor"]
+    SO -->|"block or iter >= 2"| ESC["Force escalate to human_checkpoint (publish disabled)"]
 ```
 
-**WeChat policy rule set** is YAML-versioned and quarterly-reviewed (PRD §WeChat Policy Engine). The **authoritative WeChat publish gate** is `SafetyOutput.wechat_policy_safe` — produced by the Safety Agent and re-checked by `tool:publish_wechat` immediately before POST. The Writer-authored `WriterOutput.wechat.censorship_safe` is an **advisory hint only** and never substitutes for `SafetyOutput.wechat_policy_safe`; on disagreement, the Safety-Agent value wins (PRD v1.4 §WeChat Policy Engine; ADR-0027).
+---
+
+### 15. Analytics Closed-Loop Flow (Phase 3)
+
+When `phase3_enabled=True` after a live X publish (`status="published"`), `PerformanceAnalyst` queries X API v2 engagement metrics (`impressions`, `likes`, `comments`/replies, `shares`/reposts, `saves`/bookmarks), computes `delta_vs_baseline` against ChromaDB's 30-day median, emits `AnalyticsReport`, and persists PII-redacted `performance_metrics` and updated `style_keywords` for future campaigns.
 
 ---
 
-### 15. Analytics Closed-Loop Flow
+### 16. PII Redaction & 5-Layer Injection Sanitization Pipeline
 
-```mermaid
-flowchart TB
-    PB[Publisher] -->|publish_receipt URL+post_id+ts| AN[Performance Analyst]
-    AN -->|t+1h, t+6h, t+24h| API[(Platform Analytics APIs)]
-    API --> RAW[raw engagement metrics]
-    RAW --> NORM[Normaliser → PerformanceMetrics]
-    NORM --> BASE[Compare vs historical baseline]
-    BASE --> DELTA[engagement_delta · sentiment_delta]
-    DELTA --> WMEM[(Chroma · performance_metrics)]
-    DELTA --> WSTYLE[(Chroma · style_keywords reweighted)]
-    WMEM -.feedback.-> SUP[Supervisor of NEXT thread]
-    WSTYLE -.feedback.-> TS[Topic Selector of NEXT thread]
-    DELTA --> RPT[24h report → user via messages]
-```
-
-#### 15.1 Sampling Schedule
-- **t+1h**: early signal pull (best-effort, may fail silently).
-- **t+6h**: primary pull; partial allowed.
-- **t+24h**: authoritative pull; report sent to user (US-05 SLA).
-
-#### 15.2 Closed-Loop Effect on Future Threads
-- `performance_metrics` ⇒ Topic Selector ranking (§4.3) and Quality Critic's "Engagement Potential" historical regression (PRD rubric).
-- `style_keywords` weights ⇒ Writer prompt context and Visual Artist style lock.
+| Boundary | Purpose | Mechanism |
+|----------|---------|-----------|
+| Stage 0 (`guard`) | Strip prompt injections from user input | 5-layer `InjectionGuard` (`safety/injection_guard.py`) |
+| Scout external X hits | Prevent indirect prompt injection from tweets | `InjectionGuard` on every `XSearchHit.text` |
+| Prompt rendering (`PromptLoader`) | Prevent template injection & control-char attacks | 7-stage `sanitise_pipeline()` + Jinja2 `SandboxedEnvironment(autoescape=False)` |
+| LLM output (`LLMGateway`) | Prevent thought-chain leakage | Server-side `strip_thinking_tags()` |
+| Memory write (`ChromaStore`) | Keep PII out of vector embeddings | `PIIScrubber` (`config/pii-rules-v1.0.yaml`) + `P-28.memory.pii_redact` |
+| Structured logs & Langfuse | Zero secret or PII leakage in telemetry | `observability/redaction.py` middleware |
+| Media serving (`/api/media/*`) | Prevent XSS and directory traversal | Strict filename validation + `is_relative_to()` + `X-Content-Type-Options: nosniff` + `CSP: sandbox` for SVG |
 
 ---
 
-### 16. PII Redaction & Prompt-Injection Sanitization Pipeline
+### 17. Failure Modes, Retries & Fallbacks (Data View)
 
-```mermaid
-flowchart LR
-    IN[User input / Scout output / Tool output] --> RX[Regex blocklist]
-    RX --> LG[Llama-Guard-style classifier]
-    LG --> MODP[Grok-4 moderation prompt]
-    MODP --> DEC{decision}
-    DEC -->|safe| PASS[forward to next stage]
-    DEC -->|risky| RDC[redact / mask]
-    DEC -->|hostile| BLK[block + alert]
-    RDC --> PASS
-    BLK -.event.-> LF[(Langfuse PII-redacted)]
-```
-
-**Boundaries where redaction/sanitisation runs (defense-in-depth).**
-
-| Boundary | Purpose | Tools |
-|----------|---------|-------|
-| Stage 0 Ingress | Block injection from user | regex + Llama-Guard + tool whitelist preflight |
-| Scout output → state | Block injection from external sources | regex + classifier on each `TrendCandidate.text` |
-| Memory write | Strip PII before embedding | regex + Grok-4 mod |
-| Langfuse export | Strip PII from traces | redaction middleware (10 % sample) |
-| Human notification payload | No raw PII in push channels | summariser drops named entities by default |
-
-**Determinism guarantee.** All redaction operations are deterministic (no temperature on the classifier prompt; cached by content hash) so replay produces byte-identical state.
+| Failure | Detected By | Data Action | Retry / Fallback | Escalation |
+|---------|-------------|-------------|------------------|------------|
+| Invalid JSON / Pydantic error | `validate_structured_output()` | Discard bad payload; state unchanged | Corrective re-prompt with schema keys (×3 max) | Route to `human` |
+| LLM 429 / 5xx / timeout | `LLMGateway` | No state mutation | Exponential backoff (`1s..30s`, ×3) + circuit breaker (5 fails / 60s) | Mark campaign `failed` |
+| Image/Video API failure | Media adapter | No partial `VisualAsset` write | Fallback to `llm.image_gen` (SVG) or `ffmpeg.video` (MP4) when enabled, else `502` | Studio error toast |
+| Global `$5.00` cap exceeded | `CostTracker` pre-flight | Halt before billable HTTP call | None (hard stop) | HTTP `402`; status `capped` |
+| ChromaDB down | `ChromaStore` | Degrade to in-memory cache | Retry on next run | Structured warning |
+| Human checkpoint timeout | `escalation_timer.py` | Log tier `1/2/3` escalations | Re-notify at 30m / 60m | Auto-pause at 120m (`end`) |
+| Live X publish error | `XPublisher` | Rollback `published` flag | Retry ×1 → write error bundle to `drafts/` | `PublishReceipt(status="failed")` |
+| Process crash mid-run | SQLite WAL | Resume from last checkpoint | Re-derive routing from YAML; idempotency keys dedupe external calls | Transparent resume |
 
 ---
 
-### 17. Failure Modes, Retries, Fallbacks (Data View)
+### 18. Latency & Cost Budget per Stage (`$5.00` Global Cap)
 
-| Failure | Detected By | Data Action | Retry Policy | Escalation |
-|---------|-------------|-------------|--------------|------------|
-| Pydantic validation fail (any node) | Output validator | Discard invalid output; do **not** mutate state | Fallback chain Grok-4 → Claude Opus → Zhipu GLM → MiniMax → DeepSeek (×3 max) | Notify user; route to Human |
-| LLM rate limit / timeout | LiteLLM | No state change | Exp. backoff + fallback chain | Same |
-| Grok Imagine unavailable | tool error | No `visual_assets` write | MiniMax fallback + cached refs; queue retry every 60 s | Budget cap may abort |
-| Vector DB / Memory down | health check | Degrade to in-memory cache | Pause new sessions until restored | Alert user |
-| Human SLA timeout (30/60/120 min) | interrupt timer | Append escalation events to `messages` | Repeated notifications | Auto-pause; never auto-publish |
-| Publish API error | tool error | Rollback draft transaction | Retry × 1 | Save to local Drafts/ + report |
-| Supervisor crash | process supervisor | Resume from last checkpoint | Re-derive routing from YAML | Same thread, no re-publish (idempotency key blocks dup) |
-| Schema validation fail on resume (state migration) | startup migration | Refuse to start; require migration script | n/a | Operator action |
-| Cycle guard exceeded | Supervisor | Force route to Human | n/a | Human takes over |
-| Cost cap exceeded ($20 hard cap) | LiteLLM | Pause thread | n/a | Notify user |
+| Stage | Typical Latency (p50) | Typical Cost (USD) | Dominant Driver |
+|-------|-----------------------|--------------------|-----------------|
+| `guard` + `supervisor` | `< 50 ms` | `$0.00` | Deterministic rules & regex |
+| `scout` | `3–10 s` | `~$0.01–$0.03` | `XSearchTool` + Gemini 4 Neon |
+| `topic` | `3–8 s` | `~$0.01–$0.02` | 3-angle JSON synthesis |
+| `topic_checkpoint` | creator-paced | `$0.00` | Human angle selection |
+| `researcher` | `8–20 s` | `~$0.02–$0.05` | Chroma RAG + cited synthesis |
+| `writer` | `8–25 s` | `~$0.03–$0.06` | `max` thinking X thread generation |
+| `visual` (2 Nano Banana 3 images @ 1K) | `15–40 s` | `~$0.05` (`$0.025/img`) | OpenRouter or Direct Gemini image API |
+| `visual` (optional 4s 720p Omni 1.2 Flash video) | `45–150 s` | **`~$0.278`** (`$0.069504/s` w/ audio) | Async video generation + polling |
+| `critic` + `editor` (per pass) | `10–25 s` | `~$0.03–$0.05` | 7-dim rubric + targeted edit |
+| `safety` | `3–8 s` | `~$0.01` | `P-21` at `temp=0.0` |
+| `human_checkpoint` | creator-paced | `$0.00` | Interactive Studio review |
+| `publisher` (Dry-Run or Live X) | `0.1–3 s` | `$0.00` | Local check or Tweepy v2 POST |
+| **Total (text + 2 images)** | **~1–3 min** | **`$0.15 – $0.35`** | Gemini 4 Neon + Nano Banana 3 |
+| **Total (text + 2 images + 4s 720p video)** | **~2–5 min** | **`$0.45 – $0.70`** | Adds Omni 1.2 Flash (`$0.28`) |
+| **Global Hard Ceiling** | — | **`$5.00`** | Enforced in `cost_ledger.sqlite` |
 
-**Crash invariants.** External side effects are gated by idempotency keys derived from `(thread_id, stage, iteration_count[stage])`. A crash between "side effect committed" and "checkpoint persisted" is recoverable: the idempotency key prevents duplicate publishes / image generations on replay.
-
----
-
-### 18. Latency & Cost Budget per Stage
-
-Aligned with PRD NFR (≤ 45 min p50; stretch ≤ 8 min for text+3 images+1 short video) and per-piece cost ($6–12, hard cap $20).
-
-| Stage | Latency budget (p50) | Cost budget | Dominant driver |
-|-------|----------------------|-------------|-----------------|
-| Ingress + Supervisor | < 1 s each | ~$0.00 | YAML eval + small LLM only on fallback |
-| Scout | 5–20 s | $0.05 | Parallel API calls |
-| Topic Selector | 1–3 s | $0.05 | Small LLM scoring |
-| Researcher | 30–90 s | $0.10–0.20 | Web search + RAG + LLM synthesis |
-| Writer | 30–90 s | $0.30 | Long-context generation (Grok-4 / Claude) |
-| Visual Artist | 60–180 s × N | $1.20 (3 images) / $4–8 (video) | Image / video gen |
-| Editor | 20–60 s × iter | $0.10/iter | Targeted regen |
-| Critic | 10–30 s × iter | $0.10/iter | Claude Opus rubric |
-| Safety | 10–30 s | $0.05 | Mod prompt + classifiers |
-| Human Checkpoint | human-paced | $0.00 | n/a |
-| Publisher | 1–5 s × platform | $0.00 | API write |
-| Analyst | offline (≤ 24 h SLA) | $0.05 | Analytics pull |
-| **Total (text-only)** | **3–8 min** | **~$1** | — |
-| **Total (text + visuals)** | **8–20 min** | **$6–12** | — |
-| **Total with video** | **10–45 min** (stretch ≤ 8 min) | **$10–20** | Video provider queue |
-
-**Budget enforcement.** LiteLLM tags every call with `thread_id`; an 80 % warning and 100 % hard cap are evaluated by the Supervisor before each costly hop (Visual Artist, video gen). Over-budget threads are paused and surfaced to the user.
+> **Omni 1.2 Flash per-second pricing tiers (native audio always included):** `360p` = `$0.023172/s` · `720p` = `$0.069504/s` · `1080p` = `$0.104256/s` · `4K` = `$0.208512/s` (durations `3..15s`).
 
 ---
 
@@ -661,49 +505,45 @@ Aligned with PRD NFR (≤ 45 min p50; stretch ≤ 8 min for text+3 images+1 shor
 
 | Guarantee | Mechanism |
 |-----------|-----------|
-| **Idempotent external writes** | Tool-level idempotency key `f"{thread_id}:{stage}:{iteration_count[stage]}"`; receivers (Medium/WeChat/X publishers, image gen, notifications) dedupe. |
-| **Deterministic routing on replay** | YAML-first Supervisor; LLM fallback is content-addressed (cached by prompt hash) so a second eval returns the same `RoutingDecision` for identical inputs. |
-| **Append reducer ordering** | Checkpoint `checkpoint_id` (ULID) preserves total order across cycles. |
-| **No duplicated publishes** | Publisher checks Chroma for an existing `PublishReceipt` keyed by `(thread_id, platform)` before POST. |
-| **Safe re-run from any checkpoint** | All state is checkpointed; Ephemeral state is rebuilt; tool caches keyed by inputs. |
-| **Schema version migration** | Vector DB collection name encodes version (`pred17ator_v{N}`); checkpoint schema version stored alongside; mismatched versions refuse to load and trigger a documented migration. |
+| **Idempotent external writes** | `make_idempotency_key(thread_id, stage, iteration)` persisted in `tools/idempotency.py` SQLite ledger. |
+| **Deterministic routing on replay** | Priority YAML engine (`config/routing-v1.0.yaml`) produces identical `RoutingDecision` for identical state. |
+| **Chronological history** | Monotonic LangGraph checkpoint IDs + `operator.add` preserve exact `critic_history`, `feedback_history`, and `draft_history` order. |
+| **Zero duplicate X publishes** | `XPublisher` checks idempotency ledger before calling Tweepy v2; Dry-Run is default. |
+| **Crash-safe WAL checkpoints** | `AsyncSqliteSaver` writes atomic SQLite WAL checkpoints after every node return. |
 
 ---
 
 ### 20. Configuration & Versioning of Flow Artifacts
 
-All flow-defining artefacts live under `config/` (Git-tracked), versioned with semantic versioning, and accompanied by `CHANGELOG-config.md`.
-
-| Artefact | Path | Owner | Change-control |
-|----------|------|-------|----------------|
-| Routing rules | `config/routing-v{maj.min}.yaml` | Architect | PR + golden-set regression |
-| Cycle bounds | `config/cycles-v{maj.min}.yaml` | Architect | PR + load-test |
-| Critic rubric | `config/critic-rubric-v{maj.min}.yaml` | Data Scientist | PR + Spearman ≥ 0.7 gate |
-| Safety thresholds | `config/safety-v{maj.min}.yaml` | Security Lead | PR + red-team set ≥ 0.95 P/R |
-| WeChat policy | `config/safety-cn-v{maj.min}.yaml` | Security Lead | Quarterly review |
-| Model routing | `config/models-v{maj.min}.yaml` | Lead Engineer | PR + cost regression |
-| Prompts | `prompts/v{maj.min}/*.yaml` | Prompt Engineer | PR + offline eval |
-| Memory schema version | encoded in collection name | Data Engineer | Migration script required |
+| Artifact | Actual Path | Change-Control |
+|----------|-------------|----------------|
+| Supervisor routing rules | `config/routing-v1.0.yaml` | PR + `CHANGELOG-config.md` + `tests/unit/agents/test_rule_engine.py` |
+| Cycle policy | `config/cycle-policy-v1.0.yaml` | PR + `CHANGELOG-config.md` + `tests/unit/graph/test_cycle_bounds.py` |
+| Critic rubric (7 dims) | `config/critic-rubric-v1.0.yaml` | ADR + Spearman `ρ >= 0.70` calibration gate |
+| Quality & safety thresholds | `config/thresholds.yaml` | PR + `CHANGELOG-config.md` |
+| Per-agent model routing | `config/models.yaml` | PR + `CHANGELOG-config.md` |
+| Visual providers (OpenRouter + Gemini) | `config/visual-providers.yaml` | PR + `CHANGELOG-config.md` |
+| Resilience & Perf budgets | `config/resilience-v1.0.yaml`, `config/perf-budgets-v1.0.yaml` | PR + `tests/perf/test_perf_budgets.py` |
+| 17 Prompt templates + SHA-256 lock | `prompts/v1.0/**/*.yaml` + `config/prompts.lock.yaml` | PR + `prompts/CHANGELOG-prompts.md` + hash lock test |
 
 ---
 
-### 21. Phase 1 / 2 / 3 Flow Differences
+### 21. Phase 1 / 2 / 3 Flow Status
 
-| Stage | Phase 1 (MVP) | Phase 2 | Phase 3 |
-|-------|---------------|---------|---------|
-| Ingress + Injection Guard | ✅ | ✅ | ✅ |
-| Supervisor (deterministic) | ✅ | ✅ | ✅ |
-| Scout | ✅ scheduled or on-demand (basic) | ✅ + sentiment fan-out | ✅ + scheduled cron + on-demand |
-| Topic Selector | ✅ | ✅ | ✅ historical regression |
-| Researcher | ✅ | ✅ | ✅ |
-| Writer | ✅ single platform | ✅ all 3 platforms | ✅ |
-| Visual Artist | ❌ | ✅ Grok Imagine + CLIP gate | ✅ |
-| Editor ↔ Critic | ✅ | ✅ + Visual Synergy dim | ✅ |
-| Content Safety | ❌ | ✅ | ✅ |
-| Human Checkpoint | ✅ push notification | ✅ + WeChat-mandatory approval | ✅ |
-| Publisher | ✅ Medium **or** WeChat (user choice) | ✅ Medium + WeChat + X | ✅ |
-| Performance Analyst | ❌ | ❌ | ✅ closed-loop analytics |
-| Memory layer | ✅ Chroma | ✅ + visual_references | ✅ + performance_metrics |
+| Stage / Capability | Status in v0.2.0 | Notes |
+|--------------------|------------------|-------|
+| Ingress + 5-Layer `InjectionGuard` | **Live** | `safety/injection_guard.py` |
+| Deterministic Supervisor + Cycle Bounds | **Live** | 21 rules, `3/2/5/2`, `$5.00` cap |
+| Scout + Topic Selector + `topic_checkpoint` | **Live** | 3-angle picker + custom override |
+| Researcher + `CitationLedger` + ChromaDB | **Live** | 512-token chunking, PII-redacted |
+| X Thread Writer (`single` / `thread`) | **Live** | Strict `<=280` chars/post |
+| Dual-Provider `LLMGateway` + `ModelCatalogService` + `"max"` Thinking | **Live** | OpenRouter + Direct Gemini API |
+| Visual Artist (Nano Banana 3 + Omni 1.2 Flash) | **Live** | OpenRouter + Direct Gemini + SVG/FFmpeg fallbacks |
+| Editor ↔ Critic (`>= 85.0`, `Δ >= 5` pts) + AI Polish | **Live** | Inline edits + `v1 ↔ v2` diff |
+| Fail-Closed X Safety Agent | **Live** | 7 categories incl. `x_policy` |
+| `human_checkpoint` (HMAC) + Hybrid X Studio WS | **Live** | FastAPI `:8000` + React 19 SPA |
+| X Publisher (Dry-Run default + Live Tweepy v2) | **Live** | Honors `HTTPS_PROXY` |
+| Performance Analyst closed loop | **Wired (`phase3_enabled`)** | Optional post-publish X analytics pull |
 
 ---
 
@@ -711,52 +551,34 @@ All flow-defining artefacts live under `config/` (Git-tracked), versioned with s
 
 | PRD Anchor | Pipeline Section | Stage(s) |
 |------------|------------------|----------|
-| US-01 (topic in 60 s) | §4.2, §4.3, §18 | 2, 3 |
-| US-02 (partial regen) | §4.7, §9 | 7 |
-| US-03 (CLIP ≥ 0.85) | §4.6, §11, §17 | 6 |
-| US-04 (notification ≤ 30 s) | §4.10, §13 | 10 |
-| US-05 (24 h report) | §4.12, §15 | 12 |
-| Cycle Bounds | §12 | 7, 8, 9, 10 |
-| RoutingDecision | §4.1, §6, §19 | 1 |
-| GraphState (verbatim) | §5, §6 | all |
-| WriterOutput (verbatim) | §4.5, §9 | 5 |
-| SafetyOutput (verbatim) | §4.9, §14 | 9 |
-| Memory Layer Spec | §10 | 12 + readers |
-| Prompt-Injection Defense | §16 | 0 + tool boundary |
-| WeChat Policy Engine | §14 | 9 + 11 |
-| Observability (Langfuse 10 %, PII) | §16 | cross-cutting |
-| Cost Model ($6–12, $20 cap) | §18 | cross-cutting |
-| Resilience patterns | §17, §19 | cross-cutting |
-| Implementation Phases | §21 | all |
+| US-01 (3 X angles + `topic_checkpoint`) | §4.2, §4.3, §4.3b | 2, 3, 3b |
+| US-02 (X single/thread + inline edit + AI Polish) | §4.5, §4.7, §13 | 5, 7, 10 |
+| US-03 (Nano Banana 3 + Omni 1.2 Flash + Storyboard) | §4.6, §11, §13, §18 | 6, 10 |
+| US-04 (HMAC `human_checkpoint` + zero auto-publish) | §4.10, §13 | 10 |
+| US-05 (X Analytics closed loop) | §4.12, §15 | 12 |
+| Req 8 (Dual Provider + Catalog + `"max"` Thinking) | §4.0, §4.6, §8.1, §18 | All LLM/media stages |
+| Cycle Bounds (`3/2/5/2`, `Δ >= 5` pts) | §8.2, §12 | 1, 7, 8, 9, 10 |
+| `$5.00` Persistent SQLite Budget Guard | §17, §18 | Cross-cutting |
+| 5-Layer Injection Guard + X Safety Gate | §4.0, §4.9, §14, §16 | 0, 9, cross-cutting |
 
 ---
 
-### Appendix A — Quick Reference: GraphState Field Cheat-Sheet
+### Appendix A — Quick Reference: `GraphState` Channel Cheat-Sheet (38 Fields)
 
-| Field | Reducer | Writers | Readers | Checkpointed |
-|-------|---------|---------|---------|--------------|
-| `messages` | `add_messages` | Ingress, Human, Publisher, Analyst | all | yes |
-| `user_demand` | overwrite | Ingress | all | yes |
-| `topic_proposal` | overwrite | Scout, Topic Selector | Researcher, Writer, Critic | yes |
-| `research_brief` | overwrite | Researcher | Writer, Editor, Critic | yes |
-| `current_draft` | overwrite | Writer, Editor | Visual, Critic, Safety, Publisher | yes |
-| `visual_assets` | overwrite | Visual Artist | Editor, Safety, Publisher | yes |
-| `safety_report` | overwrite | Safety | Supervisor, Human | yes |
-| `critic_history` | append | Critic | Editor, Supervisor | yes |
-| `feedback_history` | append | Human | Writer, Editor, Supervisor | yes |
-| `routing_decision` | overwrite (single-writer) | Supervisor | runtime | yes |
-| `iteration_count` | overwrite (single-writer) | Supervisor | Supervisor | yes |
-| `tool_cache`, `prompt_render_buffer` | n/a | runtime | runtime | **no** (Ephemeral) |
+| Group | Fields | Reducer | Checkpointed |
+|-------|--------|---------|--------------|
+| **A. Intent & Provider (9)** | `messages` (`add_messages`), `user_demand`, `thread_id`, `post_mode`, `llm_provider`, `reasoning_model`, `image_model`, `video_model`, `thinking_level` | `add_messages` / overwrite | Yes |
+| **B. Artefacts & Flags (24)** | `topic_proposal`, `topic_alternatives`, `selected_topic_index`, `topic_confirmed`, `pause_for_topic_selection`, `research_brief`, `current_draft`, `edited_thread_posts`, `visual_assets`, `visual_references`, `visual_attempted`, `generate_images`, `generate_video`, `image_count`, `safety_report`, `safety_agent_enabled`, `human_approved`, `revision_requested`, `last_notified_draft_hash`, `dry_run`, `published`, `analytics_report`, `last_best_draft`, `phase3_enabled` | overwrite | Yes |
+| **C. Append Histories (3)** | `critic_history`, `feedback_history`, `draft_history` | `operator.add` | Yes |
+| **D. Supervisor-Only (2)** | `routing_decision`, `iteration_count` | overwrite (BR-02 protected) | Yes |
+| **Ephemeral (2)** | `tool_cache`, `prompt_render_buffer` (`EphemeralState`) | n/a | **No** |
 
 ### Appendix B — Glossary
 
-- **Bounded cycle** — a loop with explicit termination guard (PRD §Cycle Bounds).
-- **Checkpointer** — LangGraph component that persists `GraphState` (SqliteSaver / PostgresSaver).
-- **Compact summary** — the redacted, metric-first view sent to humans on checkpoint.
-- **Ephemeral state** — fields explicitly excluded from the checkpoint schema (PRD verbatim).
-- **Idempotency key** — `f"{thread_id}:{stage}:{iteration_count[stage]}"`.
-- **Single-writer field** — a `GraphState` field that only the Supervisor may mutate.
-- **Superstep** — one LangGraph execution step containing one or more parallel node invocations.
-- **Thread** — one campaign / one full pipeline run.
+- **Bounded cycle** — Graph loop terminated by `config/cycle-policy-v1.0.yaml` limits and `delta_critic_threshold = 5.0` pts.
+- **Checkpointer** — `AsyncSqliteSaver` (`checkpoints.sqlite` WAL) persisting `GraphState` after every superstep.
+- **Dry-Run** — Default `dry_run=True` X publish verification returning `PublishReceipt(status="dry_run_ok")` without calling X API v2.
+- **Idempotency key** — `f"{thread_id}:{stage}:{iteration}"` preventing duplicate external publishes or media charges on replay.
+- **PipelineEventItem** — Typed WebSocket event broadcast over `/api/campaigns/{thread_id}/stream`.
 
-<!-- End of Document — pred17ator Data Pipeline & Flow Specification v1.0 -->
+<!-- End of Document — pred17ator Data Pipeline & Flow Specification v2.0 -->

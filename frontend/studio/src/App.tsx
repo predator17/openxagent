@@ -1,8 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, ApiError, connectCampaignStream } from './api';
+import {
+  api,
+  ApiError,
+  connectCampaignStream,
+  DEFAULT_PREFS_BY_PROVIDER,
+  mapPrefsToProvider,
+  THINKING_LEVEL_OPTIONS,
+} from './api';
 import { AnglePicker } from './components/AnglePicker';
 import { CompanionRail } from './components/CompanionRail';
 import { Drawers } from './components/Drawers';
+import { ModelSettingsModal } from './components/ModelSettingsModal';
 import { PublishModal } from './components/PublishModal';
 import { Sidebar } from './components/Sidebar';
 import { StoryboardCanvas } from './components/StoryboardCanvas';
@@ -17,9 +25,16 @@ import type {
   DrawerKind,
   HealthResponse,
   MediaAsset,
+  ProviderModelsResponse,
+  ProviderName,
+  StudioModelPreferences,
+  ThinkingLevel,
   ToastNotice,
+  VideoResolution,
   WorkspaceMode,
 } from './types';
+
+const PREFS_STORAGE_KEY = 'pred17ator-model-prefs';
 
 function readInitialDarkMode(): boolean {
   try {
@@ -32,19 +47,85 @@ function readInitialDarkMode(): boolean {
   return true;
 }
 
+function readInitialModelPrefs(): StudioModelPreferences {
+  const validLevels = new Set<string>(THINKING_LEVEL_OPTIONS.map((o) => o.value));
+  try {
+    const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<StudioModelPreferences>;
+      const provider: ProviderName = parsed.provider === 'gemini' ? 'gemini' : 'openrouter';
+      const fallback = DEFAULT_PREFS_BY_PROVIDER[provider];
+      const thinkingLevel: ThinkingLevel =
+        typeof parsed.thinking_level === 'string' && validLevels.has(parsed.thinking_level)
+          ? (parsed.thinking_level as ThinkingLevel)
+          : 'max';
+      return {
+        provider,
+        reasoning_model:
+          typeof parsed.reasoning_model === 'string' && parsed.reasoning_model.trim()
+            ? parsed.reasoning_model.trim()
+            : fallback.reasoning_model,
+        image_model:
+          typeof parsed.image_model === 'string' && parsed.image_model.trim()
+            ? parsed.image_model.trim()
+            : fallback.image_model,
+        video_model:
+          typeof parsed.video_model === 'string' && parsed.video_model.trim()
+            ? parsed.video_model.trim()
+            : fallback.video_model,
+        thinking_level: thinkingLevel,
+      };
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return { ...DEFAULT_PREFS_BY_PROVIDER.openrouter };
+}
+
+function readInitialCampaignFromUrl(): string | null {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const id = params.get('campaign')?.trim();
+    return id || null;
+  } catch {
+    return null;
+  }
+}
+
+function syncCampaignToUrl(threadId: string | null): void {
+  try {
+    const url = new URL(window.location.href);
+    if (threadId) {
+      url.searchParams.set('campaign', threadId);
+    } else {
+      url.searchParams.delete('campaign');
+    }
+    window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+  } catch {
+    // Ignore History API errors in restricted contexts
+  }
+}
+
 export default function App() {
   const [darkMode, setDarkMode] = useState<boolean>(readInitialDarkMode);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('composer');
   const [showAnglePicker, setShowAnglePicker] = useState<boolean>(false);
   const [openDrawer, setOpenDrawer] = useState<DrawerKind>(null);
+  const [modelSettingsOpen, setModelSettingsOpen] = useState<boolean>(false);
+
+  const [modelPrefs, setModelPrefs] = useState<StudioModelPreferences>(readInitialModelPrefs);
+  const [catalogsByProvider, setCatalogsByProvider] = useState<
+    Partial<Record<ProviderName, ProviderModelsResponse>>
+  >({});
+  const [loadingCatalog, setLoadingCatalog] = useState<boolean>(false);
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [campaigns, setCampaigns] = useState<CampaignSummary[]>([]);
   const [globalSpendUsd, setGlobalSpendUsd] = useState<number>(0);
   const [globalCapUsd, setGlobalCapUsd] = useState<number>(5.0);
 
-  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(readInitialCampaignFromUrl);
   const [activeCampaign, setActiveCampaign] = useState<CampaignDetail | null>(null);
 
   // Local editable thread copy synced with backend via debounced PATCH
@@ -96,6 +177,74 @@ export default function App() {
       // Ignore storage errors
     }
   }, [darkMode]);
+
+  // Persist user's model/provider/thinking preferences in localStorage
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(modelPrefs));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [modelPrefs]);
+
+  // Sync activeThreadId to URL query ?campaign=<id> cleanly
+  useEffect(() => {
+    syncCampaignToUrl(activeThreadId);
+  }, [activeThreadId]);
+
+  const fetchProviderCatalog = useCallback(
+    async (provider: ProviderName, refresh = false): Promise<ProviderModelsResponse | null> => {
+      setLoadingCatalog(true);
+      try {
+        const data = await api.getProviderModels(provider, refresh);
+        setCatalogsByProvider((prev) => ({ ...prev, [provider]: data }));
+        return data;
+      } catch (err) {
+        if (refresh) {
+          const msg = err instanceof ApiError ? err.message : 'Could not refresh model catalog';
+          pushToast('error', msg);
+        }
+        return null;
+      } finally {
+        setLoadingCatalog(false);
+      }
+    },
+    [pushToast],
+  );
+
+  const handleChangeProvider = useCallback(
+    (nextProvider: ProviderName) => {
+      const existingCatalog = catalogsByProvider[nextProvider] ?? null;
+      setModelPrefs((prev) => mapPrefsToProvider(prev, nextProvider, existingCatalog));
+      if (!existingCatalog) {
+        void fetchProviderCatalog(nextProvider, false).then((loaded) => {
+          if (loaded) {
+            setModelPrefs((prev) =>
+              prev.provider === nextProvider ? mapPrefsToProvider(prev, nextProvider, loaded) : prev,
+            );
+          }
+        });
+      }
+    },
+    [catalogsByProvider, fetchProviderCatalog],
+  );
+
+  const handleUpdateModelPrefs = useCallback((patch: Partial<StudioModelPreferences>) => {
+    setModelPrefs((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleResetModelDefaults = useCallback(() => {
+    const prov = modelPrefs.provider;
+    const cat = catalogsByProvider[prov];
+    const fallback = DEFAULT_PREFS_BY_PROVIDER[prov];
+    setModelPrefs({
+      provider: prov,
+      reasoning_model: cat?.defaults.reasoning ?? fallback.reasoning_model,
+      image_model: cat?.defaults.image ?? fallback.image_model,
+      video_model: cat?.defaults.video ?? fallback.video_model,
+      thinking_level: cat?.defaults.thinking_level ?? 'max',
+    });
+  }, [catalogsByProvider, modelPrefs.provider]);
 
   const refreshCampaignList = useCallback(async () => {
     try {
@@ -150,6 +299,12 @@ export default function App() {
           setShowAnglePicker(false);
         }
       } catch (err) {
+        if (err instanceof ApiError && err.status === 404) {
+          setActiveThreadId(null);
+          setActiveCampaign(null);
+          syncCampaignToUrl(null);
+          return;
+        }
         const msg = err instanceof ApiError ? err.message : 'Could not load post';
         pushToast('error', msg);
       }
@@ -157,14 +312,27 @@ export default function App() {
     [pushToast, syncLocalPostsFromCampaign],
   );
 
-  // Initial boot: load health + campaign list
+  // Initial boot: load health + campaign list + active provider catalog + deep-linked ?campaign=
   useEffect(() => {
     void api
       .health()
       .then(setHealth)
       .catch(() => {});
     void refreshCampaignList();
-  }, [refreshCampaignList]);
+    void fetchProviderCatalog(modelPrefs.provider, false);
+    const initialCampaign = readInitialCampaignFromUrl();
+    if (initialCampaign) {
+      void loadCampaign(initialCampaign, true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Ensure catalog is loaded whenever ModelSettingsModal opens
+  useEffect(() => {
+    if (modelSettingsOpen && !catalogsByProvider[modelPrefs.provider]) {
+      void fetchProviderCatalog(modelPrefs.provider, false);
+    }
+  }, [modelSettingsOpen, catalogsByProvider, modelPrefs.provider, fetchProviderCatalog]);
 
   // Refresh budget whenever budget drawer opens
   useEffect(() => {
@@ -341,7 +509,14 @@ export default function App() {
       setLaunching(true);
       setLaunchError(null);
       try {
-        const created = await api.createCampaign(payload);
+        const created = await api.createCampaign({
+          ...payload,
+          provider: payload.provider ?? modelPrefs.provider,
+          reasoning_model: payload.reasoning_model ?? modelPrefs.reasoning_model,
+          image_model: payload.image_model ?? modelPrefs.image_model,
+          video_model: payload.video_model ?? modelPrefs.video_model,
+          thinking_level: payload.thinking_level ?? modelPrefs.thinking_level,
+        });
         setActiveThreadId(created.thread_id);
         setWorkspaceMode('composer');
         setShowAnglePicker(false);
@@ -354,7 +529,7 @@ export default function App() {
         setLaunching(false);
       }
     },
-    [loadCampaign, refreshCampaignList],
+    [loadCampaign, modelPrefs, refreshCampaignList],
   );
 
   const handleSelectAngle = useCallback(
@@ -425,6 +600,9 @@ export default function App() {
         const updated = await api.polishThread(activeThreadId, {
           instruction,
           tweet_index: tweetIndex,
+          provider: modelPrefs.provider,
+          reasoning_model: modelPrefs.reasoning_model,
+          thinking_level: modelPrefs.thinking_level,
         });
         setActiveCampaign(updated);
         syncLocalPostsFromCampaign(updated, true);
@@ -441,7 +619,16 @@ export default function App() {
         setPolishing(false);
       }
     },
-    [activeThreadId, flushThreadSave, pushToast, refreshCampaignList, syncLocalPostsFromCampaign],
+    [
+      activeThreadId,
+      flushThreadSave,
+      modelPrefs.provider,
+      modelPrefs.reasoning_model,
+      modelPrefs.thinking_level,
+      pushToast,
+      refreshCampaignList,
+      syncLocalPostsFromCampaign,
+    ],
   );
 
   const handleExpandMedia = useCallback((assetId: string) => {
@@ -462,6 +649,10 @@ export default function App() {
           aspect_ratio: asset.aspect_ratio || '16:9',
           style: asset.style || 'Editorial',
           attached_tweet_index: asset.attached_tweet_index ?? 0,
+          provider: modelPrefs.provider,
+          model: asset.kind === 'video' ? modelPrefs.video_model : modelPrefs.image_model,
+          thinking_level: modelPrefs.thinking_level,
+          ...(asset.kind === 'video' ? { resolution: '720p' as VideoResolution, duration_s: 4 } : {}),
         });
         setActiveCampaign((prev) =>
           prev
@@ -481,7 +672,7 @@ export default function App() {
         setRegeneratingAssetId(null);
       }
     },
-    [activeThreadId, activeCampaign, pushToast, refreshCampaignList],
+    [activeThreadId, activeCampaign, modelPrefs, pushToast, refreshCampaignList],
   );
 
   const handleStoryboardRegenerate = useCallback(
@@ -492,11 +683,18 @@ export default function App() {
       aspect_ratio: string;
       style: string;
       attached_tweet_index: number;
+      resolution?: VideoResolution;
+      duration_s?: number;
     }) => {
       if (!activeThreadId) return;
       setStoryboardRegenerating(true);
       try {
-        const resp = await api.regenerateMedia(activeThreadId, payload);
+        const resp = await api.regenerateMedia(activeThreadId, {
+          ...payload,
+          provider: modelPrefs.provider,
+          model: payload.kind === 'video' ? modelPrefs.video_model : modelPrefs.image_model,
+          thinking_level: modelPrefs.thinking_level,
+        });
         setActiveCampaign((prev) =>
           prev
             ? {
@@ -512,7 +710,9 @@ export default function App() {
         void refreshCampaignList();
         pushToast(
           'success',
-          payload.kind === 'video' ? 'Veo 3.1 Lite video ready' : 'Nano Banana 3 image ready',
+          payload.kind === 'video'
+            ? 'Google Omni 1.2 Flash video ready'
+            : 'Nano Banana 3 image ready',
         );
       } catch (err) {
         const msg = err instanceof ApiError ? err.message : 'Media generation failed';
@@ -521,7 +721,7 @@ export default function App() {
         setStoryboardRegenerating(false);
       }
     },
-    [activeThreadId, pushToast, refreshCampaignList],
+    [activeThreadId, modelPrefs, pushToast, refreshCampaignList],
   );
 
   const handleAttachAssetToTweet = useCallback(
@@ -621,6 +821,9 @@ export default function App() {
       {/* Minimal Top Utility Bar (52px) */}
       <TopBar
         activeCampaign={activeCampaign}
+        health={health}
+        modelPrefs={modelPrefs}
+        onOpenModelSettings={() => setModelSettingsOpen(true)}
         workspaceMode={workspaceMode}
         onModeChange={(mode) => {
           setShowAnglePicker(false);
@@ -646,6 +849,7 @@ export default function App() {
           campaigns={campaigns}
           activeThreadId={activeThreadId}
           health={health}
+          modelPrefs={modelPrefs}
           onNewPost={handleNewPost}
           onSelectCampaign={handleSelectCampaign}
           onDeleteCampaign={handleDeleteCampaign}
@@ -656,6 +860,9 @@ export default function App() {
           {!activeCampaign ? (
             <ZenLauncher
               health={health}
+              modelPrefs={modelPrefs}
+              onChangeProvider={handleChangeProvider}
+              onOpenModelSettings={() => setModelSettingsOpen(true)}
               remainingBudgetUsd={remainingBudgetUsd}
               submitting={launching}
               error={launchError}
@@ -678,6 +885,7 @@ export default function App() {
           ) : workspaceMode === 'storyboard' ? (
             <StoryboardCanvas
               campaign={activeCampaign}
+              modelPrefs={modelPrefs}
               posts={posts}
               selectedAssetId={selectedAssetId}
               onSelectAsset={setSelectedAssetId}
@@ -723,6 +931,22 @@ export default function App() {
         </main>
       </div>
 
+      {/* Model, Provider & Thinking Level Settings Modal */}
+      <ModelSettingsModal
+        open={modelSettingsOpen}
+        health={health}
+        prefs={modelPrefs}
+        catalog={catalogsByProvider[modelPrefs.provider] ?? null}
+        loadingCatalog={loadingCatalog}
+        onClose={() => setModelSettingsOpen(false)}
+        onChangeProvider={handleChangeProvider}
+        onUpdatePrefs={handleUpdateModelPrefs}
+        onResetDefaults={handleResetModelDefaults}
+        onRefreshCatalog={async () => {
+          await fetchProviderCatalog(modelPrefs.provider, true);
+        }}
+      />
+
       {/* Slide-Over Drawers: Pipeline Inspector & Cost Ledger */}
       <Drawers
         openDrawer={openDrawer}
@@ -751,6 +975,7 @@ export default function App() {
           {toasts.map((toast) => (
             <div
               key={toast.id}
+              data-testid={`toast-${toast.kind}`}
               className={`pointer-events-auto flex items-center gap-3 rounded-full border px-4 py-2 text-[12.5px] font-medium shadow-lg backdrop-blur-md ${
                 toast.kind === 'error'
                   ? 'border-rose-500/40 bg-rose-950/90 text-rose-200'

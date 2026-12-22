@@ -1,9 +1,10 @@
 """Resilient JSON extraction and repair for LLM structured outputs.
 
-LLMs (including Gemini, Claude, and fallback models) occasionally wrap JSON
+LLMs (including Gemini, Claude, and fallback models) occasionally emit
+``<thinking>...</thinking>`` or ``<thought>...</thought>`` blocks, wrap JSON
 payloads in Markdown code fences, prepend brief prose, or leave trailing commas.
-This helper extracts and normalises the JSON payload before strict Pydantic
-validation runs.
+This helper strips reasoning tags and normalises the JSON payload before strict
+Pydantic validation runs.
 """
 
 from __future__ import annotations
@@ -13,6 +14,15 @@ import re
 from typing import Any
 
 _FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
+_THINKING_TAG_RE = re.compile(
+    r"<(?:thinking|thought|reasoning)\b[^>]*>[\s\S]*?</(?:thinking|thought|reasoning)>",
+    re.IGNORECASE,
+)
+
+
+def strip_thinking_tags(text: str) -> str:
+    """Remove ``<thinking>...</thinking>`` / ``<thought>...</thought>`` blocks."""
+    return _THINKING_TAG_RE.sub("", text)
 
 
 def _extract_balanced_block(text: str) -> str | None:
@@ -94,13 +104,13 @@ def extract_and_fix_json(raw: str) -> str:
     """Extract and clean a JSON string from raw LLM output.
 
     Steps:
-        1. Strip BOM and leading/trailing whitespace.
+        1. Strip BOM, ``<thinking>...</thinking>`` blocks, and surrounding whitespace.
         2. Unwrap Markdown code fences (preferring blocks that contain JSON).
         3. Extract the first balanced ``{...}`` or ``[...]`` block if wrapped
            in surrounding prose.
         4. Strip trailing commas before ``}`` / ``]``.
     """
-    cleaned = raw.lstrip("\ufeff").strip()
+    cleaned = strip_thinking_tags(raw.lstrip("\ufeff")).strip()
     if not cleaned:
         return cleaned
 
@@ -128,7 +138,7 @@ def extract_and_fix_json(raw: str) -> str:
 
 
 def parse_llm_json(raw: str) -> Any:  # noqa: ANN401
-    """Parse JSON from raw LLM output, applying fence/prose/comma repair if needed.
+    """Parse JSON from raw LLM output, applying tag/fence/prose/comma repair if needed.
 
     Raises:
         json.JSONDecodeError: When the content cannot be parsed even after repair.

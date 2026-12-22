@@ -1,6 +1,6 @@
 # config/visual-providers.yaml
-# Unified OpenRouter media providers for X visual studio.
-version: "1.0"
+# Unified OpenRouter + Direct Google Gemini API media providers for X visual studio.
+version: "2.0"
 
 providers:
   - id: "openrouter.image"
@@ -10,11 +10,23 @@ providers:
     api_type: "openrouter_images"
     default: true
   - id: "openrouter.video"
-    label: "Google Veo 3.1 Lite (OpenRouter)"
-    model: "google/veo-3.1-lite"
+    label: "Google Gemini Omni 1.2 Flash (OpenRouter)"
+    model: "google/gemini-omni-1.2-flash"
     kind: "video"
     api_type: "openrouter_videos"
     default: true
+  - id: "gemini.image"
+    label: "Google Nano Banana 3 (Direct Gemini API)"
+    model: "gemini-nano-banana-3"
+    kind: "image"
+    api_type: "gemini_generate_content"
+    default: false
+  - id: "gemini.video"
+    label: "Google Gemini Omni 1.2 Flash (Direct Gemini API)"
+    model: "gemini-omni-1.2-flash"
+    kind: "video"
+    api_type: "gemini_interactions"
+    default: false
   - id: "llm.image_gen"
     label: "Offline SVG Fallback"
     model: "google/gemini-4-neon"

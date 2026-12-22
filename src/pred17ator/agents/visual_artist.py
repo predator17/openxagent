@@ -1,15 +1,11 @@
-"""Visual Artist agent -- OpenRouter Nano Banana 3 (images) + Veo 3.1 Lite (video).
+"""Visual Artist agent -- Nano Banana 3 (images) + Gemini Omni 1.2 Flash (video).
 
-Fixes audit C-07, H-08, H-09, M-10:
-- Uses real ``P-13.visual_artist.image_prompt`` with ``google/gemini-4-neon``.
-- Cold-start compatible: works with 0 reference images (``reference_uris=[]``)
-  and optional Chroma style references.
-- Resolves real OpenRouter tools: ``openrouter.image`` (fallback ``llm.image_gen``)
-  for images and ``openrouter.video`` (fallback ``ffmpeg.video``) for 4s video.
-- Respects ``generate_images``, ``generate_video``, and ``image_count`` state
-  flags and attaches assets cleanly via ``attached_tweet_index``.
-- Always marks ``visual_attempted=True`` so Supervisor never loops on visual
-  degradation, propagates ``BudgetExceededError``, and records honest cost & latency.
+Supports dual providers (OpenRouter ``openrouter.image`` / ``openrouter.video``
+and Direct Google Gemini API ``gemini.image`` / ``gemini.video``) with explicit
+offline fallbacks (``llm.image_gen``, ``ffmpeg.video``), cold-start compatibility
+(0 reference images), deterministic idempotency keys
+(``{thread_id}:visual:{iteration}:{idx}``), honored ``StyleConsistencyGate``
+verdicts, and strict ``BudgetExceededError`` propagation.
 """
 
 from __future__ import annotations
@@ -66,7 +62,7 @@ _DEFAULT_AGENT_CONFIG = ModelRoutingEntry(
 
 
 class VisualArtist:
-    """Visual Artist agent -- Nano Banana 3 images & Veo 3.1 Lite short clips."""
+    """Visual Artist agent -- Nano Banana 3 images & Gemini Omni 1.2 Flash clips."""
 
     def __init__(  # noqa: PLR0917
         self,
@@ -95,20 +91,36 @@ class VisualArtist:
         return _DEFAULT_AGENT_CONFIG
 
     @staticmethod
-    def _get_image_tool_name() -> str:
-        """Resolve primary image tool name from typed Settings."""
+    def _get_image_tool_name(provider: str | None = None) -> str:
+        """Resolve primary image tool name from active provider or typed Settings."""
+        if provider == "gemini":
+            return "gemini.image"
+        if provider == "openrouter":
+            return "openrouter.image"
         try:
-            return get_settings().visual_provider or "openrouter.image"
+            settings = get_settings()
         except Exception:
             return "openrouter.image"
+        else:
+            if settings.llm_provider == "gemini":
+                return "gemini.image"
+            return settings.visual_provider or "openrouter.image"
 
     @staticmethod
-    def _get_video_tool_name() -> str:
-        """Resolve primary video tool name from typed Settings."""
+    def _get_video_tool_name(provider: str | None = None) -> str:
+        """Resolve primary video tool name from active provider or typed Settings."""
+        if provider == "gemini":
+            return "gemini.video"
+        if provider == "openrouter":
+            return "openrouter.video"
         try:
-            return get_settings().video_provider or "openrouter.video"
+            settings = get_settings()
         except Exception:
             return "openrouter.video"
+        else:
+            if settings.llm_provider == "gemini":
+                return "gemini.video"
+            return settings.video_provider or "openrouter.video"
 
     async def __call__(self, state: GraphState) -> dict[str, Any]:
         """Execute the Visual Artist pipeline (cold-start compatible)."""
@@ -136,6 +148,10 @@ class VisualArtist:
         image_count = int(state.get("image_count") or _DEFAULT_IMAGE_COUNT)
         image_count = max(1, min(image_count, 4)) if generate_images else 0
 
+        active_provider = state.get("llm_provider") or getattr(self._gateway, "provider", None)
+        thread_key = str(state.get("thread_id") or run_uuid)
+        iteration = int((state.get("iteration_count") or {}).get("visual", 0))
+
         reference_uris = self._resolve_reference_images(state, draft_text)
 
         image_prompts, video_prompt, llm_cost_usd = await self._call_p13(
@@ -148,22 +164,28 @@ class VisualArtist:
 
         assets: list[VisualAsset] = []
         fallback_used = False
+        gate_passed = True
 
         if generate_images and image_prompts:
-            img_assets, img_fb = await self._generate_images(
+            img_assets, img_fb, img_gate_passed = await self._generate_images(
                 image_prompts[:image_count],
                 reference_uris,
-                run_uuid,
+                thread_key=thread_key,
+                iteration=iteration,
+                provider=active_provider,
             )
             assets.extend(img_assets)
             fallback_used = fallback_used or img_fb
+            gate_passed = gate_passed and img_gate_passed
 
         if generate_video:
             vid_prompt = video_prompt or (image_prompts[0] if image_prompts else draft_text[:300])
             vid_asset, vid_fb = await self._generate_video(
                 vid_prompt,
                 reference_uris,
-                run_uuid,
+                thread_key=thread_key,
+                iteration=iteration,
+                provider=active_provider,
             )
             if vid_asset is not None:
                 assets.append(vid_asset)
@@ -180,7 +202,7 @@ class VisualArtist:
         trace = TraceMetadata(
             run_id=run_uuid,
             node_name="visual_artist",
-            iteration=0,
+            iteration=iteration,
             cost=CostBreakdown(
                 llm_usd=llm_cost_usd,
                 media_usd=media_usd,
@@ -191,11 +213,13 @@ class VisualArtist:
             latency_ms=latency_ms,
         )
 
+        style_passed = (gate_passed and avg_clip >= _CLIP_THRESHOLD) if reference_uris else True
+
         try:
             visual_output = VisualOutput(
                 assets=assets,
                 avg_clip_similarity=round(avg_clip, 4),
-                style_consistency_passed=(avg_clip >= _CLIP_THRESHOLD) if reference_uris else True,
+                style_consistency_passed=style_passed,
                 fallback_used=fallback_used,
                 trace=trace,
             )
@@ -210,6 +234,7 @@ class VisualArtist:
             "visual_artist_complete",
             asset_count=len(assets),
             avg_clip=round(avg_clip, 4),
+            style_consistency_passed=style_passed,
             fallback_used=fallback_used,
             total_usd=total_usd,
             correlation_id=str(run_uuid),
@@ -336,7 +361,7 @@ class VisualArtist:
         return [f"Clean editorial illustration representing: {h}" for h in headings[:count]]
 
     # ------------------------------------------------------------------
-    # Tool resolution & generation (Nano Banana 3 + Veo 3.1 Lite)
+    # Tool resolution & generation (Nano Banana 3 + Gemini Omni 1.2 Flash)
     # ------------------------------------------------------------------
 
     def _resolve_tool(self, tool_name: str) -> Any | None:  # noqa: ANN401
@@ -350,19 +375,26 @@ class VisualArtist:
         self,
         image_prompts: list[str],
         reference_uris: list[str],
-        run_uuid: UUID,
-    ) -> tuple[list[VisualAsset], bool]:
-        """Generate images via openrouter.image (fallback llm.image_gen)."""
-        primary = self._resolve_tool(self._get_image_tool_name()) or self._resolve_tool(
-            "openrouter.image"
+        *,
+        thread_key: str,
+        iteration: int,
+        provider: str | None,
+    ) -> tuple[list[VisualAsset], bool, bool]:
+        """Generate images via active provider tool (fallback ``llm.image_gen``)."""
+        preferred = self._get_image_tool_name(provider)
+        primary = (
+            self._resolve_tool(preferred)
+            or self._resolve_tool("openrouter.image")
+            or self._resolve_tool("gemini.image")
         )
         fallback = self._resolve_tool("llm.image_gen")
         if primary is None and fallback is None:
             logger.warning("visual_artist_no_image_tool_registered")
-            return [], False
+            return [], False, True
 
         assets: list[VisualAsset] = []
         fallback_used = False
+        all_gates_passed = True
 
         for i, prompt in enumerate(image_prompts):
             gen_input = ImageGenInput(
@@ -375,13 +407,11 @@ class VisualArtist:
             )
             envelope: ToolEnvelope[ImageGenOutput] | None = None
             used_fb = False
+            idem_key = f"{thread_key}:visual:{iteration}:{i}"
 
             if primary is not None:
                 try:
-                    envelope = await primary(
-                        gen_input,
-                        idempotency_key=f"{run_uuid}:image:{i}",
-                    )
+                    envelope = await primary(gen_input, idempotency_key=idem_key)
                 except BudgetExceededError:
                     raise
                 except Exception as exc:
@@ -391,7 +421,7 @@ class VisualArtist:
                 try:
                     envelope = await fallback(
                         gen_input,
-                        idempotency_key=f"{run_uuid}:image_fallback:{i}",
+                        idempotency_key=f"{thread_key}:visual_fallback:{iteration}:{i}",
                     )
                     if envelope.ok and envelope.value is not None:
                         used_fb = True
@@ -405,9 +435,11 @@ class VisualArtist:
 
             asset = envelope.value.asset
             if reference_uris:
-                clip_score, vlm_score = await self._clip_self_check(
-                    asset.uri, reference_uris, run_uuid, i
+                passed, clip_score, vlm_score = await self._clip_self_check(
+                    asset.uri, reference_uris, thread_key, iteration, i
                 )
+                if passed is False:
+                    all_gates_passed = False
                 updates: dict[str, Any] = {"attached_tweet_index": i}
                 if clip_score is not None:
                     updates["clip_similarity"] = clip_score
@@ -420,17 +452,23 @@ class VisualArtist:
             assets.append(asset)
             fallback_used = fallback_used or used_fb
 
-        return assets, fallback_used
+        return assets, fallback_used, all_gates_passed
 
     async def _generate_video(
         self,
         prompt: str,
         reference_uris: list[str],
-        run_uuid: UUID,
+        *,
+        thread_key: str,
+        iteration: int,
+        provider: str | None,
     ) -> tuple[VisualAsset | None, bool]:
-        """Generate a 4s 720p video via openrouter.video (fallback ffmpeg.video)."""
-        primary = self._resolve_tool(self._get_video_tool_name()) or self._resolve_tool(
-            "openrouter.video"
+        """Generate a 4s 720p video via active provider tool (fallback ``ffmpeg.video``)."""
+        preferred = self._get_video_tool_name(provider)
+        primary = (
+            self._resolve_tool(preferred)
+            or self._resolve_tool("openrouter.video")
+            or self._resolve_tool("gemini.video")
         )
         fallback = self._resolve_tool("ffmpeg.video")
         if primary is None and fallback is None:
@@ -453,7 +491,7 @@ class VisualArtist:
             try:
                 envelope = await primary(
                     gen_input,
-                    idempotency_key=f"{run_uuid}:video:0",
+                    idempotency_key=f"{thread_key}:visual_video:{iteration}:0",
                 )
             except BudgetExceededError:
                 raise
@@ -464,7 +502,7 @@ class VisualArtist:
             try:
                 envelope = await fallback(
                     gen_input,
-                    idempotency_key=f"{run_uuid}:video_fallback:0",
+                    idempotency_key=f"{thread_key}:visual_video_fallback:{iteration}:0",
                 )
                 if envelope.ok and envelope.value is not None:
                     used_fb = True
@@ -485,26 +523,27 @@ class VisualArtist:
         self,
         candidate_uri: str,
         reference_uris: list[str],
-        run_uuid: UUID,
+        thread_key: str,
+        iteration: int,
         index: int,
-    ) -> tuple[float | None, float | None]:
+    ) -> tuple[bool | None, float | None, float | None]:
         """Run CLIP style-consistency check when reference images exist."""
         clip_tool = self._resolve_tool("clip.similarity")
         if clip_tool is None:
-            return None, None
+            return None, None, None
         try:
             from pred17ator.tools.images.clip_similarity import (  # noqa: PLC0415
                 StyleConsistencyGate,
             )
 
             gate = StyleConsistencyGate(clip_tool, threshold=_CLIP_THRESHOLD)
-            _passed, clip_score, vlm_score, vlm_disagree = await gate.evaluate(
+            passed, clip_score, vlm_score, vlm_disagree = await gate.evaluate(
                 candidate_uri,
                 reference_uris,
-                idempotency_key=f"{run_uuid}:clip:{index}",
+                idempotency_key=f"{thread_key}:clip:{iteration}:{index}",
             )
         except Exception:
-            return None, None
+            return None, None, None
         else:
             if vlm_disagree:
                 logger.warning(
@@ -512,9 +551,9 @@ class VisualArtist:
                     clip_score=clip_score,
                     vlm_score=vlm_score,
                     index=index,
-                    correlation_id=str(run_uuid),
+                    thread_key=thread_key,
                 )
-            return clip_score, vlm_score
+            return passed, clip_score, vlm_score
 
     @staticmethod
     def _detect_real_person_face(text: str) -> bool:

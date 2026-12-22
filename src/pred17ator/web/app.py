@@ -4,12 +4,13 @@ from contextlib import asynccontextmanager
 from http import HTTPStatus
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import unquote
 
 from fastapi import FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 
-from pred17ator.web.manager import CampaignManager
+from pred17ator.web.manager import CampaignManager, ModelCatalogProtocol
 from pred17ator.web.routes import api_router
 
 if TYPE_CHECKING:
@@ -30,6 +31,7 @@ _PLACEHOLDER_HTML = """<!doctype html>
   <p>Frontend bundle not built yet. Run <code>npm run build</code> in
   <code>frontend/studio/</code> to populate <code>src/pred17ator/web/static/</code>.</p>
   <p><a href="/api/health" style="color:#1d9bf0;">/api/health</a> ·
+     <a href="/api/providers/models" style="color:#1d9bf0;">/api/providers/models</a> ·
      <a href="/docs" style="color:#1d9bf0;">/docs</a></p>
 </body>
 </html>
@@ -38,25 +40,27 @@ _PLACEHOLDER_HTML = """<!doctype html>
 
 def _resolve_static_asset(static_root: Path, requested_path: str) -> Path | None:
     """Resolve a static file inside ``static_root`` while blocking path traversal."""
-    if not static_root.is_dir():
-        return None
-    cleaned = requested_path.lstrip("/")
-    if not cleaned:
+    cleaned = unquote(requested_path).lstrip("/")
+    if not static_root.is_dir() or not cleaned:
         return None
     if ".." in cleaned or "\\" in cleaned or "\x00" in cleaned:
         return None
-    root_resolved = static_root.resolve()
-    candidate = (root_resolved / cleaned).resolve()
-    if not candidate.is_relative_to(root_resolved):
+    if any(part in {"..", "."} or part.startswith(".") for part in Path(cleaned).parts):
         return None
-    if candidate.is_file():
-        return candidate
-    return None
+    root_resolved = static_root.resolve()
+    try:
+        candidate = (root_resolved / cleaned).resolve()
+    except OSError:
+        return None
+    if not candidate.is_relative_to(root_resolved) or candidate == root_resolved:
+        return None
+    return candidate if candidate.is_file() else None
 
 
 def create_app(
     *,
     manager: CampaignManager | None = None,
+    catalog_service: ModelCatalogProtocol | None = None,
     static_dir: Path | None = None,
     cors_origins: list[str] | None = None,
 ) -> FastAPI:
@@ -67,6 +71,8 @@ def create_app(
             dependency injection for tests). Defaults to a durable SQLite-backed
             manager using ``campaigns.sqlite``, ``checkpoints.sqlite``, and
             ``cost_ledger.sqlite``.
+        catalog_service: Optional ``ModelCatalogService`` (or compatible protocol)
+            injected for deterministic offline tests of ``GET /api/providers/models``.
         static_dir: Directory containing the built React SPA assets (defaults to
             ``src/pred17ator/web/static/``).
         cors_origins: Allowed CORS origins (defaults to localhost Vite + Uvicorn).
@@ -74,7 +80,12 @@ def create_app(
     Returns:
         Configured ``FastAPI`` ASGI application ready for Uvicorn or ``TestClient``.
     """
-    campaign_manager = manager or CampaignManager()
+    if manager is not None:
+        campaign_manager = manager
+        if catalog_service is not None:
+            campaign_manager.set_catalog_service(catalog_service)
+    else:
+        campaign_manager = CampaignManager(catalog_service=catalog_service)
     resolved_static_dir = Path(static_dir) if static_dir is not None else _DEFAULT_STATIC_DIR
 
     @asynccontextmanager
@@ -89,8 +100,8 @@ def create_app(
         title="pred17ator X Studio",
         version="0.2.0",
         description=(
-            "X-only multi-agent content studio powered by Gemini Neon, "
-            "Nano Banana 3, and Veo 3.1 Lite."
+            "X-only multi-agent content studio powered by Gemini 4 Neon, "
+            "Nano Banana 3, and Google Omni 1.2 Flash across OpenRouter and Direct Gemini API."
         ),
         lifespan=lifespan,
     )
@@ -113,6 +124,13 @@ def create_app(
             raise HTTPException(
                 status_code=HTTPStatus.NOT_FOUND,
                 detail="API route not found",
+            )
+
+        decoded = unquote(full_path)
+        if ".." in decoded or "\\" in decoded or "\x00" in decoded:
+            raise HTTPException(
+                status_code=HTTPStatus.BAD_REQUEST,
+                detail="Invalid static asset path",
             )
 
         asset = _resolve_static_asset(resolved_static_dir, full_path)

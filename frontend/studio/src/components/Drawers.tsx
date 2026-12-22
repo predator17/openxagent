@@ -31,7 +31,7 @@ const PIPELINE_STEPS = [
   { id: 'topic', label: '3 Angle Proposals', model: 'Gemini Neon' },
   { id: 'researcher', label: 'Fact & Context Research', model: 'Gemini Neon' },
   { id: 'writer', label: 'X Thread Draft', model: 'Gemini Neon' },
-  { id: 'visual', label: 'Visuals & Video', model: 'Nano Banana 3 / Veo 3.1' },
+  { id: 'visual', label: 'Visuals & Video', model: 'Nano Banana 3 / Omni 1.2' },
   { id: 'editor', label: 'Editorial Refinement', model: 'Gemini Neon' },
   { id: 'critic', label: 'Quality Scoring', model: 'Gemini Neon' },
   { id: 'safety', label: 'Safety Verification', model: 'Gemini Neon' },
@@ -129,6 +129,7 @@ export function Drawers({
 
           <button
             type="button"
+            data-testid="drawer-close-btn"
             onClick={onClose}
             aria-label="Close drawer"
             className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--surface-card)] hover:text-[var(--text-primary)]"
@@ -144,6 +145,7 @@ export function Drawers({
             <div className="flex items-center gap-1 border-b border-[var(--border-subtle)] px-5 py-2.5">
               <button
                 type="button"
+                data-testid="pipeline-tab-steps"
                 onClick={() => setPipelineTab('steps')}
                 className={`rounded-lg px-3 py-1 text-[12.5px] font-medium transition-colors ${
                   pipelineTab === 'steps'
@@ -155,6 +157,7 @@ export function Drawers({
               </button>
               <button
                 type="button"
+                data-testid="pipeline-tab-diff"
                 onClick={() => setPipelineTab('diff')}
                 className={`rounded-lg px-3 py-1 text-[12.5px] font-medium transition-colors ${
                   pipelineTab === 'diff'
@@ -305,7 +308,10 @@ export function Drawers({
                         </select>
                       </div>
 
-                      <div className="whitespace-pre-wrap rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-card)] p-4 text-[13.5px] leading-relaxed">
+                      <div
+                        data-testid="version-diff-output"
+                        className="whitespace-pre-wrap rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-card)] p-4 text-[13.5px] leading-relaxed"
+                      >
                         {computeWordDiff(
                           extractHistoryText(history[leftVersion] ?? ''),
                           extractHistoryText(history[rightVersion] ?? ''),

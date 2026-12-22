@@ -41,6 +41,8 @@ from pred17ator.web.schemas import (
     PatchThreadRequest,
     PipelineEventItem,
     PolishRequest,
+    ProviderModelsResponse,
+    ProviderName,
     PublishCampaignRequest,
     RegenerateMediaRequest,
     RegenerateMediaResponse,
@@ -82,6 +84,14 @@ def get_manager(request: Request) -> CampaignManager:
 ManagerDep = Annotated[CampaignManager, Depends(get_manager)]
 KeyQuery = Annotated[str, Query(min_length=1, description="Checkpoint idempotency key")]
 TokenQuery = Annotated[str, Query(min_length=1, description="HMAC-SHA256 signature token")]
+ProviderQuery = Annotated[
+    ProviderName,
+    Query(description="AI provider catalog to query ('openrouter' or 'gemini')"),
+]
+RefreshQuery = Annotated[
+    bool,
+    Query(description="Force refresh of the live provider model catalog bypassing TTL cache"),
+]
 
 
 def _raise_http(exc: Exception) -> None:
@@ -110,14 +120,24 @@ def _raise_http(exc: Exception) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Health & Budget
+# Health, Provider Catalog & Budget
 # ---------------------------------------------------------------------------
 
 
 @api_router.get("/health", response_model=HealthResponse)
 async def health_check(manager: ManagerDep) -> HealthResponse:
-    """Return runtime health, configured OpenRouter models, and credential status."""
+    """Return runtime health, default models/thinking level, and provider credential status."""
     return await manager.get_health()
+
+
+@api_router.get("/providers/models", response_model=ProviderModelsResponse)
+async def list_provider_models(
+    manager: ManagerDep,
+    provider: ProviderQuery = "openrouter",
+    refresh: RefreshQuery = False,
+) -> ProviderModelsResponse:
+    """Return live or cached reasoning, image, and video model catalogs for ``provider``."""
+    return await manager.get_provider_models(provider=provider, refresh=refresh)
 
 
 @api_router.get("/budget", response_model=BudgetResponse)
@@ -198,7 +218,7 @@ async def polish_thread(
     body: PolishRequest,
     manager: ManagerDep,
 ) -> CampaignDetail:
-    """Polish the full X thread or a targeted tweet with Gemini Neon."""
+    """Polish the full X thread or a targeted tweet with the campaign's reasoning model."""
     try:
         return await manager.polish_thread(thread_id, body)
     except Exception as exc:
@@ -215,7 +235,7 @@ async def regenerate_media(
     body: RegenerateMediaRequest,
     manager: ManagerDep,
 ) -> RegenerateMediaResponse:
-    """Generate or regenerate a Nano Banana 3 image or Veo 3.1 Lite video."""
+    """Generate or regenerate a Nano Banana 3 image or Google Omni 1.2 Flash video."""
     try:
         return await manager.regenerate_media(thread_id, body)
     except Exception as exc:

@@ -50,6 +50,7 @@ _RESOLUTION_ESTIMATE_USD: dict[str, float] = {
     "1K": 0.025,
     "2K": 0.050,
     "4K": 0.080,
+    "8K": 0.160,
 }
 
 _ImageMime = Literal["image/png", "image/webp", "image/jpeg"]
@@ -149,7 +150,11 @@ class OpenRouterImageAdapter:
 
     def _resolve_api_key(self) -> str:
         """Return configured OpenRouter API key or raise CredentialsMissingError."""
-        key = self._api_key or os.environ.get("OPENROUTER_API_KEY", "").strip()  # noqa: TID251
+        key = (
+            self._api_key
+            or os.environ.get("PRED17_OPENROUTER_API_KEY", "").strip()  # noqa: TID251
+            or os.environ.get("OPENROUTER_API_KEY", "").strip()  # noqa: TID251
+        )
         if not key:
             raise CredentialsMissingError(
                 ErrorEnvelope(

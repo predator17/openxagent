@@ -1,12 +1,16 @@
-"""OpenRouter Video Generation adapter — Google Veo 3.1 Lite.
+"""OpenRouter Video Generation adapter — Google Gemini Omni 1.2 Flash.
 
-Generates real MP4 videos via OpenRouter's asynchronous video API:
-``POST /api/v1/videos`` -> poll ``GET /api/v1/videos/{id}`` until
-``completed`` / ``failed`` -> download MP4 to disk.
+Generates real MP4 videos with native synchronized audio via OpenRouter's
+asynchronous video API: ``POST /api/v1/videos`` -> poll
+``GET /api/v1/videos/{id}`` until ``completed`` / ``failed`` -> download MP4
+to disk.
 
-Defaults to ``duration=4``, ``resolution="720p"``, ``generate_audio=False``
-(``$0.12`` per clip on ``google/veo-3.1-lite``), enforces iron-clad pre-flight
-budget checks, and records actual spend into ``CostTracker``.
+Defaults to ``google/gemini-omni-1.2-flash`` (``duration=4``,
+``resolution="720p"``, ``aspect_ratio="16:9"``, ~$0.278 with native audio),
+supports ``360p`` / ``720p`` / ``1080p`` / ``4K`` and ``3..15s``, omits
+``generate_audio`` for Omni models (native audio is always on), enforces
+iron-clad pre-flight budget checks, and records actual spend into
+``CostTracker``.
 
 References:
     - OpenRouter Videos API: ``POST https://openrouter.ai/api/v1/videos``
@@ -38,7 +42,8 @@ from pred17ator.models.visual import VisualAsset
 
 logger = structlog.get_logger(__name__)
 
-DEFAULT_VIDEO_MODEL = "google/veo-3.1-lite"
+DEFAULT_VIDEO_MODEL = "google/gemini-omni-1.2-flash"
+FALLBACK_VERTEX_VIDEO_MODEL = "google/veo-3.1-lite"
 DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 _DEFAULT_OUTPUT_DIR = Path("drafts/videos")
 _DEFAULT_DURATION_S = 4
@@ -46,9 +51,18 @@ _DEFAULT_RESOLUTION = "720p"
 _HTTP_4XX_MIN = 400
 _HTTP_5XX_MIN = 500
 _MIN_MP4_BYTES = 16
+_SUPPORTED_RESOLUTIONS = frozenset({"360p", "720p", "1080p", "4K"})
+
+# Verified Google Gemini Omni 1.2 Flash per-second USD pricing (native audio included).
+OMNI_PER_SECOND_USD: dict[str, float] = {
+    "360p": 0.023172,
+    "720p": 0.069504,
+    "1080p": 0.104256,
+    "4K": 0.208512,
+}
 
 # Verified Veo 3.1 Lite per-second USD pricing: (resolution, generate_audio) -> $/sec.
-_PER_SECOND_USD: dict[tuple[str, bool], float] = {
+_VEO_PER_SECOND_USD: dict[tuple[str, bool], float] = {
     ("720p", False): 0.03,
     ("720p", True): 0.05,
     ("1080p", False): 0.05,
@@ -56,21 +70,41 @@ _PER_SECOND_USD: dict[tuple[str, bool], float] = {
 }
 
 _RESOLUTION_DIMS: dict[tuple[str, str], tuple[int, int]] = {
+    ("360p", "16:9"): (640, 360),
+    ("360p", "9:16"): (360, 640),
     ("720p", "16:9"): (1280, 720),
     ("720p", "9:16"): (720, 1280),
     ("1080p", "16:9"): (1920, 1080),
     ("1080p", "9:16"): (1080, 1920),
+    ("4K", "16:9"): (3840, 2160),
+    ("4K", "9:16"): (2160, 3840),
 }
+
+
+def _is_omni_model(model: str) -> bool:
+    return "gemini-omni" in model.lower()
+
+
+def _normalize_resolution(resolution: str) -> str:
+    raw = resolution.strip()
+    if raw.lower() == "4k":
+        return "4K"
+    return raw if raw in _SUPPORTED_RESOLUTIONS else _DEFAULT_RESOLUTION
 
 
 def _estimate_video_cost_usd(
     duration_s: int,
     resolution: str,
     generate_audio: bool,
+    *,
+    model: str = DEFAULT_VIDEO_MODEL,
 ) -> float:
-    """Compute Veo 3.1 Lite cost estimate from duration, resolution, and audio."""
-    rate = _PER_SECOND_USD.get((resolution, generate_audio), 0.03)
-    return round(duration_s * rate, 4)
+    """Compute video cost estimate from model, duration, resolution, and audio."""
+    if _is_omni_model(model):
+        rate = OMNI_PER_SECOND_USD.get(resolution, OMNI_PER_SECOND_USD["720p"])
+        return round(duration_s * rate, 6)
+    rate = _VEO_PER_SECOND_USD.get((resolution, generate_audio), 0.05)
+    return round(duration_s * rate, 6)
 
 
 def _extract_video_cost(data: dict[str, Any], fallback_usd: float) -> float:
@@ -127,7 +161,7 @@ def _save_mp4(raw: bytes, output_dir: Path, asset_id: str) -> Path:
 
 
 class OpenRouterVideoAdapter:
-    """Real video generation adapter backed by OpenRouter Google Veo 3.1 Lite.
+    """Real video generation adapter backed by OpenRouter Google Gemini Omni 1.2 Flash.
 
     Implements the universal ``Tool[ImageGenInput, ImageGenOutput]`` protocol
     and exposes ``generate_video()`` for direct Studio API regeneration calls.
@@ -152,9 +186,10 @@ class OpenRouterVideoAdapter:
         client: httpx.AsyncClient | None = None,
         poll_interval_s: float = 3.0,
         poll_timeout_s: float = 300.0,
-        generate_audio: bool = False,
+        generate_audio: bool | None = None,
+        fallback_model: str | None = FALLBACK_VERTEX_VIDEO_MODEL,
     ) -> None:
-        """Initialise the OpenRouter Veo 3.1 Lite video adapter."""
+        """Initialise the OpenRouter video adapter."""
         self._api_key = api_key
         self._model = model
         self._base_url = base_url.rstrip("/")
@@ -165,10 +200,15 @@ class OpenRouterVideoAdapter:
         self._poll_interval_s = poll_interval_s
         self._poll_timeout_s = poll_timeout_s
         self._generate_audio = generate_audio
+        self._fallback_model = fallback_model
 
     def _resolve_api_key(self) -> str:
         """Return configured OpenRouter API key or raise CredentialsMissingError."""
-        key = self._api_key or os.environ.get("OPENROUTER_API_KEY", "").strip()  # noqa: TID251
+        key = (
+            self._api_key
+            or os.environ.get("PRED17_OPENROUTER_API_KEY", "").strip()  # noqa: TID251
+            or os.environ.get("OPENROUTER_API_KEY", "").strip()  # noqa: TID251
+        )
         if not key:
             raise CredentialsMissingError(
                 ErrorEnvelope(
@@ -195,16 +235,19 @@ class OpenRouterVideoAdapter:
         thread_id: str,
         cost_usd: float,
         latency_ms: int,
+        *,
+        model: str | None = None,
     ) -> None:
         """Record video generation spend into ``cost_tracker``."""
         if self._cost_tracker is None:
             return
+        recorded_model = model or self._model
         try:
             self._cost_tracker.record_call(
                 thread_id=thread_id,
                 agent="visual_artist",
                 cost_usd=cost_usd,
-                model=self._model,
+                model=recorded_model,
                 modality="video",
                 latency_ms=latency_ms,
                 status="ok",
@@ -215,6 +258,41 @@ class OpenRouterVideoAdapter:
                 agent="visual_artist",
                 cost_usd=cost_usd,
             )
+
+    @staticmethod
+    def _build_request_body(
+        model: str,
+        prompt: str,
+        *,
+        duration_s: int,
+        resolution: str,
+        aspect_ratio: str,
+        generate_audio: bool | None,
+    ) -> tuple[dict[str, Any], int, str, bool]:
+        """Normalise parameters and construct the OpenRouter ``/videos`` JSON body."""
+        is_omni = _is_omni_model(model)
+        norm_res = _normalize_resolution(resolution)
+        norm_aspect = aspect_ratio if aspect_ratio in {"16:9", "9:16"} else "16:9"
+        if is_omni:
+            max_dur = 10 if "1.1" in model else 15
+            dur_int = max(3, min(max_dur, int(duration_s)))
+            audio = True
+        else:
+            norm_res = norm_res if norm_res in {"720p", "1080p"} else _DEFAULT_RESOLUTION
+            dur_int = 4 if duration_s <= 4 else (6 if duration_s <= 6 else 8)  # noqa: PLR2004
+            audio = bool(generate_audio) if generate_audio is not None else False
+
+        body: dict[str, Any] = {
+            "model": model,
+            "prompt": prompt,
+            "duration": dur_int,
+            "resolution": norm_res,
+            "aspect_ratio": norm_aspect,
+        }
+        # Omni models always emit native audio and do NOT accept generate_audio toggle.
+        if not is_omni:
+            body["generate_audio"] = audio
+        return body, dur_int, norm_res, audio
 
     async def generate_video(
         self,
@@ -227,7 +305,7 @@ class OpenRouterVideoAdapter:
         style_keywords: list[str] | None = None,
         thread_id: str | None = None,
     ) -> VisualAsset:
-        """Submit, poll, download, and persist an MP4 clip via Veo 3.1 Lite.
+        """Submit, poll, download, and persist an MP4 clip via OpenRouter.
 
         Raises:
             BudgetExceededError: If campaign or global cap would be breached.
@@ -236,11 +314,23 @@ class OpenRouterVideoAdapter:
             RuntimeError: If the provider reports job failure.
         """
         tid = thread_id or self._thread_id or "default"
-        audio = self._generate_audio if generate_audio is None else generate_audio
-        norm_res = resolution if resolution in {"720p", "1080p"} else _DEFAULT_RESOLUTION
         norm_aspect = aspect_ratio if aspect_ratio in {"16:9", "9:16"} else "16:9"
-        dur_int = max(4, min(8, int(duration_s)))
-        estimated_usd = _estimate_video_cost_usd(dur_int, norm_res, audio)
+        active_model = self._model
+        effective_audio_pref = self._generate_audio if generate_audio is None else generate_audio
+        body, dur_int, norm_res, audio = self._build_request_body(
+            active_model,
+            prompt,
+            duration_s=duration_s,
+            resolution=resolution,
+            aspect_ratio=norm_aspect,
+            generate_audio=effective_audio_pref,
+        )
+        estimated_usd = _estimate_video_cost_usd(
+            dur_int,
+            norm_res,
+            audio,
+            model=active_model,
+        )
 
         # Iron-clad pre-flight budget guard BEFORE touching the network.
         self._check_preflight_budget(tid, estimated_usd)
@@ -252,14 +342,6 @@ class OpenRouterVideoAdapter:
             "HTTP-Referer": "https://pred17ator.local",
             "X-Title": "pred17ator",
         }
-        body: dict[str, Any] = {
-            "model": self._model,
-            "prompt": prompt,
-            "duration": dur_int,
-            "resolution": norm_res,
-            "aspect_ratio": norm_aspect,
-            "generate_audio": audio,
-        }
 
         t0 = time.monotonic()
         owns_client = self._client is None
@@ -270,6 +352,41 @@ class OpenRouterVideoAdapter:
                 json=body,
                 headers=headers,
             )
+            if (
+                submit_resp.status_code == _HTTP_4XX_MIN
+                and _is_omni_model(active_model)
+                and self._fallback_model
+                and self._fallback_model != active_model
+                and "storage is off" in submit_resp.text.lower()
+            ):
+                # OpenRouter's google-ai-studio upstream currently has Interactions storage
+                # disabled; transparently fall back to Vertex-hosted Veo on OpenRouter.
+                logger.warning(
+                    "openrouter_omni_upstream_storage_off_fallback",
+                    primary_model=active_model,
+                    fallback_model=self._fallback_model,
+                )
+                active_model = self._fallback_model
+                body, dur_int, norm_res, audio = self._build_request_body(
+                    active_model,
+                    prompt,
+                    duration_s=duration_s,
+                    resolution=resolution,
+                    aspect_ratio=norm_aspect,
+                    generate_audio=effective_audio_pref,
+                )
+                estimated_usd = _estimate_video_cost_usd(
+                    dur_int,
+                    norm_res,
+                    audio,
+                    model=active_model,
+                )
+                self._check_preflight_budget(tid, estimated_usd)
+                submit_resp = await client.post(
+                    f"{self._base_url}/videos",
+                    json=body,
+                    headers=headers,
+                )
             submit_resp.raise_for_status()
             job: dict[str, Any] = submit_resp.json()
 
@@ -300,13 +417,13 @@ class OpenRouterVideoAdapter:
         filepath = await asyncio.to_thread(_save_mp4, mp4_bytes, self._output_dir, str(asset_id))
 
         # Record cost (raises BudgetExceededError if this job pushed spend over cap).
-        self._record_cost(tid, cost_usd, latency_ms)
+        self._record_cost(tid, cost_usd, latency_ms, model=active_model)
 
         width, height = _RESOLUTION_DIMS.get((norm_res, norm_aspect), (1280, 720))
 
         logger.info(
             "openrouter_video_generated",
-            model=self._model,
+            model=active_model,
             file=str(filepath),
             duration_s=dur_int,
             resolution=norm_res,
@@ -326,7 +443,7 @@ class OpenRouterVideoAdapter:
             reference_image_ids=[],
             style_keywords=list(style_keywords or []),
             clip_similarity=1.0,
-            provider=f"openrouter/{self._model}",
+            provider=f"openrouter/{active_model}",
             cost_usd=cost_usd,
         )
 
@@ -376,7 +493,7 @@ class OpenRouterVideoAdapter:
         t0 = time.monotonic()
         tid = self._thread_id or idempotency_key.split(":", 1)[0] or "default"
         dur = int(payload.duration_s) if payload.duration_s is not None else _DEFAULT_DURATION_S
-        res = payload.resolution if payload.resolution in {"720p", "1080p"} else _DEFAULT_RESOLUTION
+        res = _normalize_resolution(payload.resolution)
 
         try:
             asset = await self.generate_video(

@@ -1,4 +1,5 @@
-<!-- Doc version: 1.4 · Last updated: 2026-05-07 · Status: Implementation-ready (Phase 1) · Owner: Lead Engineer · Source of truth: PRD v1.4 + HLD v1.2 + Pipeline Spec v1.1 + Feature Spec v1.1 + UI Spec v1.1 + Standards v1.2 + Contract Spec v1.2 + Prompt Catalog v1.2 + Test Plan v1.2 -->
+<!-- Doc version: 2.0 · Last updated: 2026-12-22 · Status: Living (Append-only Ledger) · Owner: Lead Engineer · Source of truth: PRD v2.0 + HLD v2.0 + Pipeline Spec v2.0 + Feature Spec v2.0 + UI Spec v2.0 + Standards v2.0 + Contract Spec v2.0 + Prompt Catalog v2.0 + Test Plan v2.0 -->
+<!-- v2.0 changelog: Clarified inline single-file ADR storage (all ADRs live in docs/10_architecture_decision_records.md; no docs/adr/ directory or scripts/adr_lint.py exists); synced §8 Index Table with previously omitted ADR-0022, ADR-0035, ADR-0036, ADR-0037, ADR-0038 and updated Superseded statuses while keeping all historical accepted ADR bodies immutable; appended ADR-0040 (Python 3.14.11 + uv 0.14.0+), ADR-0041 (100% X-Only Scope), ADR-0042 (FastAPI + React 19 Hybrid X Studio on :8000), ADR-0043 (Dual-Provider OpenRouter + Direct Gemini API, Gemini 4 Neon with Default Max Thinking Level, Nano Banana 3, Google Gemini Omni 1.2 Flash Video, Dynamic Model Catalog), and ADR-0044 (Persistent SQLite $5.00 Global Budget Guard & AsyncSqliteSaver WAL Checkpointer). -->
 <!-- v1.4 changelog: New **ADR-0032** records dual formatter strategy (ruff-format + black with code restructuring guidelines). New **ADR-0033** records phase-gated CI pipeline scope (Phase 0 implements 9 of Doc #12 §16's 17 gates, 1 of Doc #9 §21's 5 workflows). -->
 <!-- v1.3 changelog: New **ADR-0030** amends ADR-0018 minimum uv version from 0.4+ to 0.11.10+ (required for Python 3.13.13 support). New **ADR-0031** records src-layout + 5-layer import-linter architecture enforced from TASK-001. Removed MIT License — project is proprietary. -->
 <!-- v1.2 changelog: ADR-0001 amended (LangGraph baseline 0.6+ → 1.1+); new **ADR-0029** records the 0.6 → 1.1 baseline upgrade with rollback plan. -->
@@ -60,11 +61,11 @@ draft (PR) ──► Proposed ──► (review ≤ 7 days) ──► Accepted
                                                      └──► Superseded  (replaced by new ADR-NNNN)
 ```
 
-1. **Draft.** Author copies `Appendix A` into `docs/adr/NNNN-kebab-title.md`, fills it in, opens a PR titled `adr: ADR-NNNN <title>`.
+1. **Draft.** Author copies `Appendix A` and appends a new `### ADR-NNNN — <Title>` section at the end of `docs/10_architecture_decision_records.md`, adds the corresponding row in §8 Index and §14 Traceability Matrix, and opens a PR titled `docs(adr): ADR-NNNN <title>`.
 2. **Review.** At minimum two reviewers from `CODEOWNERS`: one Architect-track and one Engineer-track. Reviewers MUST challenge at least one of {drivers, alternatives, consequences}. SLA: 7 calendar days.
 3. **Decision meeting** (only if PR comments are not converging within 7 days). Outcome recorded inside the ADR's `Decision Outcome` section.
-4. **Merge.** On approval, status flips `Proposed → Accepted` and the ADR becomes immutable. Filename is frozen. Number is frozen.
-5. **Living index update.** Pre-commit hook regenerates §8 of this document from the `docs/adr/` directory (see §12).
+4. **Merge.** On approval, status flips `Proposed → Accepted` and the ADR body becomes immutable. The number is frozen.
+5. **Living index update.** The author updates §8 Index and marks any superseded ADR's front-matter `Status:` line (`Superseded by ADR-NNNN`) in the same PR without editing the superseded ADR's body.
 
 #### 2.3 Immutability rule (the hard one)
 After `Accepted`, an ADR's body MUST NOT be edited except to:
@@ -163,29 +164,26 @@ Every ADR uses **exactly** the following sections, in this order:
 ### 5. Numbering, Filenames & Storage Layout
 
 #### 5.1 Storage
-```
+All Architecture Decision Records live **inline inside this single authoritative file**:
+
+```text
 docs/
-└── adr/
-    ├── 0001-langgraph-as-orchestrator.md
-    ├── 0002-deterministic-supervisor-router.md
-    ├── 0003-chroma-as-mvp-vector-store.md
-    ├── ...
-    └── _template.md             # blank MADR 4.0 template (Appendix A)
+└── 10_architecture_decision_records.md   # Authoritative inline ledger + §8 Index + Appendix A template
 ```
 
-This index document (`docs/10_architecture_decision_records.md`) is the *human entry point*; the authoritative ADRs live as one-file-per-decision under `docs/adr/`.
+> **Storage Note (v2.0 reconciliation):** Early design drafts anticipated splitting ADRs into per-file Markdown records under `docs/adr/NNNN-*.md` managed by `scripts/adr_lint.py` / `scripts/adr_next_number.py`. Neither `docs/adr/` nor those helper scripts exist in the repository; every ADR from `ADR-0001` through `ADR-0044` is stored inline in `docs/10_architecture_decision_records.md` for single-file searchability and atomic PR review.
 
-#### 5.2 Filename
-`NNNN-kebab-case-title.md` where `NNNN` is the **zero-padded 4-digit** decision number, monotonically assigned at PR open time. Numbers are **never reused**, even if an ADR is rejected.
+#### 5.2 Heading format
+`### ADR-NNNN — <Title>` (or `#### ADR-NNNN — <Title>` in §9) where `NNNN` is the **zero-padded 4-digit** decision number, monotonically assigned at PR open time. Numbers are **never reused**, even if an ADR is rejected.
 
 #### 5.3 Number assignment
-A pre-commit hook (`scripts/adr-next-number.py`, see Appendix B) computes the next number atomically by scanning `docs/adr/[0-9][0-9][0-9][0-9]-*.md`. Race conditions are resolved by the reviewer who merges later: their PR is rebased and renumbered.
+Authors pick the next unused integer above the highest row in §8 Index. Race conditions between concurrent PRs are resolved by the PR that merges second rebasing and incrementing its number.
 
 ---
 
 ### 6. Cross-Referencing Conventions
 
-- **Within ADRs:** `ADR-0007` (uppercase, dash, zero-padded). Renders as a Markdown link to `docs/adr/0007-*.md` via the `mkdocs-adr` plugin or plain GitHub linking.
+- **Within ADRs:** `ADR-0007` (uppercase, dash, zero-padded), resolving to its section heading in `docs/10_architecture_decision_records.md`.
 - **From design docs:** Always reference both number and short title on first mention: `ADR-0003 (Chroma as MVP vector store)`.
 - **From code:** Permitted in module docstrings only, of the form `# See ADR-0007.` Never in inline code where it could rot.
 - **From commit messages:** Conventional Commits scope = `adr` for new/superseding ADRs; trailer `Refs: ADR-NNNN` for code that implements an ADR.
@@ -207,44 +205,54 @@ The `Reversibility` field is **mandatory** in every ADR.
 
 ### 8. ADR Index (master table)
 
-The table below is the **authoritative living index** for the ADRs that exist at the time of this document's v1.0 release. New ADRs are appended in numeric order; the pre-commit hook in §12 keeps this table in sync with `docs/adr/`.
+The table below is the **authoritative living index** for all accepted and superseded ADRs recorded inline in `docs/10_architecture_decision_records.md`. New ADRs are appended in numeric order alongside their §8 row.
 
-| # | Title                                                                                             | Status | Date | Reversibility | PRD Anchor(s) | Supersedes | Superseded by |
-|---|---------------------------------------------------------------------------------------------------|--------|------|----------------|----------------|------------|----------------|
-| 0001 | LangGraph as the orchestration framework                                                          | Accepted | 2026-05-04 | Type-1 | §High-Level Architecture, §Tech Stack | — | — |
-| 0002 | Deterministic Supervisor router with LLM fallback                                                 | Accepted | 2026-05-04 | Type-1 | §Supervisor Design | — | — |
-| 0003 | Chroma as MVP vector store, Pinecone path documented                                              | Accepted | 2026-05-04 | Type-2 | §Memory Layer | — | — |
-| 0004 | CLIP cosine ≥ 0.85 as style-consistency gate                                                      | Accepted | 2026-05-04 | Type-1 | §Evaluation Strategy, US-03 | — | — |
-| 0005 | Python 3.13.13 enforced project-wide                                                                 | Accepted | 2026-05-04 | Type-1 | Doc #6 §3 | — | — |
-| 0006 | Pydantic v2 strict-mode as the universal contract layer                                           | Accepted | 2026-05-04 | Type-1 | §Data Models & Schemas | — | — |
-| 0007 | Cycle Bounds 3 / 2 / 5 / 2 with single-writer `iteration_count`                                   | Accepted | 2026-05-04 | Type-1 | §Cycle Bounds | — | — |
-| 0008 | LangGraph SqliteSaver (MVP) → Postgres (prod) checkpointing                                       | Accepted | 2026-05-04 | Type-2 | §Data Models & Schemas (reducer notes) | — | — |
-| 0009 | OpenRouter primary + LiteLLM fallback chain Grok-4 → Claude Opus → Zhipu GLM → MiniMax → DeepSeek | Accepted | 2026-05-04 | Type-2 | §Error Handling & Resilience, §Core Mechanisms | — | ADR-0039 (chain order) |
-| 0010 | Claude Opus as default model for Critic, Safety, Supervisor (high-stakes)                         | Accepted | 2026-05-04 | Type-2 | §Core Mechanisms (Model Routing) | — | ADR-0039 (default model) |
-| 0011 | No-auto-publish + 30/60/120 min escalation ladder                                                 | Accepted | 2026-05-04 | Type-1 | §Human Checkpoint & Supervisor Resilience, US-04 | — | — |
-| 0012 | Hard cost cap $20/campaign, warn at 80 %                                                          | Accepted | 2026-05-04 | Type-2 | §NFRs, §Per-Piece Cost Model | — | — |
-| 0013 | Idempotency key `f"{thread_id}:{stage}:{iteration_count[stage]}"` for every external side effect  | Accepted | 2026-05-04 | Type-1 | §Error Handling & Resilience | — | — |
-| 0014 | Pre-Supervisor injection-guard layer (Llama-Guard style + regex blocklist)                        | Accepted | 2026-05-04 | Type-1 | §Security & Prompt-Injection Defense | — | — |
-| 0015 | Streamlit as MVP frontend; React/Next.js deferred to Phase 3                                      | Accepted | 2026-05-04 | Type-2 | §Tech Stack | — | — |
-| 0016 | YAML + Jinja2 prompt library under `/prompts/v{MAJOR}.{MINOR}/` (no inline strings)               | Accepted | 2026-05-04 | Type-1 | §Prompt Strategy & Library | — | — |
-| 0017 | Critic rubric weights frozen at 25 / 20 / 20 / 15 / 10 / 5 / 5                                    | Accepted | 2026-05-04 | Type-1 | §Quality Critic Rubric | — | — |
-| 0018 | `uv` as the canonical Python package manager                                                      | Accepted | 2026-05-04 | Type-2 | Doc #6 §4 | — | — |
-| 0019 | Self-hosted Langfuse with PII redaction + 10 % prod sampling                                      | Accepted | 2026-05-04 | Type-2 | §Observability | — | — |
-| 0020 | Docker Compose for MVP; Kubernetes optional > 50 daily runs                                       | Accepted | 2026-05-04 | Type-2 | §Tech Stack, §NFRs (Scalability) | — | — |
-| 0027 | WeChat publish-gate authority: `SafetyOutput.wechat_policy_safe` is authoritative; `WriterOutput.wechat.censorship_safe` is advisory | Accepted | 2026-05-05 | Type-1 | §Safety & Content Moderation, §Publishing Gate | — | — |
-| 0029 | LangGraph baseline upgrade 0.6 → 1.1 (the 2026 stable line)                                        | Accepted | 2026-05-06 | Type-2 | §Tech Stack & Dependencies, §High-Level Architecture | — | — |
-| 0030 | `uv` minimum version 0.11.10+ for Python 3.13.13 support                                          | Accepted | 2026-05-07 | Type-2 | Doc #6 §4 | ADR-0018 | — |
-| 0031 | `src/` layout + 5-layer import-linter architecture                                                 | Accepted | 2026-05-07 | Type-1 | Doc #6 §5, HLD §4.2 | — | — |
-| 0032 | Dual formatter strategy: ruff-format + black with code restructuring                               | Accepted | 2026-05-07 | Type-2 | Doc #6 §7, §15 | — | — |
-| 0033 | Phase-gated CI pipeline scope (Phase 0 minimal subset of Doc #12 §16 full 17-gate spec)             | Accepted | 2026-05-07 | Type-2 | Doc #6 §19, Doc #9 §21, Doc #12 §16 | — | — |
-| 0034 | CVE-driven dependency upgrade: langgraph-checkpoint 2.1.2 → 4.0.3, langgraph-checkpoint-sqlite 2.0.11 → 3.0.3 | Accepted | 2026-05-07 | Type-2 | §Tech Stack & Dependencies | ADR-0029 | — |
-| 0039 | Model migration: all agents → Claude Fable 5; LLM fallback chain Claude Fable 5 → Grok 4.3 → Zhipu GLM 5.2 → DeepSeek V4 | Accepted | 2026-06-20 | Type-2 | §Error Handling & Resilience, §Core Mechanisms (Model Routing) | ADR-0009, ADR-0010 | — |
+| # | Title | Status | Date | Reversibility | PRD Anchor(s) | Supersedes | Superseded by |
+|---|-------|--------|------|---------------|---------------|------------|---------------|
+| 0001 | LangGraph as the orchestration framework | Accepted | 2026-05-04 | Type-1 | §High-Level Architecture, §Tech Stack | — | — |
+| 0002 | Deterministic Supervisor router with LLM fallback | Accepted | 2026-05-04 | Type-1 | §Supervisor Design | — | — |
+| 0003 | Chroma as MVP vector store, Pinecone path documented | Accepted | 2026-05-04 | Type-2 | §Memory Layer | — | — |
+| 0004 | CLIP cosine ≥ 0.85 as style-consistency gate | Accepted | 2026-05-04 | Type-1 | §Evaluation Strategy, US-03 | — | — |
+| 0005 | Python 3.13.13 enforced project-wide | Superseded by ADR-0040 | 2026-05-04 | Type-1 | Doc #6 §3 | — | ADR-0040 |
+| 0006 | Pydantic v2 strict-mode as the universal contract layer | Accepted | 2026-05-04 | Type-1 | §Data Models & Schemas | — | — |
+| 0007 | Cycle Bounds 3 / 2 / 5 / 2 with single-writer `iteration_count` | Accepted | 2026-05-04 | Type-1 | §Cycle Bounds | — | — |
+| 0008 | LangGraph SqliteSaver (MVP) → Postgres (prod) checkpointing | Accepted (amended by ADR-0044) | 2026-05-04 | Type-2 | §Data Models & Schemas (reducer notes) | — | ADR-0044 (amended) |
+| 0009 | OpenRouter primary + LiteLLM fallback chain (historical 5-vendor chain) | Superseded by ADR-0043 | 2026-05-04 | Type-2 | §Error Handling & Resilience, §Core Mechanisms | — | ADR-0039, ADR-0043 |
+| 0010 | High-stakes default model routing for Critic, Safety, Supervisor | Superseded by ADR-0043 | 2026-05-04 | Type-2 | §Core Mechanisms (Model Routing) | — | ADR-0039, ADR-0043 |
+| 0011 | No-auto-publish + 30/60/120 min escalation ladder | Accepted | 2026-05-04 | Type-1 | §Human Checkpoint & Supervisor Resilience, US-04 | — | — |
+| 0012 | Hard cost cap per campaign (historical $20 cap), warn at 80 % | Superseded by ADR-0044 | 2026-05-04 | Type-2 | §NFRs, §Per-Piece Cost Model | — | ADR-0044 |
+| 0013 | Idempotency key `f"{thread_id}:{stage}:{iteration_count[stage]}"` for every external side effect | Accepted | 2026-05-04 | Type-1 | §Error Handling & Resilience | — | — |
+| 0014 | Pre-Supervisor injection-guard layer (classifier + regex blocklist) | Accepted | 2026-05-04 | Type-1 | §Security & Prompt-Injection Defense | — | — |
+| 0015 | Legacy MVP frontend choice; SPA deferred to Phase 3 | Superseded by ADR-0042 | 2026-05-04 | Type-2 | §Tech Stack | — | ADR-0042 |
+| 0016 | YAML + Jinja2 prompt library under `/prompts/v{MAJOR}.{MINOR}/` (no inline strings) | Accepted | 2026-05-04 | Type-1 | §Prompt Strategy & Library | — | — |
+| 0017 | Critic rubric weights frozen at 25 / 20 / 20 / 15 / 10 / 5 / 5 | Accepted | 2026-05-04 | Type-1 | §Quality Critic Rubric | — | — |
+| 0018 | `uv` as the canonical Python package manager | Accepted | 2026-05-04 | Type-2 | Doc #6 §4 | — | — |
+| 0019 | Self-hosted Langfuse with PII redaction + 10 % prod sampling | Accepted | 2026-05-04 | Type-2 | §Observability | — | — |
+| 0020 | Docker Compose for MVP; Kubernetes optional > 50 daily runs | Accepted | 2026-05-04 | Type-2 | §Tech Stack, §NFRs (Scalability) | — | — |
+| 0022 | CN toxicity classifier: hybrid keyword + local model | Superseded by ADR-0041 | 2026-06-19 | Type-2 | §Open Questions (CN classifier) | — | ADR-0041 |
+| 0027 | Historical CN platform publish-gate authority | Superseded by ADR-0041 | 2026-05-05 | Type-1 | §Safety & Content Moderation, §Publishing Gate | — | ADR-0041 |
+| 0029 | LangGraph baseline upgrade 0.6 → 1.1 (the 2026 stable line) | Accepted | 2026-05-06 | Type-2 | §Tech Stack & Dependencies, §High-Level Architecture | — | — |
+| 0030 | `uv` minimum version 0.11.10+ (historical Python 3.13 pin) | Superseded by ADR-0040 | 2026-05-07 | Type-2 | Doc #6 §4 | ADR-0018 (amended) | ADR-0040 |
+| 0031 | `src/` layout + 5-layer import-linter architecture | Accepted | 2026-05-07 | Type-1 | Doc #6 §5, HLD §4.2 | — | — |
+| 0032 | Dual formatter strategy: ruff-format + black with code restructuring | Accepted | 2026-05-07 | Type-2 | Doc #6 §7, §15 | — | — |
+| 0033 | Phase-gated CI pipeline scope (foundational subset in `.github/workflows/pr.yml`) | Accepted | 2026-05-07 | Type-2 | Doc #6 §19, Doc #9 §17, Doc #12 §16 | — | — |
+| 0034 | CVE-driven dependency upgrade: langgraph-checkpoint 2.1.2 → 4.0.3, langgraph-checkpoint-sqlite 2.0.11 → 3.0.3 | Accepted | 2026-05-07 | Type-2 | §Tech Stack & Dependencies | ADR-0029 (amended) | — |
+| 0035 | User-selectable diffusion model adapter protocol | Superseded by ADR-0043 | 2026-06-19 | Type-2 | §Tech Stack, §Core Mechanisms, US-03 | ADR-0021 | ADR-0043 |
+| 0036 | `XSearchTool` egress proxy support (`HTTPS_PROXY` + `NO_PROXY`) | Accepted | 2026-06-20 | Type-2 | §Scout Agent, §Researcher Agent | — | — |
+| 0037 | Offline deterministic ChromaStore embedder (`_offline_embed`) | Accepted | 2026-06-20 | Type-2 | §Memory Layer | — | — |
+| 0038 | X API v2 query sanitisation layer (`sanitise_x_query`) | Accepted | 2026-06-20 | Type-1 | §Scout Agent, §Researcher Agent | — | — |
+| 0039 | Historical 4-model fallback chain migration | Superseded by ADR-0043 | 2026-06-20 | Type-2 | §Error Handling & Resilience, §Core Mechanisms | ADR-0009, ADR-0010 | ADR-0043 |
+| 0040 | Python 3.14.11 & `uv 0.14.0+` Runtime Baseline | Accepted | 2026-12-22 | Type-1 | Doc #6 §3–§4, CI Toolchain | ADR-0005, ADR-0030 | — |
+| 0041 | 100% X-Only Platform Scope Simplification | Accepted | 2026-12-22 | Type-1 | PRD Scope, §Safety, §Publisher | ADR-0022, ADR-0027 | — |
+| 0042 | FastAPI + React 19 / TypeScript / Vite / Tailwind CSS v4 Hybrid X Studio on `:8000` | Accepted | 2026-12-22 | Type-2 | §Tech Stack, Doc #5 UI/UX | ADR-0015, ADR-0028 | — |
+| 0043 | Dual-Provider Architecture (OpenRouter + Direct Google Gemini API), Unified Gemini 4 Neon with Default Maximum Thinking Level (`"max"`), Nano Banana 3 Images, Google Gemini Omni 1.2 Flash Video, and Dynamic Live Model Catalog | Accepted | 2026-12-22 | Type-2 | §Core Mechanisms, §Visual Artist, §Error Handling | ADR-0009, ADR-0010, ADR-0035, ADR-0039 | — |
+| 0044 | Persistent SQLite Global `$5.00` Budget Guard (`cost_ledger.sqlite`) & `AsyncSqliteSaver` WAL Checkpointer | Accepted | 2026-12-22 | Type-2 | §NFRs (Cost Control), §Data Models & Schemas | ADR-0012 (supersedes), ADR-0008 (amends) | — |
 
 ---
 
 ### 9. Initial ADRs (ADR-0001 … ADR-0020)
 
-The following short, permanent records capture the *initial* set of architectural decisions taken at PRD v1.3 sign-off. Each is reproduced here for reading convenience; the canonical, immutable copy lives at `docs/adr/NNNN-*.md`. Bodies have been compressed to one page each per the MADR 4.0 "succinct mode" (May 2026).
+The following short, permanent records capture the *initial* set of architectural decisions taken at PRD v1.3 sign-off. Every ADR in this repository lives inline in `docs/10_architecture_decision_records.md`. Bodies have been compressed to one page each per the MADR 4.0 "succinct mode" (May 2026) and remain immutable once accepted.
 
 ---
 
@@ -360,7 +368,7 @@ The following short, permanent records capture the *initial* set of architectura
 
 #### ADR-0005 — Python 3.13.13 enforced project-wide
 
-- **Status:** Accepted · **Reversibility:** Type-1
+- **Status:** Superseded by ADR-0040 · **Reversibility:** Type-1
 - **PRD Anchors:** Doc #6 §3 (Python Version Enforcement)
 - **Feature/AT IDs:** R-VER (Doc #6), AT-005
 
@@ -420,7 +428,7 @@ The following short, permanent records capture the *initial* set of architectura
 
 #### ADR-0008 — LangGraph SqliteSaver (MVP) → Postgres (prod) checkpointing
 
-- **Status:** Accepted · **Reversibility:** Type-2
+- **Status:** Accepted (amended by ADR-0044) · **Reversibility:** Type-2
 - **PRD Anchors:** §Data Models & Schemas (reducer notes), §NFRs
 
 **Context.** Need persistent checkpoints to survive crashes and to support replay (Doc #3 §8).
@@ -435,7 +443,7 @@ The following short, permanent records capture the *initial* set of architectura
 
 #### ADR-0009 — OpenRouter primary + LiteLLM fallback chain Grok-4 → Claude Opus → Zhipu GLM → MiniMax → DeepSeek
 
-- **Status:** Accepted · **Reversibility:** Type-2
+- **Status:** Superseded by ADR-0039, ADR-0043 · **Reversibility:** Type-2
 - **PRD Anchors:** §Error Handling & Resilience, §Core Mechanisms
 
 **Context.** Resilience to provider outages, rate limits, and cost spikes requires a typed, deterministic fallback chain (Doc #7 §20).
@@ -450,7 +458,7 @@ The following short, permanent records capture the *initial* set of architectura
 
 #### ADR-0010 — Claude Opus as default model for Critic, Safety, Supervisor (high-stakes)
 
-- **Status:** Accepted · **Reversibility:** Type-2
+- **Status:** Superseded by ADR-0039, ADR-0043 · **Reversibility:** Type-2
 - **PRD Anchors:** §Core Mechanisms (Model Routing)
 
 **Context.** High-stakes nodes need the strongest reasoning + safety alignment; cost is justified given they run ≤ 1× per cycle.
@@ -481,7 +489,7 @@ The following short, permanent records capture the *initial* set of architectura
 
 #### ADR-0012 — Hard cost cap $20 / campaign with 80 % warning
 
-- **Status:** Accepted · **Reversibility:** Type-2
+- **Status:** Superseded by ADR-0044 · **Reversibility:** Type-2
 - **PRD Anchors:** §NFRs (Cost Control), §Per-Piece Cost Model
 - **Feature/AT IDs:** BR-08, AT-105
 
@@ -529,7 +537,7 @@ The following short, permanent records capture the *initial* set of architectura
 
 #### ADR-0015 — Streamlit as MVP frontend; React/Next.js deferred to Phase 3
 
-- **Status:** Accepted · **Reversibility:** Type-2
+- **Status:** Superseded by ADR-0042 · **Reversibility:** Type-2
 - **PRD Anchors:** §Tech Stack
 - **Feature/AT IDs:** Doc #5 §18
 
@@ -622,7 +630,7 @@ The following short, permanent records capture the *initial* set of architectura
 
 #### ADR-0030 — `uv` minimum version 0.11.10+ for Python 3.13.13 support
 
-- **Status:** Accepted · **Date:** 2026-05-07 · **Reversibility:** Type-2
+- **Status:** Superseded by ADR-0040 · **Date:** 2026-05-07 · **Reversibility:** Type-2
 - **Amends:** ADR-0018 (which stated "`uv` 0.4+ replaces pip/poetry")
 - **PRD Anchors:** Doc #6 §4, Doc #6 §3 (Python 3.13.13 enforcement)
 - **Feature/AT IDs:** AT-005 (toolchain version assertion)
@@ -787,48 +795,49 @@ These are tracked as `Proposed` ADRs (or PRD Open Questions) to be resolved duri
 
 | Tentative # | Working title                                                      | Phase target | Linked PRD Open Question |
 |-------------|--------------------------------------------------------------------|--------------|---------------------------|
-| ~~ADR-0021~~ | ~~Final video provider mix (Grok Imagine vs MiniMax pricing/quality)~~ | **Superseded by ADR-0035** | ~~"Final video provider mix"~~ |
-| ADR-0022 | CN toxicity classifier: hybrid keyword + local model (ACCEPTED 2026-06-19) | Phase 2 | "CN toxicity classifier" |
-| ADR-0023 | Async "notify when ready" UX for video latency                     | Phase 2 | "Video latency budget" |
-| ADR-0024 | Pinecone migration trigger threshold (collection size / QPS)       | When daily runs > 30 | "Pinecone migration trigger" |
-| ADR-0025 | DINOv2 vs CLIP for style consistency (re-evaluation)               | Phase 3 | (internal) |
-| ADR-0026 | Free-threaded Python 3.13 GIL mode for Phase 3 perf                | Phase 3 | (internal) |
-| ADR-0028 | Move from Streamlit → Next.js (frontend re-platform)               | Phase 3 (conditional) | (internal) |
+| ~~ADR-0021~~ | ~~Final video provider mix~~ | **Superseded by ADR-0035, ADR-0043** | Resolved |
+| ~~ADR-0022~~ | ~~CN toxicity classifier: hybrid keyword + local model~~ | **Superseded by ADR-0041** | Obsolete (X-only) |
+| ADR-0023 | Async "notify when ready" UX for video latency | Phase 2 | Handled via FastAPI WebSocket streaming (ADR-0042) |
+| ADR-0024 | Pinecone migration trigger threshold (collection size / QPS) | When daily runs > 30 | "Pinecone migration trigger" |
+| ADR-0025 | DINOv2 vs CLIP for style consistency (re-evaluation) | Phase 3 | (internal) |
+| ADR-0026 | Free-threaded Python GIL mode evaluation (Python 3.14+ per ADR-0040) | Phase 3 | (internal) |
+| ~~ADR-0028~~ | ~~Frontend re-platform~~ | **Superseded by ADR-0042** | Delivered as FastAPI + React 19 Hybrid X Studio |
 
 ---
 
 ### 11. Superseded & Rejected Records
 
-At v1.0 release, **none**. This section will list the immutable supersession chain as decisions evolve, e.g.:
+Active supersession chains preserved inline (historical accepted bodies remain unmodified):
 
-```
-ADR-0004 (CLIP ≥ 0.85)
-   └── superseded by ADR-0033 (DINOv2 + CLIP composite score) — 2026-09-12
-```
+```text
+ADR-0005 / ADR-0030 (Python & uv baseline)
+   └── superseded by ADR-0040 (Python 3.14.11 & uv 0.14.0+ baseline) — 2026-12-22
 
-A `Rejected` example we explicitly preserve (negative knowledge) is the **0.92 CLIP threshold** carried in earlier PRD drafts; PRD v1.3 authoritatively supersedes it with 0.85 (calibrated). When the corresponding ADR-0028 (proposed) records this rejection formally, it will be filed here.
+ADR-0022 / ADR-0027 (multi-platform CN safety & publish gate)
+   └── superseded by ADR-0041 (100% X-Only Platform Scope) — 2026-12-22
+
+ADR-0015 / ADR-0028 (legacy MVP UI & deferred SPA)
+   └── superseded by ADR-0042 (FastAPI + React 19 Hybrid X Studio on :8000) — 2026-12-22
+
+ADR-0009 / ADR-0010 / ADR-0035 / ADR-0039 (historical model routing & diffusion adapters)
+   └── superseded by ADR-0043 (Dual-Provider OpenRouter + Direct Gemini API, Gemini 4 Neon Max Thinking, Nano Banana 3, Google Gemini Omni 1.2 Flash Video, Dynamic Model Catalog) — 2026-12-22
+
+ADR-0012 (historical campaign cost cap) & ADR-0008 (sync checkpointer)
+   └── superseded/amended by ADR-0044 (Persistent SQLite Global $5.00 Budget Guard & AsyncSqliteSaver WAL) — 2026-12-22
+```
 
 ---
 
 ### 12. Tooling, Linting & CI Enforcement
 
-#### 12.1 Pre-commit hooks
-| Hook | Purpose |
-|------|---------|
-| `adr-filename-format` | Enforces `NNNN-kebab.md` filename. |
-| `adr-frontmatter-required` | Verifies all mandatory fields (Status/Date/Reversibility/PRD Anchors). |
-| `adr-immutability` | Rejects edits to the body of an `Accepted` ADR (compare against `git show HEAD:` after rename detection). |
-| `adr-index-sync` | Regenerates §8 of this doc from `docs/adr/`. Fails if drift detected. |
-| `adr-link-check` | Verifies every `ADR-NNNN` reference resolves. |
-| `adr-supersedes-bidirectional` | If ADR-A says "Superseded by ADR-B", then ADR-B MUST say "Supersedes ADR-A". |
+#### 12.1 Current enforcement
+Because all ADRs live inline in `docs/10_architecture_decision_records.md` (no `docs/adr/` directory or `scripts/adr_lint.py` scripts exist), ADR governance is enforced through:
+- **PR code review** verifying that accepted historical ADR bodies are never rewritten (only front-matter status notes updated when superseded) and that §8 Index and §14 Traceability Matrix remain in sync.
+- **Repository release-readiness test (`tests/unit/test_release_readiness.py`)** asserting `docs/10_architecture_decision_records.md` exists.
+- **Pre-commit hygiene hooks** (`trailing-whitespace`, `end-of-file-fixer`, `check-merge-conflict`, `detect-secrets`).
 
-#### 12.2 CI gates
-- `adr-immutability` runs on every PR (`docs/adr/**`).
-- `adr-index-sync` is verified on every push to `master`.
-- A nightly job `adr-stale-check` flags any `Proposed` ADR older than 7 days for reviewer ping.
-
-#### 12.3 IDE integration
-- A `.idea/fileTemplates/ADR.md` JetBrains template is provided so `New → ADR` produces a pre-numbered MADR 4.0 skeleton.
+#### 12.2 Future Phase-3 automation (Not Yet Implemented)
+Automated Markdown AST immutability checking and index regeneration scripts remain optional Phase-3 developer-experience tooling if the ledger grows beyond inline management.
 
 ---
 
@@ -873,12 +882,23 @@ A `Rejected` example we explicitly preserve (negative knowledge) is the **0.92 C
 | 0032 | Dual formatter: ruff-format + black                                                                                         | Doc #6 §7, §15 | Doc #6 §7, §15, App C | TASK-002, R-HOOK-01..03 |
 | 0033 | Phase-gated CI pipeline scope                                                                                               | Doc #6 §19, Doc #9 §21 | Doc #6 §19, Doc #9 §21, Doc #12 §16 | TASK-002, R-CI-01..05 |
 | 0034 | CVE-driven dependency upgrade: langgraph-checkpoint 2.1.2 → 4.0.3, langgraph-checkpoint-sqlite 2.0.11 → 3.0.3              | §Tech Stack & Dependencies | Doc #6 App B; ADR-0029 (amended) | TASK-002, pip-audit gate |
+| 0022 | Hybrid CN toxicity classifier (superseded by ADR-0041) | §Open Questions | Doc #12 (historical) | F-09 (retired) |
+| 0035 | Pluggable diffusion model adapter (superseded by ADR-0043) | §Visual Artist, US-03 | Doc #7, Doc #8 | F-03, AT-026..038 |
+| 0036 | `XSearchTool` egress proxy (`HTTPS_PROXY` + `NO_PROXY`) | §Scout, §Researcher | Doc #11, `docs/notes/x-api-firewall-block.md` | F-01, F-02 |
+| 0037 | Offline deterministic ChromaStore embedder | §Memory Layer | Doc #2, Doc #11 | F-11 |
+| 0038 | X API v2 query sanitisation (`sanitise_x_query`) | §Scout, §Researcher | Doc #3, Doc #7 | F-01, F-02 |
+| 0039 | Historical 4-model fallback chain (superseded by ADR-0043) | §Model Routing | Doc #8, `config/models.yaml` | AT-080, AT-090 |
+| 0040 | Python 3.14.11 & `uv 0.14.0+` runtime baseline | Doc #6 §3–§4, CI Toolchain | Doc #6, Doc #9, Doc #11 | `.github/workflows/pr.yml`, `tests/meta/test_ci_config.py` |
+| 0041 | 100% X-only platform scope simplification | PRD Scope, §Safety, §Publisher | Docs #1–#13 | `tests/unit/models/`, `tests/unit/agents/` |
+| 0042 | FastAPI + React 19/TS/Vite/Tailwind Hybrid X Studio on `:8000` | §Tech Stack, Doc #5 UI/UX | Doc #5, Doc #7, Doc #11 | `tests/unit/web/test_web_api.py`, `tests/ui/test_studio_*.py` |
+| 0043 | Dual-Provider (OpenRouter + Direct Gemini API), Gemini 4 Neon Max Thinking, Nano Banana 3, Google Gemini Omni 1.2 Flash Video, Dynamic Model Catalog | §Model Routing, §Visual Artist | Doc #2, Doc #7, Doc #8, Doc #11, Doc #12, Doc #13 | `tests/unit/llm/`, `tests/unit/tools/`, `tests/e2e/test_live_openrouter.py` |
+| 0044 | Persistent SQLite `$5.00` global budget guard & `AsyncSqliteSaver` WAL checkpointer | §NFRs (Cost), §Checkpointer | Doc #7, Doc #9, Doc #11, Doc #12, Doc #13 | `tests/unit/observability/test_cost*.py`, `tests/integration/test_cost_cap_flow.py`, `tests/unit/graph/test_checkpointer.py` |
 
-**Coverage invariant:** every PRD anchor that drives a binding decision has at least one ADR; every ADR cites at least one PRD anchor; every Phase 1 KPI in PRD §Success Metrics is gated by an ADR (CLIP→0004, cycle time→0007/0008, cost→0012, quality→0017, safety→0014/0011). **Zero orphans at v1.4 (27 accepted ADRs).**
+**Coverage invariant:** every active architectural decision is indexed in §8 and mapped above (**38 recorded ADRs: 27 active/amended + 11 superseded**).
 
 ---
 
-### Appendix A — Blank ADR Template (copy-paste into `docs/adr/NNNN-kebab.md`)
+### Appendix A — Blank ADR Template (append inline to `docs/10_architecture_decision_records.md`)
 
 ```markdown
 # ADR-NNNN — <Title in sentence case>
@@ -935,50 +955,13 @@ A `Rejected` example we explicitly preserve (negative knowledge) is the **0.92 C
 
 ---
 
-### Appendix B — Pre-commit hook & CI script reference
+### Appendix B — Verification Checklist for Inline ADR PRs
 
-```yaml
-# .pre-commit-config.yaml (excerpt)
-- repo: local
-  hooks:
-    - id: adr-filename-format
-      name: ADR filename format
-      entry: python scripts/adr_lint.py --check-filename
-      language: system
-      files: ^docs/adr/.*\.md$
-    - id: adr-frontmatter-required
-      name: ADR frontmatter completeness
-      entry: python scripts/adr_lint.py --check-frontmatter
-      language: system
-      files: ^docs/adr/.*\.md$
-    - id: adr-immutability
-      name: ADR body immutability after Accepted
-      entry: python scripts/adr_lint.py --check-immutability
-      language: system
-      files: ^docs/adr/.*\.md$
-    - id: adr-index-sync
-      name: ADR index ↔ files sync
-      entry: python scripts/adr_index.py --check
-      language: system
-      files: ^docs/(adr/.*\.md|10_architecture_decision_records\.md)$
-    - id: adr-link-check
-      name: ADR cross-link integrity
-      entry: python scripts/adr_lint.py --check-links
-      language: system
-      files: ^docs/.*\.md$
-```
-
-```python
-# scripts/adr_next_number.py (sketch)
-import re, pathlib, sys
-ADR_DIR = pathlib.Path("docs/adr")
-nums = sorted(
-    int(m.group(1))
-    for p in ADR_DIR.glob("[0-9][0-9][0-9][0-9]-*.md")
-    if (m := re.match(r"(\d{4})-", p.name))
-)
-print(f"{(nums[-1] + 1) if nums else 1:04d}")
-```
+Because ADRs are maintained inline in `docs/10_architecture_decision_records.md` (no `scripts/adr_lint.py` exists), reviewers verify these 4 checks on every ADR PR:
+1. **Immutability:** `git diff docs/10_architecture_decision_records.md` modifies ONLY front-matter `Status:` lines on previously accepted ADRs — never their bodies.
+2. **Bidirectional supersession:** every `Supersedes: ADR-NNNN` in a new ADR matches a `Superseded by ADR-MMMM` update in §8 Index and on the superseded ADR's status line.
+3. **Monotonic numbering:** new ADR uses the next unused 4-digit integer with no reused numbers.
+4. **Traceability:** §8 Index and §14 Traceability Matrix include the new ADR row.
 
 ---
 
@@ -1000,7 +983,7 @@ print(f"{(nums[-1] + 1) if nums else 1:04d}")
 
 ### ADR-0035 — User-selectable diffusion model (supersedes ADR-0021)
 
-- **Status:** Accepted · **Date:** 2026-06-19 · **Reversibility:** Type-2
+- **Status:** Superseded by ADR-0043 · **Date:** 2026-06-19 · **Reversibility:** Type-2
 - **Supersedes:** ADR-0021 (Final video provider mix)
 - **PRD Anchors:** §Tech Stack (revised), §Core Mechanisms (revised), US-03
 - **Feature/AT IDs:** F-03, AC-03.1..03.5 (revised), AT-026..AT-038
@@ -1019,7 +1002,7 @@ print(f"{(nums[-1] + 1) if nums else 1:04d}")
 
 ### ADR-0022 — CN toxicity classifier: hybrid keyword + local model (Accepted)
 
-- **Status:** Accepted · **Date:** 2026-06-19 · **Reversibility:** Type-2
+- **Status:** Superseded by ADR-0041 · **Date:** 2026-06-19 · **Reversibility:** Type-2
 - **PRD Anchors:** §WeChat Policy Engine, §Open Questions (CN classifier)
 - **Feature/AT IDs:** F-09, BR-10, AT-107..AT-110
 
@@ -1137,7 +1120,7 @@ pipeline completes through Writer with real tweet data.
 
 ### ADR-0039 — Model migration to Claude Fable 5 + 4-model fallback chain (supersedes ADR-0009, amends ADR-0010)
 
-- **Status:** Accepted · **Date:** 2026-06-20 · **Reversibility:** Type-2
+- **Status:** Superseded by ADR-0043 · **Date:** 2026-06-20 · **Reversibility:** Type-2
 - **Supersedes:** ADR-0009 (fallback chain order); amends ADR-0010 (high-stakes default model)
 - **PRD Anchors:** §Error Handling & Resilience, §Core Mechanisms (Model Routing)
 - **Feature/AT IDs:** AT-080 (chain-order assertion), AT-090 (model-routing matrix)
@@ -1186,3 +1169,122 @@ here because it is coupled to a frozen test and would be a behavioural change.
 **Validation.** `config/models.yaml` per-agent `model` == `anthropic/claude-fable-5`
 for all agents; per-agent `fallback_chain` length == 4 with the order above;
 full test suite green (2258 passed).
+
+---
+
+### ADR-0040 — Python 3.14.11 & `uv 0.14.0+` Runtime Baseline
+
+- **Status:** Accepted · **Date:** 2026-12-22 · **Reversibility:** Type-1
+- **Supersedes:** ADR-0005, ADR-0030
+- **PRD Anchors:** Doc #6 §3–§4 (Runtime & Toolchain Pinning), CI Toolchain
+- **Feature/AT IDs:** `AT-005`, `tests/meta/test_ci_config.py`
+
+**Context.** By December 2026, Python `3.14.11` is the mature production Python release line with full wheel coverage across the entire dependency graph (`langgraph`, `chromadb`, `onnxruntime`, `orjson`, `pydantic`, `fastapi`, `playwright`). Evaluating Python `3.15` revealed two hard upstream binary-wheel blockers: `onnxruntime` (required transitively by `chromadb`) and `orjson` do not yet ship stable Python 3.15 wheels. `uv 0.14.0+` is required to provision and lock Python `3.14.11` cleanly across developer machines and GitHub Actions.
+
+**Decision Drivers.** Modern Python 3.14 performance and typing improvements; zero native-wheel build failures in CI (`uv sync --frozen --all-extras`); strict toolchain parity across `.python-version`, `pyproject.toml`, `.pre-commit-config.yaml`, and `.github/workflows/pr.yml`.
+
+**Considered Options.** (a) Remain on the older Python line (ADR-0005); (b) Upgrade to **Python 3.14.11** with `requires-python = ">=3.14"` and `uv >= 0.14.0`; (c) Jump to Python 3.15 and compile native extensions from source.
+
+**Decision.** **(b)** — standardize on **Python 3.14.11** (`requires-python = ">=3.14"`, `target-version = "py314"` in Ruff/Black, `python_version = "3.14"` in Mypy) and **`uv >= 0.14.0`**. Python 3.15 remains deferred until both `onnxruntime` and `orjson` publish official cp315 wheels.
+
+**Positive Consequences.** 100% prebuilt binary wheel resolution in seconds; modern Python 3.14 syntax and runtime speedups; unified CI and pre-commit toolchain assertion (`sys.version_info[:3] == (3, 14, 11)`).
+**Negative Consequences / Risks.** Any contributor machine running older `uv` must upgrade to `>= 0.14.0` — mitigated by `astral-sh/setup-uv@v5` pinning `0.14.0` in CI and clear quickstart instructions in `README.md` and Doc #11.
+**Validation.** `.github/workflows/pr.yml` asserts exact `(3, 14, 11)`; `uv sync --frozen --all-extras`, `ruff`, `black --target-version py314`, `mypy --strict`, and full `pytest` suite pass green.
+
+---
+
+### ADR-0041 — 100% X-Only Platform Scope Simplification
+
+- **Status:** Accepted · **Date:** 2026-12-22 · **Reversibility:** Type-1
+- **Supersedes:** ADR-0022, ADR-0027
+- **PRD Anchors:** PRD Scope & Core Workflows, §Content Safety, §Publisher
+- **Feature/AT IDs:** `F-04`, `F-09`, `F-10`, `AT-089..AT-110`
+
+**Context.** Supporting multiple divergent publishing ecosystems forced heavyweight dependencies, platform-specific moderation branches, duplicated drafting/formatting prompts, and complex UI workflows that diluted X (Twitter) content craft. The product mission consolidated exclusively onto delivering a best-in-class X content studio supporting single posts (`<= 280` chars) and connected threads (`3–7` tweets, up to 25) with editorial images and synchronized-audio video.
+
+**Decision Drivers.** Single-platform product excellence for X; elimination of dead SDKs, local heavyweight NLP models, and unmaintained platform adapters; slimmer SHA-256 prompt catalog (17 focused YAML files); faster, tighter safety and formatting guarantees.
+
+**Considered Options.** (a) Maintain three separate publishing stacks with conditional feature flags; (b) Simplify to **100% X-only scope** across schemas, prompts, agents, tools, safety, and Studio UI.
+
+**Decision.** **(b)** — constrain `Platform` strictly to `Literal["x"]` in `src/pred17ator/models/writer.py`, streamline `WriterOutput` to `XThreadAdaptation` (`mode ∈ {"single", "thread"}`), focus `SafetyOutput` and `P-21.safety.safety_eval` exclusively on X content safety (`x_policy`, `toxicity`, `bias`, `policy_risk`, `misinformation`, `pii_leak`, `prompt_injection`), retain `XPublisher` (`src/pred17ator/tools/publishing/x.py`) with `dry_run_ok` and live X API v2 dispatch, and remove obsolete third-party platform SDKs and CN-specific toxicity classifiers (superseding ADR-0022 and ADR-0027).
+
+**Positive Consequences.** Dramatically simpler codebase and dependency tree; unified 17-prompt SHA-256-locked catalog; sharp 280-character validation across Writer, Editor, Critic, Publisher, and Studio composer.
+**Negative Consequences / Risks.** Adding a second social platform later requires an explicit new ADR and schema evolution — accepted as intentional focus.
+**Validation.** `tests/unit/models/`, `tests/unit/agents/`, `tests/unit/tools/test_multi_platform_publishers.py`, and `pred17ator doctor` verify X-only contracts cleanly.
+
+---
+
+### ADR-0042 — FastAPI + React 19 / TypeScript / Vite / Tailwind CSS v4 Hybrid X Studio on `:8000`
+
+- **Status:** Accepted · **Date:** 2026-12-22 · **Reversibility:** Type-2
+- **Supersedes:** ADR-0015, ADR-0028
+- **PRD Anchors:** §Tech Stack, Doc #5 UI/UX Design Specifications
+- **Feature/AT IDs:** `F-05`, `F-08`, `tests/unit/web/test_web_api.py`, `tests/ui/test_studio_e2e.py`, `tests/ui/test_studio_human_e2e.py`
+
+**Context.** A script-rerun Python UI framework could not deliver live WebSocket pipeline streaming, instant inline X tweet editing with 250/280-character rings, debounced auto-save, interactive storyboard media regeneration with HTTP `Range` MP4 scrubbing, dynamic provider/model pickers, or clean `?campaign=<id>` URL state persistence.
+
+**Decision Drivers.** Real-time WebSocket responsiveness; single-binary / single-port self-hosted simplicity (`pred17ator serve --host 127.0.0.1 --port 8000`); full offline dependency injection for FastAPI + Playwright E2E testing; typed REST/WebSocket schemas.
+
+**Considered Options.** (a) Continue extending the legacy Python UI; (b) Deploy separate Next.js + Python API servers requiring two runtime processes; (c) Build a **FastAPI `:8000` backend serving a prebuilt React 19 / TypeScript / Vite / Tailwind CSS v4 SPA** (`src/pred17ator/web/` + `frontend/studio/` compiled to `src/pred17ator/web/static/`).
+
+**Decision.** **(c)** — ship the **Hybrid X Studio** powered by FastAPI + Uvicorn + WebSockets on port `:8000` (`pred17ator serve`), serving REST endpoints (`/api/health`, `/api/budget`, `/api/providers/models`, `/api/campaigns/*`, `/api/media/*` with HTTP `Range`, path-traversal guards, and SVG `Content-Security-Policy: sandbox`), HMAC-SHA256 human checkpoint callbacks (`/approve`, `/reject`), WebSocket `/api/campaigns/{thread_id}/stream`, and the static React 19 SPA (`ZenLauncher`, `AnglePicker`, `XThreadComposer`, `StoryboardCanvas`, `CompanionRail`, `PublishModal`, `CampaignSidebar`).
+
+**Positive Consequences.** Single self-hosted server on `:8000`; sub-second UI responsiveness; real Playwright human-mimicking browser E2E tests running hermetically at `$0.00`; clean `import-linter` top layer `pred17ator.web`.
+**Negative Consequences / Risks.** Frontend edits require `npm run build` inside `frontend/studio/` to refresh `src/pred17ator/web/static/` — mitigated by automated Playwright assertions against the built bundle.
+**Validation.** `tests/unit/web/test_web_api.py`, `tests/ui/test_studio_e2e.py`, and `tests/ui/test_studio_human_e2e.py` pass 100% in headless Chromium.
+
+---
+
+### ADR-0043 — Dual-Provider Architecture (OpenRouter + Direct Google Gemini API), Unified Gemini 4 Neon with Default Maximum Thinking Level (`"max"`), Nano Banana 3 Images, Google Gemini Omni 1.2 Flash Video, and Dynamic Live Model Catalog
+
+- **Status:** Accepted · **Date:** 2026-12-22 · **Reversibility:** Type-2
+- **Supersedes:** ADR-0009, ADR-0010, ADR-0035, ADR-0039
+- **PRD Anchors:** §Core Mechanisms (Model Routing), §Visual Artist, §Error Handling & Resilience
+- **Feature/AT IDs:** `F-03`, `F-07`, `F-09`, `tests/unit/llm/`, `tests/unit/tools/`, `tests/e2e/test_live_openrouter.py`
+
+**Context.** Maintaining a fragmented 4–5 vendor LLM text chain created uneven instruction following, JSON schema drift, and multi-vendor key overhead, while locking exclusively to OpenRouter prevented users with a Direct Google Gemini API key from connecting directly to `generativelanguage.googleapis.com`. Additionally, modern reasoning models expose explicit thinking-effort controls, and Google's latest Omni video model (`google/gemini-omni-1.2-flash`, canonical slug `google/gemini-omni-1.2-flash-20261105`) supersedes earlier video models with synchronized native audio and flexible `3..15s` durations across `360p|720p|1080p|4K`.
+
+**Decision Drivers.** Dual-provider flexibility (`openrouter` and direct `gemini`) with zero new runtime SDK dependencies; maximum reasoning quality by default without JSON truncation; latest Google multimodal image and synchronized-audio video models; dynamic live model discovery in Hybrid X Studio; unified cost attribution under the `$5.00` global budget cap.
+
+**Considered Options.** (a) Remain OpenRouter-only with static hardcoded model lists; (b) Add a separate third-party Gemini SDK alongside LiteLLM; (c) Implement a **Dual-Provider architecture** extending `LLMGateway` (LiteLLM `openrouter/` + `gemini/`), lightweight `httpx` Direct Gemini media adapters, **default `"max"` Thinking Level**, **Google Gemini Omni 1.2 Flash** video, and a live **`ModelCatalogService`**.
+
+**Decision.** **(c)**:
+1. **Dual Providers:** Support both OpenRouter (`PRED17_OPENROUTER_API_KEY` / `OPENROUTER_API_KEY` → `openrouter.ai`) and Direct Google Gemini API (`PRED17_GEMINI_API_KEY` / `GEMINI_API_KEY` / `GOOGLE_API_KEY` → `generativelanguage.googleapis.com`), selectable via `PRED17_LLM_PROVIDER` and Hybrid X Studio's ZenLauncher.
+2. **Unified Reasoning Model & Default Maximum Thinking Level:** Standardize reasoning, drafting, critic, and safety agents on **`google/gemini-4-neon`** (OpenRouter) / **`gemini-4-neon`** (Direct Gemini) with `Critic` defaulting to `allow_self_eval=True` (and optional cross-family Critic model override via `config/models.yaml` or Studio picker). Expose `thinking_level ∈ {"minimal", "low", "medium", "high", "xhigh", "max"}` defaulting to **`"max"` ("Maximum")** across both providers:
+   - `"max"` resolves dynamically to `"xhigh"` on `gemini-4-neon`/`hydrogen`, `"high"` on `gemini-4-carbon`/`argon`/`gemini-3*`, and `"max"` via `extra_body={"reasoning": {"effort": "max"}}` on OpenRouter models declaring `"max"`.
+   - When effective thinking is `"xhigh"`/`"max"`, `LLMGateway` automatically bumps `max_tokens >= 16384` and `timeout_s >= 180.0` to prevent reasoning-token truncation, and strips `<thinking>...</thinking>` tags server-side.
+3. **Images & Latest Google Omni Video:**
+   - Images: **`google/gemini-nano-banana-3`** via `OpenRouterImageAdapter` (`openrouter.image`) or `GeminiImageAdapter` (`gemini.image`, `generateContent` `responseModalities: ["TEXT", "IMAGE"]`), with offline `LLMImageAdapter` SVG fallback.
+   - Video: **`google/gemini-omni-1.2-flash`** (`canonical_slug: google/gemini-omni-1.2-flash-20261105`) via `OpenRouterVideoAdapter` (`openrouter.video`) or `GeminiVideoAdapter` (`gemini.video`, Direct Gemini Interactions API `POST /v1beta/interactions` → poll `GET /v1beta/interactions/{id}` → URI download), with local `FFmpegVideoAdapter` fallback. Parameters: `duration_s` `3..15s` (default `4s`), `resolution` `360p|720p|1080p|4K` (default `720p`), `aspect_ratio` `16:9|9:16`, native synchronized audio always on (`generate_audio` omitted). Pricing: `$0.023172/s` (`360p`), `$0.069504/s` (`720p`, ~$0.28 for 4s), `$0.104256/s` (`1080p`), `$0.208512/s` (`4K`).
+4. **Dynamic Live Model Catalog:** `ModelCatalogService` (`src/pred17ator/llm/catalog.py`) powers `GET /api/providers/models?provider=openrouter|gemini&refresh=false` so Studio users can search and pick any live reasoning, image, or video model without code or YAML edits.
+
+**Positive Consequences.** Direct Gemini API removes OpenRouter single-point-of-failure; Maximum Thinking elevates X writing, critique, and safety rigor; Omni 1.2 Flash delivers native-audio video across 4 resolutions; zero extra third-party SDK bloat.
+**Negative Consequences / Risks.** Maximum thinking consumes more output tokens and wall-clock latency — mitigated by automatic `max_tokens >= 16384` / `timeout_s >= 180.0` headroom, user-selectable thinking levels (`minimal..max`), and strict `$5.00` SQLite pre-flight budget enforcement (ADR-0044).
+**Validation.** Unit tests covering Dual-Provider routing, `"max"` effort mapping, `<thinking>` stripping, `ModelCatalogService`, Nano Banana 3, and Omni 1.2 Flash adapters, plus opt-in `@pytest.mark.live_llm` end-to-end verification.
+
+---
+
+### ADR-0044 — Persistent SQLite Global `$5.00` Budget Guard (`cost_ledger.sqlite`) & `AsyncSqliteSaver` WAL Checkpointer
+
+- **Status:** Accepted · **Date:** 2026-12-22 · **Reversibility:** Type-2
+- **Supersedes:** ADR-0012 (supersedes); ADR-0008 (amends)
+- **PRD Anchors:** §NFRs (Cost Control), §Data Models & Schemas (Checkpointer)
+- **Feature/AT IDs:** `BR-09`, `AT-101..AT-103`, `tests/unit/observability/test_cost*.py`, `tests/integration/test_cost_cap_flow.py`, `tests/unit/graph/test_checkpointer.py`
+
+**Context.** Running an external proxy server just to track API spend added unnecessary operational overhead for a self-hosted studio, while an in-memory-only budget counter reset on server restarts. Meanwhile, LangGraph's async execution inside FastAPI required an async SQLite checkpointer (`AsyncSqliteSaver`) with WAL mode enabled to avoid event-loop blocking and database lock errors under concurrent Studio requests. With unified Gemini 4 Neon + Nano Banana 3 + Omni 1.2 Flash pricing (~$0.15–$0.55 per campaign), a strict **`$5.00`** global cumulative cap provides tight, transparent cost safety out of the box.
+
+**Decision Drivers.** Zero-ops self-hosted deployment (no external proxy server required); crash-safe cross-restart cumulative budget enforcement; pre-flight blocking before paid outbound calls; non-blocking async LangGraph checkpointing.
+
+**Considered Options.** (a) Deploy an external proxy server with Redis/Postgres solely for cost capping; (b) Use an in-memory counter per process; (c) Embed a **WAL-mode SQLite cost ledger (`cost_ledger.sqlite`)** in `CostTracker` enforcing a **`$5.00` per-run and global cumulative cap**, paired with **`AsyncSqliteSaver` (WAL mode, `checkpoints.sqlite`)**.
+
+**Decision.** **(c)**:
+1. **`CostTracker` (`src/pred17ator/observability/cost.py`):** Persists every LLM, image, and video call (`thread_id`, `agent`, `model`, `modality`, `cost_usd`, `prompt_tokens`, `completion_tokens`, `latency_ms`, `status`) into `cost_ledger.sqlite` (`PRAGMA journal_mode=WAL`, `busy_timeout=5000`). Enforces a **`$5.00`** default per-run AND global cap (`PRED17_COST_CAP_USD`, `PRED17_GLOBAL_COST_CAP_USD`), fires a one-time warning at `80%` (`$4.00`), executes pre-flight `check_budget(thread_id, estimated_usd)` before outbound API calls, and persists overages before raising `BudgetExceededError` (mapped to HTTP `402 Payment Required` in FastAPI). Exposed via `GET /api/budget` and `pred17ator budget`.
+2. **`AsyncSqliteSaver` WAL Checkpointer (`src/pred17ator/graph/checkpointer.py`):** Amends ADR-0008 so local/single-host runs use `AsyncSqliteSaver` (`aiosqlite` + WAL mode, `checkpoints.sqlite`), retaining the optional `AsyncPostgresSaver` configuration path (`PRED17_CHECKPOINTER__BACKEND=postgres`) for multi-replica Kubernetes deployments.
+
+**Positive Consequences.** Iron-clad `$5.00` global spend ceiling survives restarts with zero external proxy infrastructure; clean async concurrency under FastAPI/Uvicorn; full auditability in SQLite and Studio's Budget Ledger drawer.
+**Negative Consequences / Risks.** SQLite WAL files require single-node PVC storage (`ReadWriteOnce`) — mitigated by optional Postgres backend for multi-node Kubernetes (Phase 3).
+**Validation.** `tests/unit/observability/test_cost.py`, `tests/unit/observability/test_cost_at.py`, `tests/integration/test_cost_cap_flow.py`, `tests/unit/graph/test_checkpointer.py`, and `pred17ator budget` / `GET /api/budget`.
+
+---
+
+*End of Document #10 — Architecture Decision Records v2.0.*

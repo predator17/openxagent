@@ -181,8 +181,10 @@ class TestProductionVisualProvidersConfig:
         by_id = {p.id: p for p in config.providers}
         assert by_id["openrouter.image"].model == "google/gemini-nano-banana-3"
         assert by_id["openrouter.image"].default is True
-        assert by_id["openrouter.video"].model == "google/veo-3.1-lite"
+        assert by_id["openrouter.video"].model == "google/gemini-omni-1.2-flash"
         assert by_id["openrouter.video"].default is True
+        assert by_id["gemini.image"].model == "gemini-nano-banana-3"
+        assert by_id["gemini.video"].model == "gemini-omni-1.2-flash"
         assert "llm.image_gen" in by_id
         assert "ffmpeg.video" in by_id
 

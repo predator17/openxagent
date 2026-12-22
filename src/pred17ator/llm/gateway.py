@@ -1,10 +1,14 @@
-"""LLM Gateway -- OpenRouter primary + LiteLLM fallback chain.
+"""LLM Gateway -- Dual Provider (OpenRouter + Direct Google Gemini API) via LiteLLM.
 
-Single entry point for all LLM calls. Uses LiteLLM for provider-agnostic
-completion with OpenRouter slugs (default ``google/gemini-4-neon``),
-iron-clad pre-flight budget checks, authoritative cost extraction (OpenRouter
-``usage.cost`` -> LiteLLM price map -> verified local table -> fail-safe),
-JSON repair, and structured-output validation.
+Single entry point for all LLM calls. Supports both OpenRouter slugs
+(default ``google/gemini-4-neon``) and Direct Google Gemini API
+(``gemini/gemini-4-neon``), maximum-by-default thinking depth (``"max"`` ->
+``"xhigh"`` on Gemini 4 Neon / Hydrogen, ``"high"`` on Gemini 4 Carbon /
+Gemini 3*, and native ``"max"`` via ``extra_body.reasoning.effort`` on
+OpenRouter models declaring ``"max"``), automatic ``max_tokens`` & timeout
+floor bumping so thinking tokens never starve JSON output, iron-clad
+pre-flight budget checks, authoritative cost extraction, server-side
+``<thinking>`` tag stripping, and structured-output validation.
 
 References: PRD Tech Stack, HLD section 10, ADR-0009, ADR-0010,
 Doc #7 section 20, Doc #9 section 6.
@@ -14,6 +18,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 import math
+import os
 from pathlib import Path
 import re
 import time
@@ -30,34 +35,80 @@ from pred17ator.llm._fallback import (
     classify_litellm_error,
 )
 from pred17ator.llm._gateway_types import (
+    LLMProvider,
     LLMRequest,
     LLMResponse,
+    ReasoningEffort,
     map_finish_reason,
+    strip_thinking_tags,
     validate_structured_output,
+)
+from pred17ator.llm.catalog import (
+    resolve_effective_thinking_level,
+    strip_model_prefixes,
 )
 from pred17ator.models.base import CostBreakdown, ModelId, StrictModel
 from pred17ator.models.errors import BudgetExceededError, ErrorEnvelope, LLMError
 
 # Re-export request/response models for backward compatibility.
-__all__ = ["MODEL_PRICING_PER_1M", "LLMGateway", "LLMRequest", "LLMResponse"]
+__all__ = [
+    "MODEL_PRICING_PER_1M",
+    "LLMGateway",
+    "LLMProvider",
+    "LLMRequest",
+    "LLMResponse",
+    "ReasoningEffort",
+    "resolve_effective_thinking_level",
+]
 
 logger = structlog.get_logger(__name__)
 
 _CONFIG_DIR_HINT = "config"
+_DEFAULT_NEON_SLUGS: frozenset[str] = frozenset(
+    {"google/gemini-4-neon", "gemini-4-neon", "gemini/gemini-4-neon"}
+)
 
-# Verified OpenRouter USD pricing per 1,000,000 tokens: (prompt_usd, completion_usd).
-# Used when OpenRouter omits usage.cost and litellm.completion_cost() lacks the slug.
+# Verified USD pricing per 1,000,000 tokens: (prompt_usd, completion_usd).
+# Indexed by bare canonical slug AND openrouter slug for direct + gateway lookups.
 MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
     "google/gemini-4-neon": (3.00, 15.00),
+    "gemini-4-neon": (3.00, 15.00),
+    "google/gemini-4-hydrogen": (1.50, 7.50),
+    "gemini-4-hydrogen": (1.50, 7.50),
+    "google/gemini-helium": (1.50, 7.50),
+    "gemini-4-helium": (1.50, 7.50),
+    "gemini-helium": (1.50, 7.50),
+    "google/gemini-4-carbon": (4.00, 20.00),
+    "gemini-4-carbon": (4.00, 20.00),
+    "google/gemini-4-argon": (4.00, 20.00),
+    "gemini-4-argon": (4.00, 20.00),
+    "google/gemini-3.8-flash": (0.825, 4.125),
+    "gemini-3.8-flash": (0.825, 4.125),
+    "google/gemini-3.1-pro-preview": (2.00, 12.00),
+    "gemini-3.1-pro-preview": (2.00, 12.00),
     "google/gemini-nano-banana-3": (1.50, 7.50),
+    "gemini-nano-banana-3": (1.50, 7.50),
+    "google/gemini-omni-1.2-flash": (1.50, 9.00),
+    "gemini-omni-1.2-flash": (1.50, 9.00),
     "google/gemini-2.5-flash": (0.30, 2.50),
+    "gemini-2.5-flash": (0.30, 2.50),
     "google/gemini-2.5-pro": (1.25, 10.00),
+    "gemini-2.5-pro": (1.25, 10.00),
     "anthropic/claude-sonnet-4": (3.00, 15.00),
+    "anthropic/claude-opus-5.6": (15.00, 75.00),
+    "anthropic/claude-sonnet-5.6": (3.00, 15.00),
 }
 
 _FALLBACK_RATE_PER_1M: tuple[float, float] = (3.00, 15.00)
 _UNKNOWN_USAGE_FLOOR_USD: float = 0.001
 _CORRECTIVE_ERROR_MAX_CHARS: int = 1000
+
+# Thinking tokens share max_tokens / maxOutputTokens on Gemini 4 & frontier models.
+_XHIGH_MIN_MAX_TOKENS = 16_384
+_XHIGH_MIN_TIMEOUT_S = 180.0
+_HIGH_MIN_MAX_TOKENS = 8_192
+_HIGH_MIN_TIMEOUT_S = 120.0
+_DIRECT_GEMINI_MAX_OUTPUT_CAP = 65_536
 
 _PYDANTIC_URL_RE = re.compile(r"\s*For further information visit https?://\S+", re.IGNORECASE)
 _PYDANTIC_INPUT_RE = re.compile(r",?\s*input_value=.*?(?=,\s*input_type=|\])", re.DOTALL)
@@ -129,8 +180,14 @@ def _extract_usage_tokens(response: Any) -> tuple[int, int, int]:  # noqa: ANN40
         r_raw = _as_real_number(_get(details, "reasoning_tokens"))
         if r_raw is not None:
             reasoning_tokens = int(r_raw)
+    if reasoning_tokens == 0:
+        t_raw = _as_real_number(_get(usage, "thoughts_token_count"))
+        if t_raw is not None:
+            reasoning_tokens = int(t_raw)
 
-    return prompt_tokens, completion_tokens, reasoning_tokens
+    # Ensure billable output tokens never undercount reasoning tokens.
+    billable_completion = max(completion_tokens, reasoning_tokens)
+    return prompt_tokens, billable_completion, reasoning_tokens
 
 
 def _extract_openrouter_cost(response: Any) -> float | None:  # noqa: ANN401
@@ -157,23 +214,66 @@ def _estimate_cost_from_tokens(
     completion_tokens: int,
 ) -> float:
     """Estimate USD cost from token counts using our local verified table."""
-    canonical = model.removeprefix("openrouter/")
-    in_rate, out_rate = MODEL_PRICING_PER_1M.get(canonical, _FALLBACK_RATE_PER_1M)
+    canonical = model.removeprefix("openrouter/").removeprefix("gemini/")
+    bare = strip_model_prefixes(model)
+    rates = (
+        MODEL_PRICING_PER_1M.get(canonical)
+        or MODEL_PRICING_PER_1M.get(bare)
+        or _FALLBACK_RATE_PER_1M
+    )
+    in_rate, out_rate = rates
     return (prompt_tokens * in_rate + completion_tokens * out_rate) / 1_000_000.0
 
 
-class LLMGateway:
-    """Single entry point for all LLM completions.
+def _normalize_litellm_model(model: str, provider: LLMProvider) -> str:
+    """Build the provider-prefixed LiteLLM model string."""
+    cleaned = model.strip()
+    if provider == "gemini":
+        bare = strip_model_prefixes(cleaned)
+        return f"gemini/{bare}"
+    if cleaned.startswith("openrouter/"):
+        return cleaned
+    if cleaned.startswith("gemini/"):
+        cleaned = f"google/{cleaned.removeprefix('gemini/')}"
+    elif "/" not in cleaned and cleaned.startswith("gemini-"):
+        cleaned = f"google/{cleaned}"
+    return f"openrouter/{cleaned}"
 
-    Manages model routing, fallback chain traversal, structured-output
-    validation, pre-flight budget enforcement, and exact cost tracking.
+
+def _resolve_provider_api_key(provider: LLMProvider, explicit: str | None) -> str | None:
+    """Resolve explicit or environment API key for *provider* without logging secrets."""
+    if explicit and explicit.strip():
+        return explicit.strip()
+    if provider == "gemini":
+        for env_name in ("PRED17_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+            val = os.environ.get(env_name, "").strip()  # noqa: TID251
+            if val:
+                return val
+        return None
+    for env_name in ("PRED17_OPENROUTER_API_KEY", "OPENROUTER_API_KEY"):
+        val = os.environ.get(env_name, "").strip()  # noqa: TID251
+        if val:
+            return val
+    return None
+
+
+class LLMGateway:
+    """Single entry point for all LLM completions (OpenRouter + Direct Gemini API).
+
+    Manages provider routing, maximum-first thinking levels, model override,
+    fallback chain traversal, structured-output validation, pre-flight budget
+    enforcement, and exact cost tracking.
 
     Args:
-        config: ConfigLoader or None (creates default pointing at
-            ``config/``).
+        config: ConfigLoader or None (creates default pointing at ``config/``).
         cost_tracker: Optional CostTracker for pre-flight and per-call
             budget enforcement.
         thread_id: Optional campaign thread identifier for budget tracking.
+        provider: Active LLM provider (``"openrouter"`` | ``"gemini"``).
+        model_override: Optional reasoning model override applied when agents
+            request the default Neon model.
+        thinking_level: Default thinking level (defaults to ``"max"``).
+        api_key: Optional explicit API key override for the active provider.
     """
 
     def __init__(
@@ -182,8 +282,12 @@ class LLMGateway:
         *,
         cost_tracker: Any | None = None,  # noqa: ANN401
         thread_id: str | None = None,
+        provider: LLMProvider = "openrouter",
+        model_override: str | None = None,
+        thinking_level: ReasoningEffort = "max",
+        api_key: str | None = None,
     ) -> None:
-        """Initialise the gateway with a config loader and optional tracker."""
+        """Initialise the gateway with config, provider, and thinking-level defaults."""
         if config is not None:
             self._config = config
         else:
@@ -195,6 +299,10 @@ class LLMGateway:
         self._fallback_chain = FallbackChain()
         self.cost_tracker: Any | None = cost_tracker
         self.thread_id: str | None = thread_id
+        self.provider: LLMProvider = provider
+        self.model_override: str | None = model_override
+        self.thinking_level: ReasoningEffort = thinking_level
+        self.api_key: str | None = api_key
 
     async def complete(
         self,
@@ -207,25 +315,16 @@ class LLMGateway:
         Pre-flight checks ``cost_tracker.check_budget(thread_id)`` before every
         network call and records every paid call (including failed retries and
         exhausted fallbacks) immediately upon return.
-
-        Args:
-            request: Typed request envelope.
-            response_schema: Optional Pydantic model for structured output.
-            fallback_chain: Optional per-prompt chain overriding models.yaml.
-
-        Returns:
-            Typed response envelope with cost and fallback metadata.
-
-        Raises:
-            BudgetExceededError: Immediately if budget cap is reached.
-            LLMError: When all models in the chain fail or structured
-                output validation fails after retries.
         """
+        primary_model = request.model_id
+        if self.model_override and request.model_id in _DEFAULT_NEON_SLUGS:
+            primary_model = self.model_override
+
         config_chain = self._resolve_fallback_chain(
             prompt_chain=fallback_chain,
         )
-        fallback_models = [m for m in config_chain if m != request.model_id]
-        chain = [request.model_id, *fallback_models]
+        fallback_models = [m for m in config_chain if m != primary_model]
+        chain = [primary_model, *fallback_models]
 
         cfg = FallbackConfig(
             structured_output_retries=(1 if response_schema is not None else 0),
@@ -311,13 +410,7 @@ class LLMGateway:
         response_schema: type[StrictModel] | None,
         max_validation_retries: int,
     ) -> LLMResponse:
-        """Call a single model, retrying on validation failure.
-
-        Per Doc #7 section 20.2: on validation failure, trigger one corrective
-        re-prompt on the same model before escalating. Wasted spend from failed
-        attempts is already recorded in ``cost_tracker`` and folded into the
-        returned ``CostBreakdown``.
-        """
+        """Call a single model, retrying on validation failure."""
         attempts = 0
         wasted_cost_usd = 0.0
         current = request
@@ -368,7 +461,7 @@ class LLMGateway:
 
     # -- LiteLLM call --------------------------------------------------------
 
-    async def _call_litellm(
+    async def _call_litellm(  # noqa: PLR0912
         self,
         *,
         model: ModelId,
@@ -380,7 +473,8 @@ class LLMGateway:
         response_schema_name: str | None = None,
         seed: int | None = None,
         json_mode: bool = False,
-        reasoning_effort: str | None = "low",
+        reasoning_effort: str | None = None,
+        provider: LLMProvider | None = None,
     ) -> tuple[Any, float, int, int, int]:
         """Call ``litellm.acompletion()`` with pre-flight budget guard.
 
@@ -390,21 +484,60 @@ class LLMGateway:
         # Iron-clad pre-flight budget check before every API call.
         self._preflight_budget_check()
 
-        openrouter_model = model if model.startswith("openrouter/") else f"openrouter/{model}"
+        active_provider: LLMProvider = provider or self.provider
+        litellm_model = _normalize_litellm_model(model, active_provider)
+        requested_effort = reasoning_effort if reasoning_effort is not None else self.thinking_level
+        effective_effort = resolve_effective_thinking_level(
+            model,
+            requested_effort,
+            provider=active_provider,
+        )
+
+        # Auto-bump max_tokens & timeout so thinking tokens never starve JSON output.
+        effective_max_tokens = max_tokens
+        effective_timeout_s = timeout_s
+        if effective_effort in {"xhigh", "max"}:
+            effective_max_tokens = max(max_tokens, _XHIGH_MIN_MAX_TOKENS)
+            effective_timeout_s = max(timeout_s, _XHIGH_MIN_TIMEOUT_S)
+        elif effective_effort == "high":
+            effective_max_tokens = max(max_tokens, _HIGH_MIN_MAX_TOKENS)
+            effective_timeout_s = max(timeout_s, _HIGH_MIN_TIMEOUT_S)
+        if active_provider == "gemini":
+            effective_max_tokens = min(effective_max_tokens, _DIRECT_GEMINI_MAX_OUTPUT_CAP)
+
         kwargs: dict[str, Any] = {
-            "model": openrouter_model,
+            "model": litellm_model,
             "messages": messages,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-            "timeout": int(timeout_s),
-            "extra_body": {"usage": {"include": True}},
+            "max_tokens": effective_max_tokens,
+            "timeout": int(effective_timeout_s),
         }
+
+        if active_provider == "openrouter":
+            kwargs["temperature"] = temperature
+            extra_body: dict[str, Any] = {"usage": {"include": True}}
+            if effective_effort == "max":
+                # Bypass LiteLLM 1.114.2's OpenrouterConfig downgrade ("max" -> "xhigh").
+                extra_body["reasoning"] = {"effort": "max"}
+            elif effective_effort is not None:
+                kwargs["reasoning_effort"] = effective_effort
+            kwargs["extra_body"] = extra_body
+        else:
+            # Direct Google Gemini API via LiteLLM gemini/<id>:
+            # Omit OpenRouter-only extra_body.usage and deprecated temperature on Gemini 3+/4.
+            bare = strip_model_prefixes(model)
+            if not bare.startswith(("gemini-3", "gemini-4")):
+                kwargs["temperature"] = temperature
+            if effective_effort is not None:
+                kwargs["reasoning_effort"] = effective_effort
+
+        api_key = _resolve_provider_api_key(active_provider, self.api_key)
+        if api_key is not None and (active_provider == "gemini" or self.api_key is not None):
+            kwargs["api_key"] = api_key
+
         if tags:
             kwargs["metadata"] = {"tags": tags}
         if json_mode:
             kwargs["response_format"] = {"type": "json_object"}
-        if reasoning_effort is not None:
-            kwargs["reasoning_effort"] = reasoning_effort
         if seed is not None:
             kwargs["seed"] = seed
 
@@ -463,7 +596,7 @@ class LLMGateway:
         except Exception:
             litellm_failed = True
 
-        # 3. Verified local token pricing table (handles google/gemini-4-neon etc.).
+        # 3. Verified local token pricing table (handles Gemini 4 Neon / Hydrogen / Carbon / etc.).
         if prompt_tokens > 0 or completion_tokens > 0:
             est = _estimate_cost_from_tokens(model, prompt_tokens, completion_tokens)
             logger.debug(
@@ -516,10 +649,11 @@ class LLMGateway:
             seed=request.seed,
             json_mode=response_schema is not None,
             reasoning_effort=request.reasoning_effort,
+            provider=request.provider,
         )
 
         agent_tag = request.tags[0] if request.tags else "unknown"
-        raw_content: str = response.choices[0].message.content or ""
+        raw_content: str = strip_thinking_tags(response.choices[0].message.content or "").strip()
         finish_reason_raw: str = response.choices[0].finish_reason or ""
         finish_reason = map_finish_reason(finish_reason_raw)
 

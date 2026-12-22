@@ -15,6 +15,10 @@ CampaignStatus = Literal[
     "capped",
 ]
 
+ProviderName = Literal["openrouter", "gemini"]
+ThinkingLevel = Literal["minimal", "low", "medium", "high", "xhigh", "max"]
+VideoResolution = Literal["360p", "720p", "1080p", "4K"]
+CatalogModality = Literal["reasoning", "image", "video"]
 CampaignMode = Literal["thread", "single"]
 MediaKind = Literal["image", "video"]
 InterruptKind = Literal["topic_selection", "human_review"]
@@ -30,16 +34,46 @@ EventType = Literal[
 ]
 DraftSource = Literal["pipeline", "polish", "user_edit", "revise"]
 
+DEFAULT_PROVIDER: ProviderName = "openrouter"
+DEFAULT_THINKING_LEVEL: ThinkingLevel = "max"
 DEFAULT_REASONING_MODEL = "google/gemini-4-neon"
 DEFAULT_IMAGE_MODEL = "google/gemini-nano-banana-3"
-DEFAULT_VIDEO_MODEL = "google/veo-3.1-lite"
+DEFAULT_VIDEO_MODEL = "google/gemini-omni-1.2-flash"
+DEFAULT_GEMINI_REASONING_MODEL = "gemini-4-neon"
+DEFAULT_GEMINI_IMAGE_MODEL = "gemini-nano-banana-3"
+DEFAULT_GEMINI_VIDEO_MODEL = "gemini-omni-1.2-flash"
+DEFAULT_VIDEO_RESOLUTION: VideoResolution = "720p"
+DEFAULT_VIDEO_DURATION_S = 4
 DEFAULT_BUDGET_CAP_USD = 5.0
 X_POST_CHAR_LIMIT = 280
+THINKING_LEVELS: tuple[ThinkingLevel, ...] = (
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+)
 
 
 def utc_now_iso() -> str:
     """Return the current UTC timestamp as an ISO-8601 string."""
     return datetime.now(UTC).isoformat()
+
+
+def default_models_for_provider(provider: ProviderName) -> tuple[str, str, str]:
+    """Return default ``(reasoning, image, video)`` model IDs for ``provider``."""
+    if provider == "gemini":
+        return (
+            DEFAULT_GEMINI_REASONING_MODEL,
+            DEFAULT_GEMINI_IMAGE_MODEL,
+            DEFAULT_GEMINI_VIDEO_MODEL,
+        )
+    return (
+        DEFAULT_REASONING_MODEL,
+        DEFAULT_IMAGE_MODEL,
+        DEFAULT_VIDEO_MODEL,
+    )
 
 
 class APIModel(BaseModel):
@@ -49,11 +83,24 @@ class APIModel(BaseModel):
 
 
 class ModelsInfo(APIModel):
-    """Configured OpenRouter models by modality."""
+    """Configured default models by modality."""
 
     reasoning: str = DEFAULT_REASONING_MODEL
     image: str = DEFAULT_IMAGE_MODEL
     video: str = DEFAULT_VIDEO_MODEL
+
+
+class ProviderStatusInfo(APIModel):
+    """Credential readiness for a single AI provider."""
+
+    configured: bool = False
+
+
+class ProvidersStatusInfo(APIModel):
+    """Credential readiness map across supported AI providers."""
+
+    openrouter: ProviderStatusInfo = Field(default_factory=ProviderStatusInfo)
+    gemini: ProviderStatusInfo = Field(default_factory=ProviderStatusInfo)
 
 
 class HealthResponse(APIModel):
@@ -61,9 +108,60 @@ class HealthResponse(APIModel):
 
     status: Literal["ok"] = "ok"
     python: str
+    default_provider: ProviderName = DEFAULT_PROVIDER
+    default_thinking_level: ThinkingLevel = DEFAULT_THINKING_LEVEL
     models: ModelsInfo
+    providers: ProvidersStatusInfo
     openrouter_configured: bool
+    gemini_configured: bool = False
     x_configured: bool
+
+
+class CatalogDefaultsInfo(APIModel):
+    """Provider-specific default model slugs and thinking level."""
+
+    reasoning: str = DEFAULT_REASONING_MODEL
+    image: str = DEFAULT_IMAGE_MODEL
+    video: str = DEFAULT_VIDEO_MODEL
+    thinking_level: ThinkingLevel = DEFAULT_THINKING_LEVEL
+
+
+class CatalogModelItem(APIModel):
+    """Single reasoning, image, or video model entry returned by ``GET /api/providers/models``."""
+
+    id: str
+    name: str
+    provider: ProviderName
+    modality: CatalogModality
+    description: str = ""
+    created: int | None = None
+    context_length: int | None = None
+    max_output_tokens: int | None = None
+    input_cost_per_1m: float | None = None
+    output_cost_per_1m: float | None = None
+    pricing_summary: str = ""
+    supports_reasoning: bool = False
+    supported_efforts: list[str] = Field(default_factory=list)
+    max_effort: str | None = None
+    supported_resolutions: list[str] = Field(default_factory=list)
+    supported_aspect_ratios: list[str] = Field(default_factory=list)
+    supported_durations: list[int] = Field(default_factory=list)
+    has_native_audio: bool = False
+    recommended: bool = False
+
+
+class ProviderModelsResponse(APIModel):
+    """Payload returned by ``GET /api/providers/models``."""
+
+    provider: ProviderName
+    fetched_at: str = Field(default_factory=utc_now_iso)
+    from_cache: bool = False
+    live: bool = False
+    defaults: CatalogDefaultsInfo = Field(default_factory=CatalogDefaultsInfo)
+    thinking_levels: list[ThinkingLevel] = Field(default_factory=lambda: list(THINKING_LEVELS))
+    reasoning: list[CatalogModelItem] = Field(default_factory=list)
+    image: list[CatalogModelItem] = Field(default_factory=list)
+    video: list[CatalogModelItem] = Field(default_factory=list)
 
 
 class CampaignConfig(APIModel):
@@ -75,6 +173,13 @@ class CampaignConfig(APIModel):
     generate_video: bool = False
     image_count: int = Field(default=2, ge=0, le=4)
     budget_cap_usd: float = Field(default=DEFAULT_BUDGET_CAP_USD, gt=0.0, le=50.0)
+    provider: ProviderName = DEFAULT_PROVIDER
+    reasoning_model: str = DEFAULT_REASONING_MODEL
+    image_model: str = DEFAULT_IMAGE_MODEL
+    video_model: str = DEFAULT_VIDEO_MODEL
+    thinking_level: ThinkingLevel = DEFAULT_THINKING_LEVEL
+    video_resolution: VideoResolution = DEFAULT_VIDEO_RESOLUTION
+    video_duration_s: int = Field(default=DEFAULT_VIDEO_DURATION_S, ge=3, le=15)
 
 
 class CreateCampaignRequest(APIModel):
@@ -87,6 +192,13 @@ class CreateCampaignRequest(APIModel):
     generate_video: bool = False
     image_count: int = Field(default=2, ge=0, le=4)
     budget_cap_usd: float = Field(default=DEFAULT_BUDGET_CAP_USD, gt=0.0, le=50.0)
+    provider: ProviderName = DEFAULT_PROVIDER
+    reasoning_model: str | None = Field(default=None, max_length=200)
+    image_model: str | None = Field(default=None, max_length=200)
+    video_model: str | None = Field(default=None, max_length=200)
+    thinking_level: ThinkingLevel = DEFAULT_THINKING_LEVEL
+    video_resolution: VideoResolution = DEFAULT_VIDEO_RESOLUTION
+    video_duration_s: int = Field(default=DEFAULT_VIDEO_DURATION_S, ge=3, le=15)
 
 
 class CreateCampaignResponse(APIModel):
@@ -193,7 +305,7 @@ class SafetyDetail(APIModel):
 
 
 class MediaAssetItem(APIModel):
-    """Generated image (Nano Banana 3) or video (Veo 3.1 Lite) asset."""
+    """Generated image (Nano Banana 3) or video (Google Omni 1.2 Flash) asset."""
 
     asset_id: str
     kind: MediaKind
@@ -261,6 +373,8 @@ class CampaignSummary(APIModel):
     mode: CampaignMode = "thread"
     status: CampaignStatus
     active_node: str | None = None
+    provider: ProviderName = DEFAULT_PROVIDER
+    thinking_level: ThinkingLevel = DEFAULT_THINKING_LEVEL
     tweet_count: int = Field(ge=0, default=0)
     media_count: int = Field(ge=0, default=0)
     critic_score: float | None = None
@@ -286,6 +400,11 @@ class CampaignDetail(APIModel):
     status: CampaignStatus
     active_node: str | None = None
     human_approved: bool = False
+    provider: ProviderName = DEFAULT_PROVIDER
+    reasoning_model: str = DEFAULT_REASONING_MODEL
+    image_model: str = DEFAULT_IMAGE_MODEL
+    video_model: str = DEFAULT_VIDEO_MODEL
+    thinking_level: ThinkingLevel = DEFAULT_THINKING_LEVEL
     created_at: str
     updated_at: str
     config: CampaignConfig = Field(default_factory=CampaignConfig)
@@ -325,6 +444,9 @@ class PolishRequest(APIModel):
 
     instruction: str = Field(min_length=1, max_length=1000)
     tweet_index: int | None = Field(default=None, ge=0)
+    provider: ProviderName | None = None
+    reasoning_model: str | None = Field(default=None, max_length=200)
+    thinking_level: ThinkingLevel | None = None
 
 
 class RegenerateMediaRequest(APIModel):
@@ -336,6 +458,13 @@ class RegenerateMediaRequest(APIModel):
     aspect_ratio: str = Field(default="16:9", max_length=16)
     style: str | None = Field(default=None, max_length=120)
     attached_tweet_index: int | None = Field(default=None, ge=0)
+    provider: ProviderName | None = None
+    model: str | None = Field(default=None, max_length=200)
+    image_model: str | None = Field(default=None, max_length=200)
+    video_model: str | None = Field(default=None, max_length=200)
+    thinking_level: ThinkingLevel | None = None
+    resolution: VideoResolution | None = None
+    duration_s: int | None = Field(default=None, ge=3, le=15)
 
 
 class RegenerateMediaResponse(APIModel):

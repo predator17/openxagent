@@ -1,0 +1,606 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Brain,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Film,
+  Image as ImageIcon,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Sparkles,
+  Volume2,
+  X,
+} from 'lucide-react';
+import {
+  formatContextLength,
+  formatShortModelName,
+  formatThinkingLabel,
+  resolveEffectiveThinkingEffort,
+  THINKING_LEVEL_OPTIONS,
+} from '../api';
+import type {
+  CatalogModelItem,
+  HealthResponse,
+  ProviderModelsResponse,
+  ProviderName,
+  StudioModelPreferences,
+  ThinkingLevel,
+} from '../types';
+
+type PickerSlot = 'reasoning' | 'image' | 'video';
+
+interface ModelSettingsModalProps {
+  open: boolean;
+  health: HealthResponse | null;
+  prefs: StudioModelPreferences;
+  catalog: ProviderModelsResponse | null;
+  loadingCatalog: boolean;
+  onClose: () => void;
+  onChangeProvider: (provider: ProviderName) => void;
+  onUpdatePrefs: (patch: Partial<StudioModelPreferences>) => void;
+  onResetDefaults: () => void;
+  onRefreshCatalog: () => Promise<void>;
+}
+
+const MAX_RENDERED_OPTIONS = 60;
+
+function formatItemPricing(item: CatalogModelItem): string | null {
+  if (item.pricing_summary) return item.pricing_summary;
+  if (
+    typeof item.input_cost_per_1m === 'number' &&
+    typeof item.output_cost_per_1m === 'number'
+  ) {
+    return `$${item.input_cost_per_1m.toFixed(2)} / $${item.output_cost_per_1m.toFixed(2)} / 1M`;
+  }
+  return null;
+}
+
+interface ModelPickerRowProps {
+  slot: PickerSlot;
+  label: string;
+  icon: React.ReactNode;
+  selectedId: string;
+  items: CatalogModelItem[];
+  expanded: boolean;
+  onToggleExpand: () => void;
+  onSelect: (id: string) => void;
+}
+
+function ModelPickerRow({
+  slot,
+  label,
+  icon,
+  selectedId,
+  items,
+  expanded,
+  onToggleExpand,
+  onSelect,
+}: ModelPickerRowProps) {
+  const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    if (!expanded) setQuery('');
+  }, [expanded]);
+
+  const selectedItem = useMemo(
+    () => items.find((m) => m.id === selectedId) ?? null,
+    [items, selectedId],
+  );
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const matched = q
+      ? items.filter(
+          (m) =>
+            m.id.toLowerCase().includes(q) ||
+            m.name.toLowerCase().includes(q) ||
+            (m.description ?? '').toLowerCase().includes(q),
+        )
+      : items;
+    return [...matched].sort((a, b) => {
+      if (a.recommended !== b.recommended) return a.recommended ? -1 : 1;
+      if (a.id === selectedId) return -1;
+      if (b.id === selectedId) return 1;
+      return 0;
+    });
+  }, [items, query, selectedId]);
+
+  const visibleItems = filtered.slice(0, MAX_RENDERED_OPTIONS);
+  const selectedPricing = selectedItem ? formatItemPricing(selectedItem) : null;
+  const selectedCtx = formatContextLength(selectedItem?.context_length);
+
+  return (
+    <div
+      data-testid={`model-picker-${slot}`}
+      className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)]/60"
+    >
+      <button
+        type="button"
+        onClick={onToggleExpand}
+        aria-expanded={expanded}
+        data-testid={`model-picker-${slot}-trigger`}
+        className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--surface-card)]"
+      >
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--surface-panel)] text-[var(--text-secondary)]">
+            {icon}
+          </span>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="text-[11.5px] font-medium text-[var(--text-muted)]">{label}</span>
+              {selectedItem?.recommended && (
+                <span className="rounded-full bg-[#1D9BF0]/12 px-1.5 py-0.2 text-[10px] font-medium text-[#1D9BF0]">
+                  Recommended
+                </span>
+              )}
+              {selectedItem?.has_native_audio && (
+                <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-500/12 px-1.5 py-0.2 text-[10px] font-medium text-emerald-400">
+                  <Volume2 className="h-2.5 w-2.5" />
+                  Audio
+                </span>
+              )}
+            </div>
+            <p className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+              {selectedItem?.name || formatShortModelName(selectedId)}
+            </p>
+            <p className="truncate font-mono text-[11px] text-[var(--text-muted)]">{selectedId}</p>
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <div className="hidden text-right sm:block">
+            {selectedPricing && (
+              <p className="text-[11px] text-[var(--text-secondary)] tabular-nums">
+                {selectedPricing}
+              </p>
+            )}
+            {selectedCtx && (
+              <p className="text-[10.5px] text-[var(--text-muted)] tabular-nums">{selectedCtx}</p>
+            )}
+          </div>
+          {expanded ? (
+            <ChevronUp className="h-4 w-4 text-[var(--text-muted)]" />
+          ) : (
+            <ChevronDown className="h-4 w-4 text-[var(--text-muted)]" />
+          )}
+        </div>
+      </button>
+
+      {expanded && (
+        <div className="border-t border-[var(--border-subtle)] p-2.5">
+          <div className="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-panel)] px-2.5 py-1.5 focus-within:border-[#1D9BF0]/60">
+            <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              data-testid="model-picker-search"
+              placeholder={`Search ${items.length} ${label.toLowerCase()} models by name or ID…`}
+              autoFocus
+              className="min-w-0 flex-1 bg-transparent text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                aria-label="Clear model search"
+                className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+
+          <div className="mt-1.5 flex items-center justify-between px-1 text-[11px] text-[var(--text-muted)] tabular-nums">
+            <span>
+              {filtered.length === items.length
+                ? `${items.length} available`
+                : `${filtered.length} matching of ${items.length}`}
+            </span>
+            {filtered.length > MAX_RENDERED_OPTIONS && (
+              <span>Showing top {MAX_RENDERED_OPTIONS} — refine search</span>
+            )}
+          </div>
+
+          <ul
+            role="listbox"
+            aria-label={`${label} models`}
+            className="mt-1.5 max-h-[220px] space-y-1 overflow-y-auto pr-0.5"
+          >
+            {visibleItems.length === 0 ? (
+              <li className="px-3 py-4 text-center text-[12px] text-[var(--text-muted)]">
+                No models match &ldquo;{query}&rdquo;.
+              </li>
+            ) : (
+              visibleItems.map((item) => {
+                const isSelected = item.id === selectedId;
+                const price = formatItemPricing(item);
+                const ctx = formatContextLength(item.context_length);
+                const resChip =
+                  item.supported_resolutions && item.supported_resolutions.length > 0
+                    ? item.supported_resolutions.join(' · ')
+                    : null;
+                const durChip =
+                  item.supported_durations && item.supported_durations.length > 0
+                    ? `${Math.min(...item.supported_durations)}–${Math.max(...item.supported_durations)}s`
+                    : null;
+
+                return (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      data-testid={`model-option-${item.id}`}
+                      onClick={() => {
+                        onSelect(item.id);
+                        onToggleExpand();
+                      }}
+                      className={`flex w-full items-start justify-between gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                        isSelected
+                          ? 'border-[#1D9BF0]/50 bg-[#1D9BF0]/10'
+                          : 'border-transparent hover:border-[var(--border-subtle)] hover:bg-[var(--surface-panel)]'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate text-[12.5px] font-medium text-[var(--text-primary)]">
+                            {item.name}
+                          </span>
+                          {item.recommended && (
+                            <span className="rounded-full bg-[#1D9BF0]/15 px-1.5 py-0.2 text-[10px] font-medium text-[#1D9BF0]">
+                              Recommended
+                            </span>
+                          )}
+                          {item.has_native_audio && (
+                            <span className="rounded-full bg-emerald-500/12 px-1.5 py-0.2 text-[10px] font-medium text-emerald-400">
+                              Native Audio
+                            </span>
+                          )}
+                        </div>
+                        <p className="truncate font-mono text-[10.5px] text-[var(--text-muted)]">
+                          {item.id}
+                        </p>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10.5px] text-[var(--text-secondary)] tabular-nums">
+                          {price && (
+                            <span className="rounded bg-[var(--surface-panel)] px-1.5 py-0.5">
+                              {price}
+                            </span>
+                          )}
+                          {ctx && (
+                            <span className="rounded bg-[var(--surface-panel)] px-1.5 py-0.5">
+                              {ctx}
+                            </span>
+                          )}
+                          {item.max_effort && (
+                            <span className="rounded bg-[var(--surface-panel)] px-1.5 py-0.5">
+                              max: {item.max_effort}
+                            </span>
+                          )}
+                          {resChip && (
+                            <span className="rounded bg-[var(--surface-panel)] px-1.5 py-0.5">
+                              {resChip}
+                            </span>
+                          )}
+                          {durChip && (
+                            <span className="rounded bg-[var(--surface-panel)] px-1.5 py-0.5">
+                              {durChip}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {isSelected && <Check className="mt-0.5 h-4 w-4 shrink-0 text-[#1D9BF0]" />}
+                    </button>
+                  </li>
+                );
+              })
+            )}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function ModelSettingsModal({
+  open,
+  health,
+  prefs,
+  catalog,
+  loadingCatalog,
+  onClose,
+  onChangeProvider,
+  onUpdatePrefs,
+  onResetDefaults,
+  onRefreshCatalog,
+}: ModelSettingsModalProps) {
+  const [expandedSlot, setExpandedSlot] = useState<PickerSlot | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      setExpandedSlot(null);
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
+  const reasoningItem = useMemo(
+    () => catalog?.reasoning.find((m) => m.id === prefs.reasoning_model) ?? null,
+    [catalog, prefs.reasoning_model],
+  );
+
+  if (!open) return null;
+
+  const openrouterConfigured =
+    health?.providers?.openrouter?.configured ?? health?.openrouter_configured ?? true;
+  const geminiConfigured =
+    health?.providers?.gemini?.configured ?? health?.gemini_configured ?? false;
+
+  const effectiveEffort = resolveEffectiveThinkingEffort(
+    prefs.thinking_level,
+    reasoningItem,
+    prefs.provider,
+  );
+  const selectedThinkingLabel = formatThinkingLabel(prefs.thinking_level, false);
+  const totalModelsCount =
+    (catalog?.reasoning.length ?? 0) +
+    (catalog?.image.length ?? 0) +
+    (catalog?.video.length ?? 0);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      role="presentation"
+    >
+      <div
+        className="fixed inset-0 bg-black/60 backdrop-blur-[2px]"
+        onClick={onClose}
+        aria-hidden="true"
+      />
+
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="model-settings-title"
+        data-testid="model-settings-modal"
+        className="relative z-10 flex max-h-[88vh] w-full max-w-[580px] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--surface-panel)] shadow-2xl"
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-4">
+          <div className="flex items-center gap-2.5">
+            <Sparkles className="h-4 w-4 text-[#1D9BF0]" />
+            <div>
+              <h2
+                id="model-settings-title"
+                className="text-[15px] font-semibold text-[var(--text-primary)]"
+              >
+                Models &amp; Thinking
+              </h2>
+              <p className="text-[11.5px] text-[var(--text-muted)]">
+                {catalog?.live
+                  ? `Live catalog · ${totalModelsCount} models`
+                  : catalog
+                    ? `Curated defaults · ${totalModelsCount} models`
+                    : 'Loading provider catalog…'}
+                {catalog?.from_cache ? ' (cached)' : ''}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={loadingCatalog}
+              onClick={() => void onRefreshCatalog()}
+              data-testid="refresh-models-btn"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loadingCatalog ? 'animate-spin' : ''}`} />
+              <span>Refresh models</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              data-testid="close-model-settings-btn"
+              aria-label="Close model settings"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--surface-card)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 space-y-5 overflow-y-auto p-5">
+          {/* 1. API Provider Toggle */}
+          <section>
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-[12px] font-medium text-[var(--text-secondary)]">
+                API Provider
+              </span>
+            </div>
+            <div
+              role="group"
+              aria-label="API Provider"
+              data-testid="provider-toggle"
+              className="grid grid-cols-2 gap-2"
+            >
+              <button
+                type="button"
+                aria-pressed={prefs.provider === 'openrouter'}
+                data-testid="provider-openrouter-btn"
+                onClick={() => onChangeProvider('openrouter')}
+                className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition-all ${
+                  prefs.provider === 'openrouter'
+                    ? 'border-[#1D9BF0]/60 bg-[#1D9BF0]/10'
+                    : 'border-[var(--border-subtle)] bg-[var(--surface-card)]/60 hover:border-[var(--border-strong)]'
+                }`}
+              >
+                <span
+                  className={`mt-1 h-2 w-2 shrink-0 rounded-full ${
+                    openrouterConfigured ? 'bg-emerald-500' : 'bg-amber-400'
+                  }`}
+                  title={openrouterConfigured ? 'OpenRouter key configured' : 'OpenRouter key missing'}
+                />
+                <div className="min-w-0">
+                  <p className="text-[13px] font-semibold text-[var(--text-primary)]">OpenRouter</p>
+                  <p className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
+                    {openrouterConfigured ? 'All live frontier models' : 'Key missing in .env'}
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                aria-pressed={prefs.provider === 'gemini'}
+                data-testid="provider-gemini-btn"
+                onClick={() => onChangeProvider('gemini')}
+                className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition-all ${
+                  prefs.provider === 'gemini'
+                    ? 'border-[#1D9BF0]/60 bg-[#1D9BF0]/10'
+                    : 'border-[var(--border-subtle)] bg-[var(--surface-card)]/60 hover:border-[var(--border-strong)]'
+                }`}
+              >
+                <span
+                  className={`mt-1 h-2 w-2 shrink-0 rounded-full ${
+                    geminiConfigured ? 'bg-emerald-500' : 'bg-amber-400'
+                  }`}
+                  title={geminiConfigured ? 'Gemini API key configured' : 'Gemini API key missing'}
+                />
+                <div className="min-w-0">
+                  <p className="text-[13px] font-semibold text-[var(--text-primary)]">
+                    Google Gemini API
+                  </p>
+                  <p className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
+                    {geminiConfigured ? 'Direct AI Studio models' : 'Key missing in .env'}
+                  </p>
+                </div>
+              </button>
+            </div>
+          </section>
+
+          {/* 2. Thinking Level Selector (Defaults to Maximum for both providers) */}
+          <section>
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[12px] font-medium text-[var(--text-secondary)]">
+                Thinking Level
+              </span>
+              <span
+                data-testid="effective-thinking-badge"
+                className="rounded-full bg-[#1D9BF0]/12 px-2.5 py-0.5 text-[11.5px] font-medium text-[#1D9BF0]"
+              >
+                {selectedThinkingLabel} &rarr; {effectiveEffort}
+              </span>
+            </div>
+            <div
+              role="radiogroup"
+              aria-label="Thinking level"
+              data-testid="thinking-level-select"
+              className="grid grid-cols-3 gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)] p-1 sm:grid-cols-6"
+            >
+              {THINKING_LEVEL_OPTIONS.map((opt) => {
+                const active = prefs.thinking_level === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    data-testid={`thinking-level-${opt.value}`}
+                    onClick={() => onUpdatePrefs({ thinking_level: opt.value as ThinkingLevel })}
+                    className={`rounded-lg px-2 py-1.5 text-[12px] font-medium transition-all ${
+                      active
+                        ? 'bg-[#1D9BF0] text-white shadow-2xs'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--surface-panel)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="mt-1.5 text-[11.5px] text-[var(--text-muted)]">
+              Default is Maximum across OpenRouter and Direct Gemini API (auto-resolves to the
+              highest effort supported by the active reasoning model).
+            </p>
+          </section>
+
+          {/* 3. Dynamic Searchable Model Pickers */}
+          <section className="space-y-2.5">
+            <span className="block text-[12px] font-medium text-[var(--text-secondary)]">
+              Active Models
+            </span>
+
+            <ModelPickerRow
+              slot="reasoning"
+              label="Reasoning & Writing"
+              icon={<Brain className="h-3.5 w-3.5" />}
+              selectedId={prefs.reasoning_model}
+              items={catalog?.reasoning ?? []}
+              expanded={expandedSlot === 'reasoning'}
+              onToggleExpand={() =>
+                setExpandedSlot((prev) => (prev === 'reasoning' ? null : 'reasoning'))
+              }
+              onSelect={(id) => onUpdatePrefs({ reasoning_model: id })}
+            />
+
+            <ModelPickerRow
+              slot="image"
+              label="Image Generation"
+              icon={<ImageIcon className="h-3.5 w-3.5" />}
+              selectedId={prefs.image_model}
+              items={catalog?.image ?? []}
+              expanded={expandedSlot === 'image'}
+              onToggleExpand={() =>
+                setExpandedSlot((prev) => (prev === 'image' ? null : 'image'))
+              }
+              onSelect={(id) => onUpdatePrefs({ image_model: id })}
+            />
+
+            <ModelPickerRow
+              slot="video"
+              label="Video Generation"
+              icon={<Film className="h-3.5 w-3.5" />}
+              selectedId={prefs.video_model}
+              items={catalog?.video ?? []}
+              expanded={expandedSlot === 'video'}
+              onToggleExpand={() =>
+                setExpandedSlot((prev) => (prev === 'video' ? null : 'video'))
+              }
+              onSelect={(id) => onUpdatePrefs({ video_model: id })}
+            />
+          </section>
+        </div>
+
+        {/* Footer */}
+        <div className="flex items-center justify-between border-t border-[var(--border-subtle)] px-5 py-3.5">
+          <button
+            type="button"
+            onClick={onResetDefaults}
+            data-testid="reset-model-defaults-btn"
+            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-card)] hover:text-[var(--text-primary)]"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>Reset defaults</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onClose}
+            data-testid="model-settings-done-btn"
+            className="rounded-full bg-[#1D9BF0] px-4 py-1.5 text-[12.5px] font-semibold text-white transition-colors hover:bg-[#1A8CD8]"
+          >
+            Done
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

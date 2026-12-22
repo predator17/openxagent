@@ -8,6 +8,16 @@ entry here and a semver-bumped filename (for versioned configs).
 
 ---
 
+## [default / models / visual-providers / routing-v1.0] - 2026-12-22 (Round 2: Dual Provider, Max Thinking Level & Google Omni 1.2 Flash)
+
+### Added
+- `models.yaml` / `default.yaml`: added Dual-Provider support (`openrouter` and direct Google `gemini` API), `thinking_level` defaulting to `"max"` (dynamically resolving `"xhigh"` on `gemini-4-neon`/`hydrogen`, `"high"` on `gemini-4-carbon`/`argon`/`gemini-3*`, and `"max"` via `extra_body` on OpenRouter models supporting it), and auto-bumped `max_tokens >= 16384` / `timeout_s >= 180s` under high reasoning effort.
+- `visual-providers.yaml` (bumped to `v2.0`): added direct Google Gemini API adapters (`gemini.image` for `gemini-nano-banana-3`, `gemini.video` via Interactions API for `gemini-omni-1.2-flash`) and upgraded default video model from `google/veo-3.1-lite` to **`google/gemini-omni-1.2-flash`** (`google/gemini-omni-1.2-flash-20261105`, default `4s` @ `720p` `16:9` with native synchronized audio always on; pricing `$0.023172/s` 360p, `$0.069504/s` 720p, `$0.104256/s` 1080p, `$0.208512/s` 4K).
+- `prompts.lock.yaml`: refreshed SHA-256 digest for `P-13.visual_artist.image_prompt` after Omni 1.2 Flash prompt update.
+- `routing-v1.0.yaml` / `thresholds.yaml`: standardized Critic green quality gate cleanly at `85.0` (`critic_quality_min`).
+
+---
+
 ## [default] - 2026-12-22 (X-only & Gemini Neon unification)
 
 ### Changed

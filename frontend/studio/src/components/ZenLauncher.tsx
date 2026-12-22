@@ -1,16 +1,28 @@
 import { useState } from 'react';
 import {
   ArrowRight,
+  Brain,
   Film,
   Image as ImageIcon,
   Loader2,
   MessageSquareText,
+  SlidersHorizontal,
   Sparkles,
 } from 'lucide-react';
-import type { CreateCampaignRequest, HealthResponse, PostMode } from '../types';
+import { formatShortModelName, formatThinkingLabel } from '../api';
+import type {
+  CreateCampaignRequest,
+  HealthResponse,
+  PostMode,
+  ProviderName,
+  StudioModelPreferences,
+} from '../types';
 
 interface ZenLauncherProps {
   health: HealthResponse | null;
+  modelPrefs: StudioModelPreferences;
+  onChangeProvider: (provider: ProviderName) => void;
+  onOpenModelSettings: () => void;
   remainingBudgetUsd: number;
   submitting: boolean;
   error: string | null;
@@ -34,6 +46,9 @@ const STARTER_PROMPTS = [
 
 export function ZenLauncher({
   health,
+  modelPrefs,
+  onChangeProvider,
+  onOpenModelSettings,
   remainingBudgetUsd,
   submitting,
   error,
@@ -51,6 +66,17 @@ export function ZenLauncher({
 
   const canSubmit = demand.trim().length > 0 && !submitting;
 
+  const openrouterReady =
+    health?.providers?.openrouter?.configured ?? health?.openrouter_configured ?? true;
+  const geminiReady = health?.providers?.gemini?.configured ?? health?.gemini_configured ?? false;
+  const activeKeyMissing =
+    modelPrefs.provider === 'gemini'
+      ? health !== null && !geminiReady
+      : health !== null && !openrouterReady;
+
+  const shortReasoning = formatShortModelName(modelPrefs.reasoning_model);
+  const shortThinking = formatThinkingLabel(modelPrefs.thinking_level, true);
+
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!canSubmit) return;
@@ -62,6 +88,13 @@ export function ZenLauncher({
       generate_video: generateVideo,
       image_count: generateImages ? imageCount : 0,
       budget_cap_usd: budgetCap,
+      provider: modelPrefs.provider,
+      reasoning_model: modelPrefs.reasoning_model,
+      image_model: modelPrefs.image_model,
+      video_model: modelPrefs.video_model,
+      thinking_level: modelPrefs.thinking_level,
+      video_resolution: '720p',
+      video_duration_s: 4,
     });
   };
 
@@ -81,7 +114,8 @@ export function ZenLauncher({
             What do you want to post on X?
           </h1>
           <p className="mt-2 text-[14px] text-[var(--text-secondary)]">
-            Draft punchy threads with Nano Banana 3 visuals and optional Veo 3.1 Lite video.
+            Draft punchy threads with Nano Banana 3 visuals and optional Google Omni 1.2 Flash
+            video.
           </p>
         </div>
 
@@ -107,6 +141,75 @@ export function ZenLauncher({
             />
           </div>
 
+          {/* Compact Provider, Model & Thinking Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)]/70 bg-[var(--surface-card)]/35 px-4 py-2 sm:px-5">
+            <div
+              role="group"
+              aria-label="Active API provider"
+              data-testid="zen-provider-toggle"
+              className="inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-card)] p-0.5 text-[11.5px]"
+            >
+              <button
+                type="button"
+                aria-pressed={modelPrefs.provider === 'openrouter'}
+                data-testid="zen-provider-openrouter"
+                onClick={() => onChangeProvider('openrouter')}
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-medium transition-colors ${
+                  modelPrefs.provider === 'openrouter'
+                    ? 'bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    openrouterReady ? 'bg-emerald-500' : 'bg-amber-400'
+                  }`}
+                />
+                <span>OpenRouter</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={modelPrefs.provider === 'gemini'}
+                data-testid="zen-provider-gemini"
+                onClick={() => onChangeProvider('gemini')}
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-medium transition-colors ${
+                  modelPrefs.provider === 'gemini'
+                    ? 'bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    geminiReady ? 'bg-emerald-500' : 'bg-amber-400'
+                  }`}
+                />
+                <span>Gemini API</span>
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={onOpenModelSettings}
+                data-testid="zen-models-trigger"
+                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-panel)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              >
+                <SlidersHorizontal className="h-3 w-3 text-[#1D9BF0]" />
+                <span className="max-w-[140px] truncate">{shortReasoning}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenModelSettings}
+                data-testid="zen-thinking-trigger"
+                className="inline-flex items-center gap-1 rounded-full border border-[#1D9BF0]/30 bg-[#1D9BF0]/10 px-2.5 py-1 text-[11.5px] font-medium text-[#1D9BF0] transition-colors hover:bg-[#1D9BF0]/15"
+              >
+                <Brain className="h-3 w-3" />
+                <span>Thinking: {shortThinking}</span>
+              </button>
+            </div>
+          </div>
+
           {/* Sleek Pill Controls Bar */}
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] px-4 py-3 sm:px-5">
             <div className="flex flex-wrap items-center gap-2">
@@ -118,6 +221,7 @@ export function ZenLauncher({
               >
                 <button
                   type="button"
+                  data-testid="mode-thread-btn"
                   onClick={() => setMode('thread')}
                   className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-colors ${
                     mode === 'thread'
@@ -130,6 +234,7 @@ export function ZenLauncher({
                 </button>
                 <button
                   type="button"
+                  data-testid="mode-single-btn"
                   onClick={() => setMode('single')}
                   className={`rounded-full px-2.5 py-1 font-medium transition-colors ${
                     mode === 'single'
@@ -146,6 +251,7 @@ export function ZenLauncher({
                 type="button"
                 role="switch"
                 aria-checked={pauseForTopic}
+                data-testid="toggle-3-angles"
                 onClick={() => setPauseForTopic((v) => !v)}
                 className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] font-medium transition-colors ${
                   pauseForTopic
@@ -163,6 +269,7 @@ export function ZenLauncher({
                   type="button"
                   role="switch"
                   aria-checked={generateImages}
+                  data-testid="toggle-images"
                   onClick={() => setGenerateImages((v) => !v)}
                   className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 font-medium transition-colors ${
                     generateImages
@@ -179,6 +286,7 @@ export function ZenLauncher({
                       <button
                         key={n}
                         type="button"
+                        data-testid={`image-count-${n}`}
                         onClick={() => setImageCount(n)}
                         aria-label={`${n} image${n > 1 ? 's' : ''}`}
                         className={`h-5 w-5 rounded-full text-[11px] font-medium tabular-nums transition-colors ${
@@ -194,12 +302,14 @@ export function ZenLauncher({
                 )}
               </div>
 
-              {/* Veo 3.1 Lite Video (Opt-in) */}
+              {/* Google Omni 1.2 Flash Video (Opt-in, native audio) */}
               <button
                 type="button"
                 role="switch"
                 aria-checked={generateVideo}
+                data-testid="toggle-video"
                 onClick={() => setGenerateVideo((v) => !v)}
+                title="Google Omni 1.2 Flash · 4s 720p with native audio"
                 className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] font-medium transition-colors ${
                   generateVideo
                     ? 'border-[#1D9BF0]/40 bg-[#1D9BF0]/10 text-[#1D9BF0]'
@@ -207,8 +317,8 @@ export function ZenLauncher({
                 }`}
               >
                 <Film className="h-3 w-3" />
-                <span>Veo 3.1 Video</span>
-                <span className="text-[11px] opacity-70 tabular-nums">~$0.12/4s</span>
+                <span>Omni 1.2 Video</span>
+                <span className="text-[11px] opacity-70 tabular-nums">~$0.28/4s</span>
               </button>
 
               {/* Quiet Budget Cap Input */}
@@ -216,10 +326,11 @@ export function ZenLauncher({
                 <span className="text-[11px] text-[var(--text-muted)]">Cap $</span>
                 <input
                   type="number"
-                  min={0.25}
+                  min={0.1}
                   max={5}
-                  step={0.25}
+                  step={0.01}
                   value={budgetCap}
+                  data-testid="budget-cap-input"
                   onChange={(e) => {
                     const parsed = Number.parseFloat(e.target.value);
                     if (Number.isFinite(parsed)) {
@@ -227,7 +338,7 @@ export function ZenLauncher({
                     }
                   }}
                   aria-label="Run budget cap in US dollars"
-                  className="w-11 bg-transparent text-right font-medium text-[var(--text-primary)] tabular-nums focus:outline-none"
+                  className="w-12 bg-transparent text-right font-medium text-[var(--text-primary)] tabular-nums focus:outline-none"
                 />
               </label>
             </div>
@@ -264,19 +375,33 @@ export function ZenLauncher({
           </div>
         )}
 
-        {health?.openrouter_configured === false && (
-          <div className="mt-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-[12.5px] text-amber-400">
-            OpenRouter API key is not configured in <code className="font-mono">.env</code>. Add{' '}
-            <code className="font-mono">PRED17_OPENROUTER_API_KEY</code> to generate live posts.
+        {activeKeyMissing && (
+          <div
+            data-testid="missing-key-banner"
+            className="mt-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-[12.5px] text-amber-400"
+          >
+            {modelPrefs.provider === 'gemini' ? (
+              <>
+                Google Gemini API key is not configured in <code className="font-mono">.env</code>.
+                Add <code className="font-mono">PRED17_GEMINI_API_KEY</code> or switch to
+                OpenRouter.
+              </>
+            ) : (
+              <>
+                OpenRouter API key is not configured in <code className="font-mono">.env</code>. Add{' '}
+                <code className="font-mono">PRED17_OPENROUTER_API_KEY</code> to generate live posts.
+              </>
+            )}
           </div>
         )}
 
         {/* 3 Clickable Starter Prompts */}
         <div className="mt-6 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-          {STARTER_PROMPTS.map((starter) => (
+          {STARTER_PROMPTS.map((starter, idx) => (
             <button
               key={starter.label}
               type="button"
+              data-testid={`starter-prompt-${idx}`}
               onClick={() => setDemand(starter.text)}
               className="group rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-panel)]/70 p-3.5 text-left transition-all duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--surface-card)]"
             >

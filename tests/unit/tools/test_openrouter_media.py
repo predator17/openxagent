@@ -161,6 +161,7 @@ class TestOpenRouterImageAdapter:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+        monkeypatch.delenv("PRED17_OPENROUTER_API_KEY", raising=False)
         adapter = OpenRouterImageAdapter(output_dir=tmp_path / "images")
         env = await adapter(
             ImageGenInput(prompt="No key"),
@@ -230,7 +231,7 @@ class TestOpenRouterVideoAdapter:
         assert asset.duration_s == 4.0
         assert asset.width_px == 1280
         assert asset.height_px == 720
-        assert asset.provider == "openrouter/google/veo-3.1-lite"
+        assert asset.provider == "openrouter/google/gemini-omni-1.2-flash"
         assert asset.cost_usd == pytest.approx(0.12)
         saved_path = Path(asset.uri.removeprefix("file://"))
         assert saved_path.read_bytes() == fake_mp4  # noqa: ASYNC240

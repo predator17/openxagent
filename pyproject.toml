@@ -1,6 +1,6 @@
 [project]
 name            = "pred17ator"
-version         = "0.1.0"
+version         = "0.2.0"
 description     = "Stateful multi-agent content system (LangGraph) — pred17ator."
 requires-python = ">=3.14"
 authors         = [{ name = "pred17ator team" }]
@@ -62,8 +62,8 @@ packages = ["src/pred17ator"]
 [tool.ruff]
 target-version = "py314"
 line-length    = 100
-src            = ["src", "tests", "scripts"]
-extend-exclude = ["docs/images", "backups", ".langgraph", "*.md"]
+src            = ["src", "tests"]
+extend-exclude = [".langgraph", "*.md"]
 
 [tool.ruff.format]
 exclude = ["*.md"]
@@ -107,7 +107,6 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**"    = ["S101", "D", "ANN", "PLR2004", "PLC0415", "PLW0108", "ARG002", "TRY003", "TID251", "SIM117"]
-"scripts/**"  = ["T201", "D"]
 "src/pred17ator/models/**" = ["TC001", "TC003", "TRY003", "PLR2004", "SIM102", "UP046"]
 "src/pred17ator/llm/_registry.py" = ["PLC0415"]
 "src/pred17ator/memory/chroma_store.py" = ["PLC0415"]
@@ -239,7 +238,7 @@ layers = [
   "pred17ator.graph",
   "pred17ator.agents",
   "pred17ator.tools | pred17ator.llm | pred17ator.memory | pred17ator.safety",
-  "pred17ator.models | pred17ator.utils",
+  "pred17ator.models",
 ]
 ignored_imports = [
   # safety/pii.py is a documented facade re-export from memory/pii.py (Doc #12 §18.1)
@@ -294,11 +293,22 @@ ignored_imports = [
   "pred17ator.llm.budget -> pred17ator.observability.cost",
 ]
 
-# NOTE: "Agents do not import each other" forbidden contract deferred until
-# agents have concrete implementations. The layered contract above already
-# prevents agents from importing upward; a forbidden contract will be added
-# in TASK-003 when agents import from agents.base and the ignore_imports
-# pattern has real matches.
+[[tool.importlinter.contracts]]
+name = "Agents do not import each other (HLD §4 / ADR-0031)"
+type = "independence"
+modules = [
+  "pred17ator.agents.supervisor",
+  "pred17ator.agents.scout",
+  "pred17ator.agents.topic_selector",
+  "pred17ator.agents.researcher",
+  "pred17ator.agents.writer",
+  "pred17ator.agents.visual_artist",
+  "pred17ator.agents.editor",
+  "pred17ator.agents.critic",
+  "pred17ator.agents.safety",
+  "pred17ator.agents.publisher",
+  "pred17ator.agents.analyst",
+]
 
 [tool.bandit]
 exclude_dirs = ["tests"]

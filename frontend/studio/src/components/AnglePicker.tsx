@@ -194,7 +194,10 @@ export function AnglePicker({
 
                     {/* Expandable Rationale & Citations */}
                     {(alt.rationale || (alt.citations && alt.citations.length > 0)) && (
-                      <details className="mt-3.5 text-[12px] text-[var(--text-secondary)]">
+                      <details
+                        data-testid={`angle-rationale-${idx}`}
+                        className="mt-3.5 text-[12px] text-[var(--text-secondary)]"
+                      >
                         <summary className="cursor-pointer select-none font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]">
                           Why this angle & sources
                         </summary>
@@ -263,6 +266,7 @@ export function AnglePicker({
           {!customOpen ? (
             <button
               type="button"
+              data-testid="custom-angle-toggle"
               onClick={() => setCustomOpen(true)}
               className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
             >
@@ -277,6 +281,7 @@ export function AnglePicker({
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <input
                   type="text"
+                  data-testid="custom-angle-title"
                   value={customTitle}
                   onChange={(e) => setCustomTitle(e.target.value)}
                   placeholder="Custom topic headline…"
@@ -285,6 +290,7 @@ export function AnglePicker({
                 />
                 <input
                   type="text"
+                  data-testid="custom-angle-hook"
                   value={customAngle}
                   onChange={(e) => setCustomAngle(e.target.value)}
                   placeholder="Specific hook or framing (optional)…"
@@ -294,13 +300,19 @@ export function AnglePicker({
               <div className="mt-3 flex items-center justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setCustomOpen(false)}
+                  data-testid="custom-angle-cancel"
+                  onClick={() => {
+                    setCustomTitle('');
+                    setCustomAngle('');
+                    setCustomOpen(false);
+                  }}
                   className="rounded-lg px-3 py-1.5 text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
+                  data-testid="custom-angle-submit"
                   disabled={submitting || !customTitle.trim()}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D9BF0] px-3.5 py-1.5 text-[12.5px] font-semibold text-white hover:bg-[#1A8CD8] disabled:opacity-50"
                 >

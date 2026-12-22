@@ -22,9 +22,10 @@ const X_LIMIT = 280;
 
 interface CharRingProps {
   count: number;
+  testId?: string;
 }
 
-export function CharRing({ count }: CharRingProps) {
+export function CharRing({ count, testId }: CharRingProps) {
   const remaining = X_LIMIT - count;
   const pct = Math.min(1, count / X_LIMIT);
   const radius = 9;
@@ -39,6 +40,7 @@ export function CharRing({ count }: CharRingProps) {
   return (
     <div
       className="inline-flex items-center gap-1.5"
+      data-testid={testId}
       title={`${count} / ${X_LIMIT} characters`}
       aria-label={`${count} of ${X_LIMIT} characters`}
     >
@@ -289,6 +291,7 @@ export function XThreadComposer({
                       <div className="flex items-center gap-1 opacity-100 transition-opacity sm:opacity-0 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100">
                         <button
                           type="button"
+                          data-testid={`tweet-polish-btn-${idx}`}
                           onClick={() => onPolishTweet(idx)}
                           title="Polish this tweet with AI"
                           className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11.5px] text-[var(--text-muted)] hover:bg-[var(--surface-card)] hover:text-[#1D9BF0]"
@@ -301,6 +304,7 @@ export function XThreadComposer({
                             <button
                               type="button"
                               disabled={idx === 0}
+                              data-testid={`tweet-move-up-${idx}`}
                               onClick={() => onMovePost(idx, -1)}
                               aria-label={`Move tweet ${idx + 1} up`}
                               className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--surface-card)] hover:text-[var(--text-primary)] disabled:opacity-30"
@@ -310,6 +314,7 @@ export function XThreadComposer({
                             <button
                               type="button"
                               disabled={isLast}
+                              data-testid={`tweet-move-down-${idx}`}
                               onClick={() => onMovePost(idx, 1)}
                               aria-label={`Move tweet ${idx + 1} down`}
                               className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--surface-card)] hover:text-[var(--text-primary)] disabled:opacity-30"
@@ -318,6 +323,7 @@ export function XThreadComposer({
                             </button>
                             <button
                               type="button"
+                              data-testid={`tweet-remove-${idx}`}
                               onClick={() => onRemovePost(idx)}
                               aria-label={`Remove tweet ${idx + 1}`}
                               className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-400"
@@ -378,6 +384,7 @@ export function XThreadComposer({
                               <div className="absolute right-2 bottom-2 flex items-center gap-1.5 opacity-0 transition-opacity duration-150 group-hover/media:opacity-100 focus-within:opacity-100">
                                 <button
                                   type="button"
+                                  data-testid={`inline-media-expand-${mIdx}`}
                                   onClick={() => onExpandMedia(img.asset_id)}
                                   className="inline-flex items-center gap-1 rounded-full bg-black/75 px-2.5 py-1 text-[11.5px] font-medium text-white backdrop-blur-sm hover:bg-black/90"
                                 >
@@ -386,6 +393,7 @@ export function XThreadComposer({
                                 </button>
                                 <button
                                   type="button"
+                                  data-testid={`inline-media-regen-${mIdx}`}
                                   disabled={Boolean(regeneratingAssetId)}
                                   onClick={() => void onRegenerateAsset(img)}
                                   className="inline-flex items-center gap-1 rounded-full bg-black/75 px-2.5 py-1 text-[11.5px] font-medium text-white backdrop-blur-sm hover:bg-black/90 disabled:opacity-50"
@@ -400,7 +408,7 @@ export function XThreadComposer({
                       </div>
                     )}
 
-                    {/* Inline Veo 3.1 Lite Native HTML5 Video */}
+                    {/* Inline Google Omni 1.2 Flash Native HTML5 Video */}
                     {videos.map((vid) => {
                       const isRegenerating = regeneratingAssetId === vid.asset_id;
                       return (
@@ -450,7 +458,7 @@ export function XThreadComposer({
                         <Bookmark className="h-4 w-4" />
                         <Share className="h-4 w-4" />
                       </div>
-                      <CharRing count={postText.length} />
+                      <CharRing count={postText.length} testId={`char-ring-${idx}`} />
                     </div>
                   </div>
                 </div>

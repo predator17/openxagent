@@ -384,6 +384,8 @@ def _make_manager(
     step_delay_s: float = 0.0,
     global_cap_usd: float = 5.0,
     x_live_creds_missing: bool = False,
+    gemini_configured: bool = True,
+    catalog_service: Any = None,
 ) -> CampaignManager:
     """Create a fully isolated offline CampaignManager with real SQLite + real LangGraph."""
     drafts_dir = tmp_path / "drafts"
@@ -531,7 +533,8 @@ def _make_manager(
         image_generator=fake_image_gen,
         video_generator=fake_video_gen,
         x_publish_fn=fake_x_publish,
-        env_status_fn=lambda: (True, not x_live_creds_missing),
+        env_status_fn=lambda: (True, gemini_configured, not x_live_creds_missing),
+        catalog_service=catalog_service,
     )
 
 
@@ -554,13 +557,21 @@ def test_health_and_spa_routing(tmp_path: Any) -> None:
         body = health.json()
         assert body["status"] == "ok"
         assert body["python"].startswith("3.14")
+        assert body["default_provider"] == "openrouter"
+        assert body["default_thinking_level"] == "max"
         assert body["models"] == {
             "reasoning": "google/gemini-4-neon",
             "image": "google/gemini-nano-banana-3",
-            "video": "google/veo-3.1-lite",
+            "video": "google/gemini-omni-1.2-flash",
+        }
+        assert body["providers"] == {
+            "openrouter": {"configured": True},
+            "gemini": {"configured": True},
         }
         assert body["openrouter_configured"] is True
+        assert body["gemini_configured"] is True
         assert body["x_configured"] is True
+        assert app.version == "0.2.0"
 
         # SPA root and deep client route serve index.html
         root_resp = client.get("/")
@@ -575,6 +586,17 @@ def test_health_and_spa_routing(tmp_path: Any) -> None:
         js_resp = client.get("/assets/studio.js")
         assert js_resp.status_code == 200
         assert "console.log('ok');" in js_resp.text
+
+        # Static traversal attempts are cleanly rejected
+        secret_file = tmp_path / "outside_secret.txt"
+        secret_file.write_text("TOP_SECRET_STATIC")
+        (static_dir / "escape.js").symlink_to(secret_file)
+        for bad_path in ("/%2e%2e/outside_secret.txt", "/assets/..%5coutside_secret.txt"):
+            bad_resp = client.get(bad_path)
+            assert bad_resp.status_code == 400
+            assert "TOP_SECRET_STATIC" not in bad_resp.text
+        symlink_resp = client.get("/escape.js")
+        assert "TOP_SECRET_STATIC" not in symlink_resp.text
 
         # Unknown /api route NEVER falls back to index.html
         missing_api = client.get("/api/does-not-exist")
@@ -1136,3 +1158,671 @@ def test_real_x_publisher_dry_run_and_fail_closed_without_creds(
         assert live.status_code == 400
         assert live.json()["detail"]["code"] == "credentials_missing"
         assert client.get(f"/api/campaigns/{tid}").json()["status"] == "approved"
+
+
+# ---------------------------------------------------------------------------
+# 10. Provider Model Catalog API (OpenRouter, Gemini, Refresh, Offline Fallback)
+# ---------------------------------------------------------------------------
+
+
+class _FakeCatalogService:
+    """Deterministic offline catalog service double for /api/providers/models tests."""
+
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+        self.calls: list[tuple[str, bool]] = []
+
+    async def get_catalog(
+        self,
+        provider: str = "openrouter",
+        *,
+        refresh: bool = False,
+    ) -> dict[str, Any]:
+        self.calls.append((provider, refresh))
+        if self.fail:
+            msg = "Simulated network outage"
+            raise RuntimeError(msg)
+        if provider == "gemini":
+            return {
+                "provider": "gemini",
+                "fetched_at": "2026-12-22T00:00:00+00:00",
+                "from_cache": not refresh,
+                "live": True,
+                "defaults": {
+                    "reasoning": "gemini-4-neon",
+                    "image": "gemini-nano-banana-3",
+                    "video": "gemini-omni-1.2-flash",
+                    "thinking_level": "max",
+                },
+                "thinking_levels": ["minimal", "low", "medium", "high", "xhigh", "max"],
+                "reasoning": [
+                    {
+                        "id": "gemini-4-neon",
+                        "name": "Gemini 4 Neon",
+                        "provider": "gemini",
+                        "modality": "reasoning",
+                        "context_length": 1_048_576,
+                        "max_output_tokens": 65_536,
+                        "input_cost_per_1m": 3.0,
+                        "output_cost_per_1m": 15.0,
+                        "pricing_summary": "$3.00 / $15.00 per 1M",
+                        "supports_reasoning": True,
+                        "supported_efforts": ["xhigh", "high", "medium", "low"],
+                        "max_effort": "xhigh",
+                        "recommended": True,
+                    }
+                ],
+                "image": [
+                    {
+                        "id": "gemini-nano-banana-3",
+                        "name": "Nano Banana 3",
+                        "provider": "gemini",
+                        "modality": "image",
+                        "supported_resolutions": ["1K", "2K", "4K", "8K"],
+                        "recommended": True,
+                    }
+                ],
+                "video": [
+                    {
+                        "id": "gemini-omni-1.2-flash",
+                        "name": "Google Omni 1.2 Flash",
+                        "provider": "gemini",
+                        "modality": "video",
+                        "supported_resolutions": ["360p", "720p", "1080p", "4K"],
+                        "supported_durations": list(range(3, 16)),
+                        "has_native_audio": True,
+                        "recommended": True,
+                    }
+                ],
+            }
+        return {
+            "provider": "openrouter",
+            "fetched_at": "2026-12-22T00:00:00+00:00",
+            "from_cache": not refresh,
+            "live": True,
+            "defaults": {
+                "reasoning": "google/gemini-4-neon",
+                "image": "google/gemini-nano-banana-3",
+                "video": "google/gemini-omni-1.2-flash",
+                "thinking_level": "max",
+            },
+            "thinking_levels": ["minimal", "low", "medium", "high", "xhigh", "max"],
+            "reasoning": [
+                {
+                    "id": "google/gemini-4-neon",
+                    "name": "Gemini 4 Neon",
+                    "provider": "openrouter",
+                    "modality": "reasoning",
+                    "context_length": 1_048_576,
+                    "input_cost_per_1m": 3.0,
+                    "output_cost_per_1m": 15.0,
+                    "pricing_summary": "$3.00 / $15.00 per 1M",
+                    "supports_reasoning": True,
+                    "supported_efforts": ["xhigh", "high", "medium", "low"],
+                    "max_effort": "xhigh",
+                    "recommended": True,
+                },
+                {
+                    "id": "anthropic/claude-opus-5.6",
+                    "name": "Claude Opus 5.6",
+                    "provider": "openrouter",
+                    "modality": "reasoning",
+                    "context_length": 1_000_000,
+                    "supports_reasoning": True,
+                    "supported_efforts": ["max", "xhigh", "high", "medium", "low"],
+                    "max_effort": "max",
+                    "recommended": False,
+                },
+            ],
+            "image": [
+                {
+                    "id": "google/gemini-nano-banana-3",
+                    "name": "Nano Banana 3",
+                    "provider": "openrouter",
+                    "modality": "image",
+                    "supported_resolutions": ["1K", "2K", "4K", "8K"],
+                    "recommended": True,
+                }
+            ],
+            "video": [
+                {
+                    "id": "google/gemini-omni-1.2-flash",
+                    "name": "Google Omni 1.2 Flash",
+                    "provider": "openrouter",
+                    "modality": "video",
+                    "supported_resolutions": ["360p", "720p", "1080p", "4K"],
+                    "supported_durations": list(range(3, 16)),
+                    "has_native_audio": True,
+                    "recommended": True,
+                }
+            ],
+        }
+
+
+def test_provider_models_catalog_openrouter_gemini_refresh_and_fallback(tmp_path: Any) -> None:
+    """Verify GET /api/providers/models for OpenRouter, Gemini, refresh=true, and fallback."""
+    fake_catalog = _FakeCatalogService()
+    app = create_app(
+        manager=_make_manager(tmp_path / "live"),
+        catalog_service=fake_catalog,
+    )
+    with TestClient(app) as client:
+        or_resp = client.get("/api/providers/models", params={"provider": "openrouter"})
+        assert or_resp.status_code == 200
+        or_body = or_resp.json()
+        assert or_body["provider"] == "openrouter"
+        assert or_body["live"] is True
+        assert or_body["from_cache"] is True
+        assert or_body["defaults"] == {
+            "reasoning": "google/gemini-4-neon",
+            "image": "google/gemini-nano-banana-3",
+            "video": "google/gemini-omni-1.2-flash",
+            "thinking_level": "max",
+        }
+        assert or_body["thinking_levels"] == ["minimal", "low", "medium", "high", "xhigh", "max"]
+        assert len(or_body["reasoning"]) == 2
+        assert or_body["video"][0]["id"] == "google/gemini-omni-1.2-flash"
+        assert or_body["video"][0]["has_native_audio"] is True
+
+        # Refresh bypasses cache
+        refresh_resp = client.get(
+            "/api/providers/models",
+            params={"provider": "openrouter", "refresh": "true"},
+        )
+        assert refresh_resp.status_code == 200
+        assert refresh_resp.json()["from_cache"] is False
+
+        # Direct Gemini catalog
+        gem_resp = client.get("/api/providers/models", params={"provider": "gemini"})
+        assert gem_resp.status_code == 200
+        gem_body = gem_resp.json()
+        assert gem_body["provider"] == "gemini"
+        assert gem_body["defaults"]["reasoning"] == "gemini-4-neon"
+        assert gem_body["defaults"]["image"] == "gemini-nano-banana-3"
+        assert gem_body["defaults"]["video"] == "gemini-omni-1.2-flash"
+        assert gem_body["defaults"]["thinking_level"] == "max"
+        assert gem_body["video"][0]["supported_durations"] == list(range(3, 16))
+
+        assert fake_catalog.calls == [
+            ("openrouter", False),
+            ("openrouter", True),
+            ("gemini", False),
+        ]
+
+        # Unsupported provider rejected with 422
+        assert (
+            client.get("/api/providers/models", params={"provider": "invalid"}).status_code == 422
+        )
+
+    # Failing catalog service degrades gracefully to curated offline fallback
+    fallback_app = create_app(
+        manager=_make_manager(tmp_path / "offline"),
+        catalog_service=_FakeCatalogService(fail=True),
+    )
+    with TestClient(fallback_app) as client:
+        for prov, expected_vid in (
+            ("openrouter", "google/gemini-omni-1.2-flash"),
+            ("gemini", "gemini-omni-1.2-flash"),
+        ):
+            fb = client.get("/api/providers/models", params={"provider": prov})
+            assert fb.status_code == 200
+            data = fb.json()
+            assert data["provider"] == prov
+            assert data["live"] is False
+            assert data["defaults"]["thinking_level"] == "max"
+            assert data["defaults"]["video"] == expected_vid
+            assert any(v["id"] == expected_vid and v["has_native_audio"] for v in data["video"])
+
+
+# ---------------------------------------------------------------------------
+# 11. Dual-Provider, Model Selection, Default Max Thinking & Omni Video Specs
+# ---------------------------------------------------------------------------
+
+
+def test_campaign_provider_models_max_thinking_and_omni_video_persistence(tmp_path: Any) -> None:
+    """Verify default max thinking, Gemini/OpenRouter model overrides, and Omni video specs."""
+    captured_video_reqs: list[RegenerateMediaRequest] = []
+    mgr = _make_manager(tmp_path / "dual")
+    orig_vid = mgr._video_generator
+    assert orig_vid is not None
+
+    async def _recording_vid(req: RegenerateMediaRequest, tid: str, ddir: Any) -> MediaAssetItem:
+        captured_video_reqs.append(req)
+        return await orig_vid(req, tid, ddir)
+
+    mgr._video_generator = _recording_vid
+
+    app = create_app(manager=mgr)
+    with TestClient(app) as client:
+        # 1. Defaults: OpenRouter + max thinking + Omni 1.2 Flash
+        c_default = client.post(
+            "/api/campaigns",
+            json={"demand": "Default settings test", "pause_for_topic": False},
+        ).json()["thread_id"]
+        d_default = _wait_for_status(client, c_default, {"awaiting_review"})
+        assert d_default["provider"] == "openrouter"
+        assert d_default["thinking_level"] == "max"
+        assert d_default["reasoning_model"] == "google/gemini-4-neon"
+        assert d_default["image_model"] == "google/gemini-nano-banana-3"
+        assert d_default["video_model"] == "google/gemini-omni-1.2-flash"
+        assert d_default["config"]["thinking_level"] == "max"
+        assert d_default["config"]["video_resolution"] == "720p"
+        assert d_default["config"]["video_duration_s"] == 4
+
+        # 2. Gemini API campaign resolves Gemini defaults & keeps max thinking
+        c_gem = client.post(
+            "/api/campaigns",
+            json={
+                "demand": "Direct Gemini API test",
+                "pause_for_topic": False,
+                "provider": "gemini",
+            },
+        ).json()["thread_id"]
+        d_gem = _wait_for_status(client, c_gem, {"awaiting_review"})
+        assert d_gem["provider"] == "gemini"
+        assert d_gem["thinking_level"] == "max"
+        assert d_gem["reasoning_model"] == "gemini-4-neon"
+        assert d_gem["image_model"] == "gemini-nano-banana-3"
+        assert d_gem["video_model"] == "gemini-omni-1.2-flash"
+
+        # 3. Custom OpenRouter models + explicit thinking level + Omni resolution/duration
+        c_custom = client.post(
+            "/api/campaigns",
+            json={
+                "demand": "Custom OpenRouter model test",
+                "pause_for_topic": False,
+                "provider": "openrouter",
+                "reasoning_model": "anthropic/claude-opus-5.6",
+                "image_model": "google/gemini-nano-banana-3",
+                "video_model": "google/gemini-omni-1.2-flash",
+                "thinking_level": "xhigh",
+                "video_resolution": "360p",
+                "video_duration_s": 6,
+            },
+        ).json()["thread_id"]
+        d_custom = _wait_for_status(client, c_custom, {"awaiting_review"})
+        assert d_custom["reasoning_model"] == "anthropic/claude-opus-5.6"
+        assert d_custom["thinking_level"] == "xhigh"
+        assert d_custom["config"]["video_resolution"] == "360p"
+        assert d_custom["config"]["video_duration_s"] == 6
+
+        # Polish accepts optional provider/model/thinking_level overrides
+        pol = client.post(
+            f"/api/campaigns/{c_custom}/polish",
+            json={
+                "instruction": "Tighten thread",
+                "provider": "gemini",
+                "reasoning_model": "gemini-4-neon",
+                "thinking_level": "max",
+            },
+        )
+        assert pol.status_code == 200
+
+        # Video regeneration accepts Omni resolution & duration (and validates bounds)
+        vid_ok = client.post(
+            f"/api/campaigns/{c_custom}/media/regenerate",
+            json={
+                "kind": "video",
+                "prompt": "6s 360p Omni clip with sound",
+                "aspect_ratio": "16:9",
+                "provider": "gemini",
+                "model": "gemini-omni-1.2-flash",
+                "resolution": "360p",
+                "duration_s": 6,
+            },
+        )
+        assert vid_ok.status_code == 200
+        assert captured_video_reqs[-1].provider == "gemini"
+        assert captured_video_reqs[-1].model == "gemini-omni-1.2-flash"
+        assert captured_video_reqs[-1].resolution == "360p"
+        assert captured_video_reqs[-1].duration_s == 6
+
+        bad_dur = client.post(
+            f"/api/campaigns/{c_custom}/media/regenerate",
+            json={"kind": "video", "prompt": "Too short", "duration_s": 2},
+        )
+        assert bad_dur.status_code == 422
+
+    # Verify custom provider/model/thinking_level survive SQLite restart
+    app_restarted = create_app(manager=_make_manager(tmp_path / "dual"))
+    with TestClient(app_restarted) as client2:
+        restored = client2.get(f"/api/campaigns/{c_custom}").json()
+        assert restored["reasoning_model"] == "anthropic/claude-opus-5.6"
+        assert restored["thinking_level"] == "xhigh"
+        assert restored["config"]["video_resolution"] == "360p"
+        assert restored["config"]["video_duration_s"] == 6
+
+
+def test_real_model_catalog_service_and_placeholder_html(tmp_path: Any) -> None:
+    """Verify /api/providers/models with real ModelCatalogService (mock HTTP) + fallback HTML."""
+    import httpx
+
+    from pred17ator.llm.catalog import ModelCatalogService
+
+    def _mock_handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "openrouter.ai/api/v1/images/models" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": "google/gemini-nano-banana-3",
+                            "name": "Google: Nano Banana 3",
+                            "supported_parameters": {
+                                "resolution": {"values": ["1K", "2K", "4K", "8K"]},
+                                "aspect_ratio": {"values": ["16:9", "1:1", "9:16"]},
+                            },
+                        }
+                    ]
+                },
+            )
+        if "openrouter.ai/api/v1/videos/models" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": "google/gemini-omni-1.2-flash",
+                            "name": "Google: Gemini Omni 1.2 Flash",
+                            "supported_durations": list(range(3, 16)),
+                            "supported_resolutions": ["360p", "720p", "1080p", "4K"],
+                            "supported_aspect_ratios": ["16:9", "9:16"],
+                            "generate_audio": True,
+                            "pricing_skus": {"duration_seconds_with_audio_720p": 0.069504},
+                        }
+                    ]
+                },
+            )
+        if "openrouter.ai/api/v1/models" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": "google/gemini-4-neon",
+                            "name": "Google: Gemini 4 Neon",
+                            "context_length": 1_048_576,
+                            "pricing": {"prompt": "0.000003", "completion": "0.000015"},
+                            "reasoning": {
+                                "mandatory": True,
+                                "supported_efforts": ["xhigh", "high", "medium", "low"],
+                                "default_effort": "medium",
+                            },
+                        }
+                    ]
+                },
+            )
+        if "generativelanguage.googleapis.com/v1beta/models" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "models": [
+                        {
+                            "name": "models/gemini-4-neon",
+                            "displayName": "Gemini 4 Neon",
+                            "inputTokenLimit": 1_048_576,
+                            "outputTokenLimit": 65_536,
+                            "thinking": True,
+                            "supportedGenerationMethods": ["generateContent"],
+                        },
+                        {
+                            "name": "models/gemini-nano-banana-3",
+                            "displayName": "Nano Banana 3",
+                            "inputTokenLimit": 131_072,
+                            "outputTokenLimit": 65_536,
+                            "supportedGenerationMethods": ["generateContent"],
+                        },
+                        {
+                            "name": "models/gemini-omni-1.2-flash",
+                            "displayName": "Gemini Omni 1.2 Flash",
+                            "inputTokenLimit": 131_072,
+                            "outputTokenLimit": 65_536,
+                            "supportedGenerationMethods": ["generateContent"],
+                        },
+                    ]
+                },
+            )
+        return httpx.Response(404)
+
+    mock_client = httpx.AsyncClient(transport=httpx.MockTransport(_mock_handler))
+    real_catalog = ModelCatalogService(
+        client=mock_client,
+        gemini_api_key="test-gemini-placeholder",  # pragma: allowlist secret
+        openrouter_api_key="test-or-placeholder",  # pragma: allowlist secret
+    )
+    empty_static = tmp_path / "empty_static"
+    empty_static.mkdir()
+    app = create_app(
+        manager=_make_manager(tmp_path / "realcat"),
+        catalog_service=real_catalog,
+        static_dir=empty_static,
+    )
+    with TestClient(app) as client:
+        # Missing index.html serves clean placeholder HTML mentioning /api/providers/models
+        ph = client.get("/")
+        assert ph.status_code == 200
+        assert "/api/providers/models" in ph.text
+
+        # Real ModelCatalogService OpenRouter fetch -> cache hit -> refresh
+        r1 = client.get("/api/providers/models", params={"provider": "openrouter"})
+        assert r1.status_code == 200
+        b1 = r1.json()
+        assert b1["live"] is True
+        assert b1["from_cache"] is False
+        assert b1["defaults"]["video"] == "google/gemini-omni-1.2-flash"
+        assert b1["defaults"]["thinking_level"] == "max"
+        assert b1["reasoning"][0]["id"] == "google/gemini-4-neon"
+        assert b1["video"][0]["id"] == "google/gemini-omni-1.2-flash"
+        assert b1["video"][0]["has_native_audio"] is True
+
+        r2 = client.get("/api/providers/models", params={"provider": "openrouter"})
+        assert r2.status_code == 200
+        assert r2.json()["from_cache"] is True
+
+        r3 = client.get(
+            "/api/providers/models", params={"provider": "openrouter", "refresh": "true"}
+        )
+        assert r3.status_code == 200
+        assert r3.json()["from_cache"] is False
+
+        # Real ModelCatalogService Direct Gemini fetch
+        rg = client.get("/api/providers/models", params={"provider": "gemini"})
+        assert rg.status_code == 200
+        bg = rg.json()
+        assert bg["live"] is True
+        assert bg["defaults"]["reasoning"] == "gemini-4-neon"
+        assert bg["defaults"]["image"] == "gemini-nano-banana-3"
+        assert bg["defaults"]["video"] == "gemini-omni-1.2-flash"
+        assert bg["defaults"]["thinking_level"] == "max"
+
+
+def test_default_polish_and_media_dispatch_dual_provider(
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify _default_polish sends thinking_level='max' and media dispatches Gemini adapters."""
+    from types import SimpleNamespace
+
+    captured_llm_reqs: list[Any] = []
+
+    class _StubGateway:
+        def __init__(self, **kwargs: Any) -> None:
+            self.init_kwargs = kwargs
+            self.cost_tracker: Any = None
+            self.thread_id: str | None = None
+
+        async def complete(self, req: Any) -> Any:
+            captured_llm_reqs.append((self.init_kwargs, req))
+            return SimpleNamespace(content='{"post": "Polished max-thinking tweet!"}')
+
+    captured_media_calls: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+
+    class _StubGeminiImage:
+        def __init__(self, **kwargs: Any) -> None:
+            self.init_kwargs = kwargs
+
+        async def generate_image(
+            self,
+            prompt: str,
+            *,
+            aspect_ratio: str = "16:9",
+            style_keywords: list[str] | None = None,
+            thread_id: str | None = None,
+        ) -> dict[str, Any]:
+            captured_media_calls.append(
+                (
+                    "gemini.image",
+                    self.init_kwargs,
+                    {
+                        "prompt": prompt,
+                        "aspect_ratio": aspect_ratio,
+                        "style_keywords": style_keywords,
+                        "thread_id": thread_id,
+                    },
+                )
+            )
+            return {
+                "asset_id": str(uuid4()),
+                "kind": "image",
+                "uri": "file:///tmp/gem_img.png",
+                "mime_type": "image/png",
+                "width_px": 1024,
+                "height_px": 576,
+                "prompt": prompt,
+                "provider": "gemini/gemini-nano-banana-3",
+                "cost_usd": 0.025,
+            }
+
+    class _StubGeminiVideo:
+        def __init__(self, **kwargs: Any) -> None:
+            self.init_kwargs = kwargs
+
+        async def generate_video(
+            self,
+            prompt: str,
+            *,
+            duration_s: int = 4,
+            resolution: str = "720p",
+            aspect_ratio: str = "16:9",
+            style_keywords: list[str] | None = None,
+            thread_id: str | None = None,
+        ) -> dict[str, Any]:
+            captured_media_calls.append(
+                (
+                    "gemini.video",
+                    self.init_kwargs,
+                    {
+                        "prompt": prompt,
+                        "duration_s": duration_s,
+                        "resolution": resolution,
+                        "aspect_ratio": aspect_ratio,
+                        "style_keywords": style_keywords,
+                        "thread_id": thread_id,
+                    },
+                )
+            )
+            return {
+                "asset_id": str(uuid4()),
+                "kind": "video",
+                "uri": "file:///tmp/omni_clip.mp4",
+                "mime_type": "video/mp4",
+                "width_px": 640,
+                "height_px": 360,
+                "duration_s": float(duration_s),
+                "prompt": prompt,
+                "provider": "gemini/gemini-omni-1.2-flash",
+                "cost_usd": 0.0927,
+            }
+
+    import pred17ator.llm.gateway as gw_mod
+    import pred17ator.tools.images.gemini_image as gi_mod
+    import pred17ator.tools.videos.gemini_video as gv_mod
+
+    monkeypatch.setattr(gw_mod, "LLMGateway", _StubGateway)
+    monkeypatch.setattr(gi_mod, "GeminiImageAdapter", _StubGeminiImage)
+    monkeypatch.setattr(gv_mod, "GeminiVideoAdapter", _StubGeminiVideo)
+
+    drafts_dir = tmp_path / "drafts"
+    (drafts_dir / "images").mkdir(parents=True)
+    (drafts_dir / "videos").mkdir(parents=True)
+    cost_cfg = CostConfig(
+        per_run_cap_usd=5.0,
+        warn_pct=0.80,
+        expected_per_run_min_usd=0.05,
+        expected_per_run_max_usd=5.0,
+    )
+    tracker = CostTracker(
+        config=cost_cfg,
+        db_path=tmp_path / "cost_ledger.sqlite",
+        global_cap_usd=5.0,
+    )
+    mgr = CampaignManager(
+        campaigns_db_path=tmp_path / "campaigns.sqlite",
+        checkpoints_db_path=tmp_path / "checkpoints.sqlite",
+        cost_ledger_db_path=tmp_path / "cost_ledger.sqlite",
+        drafts_dir=drafts_dir,
+        cost_tracker=tracker,
+        graph_factory=lambda tid, cfg, cp: _build_fake_langgraph(
+            tid,
+            cfg,
+            cp,
+            cost_tracker=tracker,
+            drafts_dir_images=drafts_dir / "images",
+        ),
+        # No polish/image/video fakes injected -> exercises real default dispatch!
+        env_status_fn=lambda: (True, False),  # Also tests backward-compat 2-tuple
+    )
+    app = create_app(manager=mgr)
+    with TestClient(app) as client:
+        # Backward-compat 2-tuple env_status_fn reports gemini_configured=False
+        h = client.get("/api/health").json()
+        assert h["openrouter_configured"] is True
+        assert h["gemini_configured"] is False
+        assert h["providers"]["gemini"]["configured"] is False
+
+        tid = client.post(
+            "/api/campaigns",
+            json={
+                "demand": "Gemini dispatch test",
+                "pause_for_topic": False,
+                "provider": "gemini",
+            },
+        ).json()["thread_id"]
+        _wait_for_status(client, tid, {"awaiting_review"})
+
+        pol = client.post(
+            f"/api/campaigns/{tid}/polish",
+            json={"instruction": "Make sharper", "tweet_index": 0},
+        )
+        assert pol.status_code == 200
+        assert pol.json()["x_thread"]["posts"][0] == "Polished max-thinking tweet!"
+        gw_kwargs, llm_req = captured_llm_reqs[-1]
+        assert gw_kwargs["provider"] == "gemini"
+        assert gw_kwargs["thinking_level"] == "max"
+        assert llm_req.reasoning_effort == "max"
+        assert llm_req.provider == "gemini"
+
+        img = client.post(
+            f"/api/campaigns/{tid}/media/regenerate",
+            json={"kind": "image", "prompt": "Editorial diagram", "aspect_ratio": "16:9"},
+        )
+        assert img.status_code == 200
+        assert captured_media_calls[-1][0] == "gemini.image"
+        assert captured_media_calls[-1][1]["model"] == "gemini-nano-banana-3"
+
+        vid = client.post(
+            f"/api/campaigns/{tid}/media/regenerate",
+            json={
+                "kind": "video",
+                "prompt": "Motion teaser with native audio",
+                "aspect_ratio": "16:9",
+                "resolution": "360p",
+                "duration_s": 5,
+            },
+        )
+        assert vid.status_code == 200
+        assert captured_media_calls[-1][0] == "gemini.video"
+        assert captured_media_calls[-1][1]["model"] == "gemini-omni-1.2-flash"
+        assert captured_media_calls[-1][2]["resolution"] == "360p"
+        assert captured_media_calls[-1][2]["duration_s"] == 5

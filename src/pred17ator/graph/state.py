@@ -53,6 +53,11 @@ class GraphState(TypedDict, total=False):
     user_demand: str | None
     thread_id: str | None
     post_mode: Literal["thread", "single"] | None
+    llm_provider: Literal["openrouter", "gemini"] | None
+    reasoning_model: str | None
+    image_model: str | None
+    video_model: str | None
+    thinking_level: str | None
 
     # --- Group B: Current artefacts & run flags (overwrite per pass) ---
     topic_proposal: TopicProposal | None

@@ -157,7 +157,7 @@ class XSearchOutput(StrictModel):
     rate_limit_remaining: int
 
 
-# --- §19.2 Image & Video Generation (Nano Banana 3 / Veo 3.1 Lite) ---
+# --- §19.2 Image & Video Generation (Nano Banana 3 / Gemini Omni 1.2 Flash) ---
 
 
 class ImageGenInput(StrictModel):

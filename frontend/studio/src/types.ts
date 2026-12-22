@@ -10,17 +10,94 @@ export type CampaignStatus =
 export type WorkspaceMode = 'composer' | 'storyboard';
 export type DrawerKind = null | 'pipeline' | 'budget';
 export type PostMode = 'thread' | 'single';
+export type ProviderName = 'openrouter' | 'gemini';
+export type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export type VideoResolution = '360p' | '720p' | '1080p' | '4K';
+
+export interface StudioModelPreferences {
+  provider: ProviderName;
+  reasoning_model: string;
+  image_model: string;
+  video_model: string;
+  thinking_level: ThinkingLevel;
+}
+
+export interface ProviderStatusInfo {
+  configured: boolean;
+}
 
 export interface HealthResponse {
   status: string;
   python?: string;
+  default_provider?: ProviderName;
+  default_thinking_level?: ThinkingLevel;
   models?: {
     reasoning?: string;
     image?: string;
     video?: string;
   };
+  providers?: {
+    openrouter?: ProviderStatusInfo;
+    gemini?: ProviderStatusInfo;
+  };
   openrouter_configured?: boolean;
+  gemini_configured?: boolean;
   x_configured?: boolean;
+}
+
+export interface CatalogModelItem {
+  id: string;
+  name: string;
+  provider: ProviderName;
+  modality: 'reasoning' | 'image' | 'video';
+  description?: string;
+  created?: number | null;
+  context_length?: number | null;
+  max_output_tokens?: number | null;
+  input_cost_per_1m?: number | null;
+  output_cost_per_1m?: number | null;
+  pricing_summary?: string;
+  supports_reasoning?: boolean;
+  supported_efforts?: string[];
+  max_effort?: string | null;
+  supported_resolutions?: string[];
+  supported_aspect_ratios?: string[];
+  supported_durations?: number[];
+  has_native_audio?: boolean;
+  recommended?: boolean;
+}
+
+export interface ProviderModelsResponse {
+  provider: ProviderName;
+  fetched_at: string;
+  from_cache: boolean;
+  live: boolean;
+  defaults: {
+    reasoning: string;
+    image: string;
+    video: string;
+    thinking_level: ThinkingLevel;
+  };
+  thinking_levels: ThinkingLevel[];
+  reasoning: CatalogModelItem[];
+  image: CatalogModelItem[];
+  video: CatalogModelItem[];
+}
+
+export interface CampaignConfig {
+  mode: PostMode;
+  pause_for_topic: boolean;
+  generate_images: boolean;
+  generate_video: boolean;
+  image_count: number;
+  budget_cap_usd: number;
+  provider?: ProviderName;
+  reasoning_model?: string;
+  image_model?: string;
+  video_model?: string;
+  thinking_level?: ThinkingLevel;
+  video_resolution?: VideoResolution;
+  video_duration_s?: number;
 }
 
 export interface CampaignSummary {
@@ -30,6 +107,8 @@ export interface CampaignSummary {
   status: CampaignStatus;
   active_node?: string | null;
   mode?: PostMode;
+  provider?: ProviderName;
+  thinking_level?: ThinkingLevel;
   tweet_count?: number;
   media_count?: number;
   critic_score?: number | null;
@@ -53,6 +132,13 @@ export interface CreateCampaignRequest {
   generate_video: boolean;
   image_count: number;
   budget_cap_usd: number;
+  provider?: ProviderName;
+  reasoning_model?: string;
+  image_model?: string;
+  video_model?: string;
+  thinking_level?: ThinkingLevel;
+  video_resolution?: VideoResolution;
+  video_duration_s?: number;
 }
 
 export interface CreateCampaignResponse {
@@ -207,6 +293,12 @@ export interface CampaignDetail {
   status: CampaignStatus;
   active_node?: string | null;
   human_approved?: boolean;
+  provider?: ProviderName;
+  reasoning_model?: string;
+  image_model?: string;
+  video_model?: string;
+  thinking_level?: ThinkingLevel;
+  config?: CampaignConfig;
   created_at?: string;
   updated_at?: string;
   scout_signals?: ScoutSignal[];

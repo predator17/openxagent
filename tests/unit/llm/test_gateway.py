@@ -1061,6 +1061,7 @@ class TestTimeoutHandling:
             messages=[{"role": "user", "content": "Hi"}],
             model_id=CLAUDE_OPUS,
             timeout_s=120.0,
+            reasoning_effort="low",
         )
         await gateway.complete(req)
 
@@ -1244,7 +1245,9 @@ class TestResponseFormat:
         call_kwargs = mock_acompletion.call_args
         assert call_kwargs.kwargs.get("response_format") == {"type": "json_object"}
         assert call_kwargs.kwargs.get("extra_body") == {"usage": {"include": True}}
-        assert call_kwargs.kwargs.get("reasoning_effort") == "low"
+        assert call_kwargs.kwargs.get("reasoning_effort") == "xhigh"
+        assert call_kwargs.kwargs.get("max_tokens", 0) >= 16384
+        assert call_kwargs.kwargs.get("timeout", 0) >= 180
 
     @patch(_PATCH_COST, return_value=0.001)
     @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
