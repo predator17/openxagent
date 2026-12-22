@@ -114,29 +114,29 @@ function ModelPickerRow({
   return (
     <div
       data-testid={`model-picker-${slot}`}
-      className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)]/60"
+      className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-panel)]"
     >
       <button
         type="button"
         onClick={onToggleExpand}
         aria-expanded={expanded}
         data-testid={`model-picker-${slot}-trigger`}
-        className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--surface-card)]"
+        className="flex w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--surface-elevated)]"
       >
         <div className="flex min-w-0 items-center gap-2.5">
-          <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--surface-panel)] text-[var(--text-secondary)]">
+          <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--surface-card)] text-[#D4AF37]">
             {icon}
           </span>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <span className="text-[11.5px] font-medium text-[var(--text-muted)]">{label}</span>
               {selectedItem?.recommended && (
-                <span className="rounded-full bg-[#1D9BF0]/12 px-1.5 py-0.2 text-[10px] font-medium text-[#1D9BF0]">
+                <span className="rounded-full border border-[#D4AF37]/25 bg-[#D4AF37]/12 px-1.5 py-0.2 text-[10px] font-medium text-[#E8C96D]">
                   Recommended
                 </span>
               )}
               {selectedItem?.has_native_audio && (
-                <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-500/12 px-1.5 py-0.2 text-[10px] font-medium text-emerald-400">
+                <span className="inline-flex items-center gap-0.5 rounded-full bg-[#34D399]/12 px-1.5 py-0.2 text-[10px] font-medium text-[#34D399]">
                   <Volume2 className="h-2.5 w-2.5" />
                   Audio
                 </span>
@@ -170,7 +170,7 @@ function ModelPickerRow({
 
       {expanded && (
         <div className="border-t border-[var(--border-subtle)] p-2.5">
-          <div className="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-panel)] px-2.5 py-1.5 focus-within:border-[#1D9BF0]/60">
+          <div className="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-1.5 focus-within:border-[#D4AF37]/55">
             <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
             <input
               type="text"
@@ -240,8 +240,8 @@ function ModelPickerRow({
                       }}
                       className={`flex w-full items-start justify-between gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors ${
                         isSelected
-                          ? 'border-[#1D9BF0]/50 bg-[#1D9BF0]/10'
-                          : 'border-transparent hover:border-[var(--border-subtle)] hover:bg-[var(--surface-panel)]'
+                          ? 'border-[#D4AF37]/45 bg-[#D4AF37]/12'
+                          : 'border-transparent hover:border-[var(--border-subtle)] hover:bg-[var(--surface-card)]'
                       }`}
                     >
                       <div className="min-w-0 flex-1">
@@ -250,12 +250,12 @@ function ModelPickerRow({
                             {item.name}
                           </span>
                           {item.recommended && (
-                            <span className="rounded-full bg-[#1D9BF0]/15 px-1.5 py-0.2 text-[10px] font-medium text-[#1D9BF0]">
+                            <span className="rounded-full bg-[#D4AF37]/15 px-1.5 py-0.2 text-[10px] font-medium text-[#E8C96D]">
                               Recommended
                             </span>
                           )}
                           {item.has_native_audio && (
-                            <span className="rounded-full bg-emerald-500/12 px-1.5 py-0.2 text-[10px] font-medium text-emerald-400">
+                            <span className="rounded-full bg-[#34D399]/12 px-1.5 py-0.2 text-[10px] font-medium text-[#34D399]">
                               Native Audio
                             </span>
                           )}
@@ -265,34 +265,34 @@ function ModelPickerRow({
                         </p>
                         <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10.5px] text-[var(--text-secondary)] tabular-nums">
                           {price && (
-                            <span className="rounded bg-[var(--surface-panel)] px-1.5 py-0.5">
+                            <span className="rounded bg-[var(--surface-elevated)] px-1.5 py-0.5">
                               {price}
                             </span>
                           )}
                           {ctx && (
-                            <span className="rounded bg-[var(--surface-panel)] px-1.5 py-0.5">
+                            <span className="rounded bg-[var(--surface-elevated)] px-1.5 py-0.5">
                               {ctx}
                             </span>
                           )}
                           {item.max_effort && (
-                            <span className="rounded bg-[var(--surface-panel)] px-1.5 py-0.5">
+                            <span className="rounded bg-[var(--surface-elevated)] px-1.5 py-0.5">
                               max: {item.max_effort}
                             </span>
                           )}
                           {resChip && (
-                            <span className="rounded bg-[var(--surface-panel)] px-1.5 py-0.5">
+                            <span className="rounded bg-[var(--surface-elevated)] px-1.5 py-0.5">
                               {resChip}
                             </span>
                           )}
                           {durChip && (
-                            <span className="rounded bg-[var(--surface-panel)] px-1.5 py-0.5">
+                            <span className="rounded bg-[var(--surface-elevated)] px-1.5 py-0.5">
                               {durChip}
                             </span>
                           )}
                         </div>
                       </div>
 
-                      {isSelected && <Check className="mt-0.5 h-4 w-4 shrink-0 text-[#1D9BF0]" />}
+                      {isSelected && <Check className="mt-0.5 h-4 w-4 shrink-0 text-[#D4AF37]" />}
                     </button>
                   </li>
                 );
@@ -360,7 +360,7 @@ export function ModelSettingsModal({
       role="presentation"
     >
       <div
-        className="fixed inset-0 bg-black/60 backdrop-blur-[2px]"
+        className="fixed inset-0 bg-black/70 backdrop-blur-[2px]"
         onClick={onClose}
         aria-hidden="true"
       />
@@ -370,12 +370,12 @@ export function ModelSettingsModal({
         aria-modal="true"
         aria-labelledby="model-settings-title"
         data-testid="model-settings-modal"
-        className="relative z-10 flex max-h-[88vh] w-full max-w-[580px] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--surface-panel)] shadow-2xl"
+        className="relative z-10 flex max-h-[88vh] w-full max-w-[580px] flex-col overflow-hidden rounded-2xl border border-[#D4AF37]/30 bg-[var(--surface-card)] shadow-2xl"
       >
         {/* Header */}
         <div className="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-4">
           <div className="flex items-center gap-2.5">
-            <Sparkles className="h-4 w-4 text-[#1D9BF0]" />
+            <Sparkles className="h-4 w-4 text-[#D4AF37]" />
             <div>
               <h2
                 id="model-settings-title"
@@ -400,7 +400,7 @@ export function ModelSettingsModal({
               disabled={loadingCatalog}
               onClick={() => void onRefreshCatalog()}
               data-testid="refresh-models-btn"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[#D4AF37]/40 hover:text-[var(--text-primary)] disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loadingCatalog ? 'animate-spin' : ''}`} />
               <span>Refresh models</span>
@@ -410,7 +410,7 @@ export function ModelSettingsModal({
               onClick={onClose}
               data-testid="close-model-settings-btn"
               aria-label="Close model settings"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--surface-card)] hover:text-[var(--text-primary)]"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--text-primary)]"
             >
               <X className="h-4 w-4" />
             </button>
@@ -439,15 +439,17 @@ export function ModelSettingsModal({
                 onClick={() => onChangeProvider('openrouter')}
                 className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition-all ${
                   prefs.provider === 'openrouter'
-                    ? 'border-[#1D9BF0]/60 bg-[#1D9BF0]/10'
-                    : 'border-[var(--border-subtle)] bg-[var(--surface-card)]/60 hover:border-[var(--border-strong)]'
+                    ? 'border-[#D4AF37]/55 bg-[#D4AF37]/12'
+                    : 'border-[var(--border-subtle)] bg-[var(--surface-panel)] hover:border-[var(--border-strong)]'
                 }`}
               >
                 <span
                   className={`mt-1 h-2 w-2 shrink-0 rounded-full ${
-                    openrouterConfigured ? 'bg-emerald-500' : 'bg-amber-400'
+                    openrouterConfigured ? 'bg-[#34D399]' : 'bg-[#F59E0B]'
                   }`}
-                  title={openrouterConfigured ? 'OpenRouter key configured' : 'OpenRouter key missing'}
+                  title={
+                    openrouterConfigured ? 'OpenRouter key configured' : 'OpenRouter key missing'
+                  }
                 />
                 <div className="min-w-0">
                   <p className="text-[13px] font-semibold text-[var(--text-primary)]">OpenRouter</p>
@@ -464,13 +466,13 @@ export function ModelSettingsModal({
                 onClick={() => onChangeProvider('gemini')}
                 className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition-all ${
                   prefs.provider === 'gemini'
-                    ? 'border-[#1D9BF0]/60 bg-[#1D9BF0]/10'
-                    : 'border-[var(--border-subtle)] bg-[var(--surface-card)]/60 hover:border-[var(--border-strong)]'
+                    ? 'border-[#D4AF37]/55 bg-[#D4AF37]/12'
+                    : 'border-[var(--border-subtle)] bg-[var(--surface-panel)] hover:border-[var(--border-strong)]'
                 }`}
               >
                 <span
                   className={`mt-1 h-2 w-2 shrink-0 rounded-full ${
-                    geminiConfigured ? 'bg-emerald-500' : 'bg-amber-400'
+                    geminiConfigured ? 'bg-[#34D399]' : 'bg-[#F59E0B]'
                   }`}
                   title={geminiConfigured ? 'Gemini API key configured' : 'Gemini API key missing'}
                 />
@@ -486,7 +488,7 @@ export function ModelSettingsModal({
             </div>
           </section>
 
-          {/* 2. Thinking Level Selector (Defaults to Maximum for both providers) */}
+          {/* 2. Thinking Level Selector */}
           <section>
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <span className="text-[12px] font-medium text-[var(--text-secondary)]">
@@ -494,7 +496,7 @@ export function ModelSettingsModal({
               </span>
               <span
                 data-testid="effective-thinking-badge"
-                className="rounded-full bg-[#1D9BF0]/12 px-2.5 py-0.5 text-[11.5px] font-medium text-[#1D9BF0]"
+                className="rounded-full border border-[#D4AF37]/30 bg-[#D4AF37]/12 px-2.5 py-0.5 text-[11.5px] font-medium text-[#E8C96D]"
               >
                 {selectedThinkingLabel} &rarr; {effectiveEffort}
               </span>
@@ -503,7 +505,7 @@ export function ModelSettingsModal({
               role="radiogroup"
               aria-label="Thinking level"
               data-testid="thinking-level-select"
-              className="grid grid-cols-3 gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)] p-1 sm:grid-cols-6"
+              className="grid grid-cols-3 gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-1 sm:grid-cols-6"
             >
               {THINKING_LEVEL_OPTIONS.map((opt) => {
                 const active = prefs.thinking_level === opt.value;
@@ -515,10 +517,10 @@ export function ModelSettingsModal({
                     aria-checked={active}
                     data-testid={`thinking-level-${opt.value}`}
                     onClick={() => onUpdatePrefs({ thinking_level: opt.value as ThinkingLevel })}
-                    className={`rounded-lg px-2 py-1.5 text-[12px] font-medium transition-all ${
+                    className={`rounded-lg px-2 py-1.5 text-[12px] font-semibold transition-all ${
                       active
-                        ? 'bg-[#1D9BF0] text-white shadow-2xs'
-                        : 'text-[var(--text-secondary)] hover:bg-[var(--surface-panel)] hover:text-[var(--text-primary)]'
+                        ? 'bg-[#D4AF37] text-[#09090B] shadow-2xs'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--surface-elevated)] hover:text-[var(--text-primary)]'
                     }`}
                   >
                     {opt.label}
@@ -580,7 +582,7 @@ export function ModelSettingsModal({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between border-t border-[var(--border-subtle)] px-5 py-3.5">
+        <div className="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--surface-panel)] px-5 py-3.5">
           <button
             type="button"
             onClick={onResetDefaults}
@@ -595,7 +597,7 @@ export function ModelSettingsModal({
             type="button"
             onClick={onClose}
             data-testid="model-settings-done-btn"
-            className="rounded-full bg-[#1D9BF0] px-4 py-1.5 text-[12.5px] font-semibold text-white transition-colors hover:bg-[#1A8CD8]"
+            className="rounded-full bg-[#D4AF37] px-4 py-1.5 text-[12.5px] font-semibold text-[#09090B] transition-colors hover:bg-[#E5C458]"
           >
             Done
           </button>

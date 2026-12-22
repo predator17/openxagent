@@ -1,9 +1,13 @@
 import { useEffect, useState } from 'react';
 import {
+  Activity,
   AlertCircle,
+  AlertTriangle,
+  Brain,
   CheckCircle2,
   Circle,
   Clock,
+  Coins,
   DollarSign,
   GitCompare,
   Loader2,
@@ -11,17 +15,26 @@ import {
 } from 'lucide-react';
 import {
   computeWordDiff,
+  formatClockTime,
   formatMicroUsd,
   formatRelativeTime,
   formatUsd,
   humanizeNode,
 } from '../api';
-import type { BudgetResponse, CampaignDetail, DraftHistoryEntry, DrawerKind } from '../types';
+import type {
+  ActivityLogItem,
+  BudgetResponse,
+  CampaignDetail,
+  DraftHistoryEntry,
+  DrawerKind,
+} from '../types';
 
 interface DrawersProps {
   openDrawer: DrawerKind;
   onClose: () => void;
   campaign: CampaignDetail | null;
+  liveThinking?: string;
+  liveActivityLog?: ActivityLogItem[];
   budget: BudgetResponse | null;
   loadingBudget: boolean;
 }
@@ -49,6 +62,8 @@ export function Drawers({
   openDrawer,
   onClose,
   campaign,
+  liveThinking = '',
+  liveActivityLog = [],
   budget,
   loadingBudget,
 }: DrawersProps) {
@@ -80,11 +95,19 @@ export function Drawers({
   if (!openDrawer) return null;
 
   const events = campaign?.pipeline_events ?? [];
+  const activityLog = (
+    liveActivityLog.length > 0 ? liveActivityLog : (campaign?.activity_log ?? [])
+  ).filter((item) => item.kind !== 'thinking_delta' && item.kind !== 'token_delta');
+  const latestThinking = liveThinking || campaign?.live_thinking || '';
+
   const completedNodes = new Set(
     events
       .filter((e) => e.type === 'node_end' || e.status === 'done')
       .map((e) => (e.node || '').toLowerCase()),
   );
+  if (campaign?.last_completed_node) {
+    completedNodes.add(campaign.last_completed_node.toLowerCase());
+  }
   const activeNode = (campaign?.active_node || '').toLowerCase();
 
   const globalSpend = budget?.global_spend_usd ?? 0;
@@ -101,7 +124,7 @@ export function Drawers({
     <div className="fixed inset-0 z-50 flex justify-end" role="presentation">
       {/* Subtle Backdrop */}
       <div
-        className="fixed inset-0 bg-black/50 backdrop-blur-[2px]"
+        className="fixed inset-0 bg-black/65 backdrop-blur-[2px]"
         onClick={onClose}
         aria-hidden="true"
       />
@@ -112,15 +135,15 @@ export function Drawers({
         aria-modal="true"
         aria-label={openDrawer === 'pipeline' ? 'Pipeline Inspector' : 'OpenRouter Cost Ledger'}
         data-testid={openDrawer === 'pipeline' ? 'pipeline-drawer' : 'budget-drawer'}
-        className="relative z-10 flex h-full w-full max-w-[460px] flex-col border-l border-[var(--border-strong)] bg-[var(--surface-panel)] shadow-2xl"
+        className="relative z-10 flex h-full w-full max-w-[460px] flex-col border-l border-[#D4AF37]/25 bg-[var(--surface-panel)] shadow-2xl"
       >
         {/* Drawer Header */}
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-4">
           <div className="flex items-center gap-2">
             {openDrawer === 'budget' ? (
-              <DollarSign className="h-4 w-4 text-[#1D9BF0]" />
+              <DollarSign className="h-4 w-4 text-[#D4AF37]" />
             ) : (
-              <GitCompare className="h-4 w-4 text-[#1D9BF0]" />
+              <GitCompare className="h-4 w-4 text-[#D4AF37]" />
             )}
             <h2 className="text-[14.5px] font-semibold text-[var(--text-primary)]">
               {openDrawer === 'pipeline' ? 'Pipeline Inspector' : 'OpenRouter Cost Ledger'}
@@ -149,11 +172,11 @@ export function Drawers({
                 onClick={() => setPipelineTab('steps')}
                 className={`rounded-lg px-3 py-1 text-[12.5px] font-medium transition-colors ${
                   pipelineTab === 'steps'
-                    ? 'bg-[var(--surface-card)] text-[var(--text-primary)]'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    ? 'border border-[#D4AF37]/30 bg-[var(--surface-card)] text-[#E8C96D]'
+                    : 'border border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                Steps & Activity
+                Steps &amp; Activity
               </button>
               <button
                 type="button"
@@ -161,8 +184,8 @@ export function Drawers({
                 onClick={() => setPipelineTab('diff')}
                 className={`rounded-lg px-3 py-1 text-[12.5px] font-medium transition-colors ${
                   pipelineTab === 'diff'
-                    ? 'bg-[var(--surface-card)] text-[var(--text-primary)]'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    ? 'border border-[#D4AF37]/30 bg-[var(--surface-card)] text-[#E8C96D]'
+                    : 'border border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 Version Diff ({history.length})
@@ -176,11 +199,18 @@ export function Drawers({
                 </p>
               ) : pipelineTab === 'steps' ? (
                 <div className="space-y-5">
+                  {campaign.x_search_degraded && (
+                    <div className="flex items-center gap-2 rounded-xl border border-[#F59E0B]/35 bg-[#F59E0B]/10 px-3 py-2 text-[12px] text-[#F59E0B]">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      <span>X live search offline (401) · using model-estimated signals</span>
+                    </div>
+                  )}
+
                   {campaign.error && (
-                    <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-[12.5px] text-rose-400">
-                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <div className="flex items-start gap-2.5 rounded-xl border border-[#FB7185]/30 bg-[#FB7185]/10 p-3 text-[12.5px] text-[#FDA4AF]">
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#FB7185]" />
                       <div>
-                        <p className="font-medium">Error detail</p>
+                        <p className="font-medium text-[#FB7185]">Status detail</p>
                         <p className="mt-0.5 opacity-90">{campaign.error}</p>
                       </div>
                     </div>
@@ -205,23 +235,25 @@ export function Drawers({
                           key={step.id}
                           className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-[13px] ${
                             isActive
-                              ? 'border-[#1D9BF0]/50 bg-[#1D9BF0]/10'
-                              : 'border-[var(--border-subtle)] bg-[var(--surface-card)]/40'
+                              ? 'border-[#D4AF37]/50 bg-[#D4AF37]/12'
+                              : 'border-[var(--border-subtle)] bg-[var(--surface-card)]/60'
                           }`}
                         >
                           <div className="flex items-center gap-2.5">
                             {isActive ? (
-                              <Loader2 className="h-4 w-4 animate-spin text-[#1D9BF0]" />
+                              <Loader2 className="h-4 w-4 animate-spin text-[#D4AF37]" />
                             ) : isDone ? (
-                              <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+                              <CheckCircle2 className="h-4 w-4 text-[#34D399]" />
                             ) : (
                               <Circle className="h-4 w-4 text-[var(--text-muted)]/50" />
                             )}
                             <span
                               className={
-                                isActive || isDone
-                                  ? 'font-medium text-[var(--text-primary)]'
-                                  : 'text-[var(--text-secondary)]'
+                                isActive
+                                  ? 'font-medium text-[#E8C96D]'
+                                  : isDone
+                                    ? 'font-medium text-[var(--text-primary)]'
+                                    : 'text-[var(--text-secondary)]'
                               }
                             >
                               {step.label}
@@ -235,11 +267,79 @@ export function Drawers({
                     })}
                   </ol>
 
-                  {/* Recent Events Log */}
+                  {/* Latest Model Thinking Summary (persisted post-run) */}
+                  {latestThinking && (
+                    <div
+                      data-testid="drawer-thinking-summary"
+                      className="overflow-hidden rounded-xl border border-[#D4AF37]/25 bg-[#0B0B0F]"
+                    >
+                      <div className="flex items-center gap-2 border-b border-[var(--border-subtle)] px-3 py-2 text-[11.5px] font-semibold text-[#E8C96D]">
+                        <Brain className="h-3.5 w-3.5" />
+                        <span>Latest Model Thinking</span>
+                      </div>
+                      <pre className="max-h-[180px] overflow-y-auto px-3 py-2.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words text-[#E8E4DA]">
+                        {latestThinking}
+                      </pre>
+                    </div>
+                  )}
+
+                  {/* Persisted Activity Log */}
+                  {activityLog.length > 0 && (
+                    <div data-testid="drawer-activity-log">
+                      <h3 className="mb-2 flex items-center gap-1.5 text-[11.5px] font-medium tracking-wider text-[var(--text-muted)] uppercase">
+                        <Activity className="h-3 w-3 text-[#D4AF37]" />
+                        <span>Activity Log ({activityLog.length})</span>
+                      </h3>
+                      <ul className="space-y-1.5 text-[12px]">
+                        {activityLog
+                          .slice(-30)
+                          .reverse()
+                          .map((item, idx) => {
+                            const costVal =
+                              typeof item.meta?.cost_usd === 'number' && item.meta.cost_usd > 0
+                                ? item.meta.cost_usd
+                                : null;
+                            return (
+                              <li
+                                key={`${item.timestamp ?? idx}-${idx}`}
+                                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)]/70 px-3 py-2"
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <span className="font-medium text-[var(--text-primary)]">
+                                    {item.node && (
+                                      <span className="mr-1.5 rounded bg-[var(--surface-elevated)] px-1 py-0.5 font-mono text-[10px] text-[#E8C96D]">
+                                        {item.node}
+                                      </span>
+                                    )}
+                                    {item.title}
+                                  </span>
+                                  <span className="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)] tabular-nums">
+                                    {formatClockTime(item.timestamp)}
+                                  </span>
+                                </div>
+                                {item.detail && (
+                                  <p className="mt-0.5 text-[11.5px] text-[var(--text-secondary)]">
+                                    {item.detail}
+                                  </p>
+                                )}
+                                {costVal !== null && (
+                                  <span className="mt-1 inline-flex items-center gap-1 font-mono text-[10.5px] text-[#E8C96D] tabular-nums">
+                                    <Coins className="h-2.5 w-2.5" />
+                                    {formatUsd(costVal, 4)}
+                                  </span>
+                                )}
+                              </li>
+                            );
+                          })}
+                      </ul>
+                    </div>
+                  )}
+
+                  {/* Recent Pipeline Events Log */}
                   {events.length > 0 && (
                     <div>
                       <h3 className="mb-2 text-[11.5px] font-medium tracking-wider text-[var(--text-muted)] uppercase">
-                        Recent Activity
+                        Recent Pipeline Transitions
                       </h3>
                       <ul className="space-y-1.5 text-[12px]">
                         {events
@@ -310,7 +410,7 @@ export function Drawers({
 
                       <div
                         data-testid="version-diff-output"
-                        className="whitespace-pre-wrap rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-card)] p-4 text-[13.5px] leading-relaxed"
+                        className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-card)] p-4 text-[13.5px] leading-relaxed whitespace-pre-wrap"
                       >
                         {computeWordDiff(
                           extractHistoryText(history[leftVersion] ?? ''),
@@ -320,7 +420,7 @@ export function Drawers({
                             return (
                               <ins
                                 key={i}
-                                className="rounded bg-emerald-500/20 px-0.5 text-emerald-300 no-underline"
+                                className="rounded bg-[#34D399]/20 px-0.5 text-[#34D399] no-underline"
                               >
                                 {tok.text}
                               </ins>
@@ -330,7 +430,7 @@ export function Drawers({
                             return (
                               <del
                                 key={i}
-                                className="rounded bg-rose-500/20 px-0.5 text-rose-300 line-through"
+                                className="rounded bg-[#FB7185]/20 px-0.5 text-[#FDA4AF] line-through"
                               >
                                 {tok.text}
                               </del>
@@ -352,12 +452,12 @@ export function Drawers({
           <div className="flex-1 space-y-5 overflow-y-auto p-5">
             {loadingBudget && !budget ? (
               <div className="flex items-center justify-center py-12">
-                <Loader2 className="h-5 w-5 animate-spin text-[#1D9BF0]" />
+                <Loader2 className="h-5 w-5 animate-spin text-[#D4AF37]" />
               </div>
             ) : (
               <>
                 {/* Global Budget Gauge */}
-                <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-card)]/60 p-4">
+                <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-card)] p-4">
                   <div className="flex items-baseline justify-between">
                     <span className="text-[12px] font-medium text-[var(--text-secondary)]">
                       Global OpenRouter Spend
@@ -378,10 +478,10 @@ export function Drawers({
                     <div
                       className={`h-full rounded-full transition-all ${
                         spendPct >= 100
-                          ? 'bg-rose-500'
+                          ? 'bg-[#FB7185]'
                           : spendPct >= 80
-                            ? 'bg-amber-400'
-                            : 'bg-[#1D9BF0]'
+                            ? 'bg-[#F59E0B]'
+                            : 'bg-[#D4AF37]'
                       }`}
                       style={{ width: `${spendPct}%` }}
                     />
@@ -389,23 +489,23 @@ export function Drawers({
                 </div>
 
                 {/* Modality Breakdown Bar */}
-                <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-card)]/40 p-4">
+                <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-card)]/70 p-4">
                   <h3 className="text-[12px] font-medium text-[var(--text-secondary)]">
                     Spend by Modality
                   </h3>
                   <div className="mt-2.5 flex h-2 overflow-hidden rounded-full bg-[var(--surface-panel)]">
                     <div
-                      className="bg-[#1D9BF0]"
+                      className="bg-[#D4AF37]"
                       style={{ width: `${(textSpend / modalitySum) * 100}%` }}
                       title={`Text: ${formatMicroUsd(textSpend)}`}
                     />
                     <div
-                      className="bg-violet-400"
+                      className="bg-[#E8C96D]"
                       style={{ width: `${(imageSpend / modalitySum) * 100}%` }}
                       title={`Images: ${formatMicroUsd(imageSpend)}`}
                     />
                     <div
-                      className="bg-emerald-400"
+                      className="bg-[#34D399]"
                       style={{ width: `${(videoSpend / modalitySum) * 100}%` }}
                       title={`Video: ${formatMicroUsd(videoSpend)}`}
                     />
@@ -413,7 +513,7 @@ export function Drawers({
                   <div className="mt-3 grid grid-cols-3 gap-2 text-[12px] tabular-nums">
                     <div>
                       <span className="flex items-center gap-1.5 text-[var(--text-muted)]">
-                        <span className="h-2 w-2 rounded-full bg-[#1D9BF0]" /> Text
+                        <span className="h-2 w-2 rounded-full bg-[#D4AF37]" /> Text
                       </span>
                       <p className="mt-0.5 font-medium text-[var(--text-primary)]">
                         {formatMicroUsd(textSpend)}
@@ -421,7 +521,7 @@ export function Drawers({
                     </div>
                     <div>
                       <span className="flex items-center gap-1.5 text-[var(--text-muted)]">
-                        <span className="h-2 w-2 rounded-full bg-violet-400" /> Images
+                        <span className="h-2 w-2 rounded-full bg-[#E8C96D]" /> Images
                       </span>
                       <p className="mt-0.5 font-medium text-[var(--text-primary)]">
                         {formatMicroUsd(imageSpend)}
@@ -429,7 +529,7 @@ export function Drawers({
                     </div>
                     <div>
                       <span className="flex items-center gap-1.5 text-[var(--text-muted)]">
-                        <span className="h-2 w-2 rounded-full bg-emerald-400" /> Video
+                        <span className="h-2 w-2 rounded-full bg-[#34D399]" /> Video
                       </span>
                       <p className="mt-0.5 font-medium text-[var(--text-primary)]">
                         {formatMicroUsd(videoSpend)}
@@ -450,7 +550,7 @@ export function Drawers({
                   ) : (
                     <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)]">
                       <table className="w-full text-left text-[12px]">
-                        <thead className="border-b border-[var(--border-subtle)] bg-[var(--surface-card)]/70 text-[11px] text-[var(--text-muted)]">
+                        <thead className="border-b border-[var(--border-subtle)] bg-[var(--surface-card)] text-[11px] text-[var(--text-muted)]">
                           <tr>
                             <th className="px-3 py-2 font-medium">Step</th>
                             <th className="px-3 py-2 font-medium">Model</th>
@@ -459,7 +559,7 @@ export function Drawers({
                         </thead>
                         <tbody className="divide-y divide-[var(--border-subtle)]">
                           {budget.calls.slice(0, 40).map((call, idx) => (
-                            <tr key={call.id ?? idx} className="hover:bg-[var(--surface-card)]/40">
+                            <tr key={call.id ?? idx} className="hover:bg-[var(--surface-card)]/60">
                               <td className="px-3 py-2">
                                 <p className="font-medium text-[var(--text-primary)]">
                                   {humanizeNode(call.agent)}
@@ -472,7 +572,7 @@ export function Drawers({
                               <td className="max-w-[160px] truncate px-3 py-2 font-mono text-[11px] text-[var(--text-secondary)]">
                                 {(call.model || 'gemini-4-neon').replace(/^google\//, '')}
                               </td>
-                              <td className="px-3 py-2 text-right font-mono font-medium text-[var(--text-primary)] tabular-nums">
+                              <td className="px-3 py-2 text-right font-mono font-medium text-[#E8C96D] tabular-nums">
                                 {formatUsd(call.cost_usd, 4)}
                               </td>
                             </tr>

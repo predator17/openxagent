@@ -22,6 +22,7 @@ from uuid import uuid4
 import httpx
 import structlog
 
+from pred17ator.models.activity import emit_activity
 from pred17ator.models.base import CostBreakdown
 from pred17ator.models.errors import (
     BudgetExceededError,
@@ -240,6 +241,8 @@ class GeminiVideoAdapter:
         job: dict[str, Any],
         headers: dict[str, str],
         api_key: str,
+        *,
+        started_at: float | None = None,
     ) -> bytes:
         """Poll if needed and return raw MP4 bytes from inline data or download URI."""
         status = str(job.get("status", "")).lower()
@@ -253,7 +256,12 @@ class GeminiVideoAdapter:
             if not interaction_id:
                 msg = f"Gemini Interactions response missing 'id': {job}"
                 raise RuntimeError(msg)
-            job = await self._poll_until_done(client, interaction_id, headers)
+            job = await self._poll_until_done(
+                client,
+                interaction_id,
+                headers,
+                started_at=started_at,
+            )
             uri, inline_bytes = _extract_video_source(job)
 
         if inline_bytes is not None:
@@ -316,11 +324,42 @@ class GeminiVideoAdapter:
         }
 
         t0 = time.monotonic()
+        emit_activity(
+            "tool_call",
+            f"Generating video (gemini/{self._model})",
+            detail=f"{dur_int}s · {norm_res} · {norm_aspect}",
+            meta={
+                "tool": self.name,
+                "model": f"gemini/{self._model}",
+                "duration_s": dur_int,
+                "resolution": norm_res,
+                "aspect_ratio": norm_aspect,
+            },
+        )
         owns_client = self._client is None
         client = self._client or httpx.AsyncClient(timeout=httpx.Timeout(self._poll_timeout_s))
         try:
             job = await self._submit_interaction(client, body, headers)
-            mp4_bytes = await self._resolve_mp4_bytes(client, job, headers, api_key)
+            mp4_bytes = await self._resolve_mp4_bytes(
+                client,
+                job,
+                headers,
+                api_key,
+                started_at=t0,
+            )
+        except Exception as exc:
+            emit_activity(
+                "tool_result",
+                f"Video generation failed (gemini/{self._model})",
+                detail=str(exc)[:180],
+                meta={
+                    "tool": self.name,
+                    "model": f"gemini/{self._model}",
+                    "ok": False,
+                    "latency_ms": int((time.monotonic() - t0) * 1000),
+                },
+            )
+            raise
         finally:
             if owns_client:
                 await client.aclose()
@@ -332,6 +371,22 @@ class GeminiVideoAdapter:
         self._record_cost(tid, estimated_usd, latency_ms)
 
         width, height = _RESOLUTION_DIMS.get((norm_res, norm_aspect), (1280, 720))
+
+        emit_activity(
+            "tool_result",
+            f"Generated video ({dur_int}s {norm_res}, {width}x{height})",
+            detail=f"gemini/{self._model} · {latency_ms}ms · ${estimated_usd:.4f}",
+            meta={
+                "tool": self.name,
+                "model": f"gemini/{self._model}",
+                "width_px": width,
+                "height_px": height,
+                "duration_s": float(dur_int),
+                "resolution": norm_res,
+                "cost_usd": estimated_usd,
+                "latency_ms": latency_ms,
+            },
+        )
 
         logger.info(
             "gemini_video_generated",
@@ -364,10 +419,14 @@ class GeminiVideoAdapter:
         client: httpx.AsyncClient,
         interaction_id: str,
         headers: dict[str, str],
+        *,
+        started_at: float | None = None,
     ) -> dict[str, Any]:
         """Poll ``GET /v1beta/interactions/{id}`` until completed, failed, or timed out."""
+        poll_start = started_at if started_at is not None else time.monotonic()
         deadline = time.monotonic() + self._poll_timeout_s
         poll_url = _build_poll_url(self._base_url, interaction_id)
+        poll_iter = 0
 
         while True:
             poll_resp = await client.get(poll_url, headers=headers)
@@ -381,6 +440,22 @@ class GeminiVideoAdapter:
                 detail = job.get("error") or job.get("message") or status
                 msg = f"Gemini video interaction {interaction_id} failed: {detail}"
                 raise RuntimeError(msg)
+
+            poll_iter += 1
+            elapsed_s = int(max(0.0, time.monotonic() - poll_start))
+            display_status = status or "processing"
+            emit_activity(
+                "tool_progress",
+                f"Rendering video... {elapsed_s}s elapsed (status: {display_status})",
+                detail=f"Interaction {interaction_id[:24]} · poll #{poll_iter}",
+                meta={
+                    "tool": self.name,
+                    "interaction_id": interaction_id,
+                    "status": display_status,
+                    "elapsed_s": elapsed_s,
+                    "poll_iteration": poll_iter,
+                },
+            )
 
             remaining = deadline - time.monotonic()
             if remaining <= 0.0:

@@ -40,6 +40,7 @@ from pred17ator.agents.base import (
 )
 from pred17ator.config.models import ModelRoutingEntry, ModelsConfig
 from pred17ator.llm._gateway_types import LLMRequest
+from pred17ator.models.activity import activity_node, emit_activity
 from pred17ator.models.critic import CriticOutput
 from pred17ator.models.errors import BudgetExceededError, InjectionBlockedError
 from pred17ator.models.user import UserFeedback
@@ -93,79 +94,108 @@ class Editor:
 
     async def __call__(self, state: GraphState) -> dict[str, Any]:
         """Execute the Editor pipeline."""
-        run_uuid = uuid4()
+        with activity_node("editor"):
+            run_uuid = uuid4()
 
-        original_draft = self._extract_current_draft(state)
-        if original_draft is None:
-            logger.warning("editor_no_draft", correlation_id=str(run_uuid))
-            return self._error_result(run_uuid)
+            original_draft = self._extract_current_draft(state)
+            if original_draft is None:
+                logger.warning("editor_no_draft", correlation_id=str(run_uuid))
+                return self._error_result(run_uuid)
 
-        critic_output = self._extract_critic_output(state)
-        user_feedback = self._extract_pending_user_feedback(state)
+            critic_output = self._extract_critic_output(state)
+            user_feedback = self._extract_pending_user_feedback(state)
 
-        if critic_output is None and user_feedback is None:
-            logger.debug("editor_noop", correlation_id=str(run_uuid))
-            return {
-                "current_draft": original_draft,
-                "draft_history": [],
-                "messages": [],
-            }
+            if critic_output is None and user_feedback is None:
+                logger.debug("editor_noop", correlation_id=str(run_uuid))
+                return {
+                    "current_draft": original_draft,
+                    "draft_history": [],
+                    "messages": [],
+                }
 
-        revised: WriterOutput | None
-        if user_feedback is not None:
-            revised = await self._call_p08b(
-                original_draft,
-                user_feedback,
-                critic_output,
-                state.get("user_demand") or "",
-                run_uuid,
-            )
-        else:
-            unfixable_section = self._detect_unfixable_section(critic_output)
-            if unfixable_section is not None:
-                revised = await self._call_p12(
+            revised: WriterOutput | None
+            if user_feedback is not None:
+                emit_activity(
+                    "activity",
+                    "Applying human revision feedback",
+                    detail=user_feedback.free_text[:120],
+                )
+                revised = await self._call_p08b(
                     original_draft,
-                    unfixable_section,
+                    user_feedback,
                     critic_output,
                     state.get("user_demand") or "",
                     run_uuid,
                 )
             else:
-                revised = await self._call_p08(
-                    original_draft,
-                    critic_output,
-                    state.get("user_demand") or "",
-                    run_uuid,
+                unfixable_section = self._detect_unfixable_section(critic_output)
+                if unfixable_section is not None:
+                    emit_activity(
+                        "activity",
+                        f"Regenerating flagged section: {unfixable_section}",
+                        detail="Targeted partial section rewrite",
+                    )
+                    revised = await self._call_p12(
+                        original_draft,
+                        unfixable_section,
+                        critic_output,
+                        state.get("user_demand") or "",
+                        run_uuid,
+                    )
+                else:
+                    suggestion_count = (
+                        len(critic_output.revise_suggestions) if critic_output is not None else 0
+                    )
+                    emit_activity(
+                        "activity",
+                        "Refining X draft from Critic feedback",
+                        detail=f"Addressing {suggestion_count} suggestion(s)",
+                        meta={"suggestion_count": suggestion_count},
+                    )
+                    revised = await self._call_p08(
+                        original_draft,
+                        critic_output,
+                        state.get("user_demand") or "",
+                        run_uuid,
+                    )
+
+            if revised is None:
+                logger.warning("editor_llm_failure", correlation_id=str(run_uuid))
+                return self._error_result(run_uuid, original_draft=original_draft)
+
+            revised = merge_citations(original_draft, revised)
+            revised = validate_and_enforce_platform_constraints(revised)
+
+            if user_feedback is not None and user_feedback.section_targets:
+                check_section_diff(
+                    original_draft.draft_markdown,
+                    revised.draft_markdown,
+                    user_feedback.section_targets,
                 )
 
-        if revised is None:
-            logger.warning("editor_llm_failure", correlation_id=str(run_uuid))
-            return self._error_result(run_uuid, original_draft=original_draft)
-
-        revised = merge_citations(original_draft, revised)
-        revised = validate_and_enforce_platform_constraints(revised)
-
-        if user_feedback is not None and user_feedback.section_targets:
-            check_section_diff(
-                original_draft.draft_markdown,
-                revised.draft_markdown,
-                user_feedback.section_targets,
+            emit_activity(
+                "activity",
+                f"Revised X draft ({len(revised.x_thread.thread_posts)} post(s))",
+                detail=f"{revised.word_count} words",
+                meta={
+                    "tweet_count": len(revised.x_thread.thread_posts),
+                    "word_count": revised.word_count,
+                },
             )
-
-        logger.debug(
-            "editor_complete",
-            confidence=revised.confidence_score,
-            sources_count=len(revised.sources),
-            correlation_id=str(run_uuid),
-        )
-        return {
-            "current_draft": revised,
-            "draft_history": [revised],
-            "revision_requested": False,
-            "safety_report": None,
-            "last_notified_draft_hash": None,
-            "messages": [AIMessage(content=revised.model_dump_json())],
-        }
+            logger.debug(
+                "editor_complete",
+                confidence=revised.confidence_score,
+                sources_count=len(revised.sources),
+                correlation_id=str(run_uuid),
+            )
+            return {
+                "current_draft": revised,
+                "draft_history": [revised],
+                "revision_requested": False,
+                "safety_report": None,
+                "last_notified_draft_hash": None,
+                "messages": [AIMessage(content=revised.model_dump_json())],
+            }
 
     @staticmethod
     def _extract_current_draft(state: GraphState) -> WriterOutput | None:

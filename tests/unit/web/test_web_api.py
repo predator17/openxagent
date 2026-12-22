@@ -10,6 +10,7 @@ enforcement, and SPA fallback routing — all with $0.00 OpenRouter spend.
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import time
 from typing import Any, TypedDict
 from uuid import uuid4
@@ -21,6 +22,7 @@ from langgraph.types import interrupt
 import pytest
 
 from pred17ator.config.models import CostConfig
+from pred17ator.models.activity import emit_activity
 from pred17ator.models.errors import BudgetExceededError
 from pred17ator.observability.cost import CostTracker
 from pred17ator.tools.notifications import generate_hmac_token, verify_hmac_token
@@ -31,6 +33,7 @@ from pred17ator.web.schemas import (
     DEFAULT_REASONING_MODEL,
     DEFAULT_VIDEO_MODEL,
     CampaignConfig,
+    CampaignStatus,
     MediaAssetItem,
     PublishReceiptItem,
     RegenerateMediaRequest,
@@ -1022,7 +1025,11 @@ def test_websocket_live_stream(tmp_path: Any) -> None:
         seen_types: list[str] = []
         with client.websocket_connect(f"/api/campaigns/{tid}/stream") as ws:
             first = ws.receive_json()
-            assert first["type"] == "state_update"
+            assert first["type"] == "snapshot"
+            assert "status" in first["data"]
+            assert "live_thinking" in first["data"]
+            assert "activity_log" in first["data"]
+            assert "cost" in first["data"]
             seen_types.append(first["type"])
 
             # If already reached awaiting_topic before WS attached, trigger select-topic
@@ -1032,7 +1039,7 @@ def test_websocket_live_stream(tmp_path: Any) -> None:
                     seen_types.append(evt["type"])
                     if evt["type"] == "interrupt":
                         break
-            assert "state_update" in seen_types
+            assert "snapshot" in seen_types
 
             # Resume from topic interrupt and verify live events flow over the open socket
             sel = client.post(f"/api/campaigns/{tid}/select-topic", json={"index": 0})
@@ -1654,6 +1661,9 @@ def test_default_polish_and_media_dispatch_dual_provider(
 
         async def complete(self, req: Any) -> Any:
             captured_llm_reqs.append((self.init_kwargs, req))
+            emit_activity("llm_start", "Polish Gemini call", meta={"model": req.model_id})
+            emit_activity("thinking_delta", "Polish reasoning", delta="Tightening hook...")
+            emit_activity("llm_done", "Polish done", meta={"cost_usd": 0.002})
             return SimpleNamespace(content='{"post": "Polished max-thinking tweet!"}')
 
     captured_media_calls: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
@@ -1681,6 +1691,9 @@ def test_default_polish_and_media_dispatch_dual_provider(
                         "thread_id": thread_id,
                     },
                 )
+            )
+            emit_activity(
+                "tool_call", "Generating Nano Banana 3 image", meta={"tool": "gemini.image"}
             )
             return {
                 "asset_id": str(uuid4()),
@@ -1721,6 +1734,9 @@ def test_default_polish_and_media_dispatch_dual_provider(
                         "thread_id": thread_id,
                     },
                 )
+            )
+            emit_activity(
+                "tool_progress", "Rendering Omni video... 4s elapsed", meta={"elapsed_s": 4}
             )
             return {
                 "asset_id": str(uuid4()),
@@ -1826,3 +1842,546 @@ def test_default_polish_and_media_dispatch_dual_provider(
         assert captured_media_calls[-1][1]["model"] == "gemini-omni-1.2-flash"
         assert captured_media_calls[-1][2]["resolution"] == "360p"
         assert captured_media_calls[-1][2]["duration_s"] == 5
+
+        final_detail = client.get(f"/api/campaigns/{tid}").json()
+        titles = {item["title"] for item in final_detail["activity_log"]}
+        assert {
+            "Polish Gemini call",
+            "Generating Nano Banana 3 image",
+            "Rendering Omni video... 4s elapsed",
+        } <= titles
+        assert "Tightening hook..." in final_detail["live_thinking"]
+
+
+# ---------------------------------------------------------------------------
+# 12. Universal Resume from Real Persisted SQLite Checkpoints + Defect #7 Order
+# ---------------------------------------------------------------------------
+
+
+class _HubGraphState(TypedDict, total=False):
+    user_demand: str
+    llm_provider: str
+    reasoning_model: str
+    thinking_level: str
+    stage: str
+    routing_decision: dict[str, str]
+    scout_signals: list[dict[str, Any]]
+    topic_alternatives: list[dict[str, Any]]
+    topic_proposal: dict[str, Any]
+    current_draft: dict[str, Any]
+    critic_history: list[dict[str, Any]]
+    safety_report: dict[str, Any]
+    human_approved: bool | None
+
+
+def _build_hub_checkpoint_graph(
+    thread_id: str,
+    checkpointer: Any,
+    *,
+    executed_nodes: list[str],
+    fail_on_writer_once: list[bool],
+    pause_on_topic: bool = False,
+) -> Any:
+    """Build a real hub-and-spoke StateGraph backed by real ``AsyncSqliteSaver``."""
+
+    async def guard_node(_state: _HubGraphState) -> dict[str, Any]:
+        executed_nodes.append("guard")
+        return {"stage": "guarded"}
+
+    async def supervisor_node(state: _HubGraphState) -> dict[str, Any]:
+        executed_nodes.append("supervisor")
+        stage = state.get("stage", "guarded")
+        mapping = {
+            "guarded": "scout",
+            "scouted": "topic",
+            "topicked": "topic_checkpoint" if pause_on_topic else "researcher",
+            "topic_confirmed": "researcher",
+            "researched": "writer",
+            "written": "human",
+            "reviewed": "end",
+        }
+        return {"routing_decision": {"next_node": mapping.get(stage, "end")}}
+
+    async def scout_node(state: _HubGraphState) -> dict[str, Any]:
+        executed_nodes.append("scout")
+        return {
+            "stage": "scouted",
+            "scout_signals": [
+                {
+                    "keyword": state.get("user_demand", "AI")[:20],
+                    "platform": "x",
+                    "virality_score": 0.9,
+                    "sentiment_score": 0.5,
+                    "sample_posts": ["Trending on X"],
+                }
+            ],
+        }
+
+    async def topic_node(_state: _HubGraphState) -> dict[str, Any]:
+        executed_nodes.append("topic")
+        alt = {
+            "title": "Checkpoint Resume Angle",
+            "angle": "Zero wasted work",
+            "rationale": "Resumes right at writer",
+            "virality_score": 0.92,
+            "mood_alignment": 0.5,
+            "projected_engagement": 22000.0,
+            "citations": [],
+        }
+        return {"stage": "topicked", "topic_alternatives": [alt], "topic_proposal": alt}
+
+    async def topic_checkpoint_node(state: _HubGraphState) -> dict[str, Any]:
+        executed_nodes.append("topic_checkpoint")
+        interrupt(
+            {
+                "kind": "topic_selection",
+                "alternatives": state.get("topic_alternatives", []),
+                "idempotency_key": f"{thread_id}:topic:0",
+            }
+        )
+        return {"stage": "topic_confirmed"}
+
+    async def researcher_node(_state: _HubGraphState) -> dict[str, Any]:
+        executed_nodes.append("researcher")
+        return {"stage": "researched"}
+
+    async def writer_node(state: _HubGraphState) -> dict[str, Any]:
+        executed_nodes.append("writer")
+        if fail_on_writer_once and fail_on_writer_once[0]:
+            fail_on_writer_once[0] = False
+            msg = "Simulated crash inside writer after researcher completed"
+            raise RuntimeError(msg)
+        model_tag = state.get("reasoning_model") or DEFAULT_REASONING_MODEL
+        posts = [
+            f"1/ Resumed cleanly at writer ({model_tag}) #AI",
+            "2/ Zero repeated scout, topic, or researcher work.",
+        ]
+        return {
+            "stage": "written",
+            "current_draft": {
+                "draft_markdown": "\n\n---\n\n".join(posts),
+                "x_thread": {"thread_posts": posts, "hashtags": ["#AI"]},
+            },
+            "safety_report": {
+                "passed": True,
+                "risk_score": 0.02,
+                "recommended_action": "approve",
+                "flags": [],
+            },
+        }
+
+    async def human_node(_state: _HubGraphState) -> dict[str, Any]:
+        executed_nodes.append("human")
+        interrupt(
+            {
+                "kind": "human_review",
+                "idempotency_key": f"{thread_id}:human:0",
+                "platform": "x",
+            }
+        )
+        return {"stage": "reviewed", "human_approved": True}
+
+    sg: Any = StateGraph(_HubGraphState)
+    nodes: tuple[tuple[str, Any], ...] = (
+        ("guard", guard_node),
+        ("supervisor", supervisor_node),
+        ("scout", scout_node),
+        ("topic", topic_node),
+        ("topic_checkpoint", topic_checkpoint_node),
+        ("researcher", researcher_node),
+        ("writer", writer_node),
+        ("human", human_node),
+    )
+    for name, fn in nodes:
+        sg.add_node(name, fn)
+    sg.set_entry_point("guard")
+    sg.add_edge("guard", "supervisor")
+    for spoke in ("scout", "topic", "topic_checkpoint", "researcher", "writer", "human"):
+        sg.add_edge(spoke, "supervisor")
+    sg.add_conditional_edges(
+        "supervisor",
+        lambda st: (
+            str(END)
+            if (st.get("routing_decision") or {}).get("next_node", "end") == "end"
+            else str((st.get("routing_decision") or {})["next_node"])
+        ),
+        {
+            "scout": "scout",
+            "topic": "topic",
+            "topic_checkpoint": "topic_checkpoint",
+            "researcher": "researcher",
+            "writer": "writer",
+            "human": "human",
+            str(END): str(END),
+        },
+    )
+    return sg.compile(checkpointer=checkpointer)
+
+
+def _mark_row_running_in_sqlite(db_path: Any, thread_id: str, active_node: str) -> None:
+    """Simulate a crashed server leaving ``status='running'`` on disk in SQLite."""
+    from pred17ator.web.schemas import CampaignDetail as _CampDetail
+
+    with sqlite3.connect(db_path) as conn:
+        raw_payload = conn.execute(
+            "SELECT payload_json FROM campaigns WHERE thread_id = ?", (thread_id,)
+        ).fetchone()[0]
+        row = _CampDetail.model_validate_json(raw_payload)
+        row.status = "running"
+        row.error = None
+        row.active_node = active_node
+        conn.execute(
+            "UPDATE campaigns SET status = 'running', active_node = ?, payload_json = ? "
+            "WHERE thread_id = ?",
+            (active_node, row.model_dump_json(), thread_id),
+        )
+        conn.commit()
+
+
+def test_universal_resume_real_sqlite_checkpoint_after_researcher(tmp_path: Any) -> None:
+    """Verify real AsyncSqliteSaver resume picks up at writer without re-running researcher."""
+    executed_run1: list[str] = []
+    fail_once = [True]
+
+    def _make_cp_manager(executed: list[str], fail_flag: list[bool]) -> CampaignManager:
+        return CampaignManager(
+            campaigns_db_path=tmp_path / "campaigns.sqlite",
+            checkpoints_db_path=tmp_path / "checkpoints.sqlite",
+            cost_ledger_db_path=tmp_path / "cost_ledger.sqlite",
+            drafts_dir=tmp_path / "drafts",
+            graph_factory=lambda tid, _cfg, cp: _build_hub_checkpoint_graph(
+                tid,
+                cp,
+                executed_nodes=executed,
+                fail_on_writer_once=fail_flag,
+            ),
+            env_status_fn=lambda: (True, True, False),
+        )
+
+    # Run 1: executes guard -> scout -> topic -> researcher -> supervisor(writer) -> writer fails!
+    app1 = create_app(manager=_make_cp_manager(executed_run1, fail_once))
+    with TestClient(app1) as client1:
+        tid = client1.post(
+            "/api/campaigns",
+            json={"demand": "Resume from researcher checkpoint", "pause_for_topic": False},
+        ).json()["thread_id"]
+        failed_detail = _wait_for_status(client1, tid, {"failed"})
+        assert failed_detail["resumable"] is True
+        assert failed_detail["last_completed_node"] == "researcher"
+        assert "writer" in (failed_detail["error"] or "")
+
+        # Defect #7 check: every supervisor node_end strictly precedes its routed node_start!
+        events = failed_detail["pipeline_events"]
+        for idx, ev in enumerate(events):
+            if ev["type"] == "node_start" and ev["message"].startswith("Routing to "):
+                assert idx > 0
+                prev_non_cost = next(
+                    (e for e in reversed(events[:idx]) if e["type"] != "cost_tick"),
+                    None,
+                )
+                assert prev_non_cost is not None
+                assert prev_non_cost["type"] == "node_end"
+                assert prev_non_cost["node"] == "supervisor"
+
+    # Simulate an interrupted-by-server-restart row in SQLite (like camp_5a9f1ab58cc9).
+    _mark_row_running_in_sqlite(tmp_path / "campaigns.sqlite", tid, "writer")
+
+    assert "researcher" in executed_run1
+    assert "scout" in executed_run1
+
+    # Run 2 (fresh process/manager sharing exact checkpoints.sqlite & campaigns.sqlite):
+    executed_run2: list[str] = []
+    app2 = create_app(manager=_make_cp_manager(executed_run2, [False]))
+    with TestClient(app2) as client2:
+        # Startup automatically marks previously running campaign as interrupted + resumable!
+        before_resume = client2.get(f"/api/campaigns/{tid}").json()
+        assert before_resume["status"] == "interrupted"
+        assert before_resume["resumable"] is True
+        assert before_resume["last_completed_node"] == "researcher"
+        assert "Interrupted by server restart" in (before_resume["error"] or "")
+
+        listing = client2.get("/api/campaigns").json()["campaigns"]
+        assert listing[0]["status"] == "interrupted"
+        assert listing[0]["resumable"] is True
+        assert listing[0]["last_completed_node"] == "researcher"
+
+        # Resume with {} -> executes writer -> human without re-running earlier nodes!
+        res = client2.post(f"/api/campaigns/{tid}/resume", json={})
+        assert res.status_code == 200
+        assert res.json()["status"] == "running"
+        assert res.json()["error"] is None
+
+        after_resume = _wait_for_status(client2, tid, {"awaiting_review"})
+        assert after_resume["resumable"] is False
+        assert after_resume["interrupt"]["kind"] == "human_review"
+        assert after_resume["x_thread"]["posts"][0].startswith("1/ Resumed cleanly at writer")
+        assert any(
+            "Resuming from checkpoint (next: writer)" in item["title"]
+            for item in after_resume["activity_log"]
+        )
+
+    # CRITICAL GUARANTEE: scout, topic, and researcher NEVER ran in Run 2!
+    assert executed_run2 == ["writer", "supervisor", "human"]
+
+
+def test_universal_resume_case_a_interrupt_restore(tmp_path: Any) -> None:
+    """Verify Case A restores waiting topic_checkpoint interrupt without re-running nodes."""
+    exec_a: list[str] = []
+    mgr_a = CampaignManager(
+        campaigns_db_path=tmp_path / "a_campaigns.sqlite",
+        checkpoints_db_path=tmp_path / "a_checkpoints.sqlite",
+        cost_ledger_db_path=tmp_path / "a_cost.sqlite",
+        drafts_dir=tmp_path / "a_drafts",
+        graph_factory=lambda tid, _cfg, cp: _build_hub_checkpoint_graph(
+            tid,
+            cp,
+            executed_nodes=exec_a,
+            fail_on_writer_once=[False],
+            pause_on_topic=True,
+        ),
+        env_status_fn=lambda: (True, True, False),
+    )
+    app_a = create_app(manager=mgr_a)
+    with TestClient(app_a) as client:
+        tid = client.post(
+            "/api/campaigns",
+            json={"demand": "Interrupt restore check", "pause_for_topic": True},
+        ).json()["thread_id"]
+        _wait_for_status(client, tid, {"awaiting_topic"})
+
+        # Graceful no-op resume when already awaiting_topic (200 OK)
+        noop = client.post(f"/api/campaigns/{tid}/resume")
+        assert noop.status_code == 200
+        assert noop.json()["status"] == "awaiting_topic"
+
+        # Mark failed manually while checkpoint still holds topic_checkpoint interrupt
+        camp = mgr_a._campaigns[tid]
+        camp.status = "failed"
+        camp.interrupt = None
+        camp.error = "Transient error"
+        count_before = len(exec_a)
+
+        restored = client.post(f"/api/campaigns/{tid}/resume", json={})
+        assert restored.status_code == 200
+        rdata = restored.json()
+        assert rdata["status"] == "awaiting_topic"
+        assert rdata["error"] is None
+        assert rdata["interrupt"]["kind"] == "topic_selection"
+        assert len(exec_a) == count_before  # Zero nodes re-executed!
+
+
+def test_universal_resume_case_c_restart_overrides_and_guards(tmp_path: Any) -> None:
+    """Verify Case C restart + overrides, capped budget raise, and 409/404 status guards."""
+    fail_node1 = [True]
+
+    def _case_c_factory(_tid: str, _cfg: CampaignConfig, cp: Any) -> Any:
+        async def _entry(state: _HubGraphState) -> dict[str, Any]:
+            if fail_node1[0]:
+                fail_node1[0] = False
+                msg = "Failed before node 1 saved"
+                raise RuntimeError(msg)
+            posts = [f"Restarted with {state.get('llm_provider')}/{state.get('reasoning_model')}"]
+            return {
+                "current_draft": {
+                    "draft_markdown": posts[0],
+                    "x_thread": {"thread_posts": posts, "hashtags": []},
+                },
+                "safety_report": {"passed": True, "risk_score": 0.01, "flags": []},
+            }
+
+        sg: Any = StateGraph(_HubGraphState)
+        sg.add_node("entry", _entry)
+        sg.set_entry_point("entry")
+        sg.add_edge("entry", END)
+        return sg.compile(checkpointer=cp)
+
+    cost_cfg = CostConfig(
+        per_run_cap_usd=5.0,
+        warn_pct=0.80,
+        expected_per_run_min_usd=0.05,
+        expected_per_run_max_usd=5.0,
+    )
+    tracker = CostTracker(
+        config=cost_cfg,
+        db_path=tmp_path / "c_cost.sqlite",
+        global_cap_usd=5.0,
+    )
+    mgr_c = CampaignManager(
+        campaigns_db_path=tmp_path / "c_campaigns.sqlite",
+        checkpoints_db_path=tmp_path / "c_checkpoints.sqlite",
+        cost_ledger_db_path=tmp_path / "c_cost.sqlite",
+        drafts_dir=tmp_path / "c_drafts",
+        cost_tracker=tracker,
+        graph_factory=_case_c_factory,
+        env_status_fn=lambda: (True, True, False),
+    )
+    app_c = create_app(manager=mgr_c)
+    with TestClient(app_c) as client:
+        assert client.post("/api/campaigns/missing_tid/resume", json={}).status_code == 404
+
+        tid = client.post(
+            "/api/campaigns",
+            json={"demand": "Fail before node 1", "pause_for_topic": False, "budget_cap_usd": 0.05},
+        ).json()["thread_id"]
+        _wait_for_status(client, tid, {"failed"})
+
+        # Simulate per-campaign cap hit ($0.05 spent on $0.05 campaign cap, $5.00 global cap)
+        _record_tracker_call(
+            tracker,
+            thread_id=tid,
+            agent="writer",
+            cost_usd=0.05,
+            model=DEFAULT_REASONING_MODEL,
+            modality="text",
+        )
+        mgr_c._campaigns[tid].status = "capped"
+
+        # Resuming without raising budget_cap_usd is blocked (402)
+        assert client.post(f"/api/campaigns/{tid}/resume", json={}).status_code == 402
+
+        # Raising budget_cap_usd + switching provider/model/thinking succeeds!
+        res = client.post(
+            f"/api/campaigns/{tid}/resume",
+            json={
+                "budget_cap_usd": 2.5,
+                "provider": "gemini",
+                "reasoning_model": "gemini-4-hydrogen",
+                "thinking_level": "high",
+            },
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["provider"] == "gemini"
+        assert body["reasoning_model"] == "gemini-4-hydrogen"
+        assert body["thinking_level"] == "high"
+        assert body["config"]["budget_cap_usd"] == 2.5
+
+        done = _wait_for_status(client, tid, {"awaiting_review"})
+        assert "gemini/gemini-4-hydrogen" in done["x_thread"]["posts"][0]
+
+        # Status conflicts: running / approved / published -> 409
+        blocked_statuses: tuple[CampaignStatus, ...] = ("running", "approved", "published")
+        for blocked_status in blocked_statuses:
+            mgr_c._campaigns[tid].status = blocked_status
+            assert client.post(f"/api/campaigns/{tid}/resume", json={}).status_code == 409
+
+
+# ---------------------------------------------------------------------------
+# 13. Live Streaming Thinking & Tool Activity Events Over WebSocket
+# ---------------------------------------------------------------------------
+
+
+def _build_activity_stream_graph(_tid: str, _cfg: CampaignConfig, cp: Any) -> Any:
+    """Build a single-node StateGraph emitting live thinking, token, tool, and LLM activities."""
+
+    async def scout_node(_state: _HubGraphState) -> dict[str, Any]:
+        await asyncio.sleep(0.06)
+        emit_activity(
+            "llm_start",
+            "Calling Gemini 4 Neon",
+            node="scout",
+            meta={"model": DEFAULT_REASONING_MODEL, "provider": "openrouter"},
+        )
+        emit_activity("thinking_delta", "Scout thinking", node="scout", delta="Checking X... ")
+        emit_activity(
+            "thinking_delta",
+            "Scout thinking",
+            node="scout",
+            delta="synthesizing signals.",
+        )
+        emit_activity("tool_call", "Searching X: AI agents", node="scout", meta={"query": "AI"})
+        emit_activity(
+            "tool_result",
+            "X search offline (401)",
+            node="scout",
+            detail="Using model-estimated signals",
+            meta={"x_search_degraded": True, "status_code": 401},
+        )
+        emit_activity("token_delta", "Scout output", node="scout", delta='{"signals": []}')
+        emit_activity(
+            "llm_done",
+            "Gemini 4 Neon done",
+            node="scout",
+            meta={"cost_usd": 0.01, "latency_ms": 120},
+        )
+        return {
+            "current_draft": {
+                "draft_markdown": "Live streamed draft",
+                "x_thread": {"thread_posts": ["Live streamed draft #AI"], "hashtags": ["#AI"]},
+            },
+            "safety_report": {"passed": True, "risk_score": 0.01, "flags": []},
+        }
+
+    sg: Any = StateGraph(_HubGraphState)
+    sg.add_node("scout", scout_node)
+    sg.set_entry_point("scout")
+    sg.add_edge("scout", END)
+    return sg.compile(checkpointer=cp)
+
+
+def test_live_activity_thinking_ws_stream_and_persistence(tmp_path: Any) -> None:
+    """Verify activity_scope fans out thinking/token/tool/LLM events live and persists logs."""
+    mgr1 = CampaignManager(
+        campaigns_db_path=tmp_path / "campaigns.sqlite",
+        checkpoints_db_path=tmp_path / "checkpoints.sqlite",
+        cost_ledger_db_path=tmp_path / "cost_ledger.sqlite",
+        drafts_dir=tmp_path / "drafts",
+        graph_factory=_build_activity_stream_graph,
+        env_status_fn=lambda: (True, True, False),
+    )
+    app1 = create_app(manager=mgr1)
+    with TestClient(app1) as client1:
+        tid = client1.post(
+            "/api/campaigns",
+            json={"demand": "Live streaming activity check", "pause_for_topic": False},
+        ).json()["thread_id"]
+
+        frames: list[dict[str, Any]] = []
+        with client1.websocket_connect(f"/api/campaigns/{tid}/stream") as ws:
+            snap = ws.receive_json()
+            assert snap["type"] == "snapshot"
+            frames.append(snap)
+            if snap["data"]["status"] == "running":
+                for _ in range(40):
+                    msg = ws.receive_json()
+                    frames.append(msg)
+                    if msg["type"] == "done":
+                        break
+
+        frame_types = {f["type"] for f in frames}
+        assert {
+            "thinking_delta",
+            "token_delta",
+            "tool_call",
+            "tool_result",
+            "llm_start",
+            "llm_done",
+        } <= frame_types
+        thinking_deltas = "".join(f["delta"] for f in frames if f["type"] == "thinking_delta")
+        assert "Checking X..." in thinking_deltas
+        assert "synthesizing signals." in thinking_deltas
+
+        detail = client1.get(f"/api/campaigns/{tid}").json()
+        assert detail["x_search_degraded"] is True
+        assert "Checking X..." in detail["live_thinking"]
+        assert len(detail["activity_log"]) >= 4
+
+        # Reconnecting WS client gets full snapshot immediately!
+        with client1.websocket_connect(f"/api/campaigns/{tid}/stream") as ws2:
+            snap2 = ws2.receive_json()
+            assert snap2["type"] == "snapshot"
+            assert snap2["data"]["x_search_degraded"] is True
+            assert "Checking X..." in snap2["data"]["live_thinking"]
+            assert len(snap2["data"]["activity_log"]) >= 4
+            assert "total_usd" in snap2["data"]["cost"]
+
+        summary = client1.get("/api/campaigns").json()["campaigns"][0]
+        assert summary["x_search_degraded"] is True
+        assert summary["last_completed_node"] == "scout"
+
+    # Persisted activity_log & x_search_degraded survive full restart!
+    with TestClient(create_app(manager=_make_manager(tmp_path))) as client2:
+        restored = client2.get(f"/api/campaigns/{tid}").json()
+        assert restored["x_search_degraded"] is True
+        assert len(restored["activity_log"]) >= 4
+        assert restored["last_completed_node"] == "scout"

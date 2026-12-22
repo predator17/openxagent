@@ -30,6 +30,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from pred17ator.config.models import CostConfig
+from pred17ator.models.activity import ActivityEvent
 from pred17ator.models.base import CostBreakdown, TraceMetadata
 from pred17ator.models.errors import (
     BudgetExceededError,
@@ -42,6 +43,8 @@ from pred17ator.models.visual import VisualAsset
 from pred17ator.observability.cost import CostTracker
 from pred17ator.web.app import _resolve_static_asset, create_app
 from pred17ator.web.manager import (
+    _MAX_ACTIVITY_LOG_ITEMS,
+    _MAX_LIVE_THINKING_CHARS,
     _MAX_STORED_EVENTS,
     CampaignBudgetError,
     CampaignConflictError,
@@ -69,9 +72,11 @@ from pred17ator.web.schemas import (
     CampaignDetail,
     InterruptDetail,
     PatchThreadRequest,
+    PipelineEventItem,
     PolishRequest,
     PublishCampaignRequest,
     RegenerateMediaRequest,
+    ResumeCampaignRequest,
     ReviewRequest,
     SafetyDetail,
     SelectTopicRequest,
@@ -253,6 +258,14 @@ class TestManagerLifecycleAndDefaultGraph:
             demand="D3",
             status="running",
             active_node="writer",
+            pipeline_events=[
+                PipelineEventItem(
+                    type="node_end", node="researcher", message="Completed researcher"
+                ),
+                PipelineEventItem(
+                    type="node_end", node="supervisor", message="Completed supervisor"
+                ),
+            ],
             created_at=now,
             updated_at=now,
         )
@@ -277,8 +290,10 @@ class TestManagerLifecycleAndDefaultGraph:
         assert "t-corrupt" not in manager._campaigns
         assert manager._campaigns["t-topic"].status == "awaiting_topic"
         assert manager._campaigns["t-review"].status == "awaiting_review"
-        assert manager._campaigns["t-orphan"].status == "failed"
-        assert "server restart" in (manager._campaigns["t-orphan"].error or "")
+        assert manager._campaigns["t-orphan"].status == "interrupted"
+        assert manager._campaigns["t-orphan"].resumable is True
+        assert manager._campaigns["t-orphan"].last_completed_node == "researcher"
+        assert "Interrupted by server restart" in (manager._campaigns["t-orphan"].error or "")
 
         # Exercise checkpointer creation via AsyncSqliteSaver CM and clean __aexit__ on shutdown
         cp = await manager._get_or_create_checkpointer()
@@ -372,10 +387,15 @@ class TestManagerPipelineAndWorkflowErrors:
             camp = _seed_campaign(manager, thread_id="t-cap", status="running")
             await manager._run_pipeline_step("t-cap", {"user_demand": "cap me"})
             assert camp.status == "capped"
+            assert camp.resumable is True
+            assert camp.last_completed_node == "publisher"
             assert camp.scout_signals and camp.scout_signals[0].keyword == "AI"
             assert camp.topic_alternatives and camp.topic_alternatives[0].title == "Angle A"
             assert camp.publish_receipt is not None
             assert camp.publish_receipt.external_id == "100"
+            # Verify Defect #7 ordering: node_end(scout) precedes node_start(writer)
+            ev_pairs = [(e.type, e.node) for e in camp.pipeline_events]
+            assert ev_pairs.index(("node_end", "scout")) < ev_pairs.index(("node_start", "writer"))
 
             # Generic exception transitions to failed
             class _BrokenGraph:
@@ -404,6 +424,45 @@ class TestManagerPipelineAndWorkflowErrors:
             for idx in range(_MAX_STORED_EVENTS + 10):
                 manager._emit_event(camp, "state_update", message=f"ev-{idx}")
             assert len(camp.pipeline_events) == _MAX_STORED_EVENTS
+
+            # _handle_activity_event caps live_thinking & activity_log and resets on node switch
+            manager._handle_activity_event(
+                camp,
+                ActivityEvent(kind="thinking_delta", node="scout", title="t", delta="A" * 100),
+            )
+            manager._handle_activity_event(
+                camp,
+                ActivityEvent(
+                    kind="thinking_delta",
+                    node="writer",
+                    title="t",
+                    delta="B" * (_MAX_LIVE_THINKING_CHARS + 50),
+                ),
+            )
+            assert len(camp.live_thinking) == _MAX_LIVE_THINKING_CHARS
+            assert set(camp.live_thinking) == {"B"}
+
+            for idx in range(_MAX_ACTIVITY_LOG_ITEMS + 10):
+                manager._handle_activity_event(
+                    camp,
+                    ActivityEvent(kind="activity", node="writer", title=f"act-{idx}"),
+                )
+            assert len(camp.activity_log) == _MAX_ACTIVITY_LOG_ITEMS
+
+            # _apply_resume_overrides maps provider switch + explicit image/video overrides
+            overrides = manager._apply_resume_overrides(
+                camp,
+                ResumeCampaignRequest(
+                    provider="gemini",
+                    image_model="gemini-nano-banana-3-pro",
+                    video_model="gemini-omni-1.2-flash",
+                ),
+            )
+            assert overrides["llm_provider"] == "gemini"
+            assert overrides["reasoning_model"] == "gemini-4-neon"
+            assert overrides["image_model"] == "gemini-nano-banana-3-pro"
+            assert overrides["video_model"] == "gemini-omni-1.2-flash"
+
             manager.unsubscribe("t-cap", q)
         finally:
             await manager.shutdown()
@@ -849,8 +908,9 @@ class TestRoutesAndAppEdgeCases:
             r_bin = client.get("/api/media/images/sample.bin")
             assert r_bin.status_code == 200 and r_bin.content == b"0123456789ABCDEF"
 
-            # Route 404 translations across endpoints (patch, polish, regen, review, reject, delete)
+            # Route 404 translations across endpoints (resume, patch, polish, regen, review, etc.)
             assert client.get("/api/campaigns/nope").status_code == 404
+            assert client.post("/api/campaigns/nope/resume", json={}).status_code == 404
             assert (
                 client.post("/api/campaigns/nope/select-topic", json={"index": 0}).status_code
                 == 404
@@ -888,6 +948,10 @@ class TestRoutesAndAppEdgeCases:
             _seed_campaign(manager, thread_id="ws-camp", posts=["Hello"])
             with client.websocket_connect("/api/campaigns/ws-camp/stream") as ws:
                 snap = ws.receive_json()
-                assert snap["type"] == "state_update"
+                assert snap["type"] == "snapshot"
                 assert "Connected" in snap["message"]
+                assert snap["data"]["status"] == "awaiting_review"
+                assert "cost" in snap["data"]
+                assert "activity_log" in snap["data"]
+                assert "live_thinking" in snap["data"]
             assert "ws-camp" not in manager._subscribers

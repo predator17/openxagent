@@ -27,6 +27,7 @@ from pred17ator.agents.base import (
 )
 from pred17ator.config.models import ModelRoutingEntry, ModelsConfig
 from pred17ator.llm._gateway_types import LLMRequest
+from pred17ator.models.activity import activity_node, emit_activity
 from pred17ator.models.base import CostBreakdown, TraceMetadata
 from pred17ator.models.errors import BudgetExceededError
 from pred17ator.models.tools import (
@@ -122,82 +123,22 @@ class VisualArtist:
                 return "gemini.video"
             return settings.video_provider or "openrouter.video"
 
-    async def __call__(self, state: GraphState) -> dict[str, Any]:
-        """Execute the Visual Artist pipeline (cold-start compatible)."""
-        run_uuid = uuid4()
-        start = time.monotonic()
-
-        draft = state.get("current_draft")
-        if draft is None:
-            logger.warning("visual_artist_no_draft", correlation_id=str(run_uuid))
-            return self._error_result(run_uuid)
-
-        draft_text = getattr(draft, "draft_markdown", str(draft))
-
-        if self._detect_real_person_face(draft_text):
-            logger.warning(
-                "visual_artist_face_guard_triggered",
-                correlation_id=str(run_uuid),
-            )
-            return self._face_guard_result(run_uuid)
-
-        generate_images = state.get("generate_images")
-        if generate_images is None:
-            generate_images = True
-        generate_video = bool(state.get("generate_video") is True)
-        image_count = int(state.get("image_count") or _DEFAULT_IMAGE_COUNT)
-        image_count = max(1, min(image_count, 4)) if generate_images else 0
-
-        active_provider = state.get("llm_provider") or getattr(self._gateway, "provider", None)
-        thread_key = str(state.get("thread_id") or run_uuid)
-        iteration = int((state.get("iteration_count") or {}).get("visual", 0))
-
-        reference_uris = self._resolve_reference_images(state, draft_text)
-
-        image_prompts, video_prompt, llm_cost_usd = await self._call_p13(
-            draft_text=draft_text,
-            reference_uris=reference_uris,
-            image_count=image_count,
-            include_video=generate_video,
-            run_uuid=run_uuid,
-        )
-
-        assets: list[VisualAsset] = []
-        fallback_used = False
-        gate_passed = True
-
-        if generate_images and image_prompts:
-            img_assets, img_fb, img_gate_passed = await self._generate_images(
-                image_prompts[:image_count],
-                reference_uris,
-                thread_key=thread_key,
-                iteration=iteration,
-                provider=active_provider,
-            )
-            assets.extend(img_assets)
-            fallback_used = fallback_used or img_fb
-            gate_passed = gate_passed and img_gate_passed
-
-        if generate_video:
-            vid_prompt = video_prompt or (image_prompts[0] if image_prompts else draft_text[:300])
-            vid_asset, vid_fb = await self._generate_video(
-                vid_prompt,
-                reference_uris,
-                thread_key=thread_key,
-                iteration=iteration,
-                provider=active_provider,
-            )
-            if vid_asset is not None:
-                assets.append(vid_asset)
-                fallback_used = fallback_used or vid_fb
-
-        if not assets:
-            return self._error_result(run_uuid)
-
+    def _build_visual_output(
+        self,
+        *,
+        assets: list[VisualAsset],
+        reference_uris: list[str],
+        gate_passed: bool,
+        fallback_used: bool,
+        llm_cost_usd: float,
+        run_uuid: UUID,
+        iteration: int,
+        latency_ms: int,
+    ) -> dict[str, Any]:
+        """Assemble and validate VisualOutput state update from generated assets."""
         avg_clip = sum(a.clip_similarity for a in assets) / len(assets)
         media_usd = round(sum(a.cost_usd for a in assets), 8)
         total_usd = round(llm_cost_usd + media_usd, 8)
-        latency_ms = int((time.monotonic() - start) * 1000)
 
         trace = TraceMetadata(
             run_id=run_uuid,
@@ -230,6 +171,16 @@ class VisualArtist:
             )
             return self._error_result(run_uuid)
 
+        emit_activity(
+            "activity",
+            f"Prepared {len(assets)} visual asset(s)",
+            detail=f"Media spend ${media_usd:.4f} · {latency_ms}ms",
+            meta={
+                "asset_count": len(assets),
+                "media_usd": media_usd,
+                "fallback_used": fallback_used,
+            },
+        )
         logger.info(
             "visual_artist_complete",
             asset_count=len(assets),
@@ -244,6 +195,108 @@ class VisualArtist:
             "visual_attempted": True,
             "messages": [AIMessage(content=visual_output.model_dump_json())],
         }
+
+    async def __call__(self, state: GraphState) -> dict[str, Any]:
+        """Execute the Visual Artist pipeline (cold-start compatible)."""
+        with activity_node("visual"):
+            run_uuid = uuid4()
+            start = time.monotonic()
+
+            draft = state.get("current_draft")
+            if draft is None:
+                logger.warning("visual_artist_no_draft", correlation_id=str(run_uuid))
+                return self._error_result(run_uuid)
+
+            draft_text = getattr(draft, "draft_markdown", str(draft))
+
+            if self._detect_real_person_face(draft_text):
+                logger.warning(
+                    "visual_artist_face_guard_triggered",
+                    correlation_id=str(run_uuid),
+                )
+                emit_activity(
+                    "activity",
+                    "Visual face guard blocked real-person request",
+                    detail="Refused generation per face-safety policy",
+                )
+                return self._face_guard_result(run_uuid)
+
+            generate_images = state.get("generate_images")
+            if generate_images is None:
+                generate_images = True
+            generate_video = bool(state.get("generate_video") is True)
+            image_count = int(state.get("image_count") or _DEFAULT_IMAGE_COUNT)
+            image_count = max(1, min(image_count, 4)) if generate_images else 0
+
+            active_provider = state.get("llm_provider") or getattr(self._gateway, "provider", None)
+            thread_key = str(state.get("thread_id") or run_uuid)
+            iteration = int((state.get("iteration_count") or {}).get("visual", 0))
+
+            reference_uris = self._resolve_reference_images(state, draft_text)
+            media_plan = f"{image_count} image(s)" + (" + 1 video" if generate_video else "")
+            emit_activity(
+                "activity",
+                f"Crafting visual prompts ({media_plan})",
+                detail=f"Provider: {active_provider or 'default'}",
+                meta={
+                    "image_count": image_count,
+                    "generate_video": generate_video,
+                    "reference_count": len(reference_uris),
+                },
+            )
+
+            image_prompts, video_prompt, llm_cost_usd = await self._call_p13(
+                draft_text=draft_text,
+                reference_uris=reference_uris,
+                image_count=image_count,
+                include_video=generate_video,
+                run_uuid=run_uuid,
+            )
+
+            assets: list[VisualAsset] = []
+            fallback_used = False
+            gate_passed = True
+
+            if generate_images and image_prompts:
+                img_assets, img_fb, img_gate_passed = await self._generate_images(
+                    image_prompts[:image_count],
+                    reference_uris,
+                    thread_key=thread_key,
+                    iteration=iteration,
+                    provider=active_provider,
+                )
+                assets.extend(img_assets)
+                fallback_used = fallback_used or img_fb
+                gate_passed = gate_passed and img_gate_passed
+
+            if generate_video:
+                vid_prompt = video_prompt or (
+                    image_prompts[0] if image_prompts else draft_text[:300]
+                )
+                vid_asset, vid_fb = await self._generate_video(
+                    vid_prompt,
+                    reference_uris,
+                    thread_key=thread_key,
+                    iteration=iteration,
+                    provider=active_provider,
+                )
+                if vid_asset is not None:
+                    assets.append(vid_asset)
+                    fallback_used = fallback_used or vid_fb
+
+            if not assets:
+                return self._error_result(run_uuid)
+
+            return self._build_visual_output(
+                assets=assets,
+                reference_uris=reference_uris,
+                gate_passed=gate_passed,
+                fallback_used=fallback_used,
+                llm_cost_usd=llm_cost_usd,
+                run_uuid=run_uuid,
+                iteration=iteration,
+                latency_ms=int((time.monotonic() - start) * 1000),
+            )
 
     # ------------------------------------------------------------------
     # Reference image resolution (optional — cold start returns [])

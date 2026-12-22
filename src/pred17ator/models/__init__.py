@@ -3,6 +3,17 @@
 Re-exports all public names from sub-modules per Doc #7 Appendix A (X-only).
 """
 
+from .activity import (
+    ActivityCallback,
+    ActivityEvent,
+    ActivityKind,
+    activity_node,
+    activity_scope,
+    current_activity_node,
+    emit_activity,
+    emit_event,
+    has_activity_listener,
+)
 from .analyst import AnalyticsReport, EngagementMetrics
 from .base import (
     Citation,
@@ -95,6 +106,9 @@ __all__ = [
     "ERROR_CODES",
     "INDEFINITE_RETENTION_FIELDS",
     "MEMORY_FIELDS",
+    "ActivityCallback",
+    "ActivityEvent",
+    "ActivityKind",
     "AnalyticsReport",
     "BudgetExceededError",
     "CampaignStatus",
@@ -180,6 +194,12 @@ __all__ = [
     "XSearchInput",
     "XSearchOutput",
     "XThreadAdaptation",
+    "activity_node",
+    "activity_scope",
+    "current_activity_node",
+    "emit_activity",
+    "emit_event",
     "evolve",
+    "has_activity_listener",
     "make_idempotency_key",
 ]

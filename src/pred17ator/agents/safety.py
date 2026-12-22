@@ -34,6 +34,7 @@ from pred17ator.agents.base import (
 )
 from pred17ator.config.models import ModelRoutingEntry, ModelsConfig
 from pred17ator.llm._gateway_types import LLMRequest
+from pred17ator.models.activity import activity_node, emit_activity
 from pred17ator.models.base import CostBreakdown, SafetyAction, TraceMetadata
 from pred17ator.models.errors import BudgetExceededError
 from pred17ator.models.safety import SafetyFlag, SafetyOutput
@@ -103,76 +104,108 @@ class SafetyAgent:
 
     async def __call__(self, state: GraphState) -> dict[str, Any]:
         """Execute the X Safety evaluation pipeline."""
-        run_uuid = uuid4()
+        with activity_node("safety"):
+            run_uuid = uuid4()
 
-        draft = state.get("current_draft")
-        if draft is None:
-            logger.warning("safety_no_draft", correlation_id=str(run_uuid))
-            return self._error_result(run_uuid)
+            draft = state.get("current_draft")
+            if draft is None:
+                logger.warning("safety_no_draft", correlation_id=str(run_uuid))
+                return self._error_result(run_uuid)
 
-        draft_text = self._extract_text(draft)
-
-        # 1. Deterministic prompt-injection check
-        try:
-            self._injection_guard.check(draft_text, source="safety_eval")
-        except Exception:
-            logger.warning("safety_injection_detected", correlation_id=str(run_uuid))
-            return self._block_result(
-                run_uuid,
-                "Prompt injection artifact detected in draft",
-                category="prompt_injection",
+            draft_text = self._extract_text(draft)
+            emit_activity(
+                "activity",
+                "Running injection, PII & X policy safety checks",
+                detail="Fail-closed pre-publish safety gate",
             )
 
-        # 2. Deterministic PII leak scan
-        pii_flags = self._scan_pii(draft_text)
+            # 1. Deterministic prompt-injection check
+            try:
+                self._injection_guard.check(draft_text, source="safety_eval")
+            except Exception:
+                logger.warning("safety_injection_detected", correlation_id=str(run_uuid))
+                emit_activity(
+                    "activity",
+                    "Safety gate blocked prompt-injection artifact",
+                    detail="Deterministic injection guard triggered",
+                    meta={"passed": False, "recommended_action": "block"},
+                )
+                return self._block_result(
+                    run_uuid,
+                    "Prompt injection artifact detected in draft",
+                    category="prompt_injection",
+                )
 
-        # 3. LLM safety evaluation (P-21) — fail-closed on errors!
-        try:
-            safety_output = await self._call_p21(draft_text, run_uuid, extra_flags=pii_flags)
-        except BudgetExceededError:
-            raise
-        except Exception as exc:
-            logger.warning(
-                "safety_p21_failure",
-                error=str(exc),
-                correlation_id=str(run_uuid),
-            )
-            return self._error_result(run_uuid)
+            # 2. Deterministic PII leak scan
+            pii_flags = self._scan_pii(draft_text)
 
-        # 4. Force-block ONLY when safety cycle exhausted AND draft still fails!
-        iteration_count = state.get("iteration_count") or {}
-        safety_runs = int(iteration_count.get("safety", 0))
-        if (
-            safety_runs >= _MAX_RE_RUNS
-            and not safety_output.passed
-            and safety_output.recommended_action != "block"
-        ):
-            logger.warning(
-                "safety_rerun_exhausted_force_block",
-                safety_runs=safety_runs,
-                limit=_MAX_RE_RUNS,
-                correlation_id=str(run_uuid),
-            )
-            safety_output = safety_output.model_copy(
-                update={
-                    "passed": False,
-                    "recommended_action": "block",
+            # 3. LLM safety evaluation (P-21) — fail-closed on errors!
+            try:
+                safety_output = await self._call_p21(draft_text, run_uuid, extra_flags=pii_flags)
+            except BudgetExceededError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "safety_p21_failure",
+                    error=str(exc),
+                    correlation_id=str(run_uuid),
+                )
+                emit_activity(
+                    "activity",
+                    "Safety evaluation failed — failing closed",
+                    detail=str(exc)[:140],
+                    meta={"passed": False, "recommended_action": "block"},
+                )
+                return self._error_result(run_uuid)
+
+            # 4. Force-block ONLY when safety cycle exhausted AND draft still fails!
+            iteration_count = state.get("iteration_count") or {}
+            safety_runs = int(iteration_count.get("safety", 0))
+            if (
+                safety_runs >= _MAX_RE_RUNS
+                and not safety_output.passed
+                and safety_output.recommended_action != "block"
+            ):
+                logger.warning(
+                    "safety_rerun_exhausted_force_block",
+                    safety_runs=safety_runs,
+                    limit=_MAX_RE_RUNS,
+                    correlation_id=str(run_uuid),
+                )
+                safety_output = safety_output.model_copy(
+                    update={
+                        "passed": False,
+                        "recommended_action": "block",
+                    },
+                )
+
+            emit_activity(
+                "activity",
+                (
+                    f"Safety verdict: {safety_output.recommended_action.upper()} "
+                    f"(risk {safety_output.risk_score:.2f})"
+                ),
+                detail=f"{len(safety_output.flags)} flag(s)",
+                meta={
+                    "passed": safety_output.passed,
+                    "risk_score": safety_output.risk_score,
+                    "recommended_action": safety_output.recommended_action,
+                    "flag_count": len(safety_output.flags),
                 },
             )
+            logger.info(
+                "safety_complete",
+                passed=safety_output.passed,
+                risk=safety_output.risk_score,
+                action=safety_output.recommended_action,
+                flag_count=len(safety_output.flags),
+                correlation_id=str(run_uuid),
+            )
 
-        logger.info(
-            "safety_complete",
-            passed=safety_output.passed,
-            risk=safety_output.risk_score,
-            action=safety_output.recommended_action,
-            flag_count=len(safety_output.flags),
-            correlation_id=str(run_uuid),
-        )
-
-        return {
-            "safety_report": safety_output,
-            "messages": [AIMessage(content=safety_output.model_dump_json())],
-        }
+            return {
+                "safety_report": safety_output,
+                "messages": [AIMessage(content=safety_output.model_dump_json())],
+            }
 
     @staticmethod
     def _extract_text(draft: Any) -> str:  # noqa: ANN401

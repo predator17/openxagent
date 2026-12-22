@@ -1,5 +1,5 @@
-<!-- Doc version: 2.0 · Last updated: 2026-12-22 · Status: Production-synced (Round 2 · Hybrid X Studio · Dual Provider · React 19 SPA) · Owner: Principal Product Designer & Frontend Architect · Source of truth: docs/product_requirements_document.md v2.0 + frontend/studio/ + src/pred17ator/web/ -->
-<!-- v2.0 changelog: Complete ground-up rewrite replacing the obsolete legacy mockup specification with the production Hybrid X Studio SPA (FastAPI :8000 + WebSocket + React 19 / TypeScript / Vite / Tailwind CSS v4). Documents Dark + Light themes, lucide-react iconography, TopBar provider/model/thinking pill & ModelSettingsModal (OpenRouter vs Direct Google Gemini API, searchable dynamic model pickers with refresh, Thinking Level defaulting to Maximum with live effective effort display), ZenLauncher, 3-Angle AnglePicker, XThreadComposer (250-amber/280-red CharRing, 650ms auto-save), StoryboardCanvas (Nano Banana 3 images & Google Omni 1.2 Flash native-audio video with resolution/duration/cost preview), CompanionRail (Quality Score >= 85 green gate, Safety gate, AI Polish pills), Pipeline Inspector (Steps + v1 <-> v2 word diff) & Cost Ledger drawers, PublishModal (Cancel initial focus, Dry-Run default), CampaignSidebar (?campaign=<id> URL sync), keyboard shortcuts, WCAG 2.1 AA / ARIA specs, and clean ASCII/Mermaid wireframes. -->
+<!-- Doc version: 2.1 · Last updated: 2026-12-22 · Status: Production-synced (Round 3 · Dark-Only Obsidian & Brushed Gold · Live Thinking & Activity Stream · Universal Checkpoint Resume) · Owner: Principal Product Designer & Frontend Architect · Source of truth: docs/product_requirements_document.md v2.0 + frontend/studio/ + src/pred17ator/web/ -->
+<!-- v2.1 changelog: Updated theme specification to Dark-Only Obsidian & Brushed Gold ("Noir & Gold", removing Light Mode and theme toggle), added LiveActivityFeed (real-time model thinking + tool/LLM activity stream + 1s ticking timer + degraded X-search pill + zero WS polling storm), added ResumeBanner & Sidebar "Interrupted · resumable" state for universal checkpoint resume, documented persisted activity_log in Pipeline Inspector Drawer, and synced Playwright E2E coverage (16 tests incl. test_13 & test_14). -->
 
 # UI/UX Design Specifications & Interactive Architecture — `pred17ator` Hybrid X Studio
 
@@ -17,17 +17,19 @@
 |-------|----------------|----------|
 | **Backend API & SPA Host** | FastAPI `>=0.115` + Uvicorn `:8000` + WebSockets | `src/pred17ator/web/{app,routes,manager,schemas}.py` |
 | **Frontend Framework** | React `19.1` + TypeScript `5.8` + Vite `6.3` | `frontend/studio/src/` |
-| **Styling System** | Tailwind CSS `v4.1` (`@tailwindcss/vite`) + CSS custom properties (Dark + Light theme) | `frontend/studio/src/index.css` |
+| **Styling System** | Tailwind CSS `v4.1` (`@tailwindcss/vite`) + CSS custom properties (Dark-Only Obsidian & Brushed Gold) | `frontend/studio/src/index.css` |
 | **Iconography** | `lucide-react` (`^0.511.0`) — crisp 14–16px stroke icons | Imported per component (no static SVG icon folders) |
 | **Static Bundle Serving** | Prebuilt `index.html` + hashed JS/CSS served directly by `pred17ator serve` | `src/pred17ator/web/static/` |
-| **Real-Time Transport** | WebSocket `/api/campaigns/{thread_id}/stream` + 2.5s–4s graceful polling fallback | `frontend/studio/src/api.ts` |
-| **Client Persistence** | `localStorage` (`pred17ator-theme`, model/provider prefs) + URL query sync (`?campaign=<thread_id>`) | `frontend/studio/src/App.tsx` |
+| **Real-Time Transport** | WebSocket `/api/campaigns/{thread_id}/stream` (initial `snapshot` + live thinking/activity frames; fallback polling ONLY when `!wsConnected`) | `frontend/studio/src/api.ts`, `App.tsx` |
+| **Client Persistence** | `localStorage` (model/provider prefs) + URL query sync (`?campaign=<thread_id>`) | `frontend/studio/src/App.tsx` |
 
 #### 1.2 Workspace State Machine & Navigation Flow
 
 ```mermaid
 flowchart LR
-    EMPTY["ZenLauncher<br/>(No active campaign)"] -->|"POST /api/campaigns<br/>(⌘↵ or Create)"| RUN["Running Pipeline<br/>(Live WS Progress)"]
+    EMPTY["ZenLauncher<br/>(No active campaign)"] -->|"POST /api/campaigns<br/>(⌘↵ or Create)"| RUN["LiveActivityFeed<br/>(Live Thinking + Tool Stream)"]
+    RUN -->|"restart / error / cap"| RESUME["ResumeBanner<br/>(Universal Checkpoint Resume)"]
+    RESUME -->|"POST /resume"| RUN
     RUN -->|"interrupt: awaiting_topic"| ANGLE["AnglePicker<br/>(3 Ranked X Angles + Custom)"]
     ANGLE -->|"POST /select-topic"| RUN
     RUN -->|"interrupt: awaiting_review"| COMP["Hybrid Mode A:<br/>XThreadComposer + CompanionRail"]
@@ -46,27 +48,30 @@ flowchart LR
 
 ### 2. Design System — Themes, Tokens & Typography
 
-#### 2.1 Dual Theme Palette (Dark Default + Light Mode)
+#### 2.1 Obsidian & Brushed Gold ("Noir & Gold") — Dark-Only Palette
 
-Theme preference persists in `localStorage["pred17ator-theme"]` (`"dark"` default, toggles `.dark` class on `<html>`). Exact CSS variables from `frontend/studio/src/index.css`:
+Hybrid X Studio is intentionally **Dark-Only** (`color-scheme: dark`; Light Mode and the legacy theme toggle have been removed) to deliver a calm, high-contrast editorial hardware aesthetic inspired by Linear, Typefully, and Leica/Rolex dark surfaces. Exact CSS custom properties from `frontend/studio/src/index.css`:
 
-| Semantic Token | Dark Mode (Default) | Light Mode | Role |
-|----------------|---------------------|------------|------|
-| `--surface-canvas` | `#09090b` | `#f8fafc` | Application canvas background |
-| `--surface-panel` | `#111114` | `#ffffff` | TopBar, Sidebar, CompanionRail, Modals, Drawers |
-| `--surface-card` | `#18181b` | `#f4f4f5` | Tweet cards, pill containers, secondary controls |
-| `--surface-hover` | `#222227` | `#e4e4e7` | Interactive hover surface |
-| `--border-subtle` | `rgba(255, 255, 255, 0.08)` | `rgba(9, 9, 11, 0.09)` | Quiet hairline dividers |
-| `--border-strong` | `rgba(255, 255, 255, 0.14)` | `rgba(9, 9, 11, 0.16)` | Focused inputs, modal/drawer edges |
-| `--text-primary` | `#fafafa` | `#09090b` | Headlines, tweet copy, primary labels |
-| `--text-secondary` | `#a1a1aa` | `#52525b` | Supporting descriptions, inactive tabs |
-| `--text-muted` | `#71717a` | `#71717a` | Timestamps, character counters, hints |
-| `--x-blue` / hover | `#1d9bf0` / `#1a8cd8` | `#1d9bf0` / `#1a8cd8` | Single primary accent (Create, Publish, active indicators) |
+| Semantic Token | Value | Role |
+|----------------|-------|------|
+| `--surface-canvas` | `#08080a` | Deep obsidian application canvas |
+| `--surface-panel` | `#0f0f13` | TopBar, Sidebar, CompanionRail, Modals, Drawers |
+| `--surface-card` | `#15151b` | Tweet cards, pill containers, ResumeBanner, secondary controls |
+| `--surface-elevated` / `--surface-hover` | `#1c1c24` | Inputs, elevated chips, interactive hover surface |
+| `--border-subtle` | `rgba(246, 244, 239, 0.08)` | Quiet warm-ivory hairline dividers |
+| `--border-strong` | `rgba(246, 244, 239, 0.15)` | Focused inputs, modal/drawer edges |
+| `--text-primary` | `#f6f4ef` | Warm ivory headlines, tweet copy, primary labels |
+| `--text-secondary` | `#a39e93` | Warm stone descriptions, inactive tabs |
+| `--text-muted` | `#6e6a61` | Timestamps, character counters, hints |
+| `--gold` / `--gold-hover` | `#d4af37` / `#e5c458` | Primary brushed-gold CTA accent (Create, Resume, Publish, active stepper) |
+| `--gold-champagne` | `#e8c96d` | Active pills, thinking stream header, `CharRing` default stroke |
+| `--gold-tint` / `--gold-border` / `--gold-ring` | `rgba(212,175,55,0.12 / 0.28 / 0.48)` | Subtle gold badges, hairline borders, `:focus-visible` ring |
+| `--text-on-gold` | `#09090b` | High-contrast (>10:1) label ink on brushed-gold buttons |
 
-**Semantic Status Accents:**
-- **Emerald (`#10B981`):** Quality Score `>= 85`, Safety Passed, Published/Dry-Run OK, Native Audio badge.
-- **Amber (`#F59E0B`):** Character warning (`250..280`), Quality Score `70–84`, Budget `>= 80%` (`$4.00+`), Awaiting Topic / Review.
-- **Rose (`#F43F5E`):** Character overflow (`> 280`), Quality Score `< 70`, Safety Blocked, Budget Capped (`$5.00`), Failed run.
+**Harmonized Semantic Status Accents:**
+- **Emerald (`--sem-ok: #34D399`):** Quality Score `>= 85`, Safety Passed, Published/Dry-Run OK, Completed stages, Native Audio badge.
+- **Amber (`--sem-warn: #F59E0B`):** Interrupted/Resumable badges, Degraded X Search pill, Character warning (`250..280`), Quality Score `70–84`, Budget `>= 80%` (`$4.00+`), Awaiting Topic / Review.
+- **Crimson (`--sem-danger: #FB7185`):** Character overflow (`> 280`), Quality Score `< 70`, Safety Blocked, Budget Capped (`$5.00`), Failed run.
 
 #### 2.2 Typography & Motion
 
@@ -82,18 +87,18 @@ Theme preference persists in `localStorage["pred17ator-theme"]` (`"dark"` defaul
 ```text
 +---------------------------------------------------------------------------------------------------+
 | TopBar (52px)                                                                                     |
-| [=] [X] pred17ator     [ Composer | Storyboard ] [Pick Angle]     [OR · Neon · Max] [Pipe] [$0.42/$5.00] [☀] |
+| [=] [X] pred17ator     [ Composer | Storyboard ] [Pick Angle]        [OR · Neon · Max] [Pipe] [$0.42/$5.00] |
 +-----------------------+-------------------------------------------------------+-------------------+
 | CampaignSidebar       | Main Stage (flex-1)                                   | CompanionRail     |
 | (240px collapsible)   |                                                       | (320px in Mode A) |
 |                       |  Mode 0: ZenLauncher (680px centered hero card)       |                   |
-| [+ New X Post]        |  Mode 1: AnglePicker (1040px, 3-col cards + custom)   | [ (88) Quality ]  |
-|                       |  Mode A: XThreadComposer (connected tweet cards)      | [ Safety: Pass ]  |
-| RECENT POSTS          |  Mode B: StoryboardCanvas (55% Media | 45% Thread)    |                   |
-|  ● AI Agents Fail...  |                                                       | [ AI Polish ]     |
-|    5 tweets · 2m      |                                                       |  [Sharpen hook]   |
-|  ● Solo Creator...    |                                                       |  [Make punchier]  |
-|    1 post · 1h        |                                                       |  [Lead w/ data]   |
+| [+ New X Post]        |  Live:   LiveActivityFeed (Stepper+Thinking+Tools)    | [ (88) Quality ]  |
+|                       |  Paused: ResumeBanner (Checkpoint Resume Card)        | [ Safety: Pass ]  |
+| RECENT POSTS          |  Mode 1: AnglePicker (1040px, 3-col cards + custom)   |                   |
+|  ● AI Agents Fail...  |  Mode A: XThreadComposer (connected tweet cards)      | [ AI Polish ]     |
+|    5 tweets · 2m      |  Mode B: StoryboardCanvas (55% Media | 45% Thread)    |  [Sharpen hook]   |
+|  ● AAA Game 2028...   |                                                       |  [Make punchier]  |
+|    Interrupted · res. |                                                       |  [Lead w/ data]   |
 |                       |                                                       |  [Trim fluff]     |
 |                       |                                                       |  [Custom input..] |
 |                       |                                                       |                   |
@@ -111,9 +116,8 @@ Theme preference persists in `localStorage["pred17ator-theme"]` (`"dark"` defaul
 - **Center Zone:** Contextual `role="tablist"` (`Composer` / `Storyboard`) visible whenever the active campaign has draft posts or media, plus optional `Pick Angle` button when `topic_alternatives.length > 0`.
 - **Right Zone (Quiet Utility Pills):**
   1. **Model & Provider Status Pill:** Opens `ModelSettingsModal`. Displays active provider (`OpenRouter` or `Gemini`), credential status dot, shortened reasoning model name (e.g., `Gemini 4 Neon`), and compact thinking level badge (`Max`).
-  2. **Pipeline Status Pill (`data-testid="pipeline-pill"`):** Live pulsing blue dot + humanized active node while running (`Scanning X trends`, `Drafting X thread`, etc.), amber on `awaiting_topic` / `awaiting_review`, emerald on `published`, rose on `failed` / `capped`. Opens the Pipeline Inspector slide-over drawer.
-  3. **Budget Ledger Pill (`data-testid="budget-pill"`):** Displays `{globalSpendUsd} / $5.00` in tabular numerals; switches border/text to amber at `>= 80%` (`$4.00`) and rose at `100%` (`$5.00`). Opens the Cost Ledger drawer.
-  4. **Theme Toggle (`data-testid="theme-toggle"`):** Sun/Moon `lucide-react` icon toggling Dark/Light mode.
+  2. **Pipeline Status Pill (`data-testid="pipeline-pill"`):** Live pulsing brushed-gold dot + humanized active node while running (`Scanning X trends`, `Drafting X thread`, etc.), amber on `awaiting_topic` / `awaiting_review` / `interrupted`, emerald on `published`, crimson on `failed` / `capped`. Opens the Pipeline Inspector slide-over drawer.
+  3. **Budget Ledger Pill (`data-testid="budget-pill"`):** Displays `{globalSpendUsd} / $5.00` in tabular numerals; switches border/text to amber at `>= 80%` (`$4.00`) and crimson at `100%` (`$5.00`). Opens the Cost Ledger drawer.
 
 #### 4.2 `ModelSettingsModal` (`frontend/studio/src/components/ModelSettingsModal.tsx`)
 Centered accessible dialog (`role="dialog"`, `aria-modal="true"`, Escape to close) governing dual-provider AI configuration across all new launches, AI Polish calls, and Storyboard regenerations:
@@ -158,11 +162,26 @@ Centered `680px` calm entry experience shown when no campaign is active:
 - **Credential Notice:** Non-blocking amber callout if the selected provider's API key is unconfigured in `.env`.
 - **3 Clickable Starter Prompt Cards:** Populate the textarea with ready-to-run X campaign ideas.
 
+#### 4.3b `LiveActivityFeed` (`frontend/studio/src/components/LiveActivityFeed.tsx`)
+Rendered in the main stage whenever `campaign.status === "running"` (`data-testid="live-studio-console"`), replacing any static spinner with real-time WebSocket visibility (zero 2-second HTTP polling while WS stays connected):
+- **Header & Live Telemetry:** Pulsing brushed-gold indicator, active topic/demand title, humanized active stage, 1-second ticking `MM:SS` elapsed clock (`data-testid="live-elapsed-timer"`), active provider/model/thinking champagne pill (`data-testid="live-model-pill"`), and live `$0.0000` spend badge (`data-testid="live-spend-badge"`).
+- **Degraded X Search Pill (`data-testid="x-search-degraded-pill"`):** Calm amber badge (`X live search offline (401) · using model-estimated signals`) displayed automatically when `campaign.x_search_degraded` is true or a degraded `tool_result` arrives.
+- **8-Stage Obsidian & Gold Pipeline Stepper:** Visual progression across `Scout` → `Angles` → `Research` → `Write` → `Visuals` → `Critic` → `Safety` → `Review` with emerald checkmarks on completed stages and a brushed-gold active ring.
+- **Live Model Thinking Stream (`data-testid="live-thinking-stream"`):** Collapsible (`data-testid="thinking-toggle-btn"`) obsidian monospace panel streaming `thinking_delta` tokens in real time with blinking gold caret, live character count, automatic scroll-to-bottom, and pause-on-scroll-up with a `Jump to live` pill.
+- **Live Tool & Backend Activity Feed (`data-testid="live-activity-feed"`):** Chronological feed of `tool_call`, `tool_progress`, `tool_result`, `llm_start`, `llm_done`, `retry_notice`, and `activity` entries with icon coding, node badge, latency chip, champagne cost badge, and clock timestamp. Also displays an emerging draft preview if `writer` has completed before final review.
+
+#### 4.3c `ResumeBanner` (`frontend/studio/src/components/ResumeBanner.tsx`)
+Rendered in the main stage whenever `campaign.resumable === true` (`status` in `{"interrupted", "failed", "capped"}`, `data-testid="resume-banner"`):
+- **Status & Reason Callout:** Semantic status pill (`Interrupted · Resumable`, `Budget Cap Reached · Resumable`, or `Paused on Error · Resumable`) plus a single `role="alert"` callout describing the interruption/cap/error reason.
+- **Checkpoint Telemetry Tiles:** Three Obsidian tiles displaying **Last Completed Stage** (`data-testid="resume-last-stage"` showing humanized label + `last_completed_node`), **Spend So Far** (`$X.XXXX / $cap`, prior work preserved), and **Saved Model Stack** (provider, reasoning model, thinking level).
+- **Optional Inline Overrides (`data-testid="resume-tweaks-toggle"`):** Collapsible controls to adjust `budget_cap_usd`, `provider`, or `thinking_level` before resuming.
+- **Primary Brushed-Gold CTA (`data-testid="resume-campaign-btn"`):** Executes `POST /api/campaigns/{id}/resume` and transitions immediately into `LiveActivityFeed` streaming from the saved LangGraph checkpoint (zero re-execution of completed earlier nodes).
+
 #### 4.4 `AnglePicker` (`frontend/studio/src/components/AnglePicker.tsx`)
 Displayed automatically when `campaign.status === "awaiting_topic"` (or toggled via TopBar `Pick Angle`):
 - **Trending on X Strip:** Quiet chips showing `ScoutSignal` keywords and virality percentages.
 - **3 Horizontal Angle Cards (`data-testid="angle-cards-grid"`, `angle-card-0..2`):**
-  - `#1 Recommended` highlighted with X-blue border; `#2` and `#3` subtle cards.
+  - `#1 Recommended` highlighted with brushed-gold border; `#2` and `#3` subtle obsidian cards.
   - Each card shows title, editorial angle summary, rationale, Virality `%` & Mood Alignment `%` bars, clickable source citations (`ExternalLink`), and `Choose Angle ->` button (`POST /api/campaigns/{id}/select-topic`).
 - **Custom Angle Override:** Collapsible inline form allowing the creator to enter a `custom_title` and `custom_angle` directly instead of picking a generated option.
 
@@ -171,7 +190,7 @@ Authentic X-native vertical thread composer with vertical connector lines betwee
 - **Header:** Active topic title, tweet count, and live save indicator (`Saved` / `Saving…` / `Unsaved changes`, debounced 650 ms → `PATCH /api/campaigns/{id}/thread`).
 - **Connected Tweet Cards:**
   - Auto-expanding `AutoTextarea` (`15.5px`) styled like an X timeline post.
-  - Circular **`CharRing`** (`20×20px` SVG progress ring): X-blue (`#1D9BF0`) for `0..249`, **Amber (`#F59E0B`) + remaining counter at `250..280`**, **Rose (`#F43F5E`) + negative overflow counter at `> 280`**.
+  - Circular **`CharRing`** (`20×20px` SVG progress ring): Champagne gold (`#E8C96D`) for `0..249`, **Amber (`#F59E0B`) + remaining counter at `250..280`**, **Crimson (`#FB7185`) + negative overflow counter at `> 280`**.
   - Per-tweet toolbar: Move Up (`ArrowUp`), Move Down (`ArrowDown`), Target AI Polish (`Sparkles` — pins `polishTargetIndex` in `CompanionRail`), Delete Tweet (`Trash2`, disabled on single-tweet drafts).
   - **Attached Inline Media Previews:** Displays attached Nano Banana 3 images (`<img>`) and Google Omni 1.2 Flash video (`<video controls playsInline>`) inside the tweet card with one-click `Expand in Storyboard` (`Maximize2`) and inline `Regenerate` (`RefreshCw`).
   - `+ Add tweet to thread` button appends a blank tweet card at the bottom.
@@ -206,8 +225,8 @@ Runway-inspired **55% Visual Stage / 45% Compact Thread** split view (`data-test
 
 #### 4.8 Slide-Over Drawers (`frontend/studio/src/components/Drawers.tsx` — 460px Max Width)
 1. **Pipeline Inspector Drawer (`data-testid="pipeline-drawer"`):**
-   - **Steps Tab:** Real-time 10-step execution timeline (`X Trend Scan` → `3 Angle Proposals` → `Fact & Context Research` → `X Thread Draft` → `Visuals & Video` → `Editorial Refinement` → `Quality Scoring` → `Safety Verification` → `Creator Review` → `Post to X`) displaying active provider/model/thinking metadata, completion ticks, and live event timestamps.
-   - **Version Diff Tab (`v1 ↔ v2`):** Side-by-side version dropdowns comparing any two `draft_history` snapshots (`pipeline`, `polish`, `user_edit`, `revise`) with inline green/rose word-level diff highlighting (`computeWordDiff`).
+   - **Steps & Activity Tab:** Real-time 10-step execution timeline (`X Trend Scan` → `3 Angle Proposals` → `Fact & Context Research` → `X Thread Draft` → `Visuals & Video` → `Editorial Refinement` → `Quality Scoring` → `Safety Verification` → `Creator Review` → `Post to X`) displaying active provider/model/thinking metadata, completion ticks, persisted `activity_log` (`data-testid="drawer-activity-log"`), and latest `live_thinking` summary surviving page reloads.
+   - **Version Diff Tab (`v1 ↔ v2`):** Side-by-side version dropdowns comparing any two `draft_history` snapshots (`pipeline`, `polish`, `user_edit`, `revise`) with inline emerald/crimson word-level diff highlighting (`computeWordDiff`).
 2. **Cost Ledger Drawer (`data-testid="budget-drawer"`):**
    - Global spend progress bar (`global_spend_usd / $5.00`) across both OpenRouter and Direct Gemini calls.
    - Modality breakdown bar (`Text`, `Image`, `Video`) and per-model summary.
@@ -220,7 +239,7 @@ Deliberate confirmation gate shown **only** when Dry-Run is OFF and the creator 
 
 #### 4.10 `CampaignSidebar` (`frontend/studio/src/components/Sidebar.tsx` — 240px Collapsible)
 - `+ New X Post` (`data-testid="new-x-post-btn"`) resets workspace to `ZenLauncher` and clears `?campaign=` from the URL.
-- Chronological campaign list with color-coded status dots (pulsing blue `running`, amber `awaiting_topic`/`awaiting_review`, emerald `approved`/`published`, rose `failed`/`capped`), compact metadata (`5 tweets · 2 visuals · 3m ago`), and **two-step inline delete confirmation** (first click arms delete, second click executes `DELETE /api/campaigns/{id}`).
+- Chronological campaign list with color-coded status dots (pulsing brushed-gold `running`, amber `awaiting_topic`/`awaiting_review`/`interrupted` with `"Interrupted · resumable"` subtitle, emerald `approved`/`published`, crimson `failed`/`capped`), compact metadata (`5 tweets · 2 visuals · 3m ago`), and **two-step inline delete confirmation** (first click arms delete, second click executes `DELETE /api/campaigns/{id}`).
 - **URL Synchronization (`?campaign=<thread_id>`):** Selecting or launching a campaign updates `window.history.replaceState` with `?campaign=<id>`, and loading the page with `?campaign=<id>` restores that exact campaign workspace immediately.
 
 ---
@@ -234,19 +253,20 @@ Deliberate confirmation gate shown **only** when Dry-Run is OFF and the creator 
 | `ZenLauncher` textarea | `⌘+Enter` / `Ctrl+Enter` | Launch X campaign (`POST /api/campaigns`) |
 | `PublishModal`, `ModelSettingsModal`, `Drawers` | `Escape` | Close active dialog/drawer cleanly |
 | `CampaignSidebar` list items | `Enter` / `Space` | Select & open campaign (`role="button"`, `tabIndex=0`) |
-| All interactive controls | `Tab` / `Shift+Tab` | Visible `2px solid var(--x-blue)` `:focus-visible` outline |
+| All interactive controls | `Tab` / `Shift+Tab` | Visible `2px solid var(--gold-ring)` `:focus-visible` outline |
 
 #### 5.2 Accessibility & Semantics Checklist
 - Landmark roles: `<header role="banner">`, `<aside aria-label="Campaigns">`, `<main>`, `<aside aria-label="Quality and publish tools">`.
-- Interactive roles: `role="tablist"` / `role="tab"` (`aria-selected`) for Composer/Storyboard switcher; `role="switch"` (`aria-checked`) for feature toggles; `role="dialog"` + `aria-modal="true"` on modals and drawers; `role="alert"` on errors; `aria-live="polite"` on toast notifications.
-- Color contrast: All primary and secondary text tokens meet WCAG AA (`>= 4.5:1`) in both Dark (`#fafafa` on `#09090b` / `#111114`) and Light (`#09090b` on `#ffffff` / `#f8fafc`) themes.
+- Interactive roles: `role="tablist"` / `role="tab"` (`aria-selected`) for Composer/Storyboard switcher; `role="switch"` (`aria-checked`) for feature toggles; `role="dialog"` + `aria-modal="true"` on modals and drawers; `role="alert"` on errors/interruption reasons; `aria-live="polite"` on live console status & toast notifications.
+- Color contrast: All primary (`#F6F4EF` on `#08080A` / `#0F0F13` / `#15151B`), secondary (`#A39E93`), and brushed-gold button ink (`#09090B` on `#D4AF37`, >10:1) meet WCAG 2.1 AA (`>= 4.5:1`).
 - Status never relies on color alone: every status dot, quality score, safety verdict, and character ring pairs color with explicit text, numeric value, or icon.
 
 ---
 
 ### 6. Automated UI Verification Matrix (`tests/ui/`)
 
-The Hybrid X Studio is verified end-to-end with **Playwright** against a real FastAPI server running the prebuilt `src/pred17ator/web/static/` bundle:
-- `tests/ui/test_studio_e2e.py` — full campaign creation, WebSocket progress, 3-angle `AnglePicker`, inline editing + auto-save + `?campaign=<id>` reload persistence, `CharRing` 250/280 threshold states, AI Polish, Storyboard Nano Banana 3 / Google Omni 1.2 Flash controls, `ModelSettingsModal` OpenRouter ↔ Gemini switching & Thinking Level selection, Pipeline Inspector `v1 ↔ v2` diff, Budget Ledger drawer, Dry-Run & `PublishModal` Cancel-focus check, and Dark/Light theme persistence (`AT-111`).
+The Hybrid X Studio is verified end-to-end with **Playwright** (**16 passing browser E2E tests**) against a real FastAPI server running the prebuilt `src/pred17ator/web/static/` bundle:
+- `tests/ui/test_studio_e2e.py` (2 tests) — full campaign creation, WebSocket progress, 3-angle `AnglePicker`, inline editing + auto-save, Storyboard, drawers, and Obsidian & Brushed Gold dark-only theme enforcement (`AT-111`).
+- `tests/ui/test_studio_human_e2e.py` (14 human-mimicking tests) — Dark-Only Noir & Gold verification (no light toggle), `ModelSettingsModal` OpenRouter ↔ Gemini switching & catalog fetch dedup, `ZenLauncher`, `AnglePicker`, `XThreadComposer` `CharRing` & auto-save, AI Polish, `StoryboardCanvas` Nano Banana 3 & Google Omni 1.2 Flash HTTP 206 video streaming, Dry-Run & `PublishModal` Cancel-focus safety, Sidebar switching & two-step delete, Budget cap & missing-key guards, 390px mobile responsiveness, **`test_13`** (live `thinking_delta`, `tool_call`/`tool_result`, ticking timer, `x-search-degraded-pill`, persisted drawer `activity_log`, and `<= 1` GET proving zero WS polling storm), and **`test_14`** (SQLite restart recovery → Sidebar `"Interrupted · resumable"` → `ResumeBanner` → live `writer` streaming to `awaiting_review` without re-running `scout`/`researcher`).
 
-<!-- End of Document #5 — Hybrid X Studio UI/UX Design Specification v2.0 -->
+<!-- End of Document #5 — Hybrid X Studio UI/UX Design Specification v2.1 -->

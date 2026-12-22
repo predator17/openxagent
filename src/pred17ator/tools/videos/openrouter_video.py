@@ -31,6 +31,7 @@ from uuid import uuid4
 import httpx
 import structlog
 
+from pred17ator.models.activity import emit_activity
 from pred17ator.models.base import CostBreakdown
 from pred17ator.models.errors import (
     BudgetExceededError,
@@ -294,6 +295,91 @@ class OpenRouterVideoAdapter:
             body["generate_audio"] = audio
         return body, dur_int, norm_res, audio
 
+    async def _submit_and_download(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        tid: str,
+        active_model: str,
+        body: dict[str, Any],
+        prompt: str,
+        duration_s: int,
+        resolution: str,
+        norm_aspect: str,
+        effective_audio_pref: bool | None,
+        dur_int: int,
+        norm_res: str,
+        estimated_usd: float,
+        headers: dict[str, str],
+        api_key: str,
+        started_at: float,
+    ) -> tuple[dict[str, Any], bytes, str, int, str, float]:
+        """Submit video job (with Veo fallback), poll until done, and download MP4 bytes."""
+        submit_resp = await client.post(
+            f"{self._base_url}/videos",
+            json=body,
+            headers=headers,
+        )
+        if (
+            submit_resp.status_code == _HTTP_4XX_MIN
+            and _is_omni_model(active_model)
+            and self._fallback_model
+            and self._fallback_model != active_model
+            and "storage is off" in submit_resp.text.lower()
+        ):
+            # OpenRouter's google-ai-studio upstream currently has Interactions storage
+            # disabled; transparently fall back to Vertex-hosted Veo on OpenRouter.
+            logger.warning(
+                "openrouter_omni_upstream_storage_off_fallback",
+                primary_model=active_model,
+                fallback_model=self._fallback_model,
+            )
+            active_model = self._fallback_model
+            body, dur_int, norm_res, audio = self._build_request_body(
+                active_model,
+                prompt,
+                duration_s=duration_s,
+                resolution=resolution,
+                aspect_ratio=norm_aspect,
+                generate_audio=effective_audio_pref,
+            )
+            estimated_usd = _estimate_video_cost_usd(
+                dur_int,
+                norm_res,
+                audio,
+                model=active_model,
+            )
+            self._check_preflight_budget(tid, estimated_usd)
+            submit_resp = await client.post(
+                f"{self._base_url}/videos",
+                json=body,
+                headers=headers,
+            )
+        submit_resp.raise_for_status()
+        job: dict[str, Any] = submit_resp.json()
+
+        job_id = str(job.get("id", ""))
+        status = str(job.get("status", "")).lower()
+
+        if status not in {"completed", "succeeded"}:
+            if not job_id:
+                msg = f"OpenRouter video response missing job 'id': {job}"
+                raise RuntimeError(msg)
+            job = await self._poll_until_done(
+                client,
+                job_id,
+                headers,
+                started_at=started_at,
+            )
+
+        download_url = _extract_download_url(job, self._base_url, job_id)
+        dl_headers = (
+            {"Authorization": f"Bearer {api_key}"} if self._base_url in download_url else {}
+        )
+        dl_resp = await client.get(download_url, headers=dl_headers)
+        dl_resp.raise_for_status()
+        return job, dl_resp.content, active_model, dur_int, norm_res, estimated_usd
+
     async def generate_video(
         self,
         prompt: str,
@@ -344,68 +430,58 @@ class OpenRouterVideoAdapter:
         }
 
         t0 = time.monotonic()
+        emit_activity(
+            "tool_call",
+            f"Generating video ({active_model})",
+            detail=f"{dur_int}s · {norm_res} · {norm_aspect}",
+            meta={
+                "tool": self.name,
+                "model": active_model,
+                "duration_s": dur_int,
+                "resolution": norm_res,
+                "aspect_ratio": norm_aspect,
+            },
+        )
         owns_client = self._client is None
         client = self._client or httpx.AsyncClient(timeout=httpx.Timeout(60.0))
         try:
-            submit_resp = await client.post(
-                f"{self._base_url}/videos",
-                json=body,
+            (
+                job,
+                mp4_bytes,
+                active_model,
+                dur_int,
+                norm_res,
+                estimated_usd,
+            ) = await self._submit_and_download(
+                client,
+                tid=tid,
+                active_model=active_model,
+                body=body,
+                prompt=prompt,
+                duration_s=duration_s,
+                resolution=resolution,
+                norm_aspect=norm_aspect,
+                effective_audio_pref=effective_audio_pref,
+                dur_int=dur_int,
+                norm_res=norm_res,
+                estimated_usd=estimated_usd,
                 headers=headers,
+                api_key=api_key,
+                started_at=t0,
             )
-            if (
-                submit_resp.status_code == _HTTP_4XX_MIN
-                and _is_omni_model(active_model)
-                and self._fallback_model
-                and self._fallback_model != active_model
-                and "storage is off" in submit_resp.text.lower()
-            ):
-                # OpenRouter's google-ai-studio upstream currently has Interactions storage
-                # disabled; transparently fall back to Vertex-hosted Veo on OpenRouter.
-                logger.warning(
-                    "openrouter_omni_upstream_storage_off_fallback",
-                    primary_model=active_model,
-                    fallback_model=self._fallback_model,
-                )
-                active_model = self._fallback_model
-                body, dur_int, norm_res, audio = self._build_request_body(
-                    active_model,
-                    prompt,
-                    duration_s=duration_s,
-                    resolution=resolution,
-                    aspect_ratio=norm_aspect,
-                    generate_audio=effective_audio_pref,
-                )
-                estimated_usd = _estimate_video_cost_usd(
-                    dur_int,
-                    norm_res,
-                    audio,
-                    model=active_model,
-                )
-                self._check_preflight_budget(tid, estimated_usd)
-                submit_resp = await client.post(
-                    f"{self._base_url}/videos",
-                    json=body,
-                    headers=headers,
-                )
-            submit_resp.raise_for_status()
-            job: dict[str, Any] = submit_resp.json()
-
-            job_id = str(job.get("id", ""))
-            status = str(job.get("status", "")).lower()
-
-            if status not in {"completed", "succeeded"}:
-                if not job_id:
-                    msg = f"OpenRouter video response missing job 'id': {job}"
-                    raise RuntimeError(msg)
-                job = await self._poll_until_done(client, job_id, headers)
-
-            download_url = _extract_download_url(job, self._base_url, job_id)
-            dl_headers = (
-                {"Authorization": f"Bearer {api_key}"} if self._base_url in download_url else {}
+        except Exception as exc:
+            emit_activity(
+                "tool_result",
+                f"Video generation failed ({active_model})",
+                detail=str(exc)[:180],
+                meta={
+                    "tool": self.name,
+                    "model": active_model,
+                    "ok": False,
+                    "latency_ms": int((time.monotonic() - t0) * 1000),
+                },
             )
-            dl_resp = await client.get(download_url, headers=dl_headers)
-            dl_resp.raise_for_status()
-            mp4_bytes = dl_resp.content
+            raise
         finally:
             if owns_client:
                 await client.aclose()
@@ -420,6 +496,22 @@ class OpenRouterVideoAdapter:
         self._record_cost(tid, cost_usd, latency_ms, model=active_model)
 
         width, height = _RESOLUTION_DIMS.get((norm_res, norm_aspect), (1280, 720))
+
+        emit_activity(
+            "tool_result",
+            f"Generated video ({dur_int}s {norm_res}, {width}x{height})",
+            detail=f"{active_model} · {latency_ms}ms · ${cost_usd:.4f}",
+            meta={
+                "tool": self.name,
+                "model": active_model,
+                "width_px": width,
+                "height_px": height,
+                "duration_s": float(dur_int),
+                "resolution": norm_res,
+                "cost_usd": cost_usd,
+                "latency_ms": latency_ms,
+            },
+        )
 
         logger.info(
             "openrouter_video_generated",
@@ -452,10 +544,14 @@ class OpenRouterVideoAdapter:
         client: httpx.AsyncClient,
         job_id: str,
         headers: dict[str, str],
+        *,
+        started_at: float | None = None,
     ) -> dict[str, Any]:
         """Poll ``GET /api/v1/videos/{job_id}`` until completed, failed, or timed out."""
+        poll_start = started_at if started_at is not None else time.monotonic()
         deadline = time.monotonic() + self._poll_timeout_s
         poll_url = f"{self._base_url}/videos/{job_id}"
+        poll_iter = 0
 
         while True:
             poll_resp = await client.get(poll_url, headers=headers)
@@ -469,6 +565,22 @@ class OpenRouterVideoAdapter:
                 detail = job.get("error") or job.get("message") or status
                 msg = f"OpenRouter video job {job_id} failed: {detail}"
                 raise RuntimeError(msg)
+
+            poll_iter += 1
+            elapsed_s = int(max(0.0, time.monotonic() - poll_start))
+            display_status = status or "processing"
+            emit_activity(
+                "tool_progress",
+                f"Rendering video... {elapsed_s}s elapsed (status: {display_status})",
+                detail=f"Job {job_id[:24]} · poll #{poll_iter}",
+                meta={
+                    "tool": self.name,
+                    "job_id": job_id,
+                    "status": display_status,
+                    "elapsed_s": elapsed_s,
+                    "poll_iteration": poll_iter,
+                },
+            )
 
             remaining = deadline - time.monotonic()
             if remaining <= 0.0:

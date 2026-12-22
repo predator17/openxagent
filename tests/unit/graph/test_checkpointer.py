@@ -559,3 +559,139 @@ class TestAsyncSqliteCheckpointerC01:
 
         assert tid in list_checkpoint_threads(db)
         assert tid in await alist_checkpoint_threads(db)
+
+
+class TestStrictMsgpackSerialization:
+    """Defect #2: JsonPlusSerializer allowlists all pred17ator.models.* types cleanly."""
+
+    def test_allowlist_covers_all_core_domain_models(self) -> None:
+        from pred17ator.graph.checkpointer import get_allowed_msgpack_modules
+
+        allowed = set(get_allowed_msgpack_modules())
+        required = {
+            ("pred17ator.models.activity", "ActivityEvent"),
+            ("pred17ator.models.analyst", "AnalyticsReport"),
+            ("pred17ator.models.base", "Citation"),
+            ("pred17ator.models.base", "CostBreakdown"),
+            ("pred17ator.models.base", "TraceMetadata"),
+            ("pred17ator.models.critic", "CriticOutput"),
+            ("pred17ator.models.critic", "RubricScore"),
+            ("pred17ator.models.errors", "ErrorEnvelope"),
+            ("pred17ator.models.publisher", "PublishReceipt"),
+            ("pred17ator.models.publisher", "PublisherOutput"),
+            ("pred17ator.models.research", "ResearchBrief"),
+            ("pred17ator.models.routing", "RoutingDecision"),
+            ("pred17ator.models.safety", "SafetyFlag"),
+            ("pred17ator.models.safety", "SafetyOutput"),
+            ("pred17ator.models.scout", "ScoutOutput"),
+            ("pred17ator.models.scout", "TopicProposal"),
+            ("pred17ator.models.scout", "TrendSignal"),
+            ("pred17ator.models.user", "HumanCheckpointDecision"),
+            ("pred17ator.models.user", "TopicSelectionDecision"),
+            ("pred17ator.models.user", "UserFeedback"),
+            ("pred17ator.models.visual", "VisualAsset"),
+            ("pred17ator.models.visual", "VisualOutput"),
+            ("pred17ator.models.writer", "WriterOutput"),
+            ("pred17ator.models.writer", "XThreadAdaptation"),
+        }
+        missing = required - allowed
+        assert not missing, f"Missing allowlisted msgpack models: {missing}"
+
+    def test_sync_sqlite_roundtrip_zero_warnings_under_strict_msgpack(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        import logging
+
+        from langgraph.checkpoint.serde import _msgpack, jsonplus
+
+        monkeypatch.setattr(_msgpack, "STRICT_MSGPACK_ENABLED", True)
+        jsonplus._warned_unregistered_types.clear()
+        jsonplus._warned_blocked_types.clear()
+
+        db = tmp_path / "strict_sync.db"
+        cfg: RunnableConfig = {"configurable": {"thread_id": str(uuid4())}}
+
+        with caplog.at_level(logging.WARNING, logger="langgraph.checkpoint.serde.jsonplus"):
+            saver1 = create_sqlite_checkpointer(db)
+            try:
+                compiled = _build_passthrough_graph(saver1)
+                compiled.invoke(GraphState(), cfg)
+            finally:
+                saver1.conn.close()
+
+            saver2 = create_sqlite_checkpointer(db)
+            try:
+                tup = saver2.get_tuple(cfg)
+                assert tup is not None
+                restored = tup.checkpoint["channel_values"]
+                assert isinstance(restored["topic_proposal"], TopicProposal)
+                assert isinstance(restored["research_brief"], ResearchBrief)
+                assert isinstance(restored["current_draft"], WriterOutput)
+                assert isinstance(restored["visual_assets"], VisualOutput)
+                assert isinstance(restored["safety_report"], SafetyOutput)
+                assert isinstance(restored["critic_history"][0], CriticOutput)
+                assert isinstance(restored["feedback_history"][0], UserFeedback)
+                assert isinstance(restored["routing_decision"], RoutingDecision)
+            finally:
+                saver2.conn.close()
+
+        unregistered_logs = [
+            rec.getMessage()
+            for rec in caplog.records
+            if "Deserializing unregistered type" in rec.getMessage()
+            or "Blocked deserialization" in rec.getMessage()
+        ]
+        assert not unregistered_logs, f"Unexpected serde warnings: {unregistered_logs}"
+
+    @pytest.mark.asyncio
+    async def test_async_sqlite_roundtrip_zero_warnings_under_strict_msgpack(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        import logging
+
+        from langgraph.checkpoint.serde import _msgpack, jsonplus
+
+        monkeypatch.setattr(_msgpack, "STRICT_MSGPACK_ENABLED", True)
+        jsonplus._warned_unregistered_types.clear()
+        jsonplus._warned_blocked_types.clear()
+
+        db = tmp_path / "strict_async.db"
+        cfg: RunnableConfig = {"configurable": {"thread_id": str(uuid4())}}
+        payload = _full_populated_state()
+
+        async def _seed(_state: GraphState) -> dict[str, Any]:
+            return dict(payload)
+
+        with caplog.at_level(logging.WARNING, logger="langgraph.checkpoint.serde.jsonplus"):
+            async with async_sqlite_checkpointer(db) as saver1:
+                g = StateGraph(GraphState)
+                g.add_node("seed", cast("Any", _seed))
+                g.set_entry_point("seed")
+                g.add_edge("seed", END)
+                await g.compile(checkpointer=saver1).ainvoke(GraphState(), cfg)
+
+            async with async_sqlite_checkpointer(db) as saver2:
+                tup = await saver2.aget_tuple(cfg)
+                assert tup is not None
+                restored = tup.checkpoint["channel_values"]
+                assert isinstance(restored["topic_proposal"], TopicProposal)
+                assert isinstance(restored["research_brief"], ResearchBrief)
+                assert isinstance(restored["current_draft"], WriterOutput)
+                assert isinstance(restored["visual_assets"], VisualOutput)
+                assert isinstance(restored["safety_report"], SafetyOutput)
+                assert isinstance(restored["critic_history"][0], CriticOutput)
+                assert isinstance(restored["routing_decision"], RoutingDecision)
+
+        unregistered_logs = [
+            rec.getMessage()
+            for rec in caplog.records
+            if "Deserializing unregistered type" in rec.getMessage()
+            or "Blocked deserialization" in rec.getMessage()
+        ]
+        assert not unregistered_logs, f"Unexpected async serde warnings: {unregistered_logs}"

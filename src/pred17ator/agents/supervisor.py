@@ -38,6 +38,7 @@ from pred17ator.graph.cycle_bounds import (
     derive_last_best_draft,
 )
 from pred17ator.graph.state import DEFAULT_ITERATION_COUNT, GraphState
+from pred17ator.models.activity import activity_node, emit_activity
 from pred17ator.models.routing import RoutingDecision
 
 if TYPE_CHECKING:
@@ -128,44 +129,55 @@ class Supervisor:
 
     async def __call__(self, state: GraphState) -> dict[str, Any]:
         """Execute the Supervisor decision algorithm."""
-        iteration_count = self._bump_counters(state)
-        state_vars = self._extract_state_vars(state, iteration_count)
-        match = self._rule_engine.evaluate(state_vars)
+        with activity_node("supervisor"):
+            iteration_count = self._bump_counters(state)
+            state_vars = self._extract_state_vars(state, iteration_count)
+            match = self._rule_engine.evaluate(state_vars)
 
-        if match is not None:
-            routing = self._build_from_match(match, state)
-        else:
-            routing = await self._llm_fallback(state)
+            if match is not None:
+                routing = self._build_from_match(match, state)
+            else:
+                routing = await self._llm_fallback(state)
 
-        # Guard against repeated consecutive failure loops on any automated agent node (H-05).
-        routing = self._guard_repeated_node_failure(routing, state, iteration_count)
+            # Guard against repeated consecutive failure loops on any automated agent node (H-05).
+            routing = self._guard_repeated_node_failure(routing, state, iteration_count)
 
-        critic_history = state.get("critic_history", [])
-        routing = self._enforce_cycle_bounds(routing, iteration_count, critic_history)
-        routing = self._enforce_cost_cap(routing)
-        routing = self._enforce_iteration_limit(routing)
+            critic_history = state.get("critic_history", [])
+            routing = self._enforce_cycle_bounds(routing, iteration_count, critic_history)
+            routing = self._enforce_cost_cap(routing)
+            routing = self._enforce_iteration_limit(routing)
 
-        logger.debug(
-            "supervisor_decision",
-            next_node=routing.next_node,
-            rule_id=routing.rule_id,
-            fallback_to_llm=routing.fallback_to_llm,
-            iteration_count=iteration_count,
-        )
+            emit_activity(
+                "activity",
+                f"Routing to {routing.next_node}",
+                detail=routing.reason[:180],
+                meta={
+                    "next_node": routing.next_node,
+                    "rule_id": routing.rule_id,
+                    "fallback_to_llm": routing.fallback_to_llm,
+                },
+            )
+            logger.debug(
+                "supervisor_decision",
+                next_node=routing.next_node,
+                rule_id=routing.rule_id,
+                fallback_to_llm=routing.fallback_to_llm,
+                iteration_count=iteration_count,
+            )
 
-        result: dict[str, Any] = {
-            "routing_decision": routing,
-            "iteration_count": iteration_count,
-        }
+            result: dict[str, Any] = {
+                "routing_decision": routing,
+                "iteration_count": iteration_count,
+            }
 
-        last_best = derive_last_best_draft(
-            critic_history,
-            state.get("draft_history", []),
-        )
-        if last_best is not None:
-            result["last_best_draft"] = last_best
+            last_best = derive_last_best_draft(
+                critic_history,
+                state.get("draft_history", []),
+            )
+            if last_best is not None:
+                result["last_best_draft"] = last_best
 
-        return result
+            return result
 
     # ------------------------------------------------------------------
     # Step 1: Counter bumping

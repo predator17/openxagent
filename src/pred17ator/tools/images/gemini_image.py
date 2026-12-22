@@ -25,6 +25,7 @@ from uuid import uuid4
 import httpx
 import structlog
 
+from pred17ator.models.activity import emit_activity
 from pred17ator.models.base import CostBreakdown
 from pred17ator.models.errors import (
     BudgetExceededError,
@@ -234,6 +235,17 @@ class GeminiImageAdapter:
         }
 
         t0 = time.monotonic()
+        emit_activity(
+            "tool_call",
+            f"Generating image (gemini/{self._model})",
+            detail=f"{norm_res} · {aspect_ratio}",
+            meta={
+                "tool": self.name,
+                "model": f"gemini/{self._model}",
+                "resolution": norm_res,
+                "aspect_ratio": aspect_ratio,
+            },
+        )
         owns_client = self._client is None
         client = self._client or httpx.AsyncClient(timeout=httpx.Timeout(self._timeout_s))
         try:
@@ -241,6 +253,19 @@ class GeminiImageAdapter:
             resp.raise_for_status()
             resp_json: dict[str, Any] = resp.json()
             raw_bytes = _extract_inline_image_bytes(resp_json)
+        except Exception as exc:
+            emit_activity(
+                "tool_result",
+                f"Image generation failed (gemini/{self._model})",
+                detail=str(exc)[:180],
+                meta={
+                    "tool": self.name,
+                    "model": f"gemini/{self._model}",
+                    "ok": False,
+                    "latency_ms": int((time.monotonic() - t0) * 1000),
+                },
+            )
+            raise
         finally:
             if owns_client:
                 await client.aclose()
@@ -257,6 +282,21 @@ class GeminiImageAdapter:
         )
 
         self._record_cost(tid, cost_usd, latency_ms)
+
+        emit_activity(
+            "tool_result",
+            f"Generated image ({width}x{height})",
+            detail=f"gemini/{self._model} · {latency_ms}ms · ${cost_usd:.4f}",
+            meta={
+                "tool": self.name,
+                "model": f"gemini/{self._model}",
+                "width_px": width,
+                "height_px": height,
+                "mime_type": mime,
+                "cost_usd": cost_usd,
+                "latency_ms": latency_ms,
+            },
+        )
 
         logger.info(
             "gemini_image_generated",

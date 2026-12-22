@@ -60,7 +60,7 @@ export function AnglePicker({
         {/* Header */}
         <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
           <div>
-            <p className="text-[12px] font-medium text-[#1D9BF0]">Choose your angle</p>
+            <p className="text-[12px] font-medium text-[#E8C96D]">Choose your angle</p>
             <h2 className="mt-1 text-[22px] font-semibold tracking-tight text-[var(--text-primary)]">
               3 ranked directions for your X post
             </h2>
@@ -83,7 +83,7 @@ export function AnglePicker({
         {signals.length > 0 && (
           <div className="mb-6 flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--text-muted)]">
-              <TrendingUp className="h-3.5 w-3.5" />
+              <TrendingUp className="h-3.5 w-3.5 text-[#D4AF37]" />
               Trending on X:
             </span>
             {signals.slice(0, 6).map((sig, idx) => (
@@ -93,7 +93,7 @@ export function AnglePicker({
               >
                 <span>{sig.keyword}</span>
                 {typeof sig.virality_score === 'number' && (
-                  <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                  <span className="text-[11px] text-[#E8C96D] tabular-nums">
                     {Math.round(sig.virality_score * 100)}%
                   </span>
                 )}
@@ -115,7 +115,9 @@ export function AnglePicker({
         ) : (
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3" data-testid="angle-cards-grid">
             {alternatives.slice(0, 3).map((alt, idx) => {
-              const viralityPct = Math.round(Math.max(0, Math.min(1, alt.virality_score ?? 0.7)) * 100);
+              const viralityPct = Math.round(
+                Math.max(0, Math.min(1, alt.virality_score ?? 0.7)) * 100,
+              );
               const moodNorm = Math.round(
                 Math.max(0, Math.min(1, ((alt.mood_alignment ?? 0.5) + 1) / 2)) * 100,
               );
@@ -128,8 +130,8 @@ export function AnglePicker({
                   data-testid={`angle-card-${idx}`}
                   className={`flex flex-col justify-between rounded-2xl border p-5 transition-all duration-150 ${
                     idx === 0
-                      ? 'border-[#1D9BF0]/40 bg-[var(--surface-panel)]'
-                      : 'border-[var(--border-subtle)] bg-[var(--surface-panel)] hover:border-[var(--border-strong)]'
+                      ? 'border-[#D4AF37]/40 bg-[var(--surface-card)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--surface-card)] hover:border-[var(--border-strong)]'
                   }`}
                 >
                   <div>
@@ -138,14 +140,14 @@ export function AnglePicker({
                       <span
                         className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
                           idx === 0
-                            ? 'bg-[#1D9BF0]/15 text-[#1D9BF0]'
-                            : 'bg-[var(--surface-card)] text-[var(--text-secondary)]'
+                            ? 'border border-[#D4AF37]/30 bg-[#D4AF37]/12 text-[#E8C96D]'
+                            : 'bg-[var(--surface-elevated)] text-[var(--text-secondary)]'
                         }`}
                       >
                         {idx === 0 ? '#1 Recommended' : `#${idx + 1} Angle`}
                       </span>
                       {isSelected && (
-                        <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-emerald-400">
+                        <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#34D399]">
                           <Check className="h-3 w-3" /> Active
                         </span>
                       )}
@@ -168,9 +170,9 @@ export function AnglePicker({
                             {viralityPct}%
                           </span>
                         </div>
-                        <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-[var(--surface-card)]">
+                        <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-[var(--surface-panel)]">
                           <div
-                            className="h-full rounded-full bg-[#1D9BF0]"
+                            className="h-full rounded-full bg-[#D4AF37]"
                             style={{ width: `${viralityPct}%` }}
                           />
                         </div>
@@ -183,9 +185,9 @@ export function AnglePicker({
                             {moodNorm}%
                           </span>
                         </div>
-                        <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-[var(--surface-card)]">
+                        <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-[var(--surface-panel)]">
                           <div
-                            className="h-full rounded-full bg-emerald-500/80"
+                            className="h-full rounded-full bg-[#34D399]/85"
                             style={{ width: `${moodNorm}%` }}
                           />
                         </div>
@@ -199,7 +201,7 @@ export function AnglePicker({
                         className="mt-3.5 text-[12px] text-[var(--text-secondary)]"
                       >
                         <summary className="cursor-pointer select-none font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]">
-                          Why this angle & sources
+                          Why this angle &amp; sources
                         </summary>
                         {alt.rationale && (
                           <p className="mt-2 leading-relaxed text-[var(--text-secondary)]">
@@ -215,7 +217,7 @@ export function AnglePicker({
                                     href={cite.url}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    className="inline-flex items-center gap-1 text-[#1D9BF0] hover:underline"
+                                    className="inline-flex items-center gap-1 text-[#E8C96D] hover:underline"
                                   >
                                     <ExternalLink className="h-3 w-3 shrink-0" />
                                     <span className="truncate">{cite.title || cite.url}</span>
@@ -239,8 +241,8 @@ export function AnglePicker({
                     data-testid={`select-angle-btn-${idx}`}
                     className={`mt-5 inline-flex w-full items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-[13px] font-semibold transition-all duration-150 disabled:cursor-not-allowed disabled:opacity-50 ${
                       idx === 0
-                        ? 'bg-[#1D9BF0] text-white hover:bg-[#1A8CD8]'
-                        : 'border border-[var(--border-strong)] bg-[var(--surface-card)] text-[var(--text-primary)] hover:border-[#1D9BF0]/50 hover:bg-[var(--surface-hover)]'
+                        ? 'bg-[#D4AF37] text-[#09090B] hover:bg-[#E5C458]'
+                        : 'border border-[var(--border-strong)] bg-[var(--surface-panel)] text-[var(--text-primary)] hover:border-[#D4AF37]/45 hover:bg-[var(--surface-hover)]'
                     }`}
                   >
                     {isLoadingThis ? (
@@ -268,7 +270,7 @@ export function AnglePicker({
               type="button"
               data-testid="custom-angle-toggle"
               onClick={() => setCustomOpen(true)}
-              className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
+              className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--text-muted)] transition-colors hover:text-[#E8C96D]"
             >
               <PenLine className="h-3.5 w-3.5" />
               <span>Write my own custom angle instead</span>
@@ -285,7 +287,7 @@ export function AnglePicker({
                   value={customTitle}
                   onChange={(e) => setCustomTitle(e.target.value)}
                   placeholder="Custom topic headline…"
-                  className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 py-2 text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                  className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 py-2 text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[#D4AF37]/50 focus:outline-none"
                   required
                 />
                 <input
@@ -294,7 +296,7 @@ export function AnglePicker({
                   value={customAngle}
                   onChange={(e) => setCustomAngle(e.target.value)}
                   placeholder="Specific hook or framing (optional)…"
-                  className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 py-2 text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                  className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 py-2 text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[#D4AF37]/50 focus:outline-none"
                 />
               </div>
               <div className="mt-3 flex items-center justify-end gap-2">
@@ -314,7 +316,7 @@ export function AnglePicker({
                   type="submit"
                   data-testid="custom-angle-submit"
                   disabled={submitting || !customTitle.trim()}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D9BF0] px-3.5 py-1.5 text-[12.5px] font-semibold text-white hover:bg-[#1A8CD8] disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3.5 py-1.5 text-[12.5px] font-semibold text-[#09090B] hover:bg-[#E5C458] disabled:opacity-50"
                 >
                   {submitting && choosingIndex === -1 && (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />

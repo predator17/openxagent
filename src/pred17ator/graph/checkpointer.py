@@ -14,15 +14,23 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from enum import Enum
+from functools import lru_cache
+import importlib
+import inspect
 from pathlib import Path
+import pkgutil
 import sqlite3
 from typing import TYPE_CHECKING
 
 import aiosqlite
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from pydantic import BaseModel
 
 from pred17ator.config.models import CheckpointerConfig  # noqa: TC001
+import pred17ator.models as _models_pkg
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -30,6 +38,34 @@ if TYPE_CHECKING:
     from langgraph.checkpoint.base import BaseCheckpointSaver
 
 _CHECK_SAME_THREAD = False
+
+
+@lru_cache(maxsize=1)
+def get_allowed_msgpack_modules() -> tuple[tuple[str, str], ...]:
+    """Discover every public ``pred17ator.models.*`` Pydantic/Enum class for msgpack serde.
+
+    Explicitly allowlisting all domain models ensures LangGraph's
+    ``JsonPlusSerializer`` deserialises checkpoints with zero
+    ``Deserializing unregistered type`` warnings and remains 100% compatible
+    with ``LANGGRAPH_STRICT_MSGPACK=true``.
+    """
+    discovered: set[tuple[str, str]] = set()
+    for mod_info in pkgutil.iter_modules(
+        _models_pkg.__path__,
+        prefix=f"{_models_pkg.__name__}.",
+    ):
+        module = importlib.import_module(mod_info.name)
+        for name, obj in inspect.getmembers(module, inspect.isclass):
+            if name.startswith("_") or obj.__module__ != mod_info.name:
+                continue
+            if issubclass(obj, (BaseModel, Enum)):
+                discovered.add((obj.__module__, obj.__name__))
+    return tuple(sorted(discovered))
+
+
+def build_checkpoint_serializer() -> JsonPlusSerializer:
+    """Return a strict-safe ``JsonPlusSerializer`` with all domain models allowlisted."""
+    return JsonPlusSerializer(allowed_msgpack_modules=get_allowed_msgpack_modules())
 
 
 def create_sqlite_checkpointer(
@@ -51,7 +87,7 @@ def create_sqlite_checkpointer(
         check_same_thread=_CHECK_SAME_THREAD,
         timeout=timeout_ms / 1000,
     )
-    saver = SqliteSaver(conn)
+    saver = SqliteSaver(conn, serde=build_checkpoint_serializer())
     saver.setup()
     return saver
 
@@ -75,7 +111,7 @@ async def create_async_sqlite_checkpointer(
         path_str,
         timeout=timeout_ms / 1000,
     )
-    saver = AsyncSqliteSaver(conn)
+    saver = AsyncSqliteSaver(conn, serde=build_checkpoint_serializer())
     await saver.setup()
     return saver
 

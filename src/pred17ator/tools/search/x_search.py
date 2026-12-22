@@ -13,6 +13,7 @@ References:
 from __future__ import annotations
 
 from datetime import UTC, datetime
+import hashlib
 import os
 import time
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -20,6 +21,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 import httpx
 import structlog
 
+from pred17ator.models.activity import emit_activity
 from pred17ator.models.base import CostBreakdown
 from pred17ator.models.errors import ErrorEnvelope
 from pred17ator.models.tools import (
@@ -28,6 +30,7 @@ from pred17ator.models.tools import (
     XSearchInput,
     XSearchOutput,
 )
+from pred17ator.tools.search._query_util import compact_x_query
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -36,10 +39,30 @@ logger = structlog.get_logger(__name__)
 
 _DEFAULT_BASE_URL = "https://api.x.com/2"
 _DEFAULT_TIMEOUT_S = 30.0
+_HTTP_UNAUTHORIZED = 401
+_HTTP_FORBIDDEN = 403
+_HTTP_AUTH_FAILURE_CODES: frozenset[int] = frozenset({_HTTP_UNAUTHORIZED, _HTTP_FORBIDDEN})
 _HTTP_RATE_LIMITED = 429
 _HTTP_SERVER_ERROR = 500
 _HTTP_CLIENT_ERROR = 400
 _ZERO_COST = CostBreakdown(llm_usd=0.0, tools_usd=0.0, total_usd=0.0)
+
+# Per-token auth-failure circuit breaker (fingerprint -> HTTP 401/403 status).
+# Prevents repeated 1.2s failing round-trips to api.x.com after an auth error.
+_AUTH_FAILED_TOKENS: dict[str, int] = {}
+
+
+def _token_fingerprint(token: str) -> str:
+    """Return a non-reversible fingerprint for a bearer token (never logs raw secrets)."""
+    cleaned = token.strip()
+    if not cleaned:
+        return "<empty>"
+    return hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:16]
+
+
+def reset_x_auth_circuit() -> None:
+    """Clear the per-token X auth-failure circuit breaker (primarily for tests)."""
+    _AUTH_FAILED_TOKENS.clear()
 
 
 class XSearchTool:
@@ -102,11 +125,75 @@ class XSearchTool:
     ) -> ToolEnvelope[XSearchOutput]:
         """Execute X search; never raises, returns error envelope."""
         start = time.monotonic()
+        compact_query = compact_x_query(payload.query)
+        token_key = _token_fingerprint(self._bearer_token)
+
+        # Short-circuit immediately (<1ms) if this token already failed 401/403.
+        cached_auth_status = _AUTH_FAILED_TOKENS.get(token_key)
+        if cached_auth_status is not None:
+            latency_ms = int((time.monotonic() - start) * 1000)
+            emit_activity(
+                "tool_call",
+                f"Searching X: {compact_query}",
+                detail="Checking X search circuit",
+                meta={
+                    "tool": self.name,
+                    "query": compact_query,
+                    "short_circuited": True,
+                },
+            )
+            emit_activity(
+                "tool_result",
+                f"X live search offline (HTTP {cached_auth_status})",
+                detail="Short-circuited after prior auth failure; using model-estimated signals",
+                meta={
+                    "tool": self.name,
+                    "query": compact_query,
+                    "x_search_degraded": True,
+                    "status_code": cached_auth_status,
+                    "short_circuited": True,
+                    "latency_ms": latency_ms,
+                },
+            )
+            logger.debug(
+                "x_search_auth_short_circuit",
+                status_code=cached_auth_status,
+                idempotency_key=idempotency_key,
+            )
+            return self._make_auth_short_circuit_envelope(
+                cached_auth_status,
+                latency_ms,
+                idempotency_key,
+            )
+
+        emit_activity(
+            "tool_call",
+            f"Searching X: {compact_query}",
+            detail="X API v2 recent search",
+            meta={
+                "tool": self.name,
+                "query": compact_query,
+                "max_results": payload.max_results,
+            },
+        )
+
         attempts = 0
         try:
             attempts += 1
-            output = await self._do_search(payload)
+            output = await self._do_search(payload, compact_query=compact_query)
             latency_ms = int((time.monotonic() - start) * 1000)
+            emit_activity(
+                "tool_result",
+                f"X search returned {len(output.hits)} posts",
+                detail=f"{compact_query} · {latency_ms}ms",
+                meta={
+                    "tool": self.name,
+                    "query": compact_query,
+                    "tweet_count": len(output.hits),
+                    "rate_limit_remaining": output.rate_limit_remaining,
+                    "latency_ms": latency_ms,
+                },
+            )
             return ToolEnvelope[XSearchOutput](
                 ok=True,
                 value=output,
@@ -119,9 +206,41 @@ class XSearchTool:
             )
         except Exception as exc:
             latency_ms = int((time.monotonic() - start) * 1000)
+            status_code = (
+                exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+            )
+            if status_code in _HTTP_AUTH_FAILURE_CODES:
+                _AUTH_FAILED_TOKENS[token_key] = status_code
+                emit_activity(
+                    "tool_result",
+                    f"X live search offline (HTTP {status_code})",
+                    detail="Auth failed — falling back to model-estimated signals",
+                    meta={
+                        "tool": self.name,
+                        "query": compact_query,
+                        "x_search_degraded": True,
+                        "status_code": status_code,
+                        "short_circuited": False,
+                        "latency_ms": latency_ms,
+                    },
+                )
+            else:
+                emit_activity(
+                    "tool_result",
+                    "X search unavailable",
+                    detail=str(exc)[:180],
+                    meta={
+                        "tool": self.name,
+                        "query": compact_query,
+                        "status_code": status_code,
+                        "ok": False,
+                        "latency_ms": latency_ms,
+                    },
+                )
             logger.warning(
                 "x_search_error",
                 error=str(exc),
+                status_code=status_code,
                 latency_ms=latency_ms,
                 idempotency_key=idempotency_key,
             )
@@ -135,9 +254,11 @@ class XSearchTool:
     async def _do_search(
         self,
         payload: XSearchInput,
+        *,
+        compact_query: str | None = None,
     ) -> XSearchOutput:
         """Execute the HTTP request and parse the response."""
-        params = self._build_params(payload)
+        params = self._build_params(payload, compact_query=compact_query)
         response = await self._client.get(
             "/tweets/search/recent",
             params=params,
@@ -149,10 +270,13 @@ class XSearchTool:
     def _build_params(
         self,
         payload: XSearchInput,
+        *,
+        compact_query: str | None = None,
     ) -> dict[str, Any]:
         """Build X API v2 query parameters from XSearchInput."""
+        query = compact_query if compact_query is not None else compact_x_query(payload.query)
         params: dict[str, Any] = {
-            "query": payload.query,
+            "query": query,
             "max_results": payload.max_results,
             "tweet.fields": "public_metrics,created_at,author_id",
             "expansions": "author_id",
@@ -230,6 +354,33 @@ class XSearchTool:
             return dt.replace(tzinfo=UTC)
         return datetime.now(UTC)
 
+    def _make_auth_short_circuit_envelope(
+        self,
+        status_code: int,
+        latency_ms: int,
+        idempotency_key: str,
+    ) -> ToolEnvelope[XSearchOutput]:
+        """Build a fast non-retryable auth error envelope without hitting the network."""
+        error_env = ErrorEnvelope(
+            code="tool.x_search.auth_failed",
+            message=(
+                f"X search short-circuited after HTTP {status_code} auth failure for this token."
+            ),
+            severity="medium",
+            retryable=False,
+            occurred_at=datetime.now(UTC),
+        )
+        return ToolEnvelope[XSearchOutput](
+            ok=False,
+            error=error_env,
+            attempts=1,
+            cost=_ZERO_COST,
+            latency_ms=latency_ms,
+            idempotency_key=idempotency_key,
+            tool_name=self.name,
+            tool_version=self.version,
+        )
+
     def _make_error_envelope(
         self,
         exc: Exception,
@@ -242,7 +393,9 @@ class XSearchTool:
         retryable = False
         if isinstance(exc, httpx.HTTPStatusError):
             status = exc.response.status_code
-            if status == _HTTP_RATE_LIMITED:
+            if status in _HTTP_AUTH_FAILURE_CODES:
+                code = "tool.x_search.auth_failed"
+            elif status == _HTTP_RATE_LIMITED:
                 code, retryable = "tool.x_search.rate_limited", True
             elif status >= _HTTP_SERVER_ERROR:
                 code, retryable = "tool.x_search.server_error", True

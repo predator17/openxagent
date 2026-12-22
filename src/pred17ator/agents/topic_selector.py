@@ -11,6 +11,7 @@ Fixes audit C-14, H-01, H-08, H-14:
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 import time
 from typing import TYPE_CHECKING, Any
@@ -31,6 +32,7 @@ from pred17ator.config.models import (
     TopicSelectorThresholdsConfig,
 )
 from pred17ator.llm._gateway_types import LLMRequest
+from pred17ator.models.activity import activity_node, emit_activity
 from pred17ator.models.base import Citation, CostBreakdown, TraceMetadata
 from pred17ator.models.errors import BudgetExceededError
 from pred17ator.models.scout import ScoutOutput, TopicProposal
@@ -44,6 +46,30 @@ logger = structlog.get_logger(__name__)
 
 _PROMPT_ID = "P-05.topic.select"
 _ZERO_COST = CostBreakdown(llm_usd=0.0, total_usd=0.0)
+
+_ANGLE_LENSES: tuple[tuple[str, str], ...] = (
+    (
+        "Contrarian / Hot Take",
+        (
+            "Challenge conventional wisdom with a sharp, defensible contrarian thesis "
+            "that sparks high-signal replies on X."
+        ),
+    ),
+    (
+        "Data / Deep Breakdown",
+        (
+            "Lead with concrete numbers, benchmarks, architecture, or empirical proof "
+            "designed for high bookmark rates."
+        ),
+    ),
+    (
+        "Builder / Story",
+        (
+            "Frame around a practical builder narrative, real-world workflow lesson, "
+            "or concrete before-and-after transformation."
+        ),
+    ),
+)
 
 _DEFAULT_THRESHOLDS = TopicSelectorThresholdsConfig(
     weight_virality=0.5,
@@ -170,48 +196,55 @@ class TopicSelector:
 
     async def __call__(self, state: GraphState) -> dict[str, Any]:
         """Execute the Topic Selector pipeline."""
-        run_uuid = uuid4()
-        user_demand = state.get("user_demand") or ""
+        with activity_node("topic"):
+            run_uuid = uuid4()
+            user_demand = state.get("user_demand") or ""
 
-        scout_output = self._extract_scout_output(state)
-        if scout_output is None:
-            logger.warning("topic_selector_no_scout_output")
-            return self._error_result(run_uuid)
+            scout_output = self._extract_scout_output(state)
+            if scout_output is None:
+                logger.warning("topic_selector_no_scout_output")
+                return self._error_result(run_uuid)
 
-        if not scout_output.sanitized:
-            logger.warning("topic_selector_unsanitized_input")
-            return self._error_result(run_uuid)
+            if not scout_output.sanitized:
+                logger.warning("topic_selector_unsanitized_input")
+                return self._error_result(run_uuid)
 
-        proposals = await self._generate_proposals(
-            scout_output,
-            run_uuid,
-            user_demand=user_demand,
-        )
-        if not proposals:
-            logger.warning("topic_selector_no_proposals")
-            return self._error_result(run_uuid)
+            proposals = await self._generate_proposals(
+                scout_output,
+                run_uuid,
+                user_demand=user_demand,
+            )
+            if not proposals:
+                logger.warning("topic_selector_no_proposals")
+                return self._error_result(run_uuid)
 
-        ranked = self._rank_proposals(proposals)
-        top = ranked[0]
+            ranked = self._rank_proposals(proposals)
+            top = ranked[0]
 
-        logger.debug(
-            "topic_selector_complete",
-            count=len(ranked),
-            top_title=top.title,
-            correlation_id=str(run_uuid),
-        )
-        return {
-            "topic_proposal": top,
-            "topic_alternatives": ranked,
-            "messages": [
-                AIMessage(
-                    content=top.model_dump_json(),
-                    additional_kwargs={
-                        "alternatives": [p.model_dump_json() for p in ranked],
-                    },
-                ),
-            ],
-        }
+            emit_activity(
+                "activity",
+                f"Ranked {len(ranked)} X angles",
+                detail=f"Top pick: {top.title[:120]}",
+                meta={"proposal_count": len(ranked), "top_title": top.title},
+            )
+            logger.debug(
+                "topic_selector_complete",
+                count=len(ranked),
+                top_title=top.title,
+                correlation_id=str(run_uuid),
+            )
+            return {
+                "topic_proposal": top,
+                "topic_alternatives": ranked,
+                "messages": [
+                    AIMessage(
+                        content=top.model_dump_json(),
+                        additional_kwargs={
+                            "alternatives": [p.model_dump_json() for p in ranked],
+                        },
+                    ),
+                ],
+            }
 
     # ------------------------------------------------------------------
     # Step 1: Extract ScoutOutput from messages
@@ -245,23 +278,49 @@ class TopicSelector:
         *,
         user_demand: str = "",
     ) -> list[TopicProposal]:
-        """Call LLMGateway N times with P-05, return validated proposals."""
+        """Call LLMGateway concurrently across distinct editorial angle lenses."""
         base_messages = self._build_messages(scout_output)
-        proposals: list[TopicProposal] = []
         num_proposals = self._thresholds.num_proposals
+        lens_names = [_ANGLE_LENSES[i % len(_ANGLE_LENSES)][0] for i in range(num_proposals)]
 
+        emit_activity(
+            "activity",
+            f"Generating {num_proposals} distinct angles in parallel",
+            detail=" · ".join(lens_names),
+            meta={"num_proposals": num_proposals, "lenses": lens_names},
+        )
+
+        tasks = []
         for i in range(num_proposals):
+            lens_name, lens_guidance = _ANGLE_LENSES[i % len(_ANGLE_LENSES)]
             iteration_msg = {
                 "role": "user",
                 "content": (
-                    f"Generate X angle proposal {i + 1} of {num_proposals}."
-                    f"{' Explore a genuinely distinct angle.' if i > 0 else ''}"
+                    f"Generate X angle proposal {i + 1} of {num_proposals} "
+                    f"using the '{lens_name}' lens: {lens_guidance} "
+                    "Explore a genuinely distinct angle from other perspectives."
                 ),
             }
             messages = [*base_messages, iteration_msg]
-            proposal = await self._call_llm(messages, run_uuid, i)
-            if proposal is not None:
-                proposals.append(proposal)
+            tasks.append(self._call_llm(messages, run_uuid, i))
+
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+
+        proposals: list[TopicProposal] = []
+        for item in results:
+            if isinstance(item, BudgetExceededError):
+                raise item
+            if isinstance(item, BaseException) and not isinstance(item, Exception):
+                raise item
+            if isinstance(item, Exception):
+                logger.warning(
+                    "topic_selector_parallel_proposal_failed",
+                    error=str(item),
+                    correlation_id=str(run_uuid),
+                )
+                continue
+            if item is not None:
+                proposals.append(item)
 
         if not proposals:
             proposals.append(

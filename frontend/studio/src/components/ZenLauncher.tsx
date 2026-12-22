@@ -122,7 +122,7 @@ export function ZenLauncher({
         {/* Main Prompt Composer Card */}
         <form
           onSubmit={(e) => void handleSubmit(e)}
-          className="rounded-2xl border border-[var(--border-strong)] bg-[var(--surface-panel)] shadow-sm transition-colors duration-150 focus-within:border-[#1D9BF0]/60"
+          className="overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--surface-card)] shadow-lg transition-colors duration-150 focus-within:border-[#D4AF37]/55"
         >
           <div className="p-4 sm:p-5">
             <label htmlFor="zen-demand-input" className="sr-only">
@@ -142,7 +142,7 @@ export function ZenLauncher({
           </div>
 
           {/* Compact Provider, Model & Thinking Strip */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)]/70 bg-[var(--surface-card)]/35 px-4 py-2 sm:px-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--surface-panel)]/70 px-4 py-2 sm:px-5">
             <div
               role="group"
               aria-label="Active API provider"
@@ -156,13 +156,13 @@ export function ZenLauncher({
                 onClick={() => onChangeProvider('openrouter')}
                 className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-medium transition-colors ${
                   modelPrefs.provider === 'openrouter'
-                    ? 'bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs'
+                    ? 'bg-[#1C1C24] text-[#E8C96D] shadow-2xs ring-1 ring-[#D4AF37]/30'
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 <span
                   className={`h-1.5 w-1.5 rounded-full ${
-                    openrouterReady ? 'bg-emerald-500' : 'bg-amber-400'
+                    openrouterReady ? 'bg-[#34D399]' : 'bg-[#F59E0B]'
                   }`}
                 />
                 <span>OpenRouter</span>
@@ -174,13 +174,13 @@ export function ZenLauncher({
                 onClick={() => onChangeProvider('gemini')}
                 className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-medium transition-colors ${
                   modelPrefs.provider === 'gemini'
-                    ? 'bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs'
+                    ? 'bg-[#1C1C24] text-[#E8C96D] shadow-2xs ring-1 ring-[#D4AF37]/30'
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 <span
                   className={`h-1.5 w-1.5 rounded-full ${
-                    geminiReady ? 'bg-emerald-500' : 'bg-amber-400'
+                    geminiReady ? 'bg-[#34D399]' : 'bg-[#F59E0B]'
                   }`}
                 />
                 <span>Gemini API</span>
@@ -192,9 +192,9 @@ export function ZenLauncher({
                 type="button"
                 onClick={onOpenModelSettings}
                 data-testid="zen-models-trigger"
-                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-panel)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[#D4AF37]/35 hover:text-[var(--text-primary)]"
               >
-                <SlidersHorizontal className="h-3 w-3 text-[#1D9BF0]" />
+                <SlidersHorizontal className="h-3 w-3 text-[#D4AF37]" />
                 <span className="max-w-[140px] truncate">{shortReasoning}</span>
               </button>
 
@@ -202,7 +202,7 @@ export function ZenLauncher({
                 type="button"
                 onClick={onOpenModelSettings}
                 data-testid="zen-thinking-trigger"
-                className="inline-flex items-center gap-1 rounded-full border border-[#1D9BF0]/30 bg-[#1D9BF0]/10 px-2.5 py-1 text-[11.5px] font-medium text-[#1D9BF0] transition-colors hover:bg-[#1D9BF0]/15"
+                className="inline-flex items-center gap-1 rounded-full border border-[#D4AF37]/28 bg-[#D4AF37]/12 px-2.5 py-1 text-[11.5px] font-medium text-[#E8C96D] transition-colors hover:bg-[#D4AF37]/18"
               >
                 <Brain className="h-3 w-3" />
                 <span>Thinking: {shortThinking}</span>
@@ -211,7 +211,7 @@ export function ZenLauncher({
           </div>
 
           {/* Sleek Pill Controls Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] px-4 py-3 sm:px-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-[var(--surface-panel)] px-4 py-3 sm:px-5">
             <div className="flex flex-wrap items-center gap-2">
               {/* Thread vs Single Post */}
               <div
@@ -225,7 +225,7 @@ export function ZenLauncher({
                   onClick={() => setMode('thread')}
                   className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-colors ${
                     mode === 'thread'
-                      ? 'bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs'
+                      ? 'bg-[#1C1C24] text-[#F6F4EF] shadow-2xs ring-1 ring-[#D4AF37]/25'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
@@ -238,7 +238,7 @@ export function ZenLauncher({
                   onClick={() => setMode('single')}
                   className={`rounded-full px-2.5 py-1 font-medium transition-colors ${
                     mode === 'single'
-                      ? 'bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs'
+                      ? 'bg-[#1C1C24] text-[#F6F4EF] shadow-2xs ring-1 ring-[#D4AF37]/25'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
@@ -255,7 +255,7 @@ export function ZenLauncher({
                 onClick={() => setPauseForTopic((v) => !v)}
                 className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] font-medium transition-colors ${
                   pauseForTopic
-                    ? 'border-[#1D9BF0]/40 bg-[#1D9BF0]/10 text-[#1D9BF0]'
+                    ? 'border-[#D4AF37]/35 bg-[#D4AF37]/12 text-[#E8C96D]'
                     : 'border-[var(--border-subtle)] bg-[var(--surface-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
@@ -277,7 +277,7 @@ export function ZenLauncher({
                       : 'text-[var(--text-muted)] line-through'
                   }`}
                 >
-                  <ImageIcon className={`h-3 w-3 ${generateImages ? 'text-[#1D9BF0]' : ''}`} />
+                  <ImageIcon className={`h-3 w-3 ${generateImages ? 'text-[#D4AF37]' : ''}`} />
                   <span>Nano Banana 3</span>
                 </button>
                 {generateImages && (
@@ -289,9 +289,9 @@ export function ZenLauncher({
                         data-testid={`image-count-${n}`}
                         onClick={() => setImageCount(n)}
                         aria-label={`${n} image${n > 1 ? 's' : ''}`}
-                        className={`h-5 w-5 rounded-full text-[11px] font-medium tabular-nums transition-colors ${
+                        className={`h-5 w-5 rounded-full text-[11px] font-semibold tabular-nums transition-colors ${
                           imageCount === n
-                            ? 'bg-[var(--text-primary)] text-[var(--surface-canvas)]'
+                            ? 'bg-[#D4AF37] text-[#09090B]'
                             : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                         }`}
                       >
@@ -312,13 +312,13 @@ export function ZenLauncher({
                 title="Google Omni 1.2 Flash · 4s 720p with native audio"
                 className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] font-medium transition-colors ${
                   generateVideo
-                    ? 'border-[#1D9BF0]/40 bg-[#1D9BF0]/10 text-[#1D9BF0]'
+                    ? 'border-[#D4AF37]/35 bg-[#D4AF37]/12 text-[#E8C96D]'
                     : 'border-[var(--border-subtle)] bg-[var(--surface-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 <Film className="h-3 w-3" />
                 <span>Omni 1.2 Video</span>
-                <span className="text-[11px] opacity-70 tabular-nums">~$0.28/4s</span>
+                <span className="text-[11px] opacity-75 tabular-nums">~$0.28/4s</span>
               </button>
 
               {/* Quiet Budget Cap Input */}
@@ -343,12 +343,12 @@ export function ZenLauncher({
               </label>
             </div>
 
-            {/* Single Primary X-Blue CTA */}
+            {/* Single Primary Brushed Gold CTA */}
             <button
               type="submit"
               disabled={!canSubmit}
               data-testid="launch-create-btn"
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#1D9BF0] px-4 py-2 text-[13px] font-semibold text-white transition-all duration-150 hover:bg-[#1A8CD8] disabled:cursor-not-allowed disabled:opacity-45"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#D4AF37] px-4 py-2 text-[13px] font-semibold text-[#09090B] transition-all duration-150 hover:bg-[#E5C458] disabled:cursor-not-allowed disabled:opacity-45"
             >
               {submitting ? (
                 <>
@@ -369,7 +369,7 @@ export function ZenLauncher({
         {error && (
           <div
             role="alert"
-            className="mt-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-[13px] text-rose-400"
+            className="mt-3 rounded-xl border border-[#FB7185]/30 bg-[#FB7185]/10 px-4 py-2.5 text-[13px] text-[#FB7185]"
           >
             {error}
           </div>
@@ -378,7 +378,7 @@ export function ZenLauncher({
         {activeKeyMissing && (
           <div
             data-testid="missing-key-banner"
-            className="mt-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-[12.5px] text-amber-400"
+            className="mt-3 rounded-xl border border-[#F59E0B]/30 bg-[#F59E0B]/10 px-4 py-2.5 text-[12.5px] text-[#F59E0B]"
           >
             {modelPrefs.provider === 'gemini' ? (
               <>
@@ -403,9 +403,9 @@ export function ZenLauncher({
               type="button"
               data-testid={`starter-prompt-${idx}`}
               onClick={() => setDemand(starter.text)}
-              className="group rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-panel)]/70 p-3.5 text-left transition-all duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--surface-card)]"
+              className="group rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-3.5 text-left transition-all duration-150 hover:border-[#D4AF37]/30 hover:bg-[var(--surface-card)]"
             >
-              <span className="text-[11.5px] font-medium text-[#1D9BF0]">{starter.label}</span>
+              <span className="text-[11.5px] font-medium text-[#E8C96D]">{starter.label}</span>
               <p className="mt-1 line-clamp-3 text-[12.5px] leading-relaxed text-[var(--text-secondary)] group-hover:text-[var(--text-primary)]">
                 {starter.text}
               </p>
@@ -414,7 +414,11 @@ export function ZenLauncher({
         </div>
 
         <p className="mt-5 text-center text-[11.5px] text-[var(--text-muted)]">
-          Press <kbd className="rounded border border-[var(--border-subtle)] px-1 py-0.5 font-mono text-[10.5px]">⌘↵</kbd> to launch
+          Press{' '}
+          <kbd className="rounded border border-[var(--border-subtle)] bg-[var(--surface-card)] px-1 py-0.5 font-mono text-[10.5px]">
+            ⌘↵
+          </kbd>{' '}
+          to launch
         </p>
       </div>
     </div>

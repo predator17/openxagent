@@ -4,6 +4,7 @@ export type CampaignStatus =
   | 'awaiting_review'
   | 'approved'
   | 'published'
+  | 'interrupted'
   | 'failed'
   | 'capped';
 
@@ -13,6 +14,26 @@ export type PostMode = 'thread' | 'single';
 export type ProviderName = 'openrouter' | 'gemini';
 export type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export type VideoResolution = '360p' | '720p' | '1080p' | '4K';
+
+export type ActivityKind =
+  | 'thinking_delta'
+  | 'token_delta'
+  | 'llm_start'
+  | 'llm_done'
+  | 'retry_notice'
+  | 'tool_call'
+  | 'tool_progress'
+  | 'tool_result'
+  | 'activity';
+
+export interface ActivityLogItem {
+  kind: ActivityKind | string;
+  node?: string | null;
+  title: string;
+  detail?: string;
+  meta?: Record<string, unknown>;
+  timestamp?: string;
+}
 
 export interface StudioModelPreferences {
   provider: ProviderName;
@@ -106,6 +127,9 @@ export interface CampaignSummary {
   title?: string | null;
   status: CampaignStatus;
   active_node?: string | null;
+  last_completed_node?: string | null;
+  resumable?: boolean;
+  x_search_degraded?: boolean;
   mode?: PostMode;
   provider?: ProviderName;
   thinking_level?: ThinkingLevel;
@@ -144,6 +168,15 @@ export interface CreateCampaignRequest {
 export interface CreateCampaignResponse {
   thread_id: string;
   status: CampaignStatus;
+}
+
+export interface ResumeCampaignRequest {
+  budget_cap_usd?: number | null;
+  provider?: ProviderName | null;
+  reasoning_model?: string | null;
+  image_model?: string | null;
+  video_model?: string | null;
+  thinking_level?: ThinkingLevel | null;
 }
 
 export interface ScoutSignal {
@@ -292,6 +325,9 @@ export interface CampaignDetail {
   mode?: PostMode;
   status: CampaignStatus;
   active_node?: string | null;
+  last_completed_node?: string | null;
+  resumable?: boolean;
+  x_search_degraded?: boolean;
   human_approved?: boolean;
   provider?: ProviderName;
   reasoning_model?: string;
@@ -312,6 +348,8 @@ export interface CampaignDetail {
   media?: MediaAsset[];
   publish_receipt?: PublishReceipt | null;
   pipeline_events?: PipelineEvent[];
+  activity_log?: ActivityLogItem[];
+  live_thinking?: string;
   cost?: CampaignCost | null;
   interrupt?: InterruptInfo | null;
   error?: string | null;
@@ -341,13 +379,36 @@ export interface BudgetResponse {
 }
 
 export interface StreamEventMessage {
-  type: 'node_start' | 'node_end' | 'state_update' | 'cost_tick' | 'interrupt' | 'done' | 'error' | string;
-  node?: string;
+  type:
+    | 'snapshot'
+    | 'node_start'
+    | 'node_end'
+    | 'state_update'
+    | 'cost_tick'
+    | 'interrupt'
+    | 'done'
+    | 'error'
+    | 'thinking_delta'
+    | 'token_delta'
+    | 'tool_call'
+    | 'tool_progress'
+    | 'tool_result'
+    | 'llm_start'
+    | 'llm_done'
+    | 'retry_notice'
+    | 'activity'
+    | string;
+  kind?: ActivityKind | string;
+  node?: string | null;
   status?: CampaignStatus;
+  title?: string;
+  detail?: string;
+  delta?: string;
   message?: string;
+  meta?: Record<string, unknown>;
   cost_usd?: number;
   global_spend_usd?: number;
-  data?: Partial<CampaignDetail>;
+  data?: Record<string, unknown>;
   error?: string;
   timestamp?: string;
 }

@@ -14,6 +14,130 @@ from __future__ import annotations
 import re
 
 _MAX_QUERY_LEN = 120  # X allows 512; keep it short for keyword relevance
+_DEFAULT_COMPACT_MAX_WORDS = 6
+
+_STOP_WORDS: frozenset[str] = frozenset(
+    {
+        "a",
+        "about",
+        "after",
+        "against",
+        "all",
+        "also",
+        "among",
+        "an",
+        "and",
+        "another",
+        "any",
+        "are",
+        "around",
+        "as",
+        "at",
+        "be",
+        "because",
+        "been",
+        "before",
+        "being",
+        "between",
+        "both",
+        "but",
+        "by",
+        "can",
+        "could",
+        "did",
+        "do",
+        "does",
+        "down",
+        "during",
+        "each",
+        "every",
+        "few",
+        "for",
+        "from",
+        "had",
+        "has",
+        "have",
+        "here",
+        "how",
+        "i",
+        "if",
+        "in",
+        "into",
+        "is",
+        "it",
+        "its",
+        "just",
+        "like",
+        "many",
+        "may",
+        "might",
+        "more",
+        "most",
+        "much",
+        "must",
+        "my",
+        "no",
+        "nor",
+        "not",
+        "now",
+        "of",
+        "off",
+        "on",
+        "only",
+        "onto",
+        "or",
+        "other",
+        "our",
+        "out",
+        "over",
+        "own",
+        "per",
+        "same",
+        "shall",
+        "should",
+        "so",
+        "some",
+        "such",
+        "than",
+        "that",
+        "the",
+        "their",
+        "them",
+        "then",
+        "there",
+        "these",
+        "they",
+        "this",
+        "those",
+        "through",
+        "to",
+        "too",
+        "under",
+        "until",
+        "up",
+        "upon",
+        "versus",
+        "very",
+        "via",
+        "vs",
+        "was",
+        "we",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "while",
+        "who",
+        "why",
+        "will",
+        "with",
+        "without",
+        "would",
+        "you",
+        "your",
+    }
+)
 
 
 def sanitise_x_query(raw: str) -> str:
@@ -67,3 +191,36 @@ def sanitise_x_query(raw: str) -> str:
         text = text[:_MAX_QUERY_LEN].rsplit(" ", 1)[0]
 
     return text or "trending topic"
+
+
+def compact_x_query(raw: str, max_words: int = _DEFAULT_COMPACT_MAX_WORDS) -> str:
+    """Distil natural-language input into a compact keyword query for X API v2.
+
+    Runs :func:`sanitise_x_query`, drops English filler/stop words and
+    case-insensitive duplicates, and keeps at most ``max_words`` high-signal
+    keywords so agents never send full sentences to ``api.x.com``.
+    """
+    cleaned = sanitise_x_query(raw)
+    limit = max(1, max_words)
+    tokens = cleaned.split()
+    if not tokens:
+        return "trending topic"
+
+    keywords: list[str] = []
+    seen: set[str] = set()
+    for token in tokens:
+        lower = token.lower()
+        if lower in _STOP_WORDS or lower in seen:
+            continue
+        seen.add(lower)
+        keywords.append(token)
+        if len(keywords) >= limit:
+            break
+
+    if not keywords:
+        keywords = tokens[:limit]
+
+    compact = " ".join(keywords)
+    if len(compact) > _MAX_QUERY_LEN:
+        compact = compact[:_MAX_QUERY_LEN].rsplit(" ", 1)[0]
+    return compact or "trending topic"

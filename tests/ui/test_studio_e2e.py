@@ -429,7 +429,7 @@ def _exercise_composer_and_storyboard(page: Any, expect: Any) -> None:
     page.get_by_role("tab", name="Storyboard").click()
     expect(page.get_by_test_id("storyboard-canvas")).to_be_visible()
     page.get_by_test_id("storyboard-prompt-input").fill(
-        "Crisp obsidian 3D editorial graphic with sky-blue accent"
+        "Crisp obsidian 3D editorial graphic with brushed-gold accent"
     )
     page.get_by_test_id("storyboard-regenerate-btn").click()
     expect(page.get_by_text("Nano Banana 3 image ready")).to_be_visible(timeout=5_000)
@@ -476,11 +476,16 @@ def test_hybrid_x_studio_full_browser_flow(live_studio_server: str) -> None:
         assert "Medium" not in body_text
         assert "WeChat" not in body_text
 
-        # Toggle Dark -> Light -> Dark theme cleanly
-        page.get_by_test_id("theme-toggle").click()
-        assert "dark" not in (page.locator("html").get_attribute("class") or "")
-        page.get_by_test_id("theme-toggle").click()
+        # Verify Dark-Only Obsidian & Gold theme (no Light Mode / theme-toggle button)
         assert "dark" in (page.locator("html").get_attribute("class") or "")
+        expect(page.get_by_test_id("theme-toggle")).to_have_count(0)
+        body_bg = page.evaluate("() => getComputedStyle(document.body).backgroundColor")
+        assert body_bg == "rgb(8, 8, 10)", f"Expected obsidian canvas rgb(8, 8, 10), got {body_bg}"
+        cta_bg = page.get_by_test_id("launch-create-btn").evaluate(
+            "el => getComputedStyle(el).backgroundColor"
+        )
+        cta_msg = f"Expected brushed gold rgb(212, 175, 55), got {cta_bg}"
+        assert cta_bg == "rgb(212, 175, 55)", cta_msg
 
         # 2. Launch a new X thread -> lands on 3-Angle Picker
         page.get_by_test_id("demand-input").fill("Why calm AI studios beat noisy dashboards")

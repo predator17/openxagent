@@ -9,6 +9,7 @@ import type {
   MediaRegenerateResponse,
   ProviderModelsResponse,
   ProviderName,
+  ResumeCampaignRequest,
   StreamEventMessage,
   StudioModelPreferences,
   ThinkingLevel,
@@ -130,10 +131,18 @@ export function resolveEffectiveThinkingEffort(
   const bare = (model?.id ?? '').replace(/^google\//, '').toLowerCase();
   if (requested === 'max') {
     if (model?.max_effort) return model.max_effort;
-    if (bare.includes('gemini-4-neon') || bare.includes('gemini-4-hydrogen') || bare.includes('helium')) {
+    if (
+      bare.includes('gemini-4-neon') ||
+      bare.includes('gemini-4-hydrogen') ||
+      bare.includes('helium')
+    ) {
       return 'xhigh';
     }
-    if (bare.includes('gemini-4-carbon') || bare.includes('gemini-4-argon') || bare.includes('gemini-3')) {
+    if (
+      bare.includes('gemini-4-carbon') ||
+      bare.includes('gemini-4-argon') ||
+      bare.includes('gemini-3')
+    ) {
       return 'high';
     }
     return provider === 'gemini' ? 'xhigh' : 'max';
@@ -153,7 +162,8 @@ export function mapPrefsToProvider(
     fallback: string,
   ): string => {
     const bare = currentId.replace(/^google\//, '');
-    const candidate = targetProvider === 'gemini' ? bare : currentId.includes('/') ? currentId : `google/${bare}`;
+    const candidate =
+      targetProvider === 'gemini' ? bare : currentId.includes('/') ? currentId : `google/${bare}`;
     if (list && list.length > 0) {
       const exact = list.find((m) => m.id === candidate);
       if (exact) return exact.id;
@@ -242,16 +252,34 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
+// Defect #7 fix: Deduplicate concurrent in-flight provider model catalog requests.
+const inFlightProviderModels = new Map<string, Promise<ProviderModelsResponse>>();
+
+export function fetchProviderModels(
+  provider: ProviderName = 'openrouter',
+  refresh = false,
+): Promise<ProviderModelsResponse> {
+  const cacheKey = `${provider}:${refresh ? 'refresh' : 'cached'}`;
+  const existing = inFlightProviderModels.get(cacheKey);
+  if (existing) {
+    return existing;
+  }
+  const pending = request<ProviderModelsResponse>(
+    `/api/providers/models?provider=${encodeURIComponent(provider)}&refresh=${refresh ? 'true' : 'false'}`,
+  ).finally(() => {
+    inFlightProviderModels.delete(cacheKey);
+  });
+  inFlightProviderModels.set(cacheKey, pending);
+  return pending;
+}
+
 export const api = {
   health: (): Promise<HealthResponse> => request<HealthResponse>('/api/health'),
 
   getProviderModels: (
     provider: ProviderName = 'openrouter',
     refresh = false,
-  ): Promise<ProviderModelsResponse> =>
-    request<ProviderModelsResponse>(
-      `/api/providers/models?provider=${encodeURIComponent(provider)}&refresh=${refresh ? 'true' : 'false'}`,
-    ),
+  ): Promise<ProviderModelsResponse> => fetchProviderModels(provider, refresh),
 
   listCampaigns: (): Promise<CampaignListResponse> =>
     request<CampaignListResponse>('/api/campaigns'),
@@ -264,6 +292,15 @@ export const api = {
 
   getCampaign: (threadId: string): Promise<CampaignDetail> =>
     request<CampaignDetail>(`/api/campaigns/${encodeURIComponent(threadId)}`),
+
+  resumeCampaign: (
+    threadId: string,
+    payload: ResumeCampaignRequest = {},
+  ): Promise<CampaignDetail> =>
+    request<CampaignDetail>(`/api/campaigns/${encodeURIComponent(threadId)}/resume`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   selectTopic: (
     threadId: string,
@@ -360,6 +397,7 @@ export const api = {
 export function connectCampaignStream(
   threadId: string,
   handlers: {
+    onOpen?: () => void;
     onEvent: (event: StreamEventMessage) => void;
     onClose?: () => void;
     onError?: () => void;
@@ -372,6 +410,9 @@ export function connectCampaignStream(
 
   try {
     ws = new WebSocket(url);
+    ws.onopen = () => {
+      if (!closed) handlers.onOpen?.();
+    };
     ws.onmessage = (evt) => {
       if (closed) return;
       try {
@@ -423,6 +464,25 @@ export function formatRelativeTime(iso?: string | null): string {
   return `${days}d ago`;
 }
 
+export function formatClockTime(iso?: string | null): string {
+  if (!iso) return '';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '';
+  return dt.toLocaleTimeString([], {
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
+export function formatElapsedClock(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
 export function humanizeNode(node?: string | null): string {
   if (!node) return 'Starting';
   const map: Record<string, string> = {
@@ -440,6 +500,7 @@ export function humanizeNode(node?: string | null): string {
     critic: 'Scoring quality',
     safety: 'Checking safety',
     human: 'Ready for review',
+    human_checkpoint: 'Ready for review',
     publisher: 'Publishing to X',
     analyst: 'Reviewing metrics',
     end: 'Ready',

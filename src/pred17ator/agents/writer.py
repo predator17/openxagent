@@ -32,6 +32,7 @@ from pred17ator.agents.base import (
 )
 from pred17ator.config.models import ModelRoutingEntry, ModelsConfig
 from pred17ator.llm._gateway_types import LLMRequest
+from pred17ator.models.activity import activity_node, emit_activity
 from pred17ator.models.errors import BudgetExceededError
 from pred17ator.models.research import ResearchBrief
 from pred17ator.models.scout import TopicProposal
@@ -89,57 +90,78 @@ class Writer:
 
     async def __call__(self, state: GraphState) -> dict[str, Any]:
         """Execute the Writer pipeline (X-only)."""
-        run_uuid = uuid4()
+        with activity_node("writer"):
+            run_uuid = uuid4()
 
-        proposal = self._extract_topic_proposal(state)
-        if proposal is None:
-            logger.warning("writer_no_topic_proposal", correlation_id=str(run_uuid))
-            return self._error_result(run_uuid)
+            proposal = self._extract_topic_proposal(state)
+            if proposal is None:
+                logger.warning("writer_no_topic_proposal", correlation_id=str(run_uuid))
+                return self._error_result(run_uuid)
 
-        brief = self._extract_research_brief(state)
-        if brief is None:
-            logger.warning("writer_no_research_brief", correlation_id=str(run_uuid))
-            return self._error_result(run_uuid)
+            brief = self._extract_research_brief(state)
+            if brief is None:
+                logger.warning("writer_no_research_brief", correlation_id=str(run_uuid))
+                return self._error_result(run_uuid)
 
-        post_mode = state.get("post_mode") or "thread"
-        rag_context = self._call_rag(proposal)
-        style_context, feedback_history = _split_rag_context(rag_context)
+            post_mode = state.get("post_mode") or "thread"
+            emit_activity(
+                "activity",
+                (
+                    "Drafting X post (<=280 chars)"
+                    if post_mode == "single"
+                    else "Drafting X thread (<=280 chars/tweet)"
+                ),
+                detail=proposal.title[:120],
+                meta={"post_mode": post_mode, "claim_count": len(brief.key_facts)},
+            )
+            rag_context = self._call_rag(proposal)
+            style_context, feedback_history = _split_rag_context(rag_context)
 
-        if style_context:
-            style_context = self._sanitize_rag(style_context)
-        if feedback_history:
-            feedback_history = self._sanitize_rag(feedback_history)
+            if style_context:
+                style_context = self._sanitize_rag(style_context)
+            if feedback_history:
+                feedback_history = self._sanitize_rag(feedback_history)
 
-        output, was_truncated = await self._call_llm(
-            proposal,
-            brief,
-            style_context,
-            feedback_history,
-            run_uuid,
-            post_mode=post_mode,
-        )
+            output, was_truncated = await self._call_llm(
+                proposal,
+                brief,
+                style_context,
+                feedback_history,
+                run_uuid,
+                post_mode=post_mode,
+            )
 
-        if output is None:
-            logger.warning("writer_llm_fallback", correlation_id=str(run_uuid))
-            return self._error_result(run_uuid)
+            if output is None:
+                logger.warning("writer_llm_fallback", correlation_id=str(run_uuid))
+                return self._error_result(run_uuid)
 
-        output = validate_and_enforce_platform_constraints(
-            output,
-            already_truncated=was_truncated,
-        )
+            output = validate_and_enforce_platform_constraints(
+                output,
+                already_truncated=was_truncated,
+            )
 
-        logger.debug(
-            "writer_complete",
-            word_count=output.word_count,
-            tweets=len(output.x_thread.thread_posts),
-            confidence=output.confidence_score,
-            correlation_id=str(run_uuid),
-        )
-        return {
-            "current_draft": output,
-            "draft_history": [output],
-            "messages": [AIMessage(content=output.model_dump_json())],
-        }
+            emit_activity(
+                "activity",
+                f"Drafted {len(output.x_thread.thread_posts)} X post(s) ({output.word_count} words)",
+                detail=f"Confidence {output.confidence_score:.0%}",
+                meta={
+                    "tweet_count": len(output.x_thread.thread_posts),
+                    "word_count": output.word_count,
+                    "confidence": output.confidence_score,
+                },
+            )
+            logger.debug(
+                "writer_complete",
+                word_count=output.word_count,
+                tweets=len(output.x_thread.thread_posts),
+                confidence=output.confidence_score,
+                correlation_id=str(run_uuid),
+            )
+            return {
+                "current_draft": output,
+                "draft_history": [output],
+                "messages": [AIMessage(content=output.model_dump_json())],
+            }
 
     @staticmethod
     def _extract_topic_proposal(state: GraphState) -> TopicProposal | None:

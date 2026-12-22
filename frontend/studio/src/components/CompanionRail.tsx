@@ -35,9 +35,7 @@ interface CompanionRailProps {
 }
 
 function formatDimensionName(dim: string): string {
-  return dim
-    .replace(/_/g, ' ')
-    .replace(/\b\w/g, (c) => c.toUpperCase());
+  return dim.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
 export function CompanionRail({
@@ -62,17 +60,19 @@ export function CompanionRail({
   const score = critic ? Math.round(critic.overall_score) : null;
   const scoreColor =
     score === null
-      ? '#71717A'
+      ? '#6E6A61'
       : score >= 85
-        ? '#10B981'
+        ? '#34D399'
         : score >= 70
           ? '#F59E0B'
-          : '#F43F5E';
+          : '#FB7185';
 
   const ringRadius = 22;
   const ringCircumference = 2 * Math.PI * ringRadius;
   const ringOffset =
-    score === null ? ringCircumference : ringCircumference * (1 - Math.min(100, Math.max(0, score)) / 100);
+    score === null
+      ? ringCircumference
+      : ringCircumference * (1 - Math.min(100, Math.max(0, score)) / 100);
 
   const overLimitCount = posts.filter((p) => p.length > 280).length;
   const safetyBlocked = safety?.recommended_action === 'block';
@@ -98,7 +98,7 @@ export function CompanionRail({
     >
       <div className="flex-1 space-y-4 overflow-y-auto p-4">
         {/* 1. Single Circular Quality Score Ring + Safety Pill */}
-        <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-card)]/60 p-4">
+        <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-card)] p-4">
           <div className="flex items-center gap-3.5">
             <div className="relative flex h-14 w-14 shrink-0 items-center justify-center">
               <svg className="h-14 w-14 -rotate-90" viewBox="0 0 56 56" aria-hidden="true">
@@ -139,7 +139,7 @@ export function CompanionRail({
                 {typeof critic?.delta_vs_previous === 'number' && critic.delta_vs_previous !== 0 && (
                   <span
                     className={`text-[11.5px] font-medium tabular-nums ${
-                      critic.delta_vs_previous > 0 ? 'text-emerald-400' : 'text-rose-400'
+                      critic.delta_vs_previous > 0 ? 'text-[#34D399]' : 'text-[#FB7185]'
                     }`}
                   >
                     {critic.delta_vs_previous > 0 ? '+' : ''}
@@ -151,17 +151,17 @@ export function CompanionRail({
               <div className="mt-1.5 flex flex-wrap items-center gap-1.5" data-testid="safety-badge">
                 {safety ? (
                   safety.recommended_action === 'block' ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2 py-0.5 text-[11px] font-medium text-rose-400">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#FB7185]/15 px-2 py-0.5 text-[11px] font-medium text-[#FB7185]">
                       <ShieldAlert className="h-3 w-3" />
                       Blocked by safety
                     </span>
                   ) : safety.recommended_action === 'revise' ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-400">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#F59E0B]/15 px-2 py-0.5 text-[11px] font-medium text-[#F59E0B]">
                       <AlertTriangle className="h-3 w-3" />
                       Safety note
                     </span>
                   ) : (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[11px] font-medium text-emerald-400">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#34D399]/12 px-2 py-0.5 text-[11px] font-medium text-[#34D399]">
                       <ShieldCheck className="h-3 w-3" />
                       Safe to post
                     </span>
@@ -175,7 +175,7 @@ export function CompanionRail({
             </div>
           </div>
 
-          {/* Collapsible Rubric & Suggestions (hidden by default for calm canvas) */}
+          {/* Collapsible Rubric & Suggestions */}
           {(critic || (safety?.flags && safety.flags.length > 0)) && (
             <div className="mt-3 border-t border-[var(--border-subtle)] pt-2.5">
               <button
@@ -185,7 +185,7 @@ export function CompanionRail({
                 aria-expanded={rubricOpen}
                 className="flex w-full items-center justify-between text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
-                <span>Score breakdown & notes</span>
+                <span>Score breakdown &amp; notes</span>
                 {rubricOpen ? (
                   <ChevronUp className="h-3.5 w-3.5" />
                 ) : (
@@ -212,10 +212,10 @@ export function CompanionRail({
                             <div
                               className={`h-full rounded-full ${
                                 item.score >= 85
-                                  ? 'bg-emerald-500'
+                                  ? 'bg-[#34D399]'
                                   : item.score >= 70
-                                    ? 'bg-amber-400'
-                                    : 'bg-rose-500'
+                                    ? 'bg-[#F59E0B]'
+                                    : 'bg-[#FB7185]'
                               }`}
                               style={{ width: `${Math.min(100, Math.max(0, item.score))}%` }}
                             />
@@ -228,7 +228,7 @@ export function CompanionRail({
                   {/* Clickable Revise Suggestions */}
                   {critic?.revise_suggestions && critic.revise_suggestions.length > 0 && (
                     <div className="space-y-1.5 border-t border-[var(--border-subtle)] pt-2.5">
-                      <p className="text-[11px] font-medium text-[var(--text-muted)] uppercase tracking-wider">
+                      <p className="text-[11px] font-medium tracking-wider text-[var(--text-muted)] uppercase">
                         Suggestions
                       </p>
                       {critic.revise_suggestions.slice(0, 3).map((sug, idx) => (
@@ -236,7 +236,7 @@ export function CompanionRail({
                           key={idx}
                           type="button"
                           onClick={() => setInstruction(sug)}
-                          className="block w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-left text-[11.5px] leading-snug text-[var(--text-secondary)] hover:border-[#1D9BF0]/40 hover:text-[var(--text-primary)]"
+                          className="block w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-left text-[11.5px] leading-snug text-[var(--text-secondary)] hover:border-[#D4AF37]/40 hover:text-[var(--text-primary)]"
                         >
                           {sug}
                         </button>
@@ -247,13 +247,13 @@ export function CompanionRail({
                   {/* Safety Flags */}
                   {safety?.flags && safety.flags.length > 0 && (
                     <div className="space-y-1.5 border-t border-[var(--border-subtle)] pt-2.5">
-                      <p className="text-[11px] font-medium text-rose-400 uppercase tracking-wider">
+                      <p className="text-[11px] font-medium tracking-wider text-[#FB7185] uppercase">
                         Safety Flags
                       </p>
                       {safety.flags.map((flag, idx) => (
                         <div
                           key={idx}
-                          className="rounded-lg border border-rose-500/25 bg-rose-500/10 p-2 text-[11.5px] text-rose-300"
+                          className="rounded-lg border border-[#FB7185]/25 bg-[#FB7185]/10 p-2 text-[11.5px] text-[#FDA4AF]"
                         >
                           <span className="font-semibold capitalize">{flag.category}:</span>{' '}
                           {flag.description}
@@ -268,17 +268,17 @@ export function CompanionRail({
         </section>
 
         {/* 2. One-Click AI Polish Card */}
-        <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-card)]/60 p-4">
+        <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-card)] p-4">
           <div className="mb-2.5 flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--text-primary)]">
-              <Sparkles className="h-3.5 w-3.5 text-[#1D9BF0]" />
+              <Sparkles className="h-3.5 w-3.5 text-[#D4AF37]" />
               <span>AI Polish</span>
             </div>
 
             {polishTargetIndex !== null && (
               <span
                 data-testid="polish-target-pill"
-                className="inline-flex items-center gap-1 rounded-full bg-[#1D9BF0]/15 px-2 py-0.5 text-[11px] font-medium text-[#1D9BF0]"
+                className="inline-flex items-center gap-1 rounded-full border border-[#D4AF37]/30 bg-[#D4AF37]/12 px-2 py-0.5 text-[11px] font-medium text-[#E8C96D]"
               >
                 <span>Tweet #{polishTargetIndex + 1}</span>
                 <button
@@ -302,7 +302,7 @@ export function CompanionRail({
                 data-testid={`polish-pill-${pill.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
                 disabled={polishing || posts.length === 0}
                 onClick={() => void onPolish(pill, polishTargetIndex)}
-                className="rounded-full border border-[var(--border-subtle)] bg-[var(--surface-panel)] px-2.5 py-1 text-[12px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[#1D9BF0]/40 hover:text-[var(--text-primary)] disabled:opacity-45"
+                className="rounded-full border border-[var(--border-subtle)] bg-[var(--surface-panel)] px-2.5 py-1 text-[12px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[#D4AF37]/40 hover:text-[#E8C96D] disabled:opacity-45"
               >
                 {pill}
               </button>
@@ -311,7 +311,7 @@ export function CompanionRail({
 
           {/* Custom Polish Instruction Input */}
           <form onSubmit={(e) => void handlePolishSubmit(e)} className="mt-3">
-            <div className="flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-panel)] px-2.5 py-1.5 focus-within:border-[#1D9BF0]/60">
+            <div className="flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-panel)] px-2.5 py-1.5 focus-within:border-[#D4AF37]/55">
               <input
                 type="text"
                 value={instruction}
@@ -329,7 +329,7 @@ export function CompanionRail({
                 type="submit"
                 disabled={polishing || !instruction.trim() || posts.length === 0}
                 data-testid="polish-submit-btn"
-                className="inline-flex h-7 items-center justify-center rounded-lg bg-[var(--surface-card)] px-2.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-40"
+                className="inline-flex h-7 items-center justify-center rounded-lg border border-[#D4AF37]/30 bg-[var(--surface-card)] px-2.5 text-[12px] font-medium text-[#E8C96D] hover:bg-[#D4AF37]/15 disabled:opacity-40"
               >
                 {polishing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Apply'}
               </button>
@@ -342,7 +342,7 @@ export function CompanionRail({
       <div className="border-t border-[var(--border-subtle)] bg-[var(--surface-panel)] p-4">
         {/* Validation Pre-Check */}
         {overLimitCount > 0 && (
-          <p className="mb-2.5 text-[12px] text-rose-400">
+          <p className="mb-2.5 text-[12px] text-[#FB7185]">
             {overLimitCount} tweet{overLimitCount > 1 ? 's exceed' : ' exceeds'} the 280-character X
             limit.
           </p>
@@ -366,24 +366,24 @@ export function CompanionRail({
             data-testid="dry-run-toggle"
             onClick={() => onToggleDryRun(!dryRun)}
             className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors duration-150 ${
-              dryRun ? 'bg-emerald-500/80' : 'bg-[#1D9BF0]'
+              dryRun ? 'bg-[#34D399]/80' : 'bg-[#D4AF37]'
             }`}
           >
             <span
-              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform duration-150 ${
+              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-[#09090B] transition-transform duration-150 ${
                 dryRun ? 'translate-x-4.5' : 'translate-x-1'
               }`}
             />
           </button>
         </div>
 
-        {/* Single X-Blue Primary Publish CTA (Never Auto-Focused) */}
+        {/* Single Brushed-Gold Primary Publish CTA (Never Auto-Focused) */}
         <button
           type="button"
           disabled={!canPublish}
           onClick={onPublishClick}
           data-testid="publish-x-btn"
-          className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-[#1D9BF0] px-4 py-2.5 text-[13.5px] font-semibold text-white transition-all duration-150 hover:bg-[#1A8CD8] disabled:cursor-not-allowed disabled:opacity-45"
+          className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-[#D4AF37] px-4 py-2.5 text-[13.5px] font-semibold text-[#09090B] transition-all duration-150 hover:bg-[#E5C458] disabled:cursor-not-allowed disabled:opacity-45"
         >
           {publishing ? (
             <>
@@ -410,8 +410,8 @@ export function CompanionRail({
             data-testid="publish-receipt"
             className={`mt-3 rounded-xl border p-3 text-[12px] ${
               receipt.status === 'failed'
-                ? 'border-rose-500/30 bg-rose-500/10 text-rose-400'
-                : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
+                ? 'border-[#FB7185]/30 bg-[#FB7185]/10 text-[#FB7185]'
+                : 'border-[#34D399]/30 bg-[#34D399]/10 text-[#34D399]'
             }`}
           >
             <div className="flex items-center gap-1.5 font-medium">

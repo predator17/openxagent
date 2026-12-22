@@ -46,6 +46,7 @@ from pred17ator.web.schemas import (
     PublishCampaignRequest,
     RegenerateMediaRequest,
     RegenerateMediaResponse,
+    ResumeCampaignRequest,
     ReviewRequest,
     SelectTopicRequest,
     utc_now_iso,
@@ -179,6 +180,20 @@ async def get_campaign(thread_id: str, manager: ManagerDep) -> CampaignDetail:
     """Return the complete campaign workspace state for ``thread_id``."""
     try:
         return await manager.get_campaign(thread_id)
+    except Exception as exc:
+        _raise_http(exc)
+        raise
+
+
+@api_router.post("/campaigns/{thread_id}/resume", response_model=CampaignDetail)
+async def resume_campaign(
+    thread_id: str,
+    manager: ManagerDep,
+    body: ResumeCampaignRequest | None = None,
+) -> CampaignDetail:
+    """Resume any interrupted, failed, or capped campaign from its saved LangGraph checkpoint."""
+    try:
+        return await manager.resume_campaign(thread_id, body)
     except Exception as exc:
         _raise_http(exc)
         raise
@@ -491,15 +506,21 @@ async def stream_campaign(websocket: WebSocket, thread_id: str) -> None:
         return
 
     try:
-        # Send immediate current-state snapshot so reconnecting clients sync cleanly.
+        # Send immediate current-state snapshot so reconnecting clients catch up instantaneously.
         snapshot_event = PipelineEventItem(
-            type="state_update",
+            type="snapshot",
             node=campaign.active_node,
             message=f"Connected (status={campaign.status})",
             timestamp=utc_now_iso(),
             data={
                 "status": campaign.status,
                 "active_node": campaign.active_node,
+                "last_completed_node": campaign.last_completed_node,
+                "resumable": campaign.resumable,
+                "x_search_degraded": campaign.x_search_degraded,
+                "live_thinking": campaign.live_thinking,
+                "activity_log": [item.model_dump(mode="json") for item in campaign.activity_log],
+                "cost": campaign.cost.model_dump(mode="json"),
                 "cost_usd": campaign.cost.total_usd,
             },
         )

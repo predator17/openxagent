@@ -1,5 +1,5 @@
-<!-- Doc version: 2.0 · Last updated: 2026-12-22 · Status: Production-synced (Round 2 · X-Only · Dual Provider · FastAPI + WebSocket Contracts) · Owner: Lead Engineer / Architect · Source of truth: src/pred17ator/models/*.py + src/pred17ator/graph/state.py + src/pred17ator/llm/{_gateway_types,catalog}.py + src/pred17ator/web/{routes,schemas}.py -->
-<!-- v2.0 changelog: Reconciled 100% with pred17ator v0.2.0 codebase: Python 3.14.11, StrictModel strict=False (models/base.py:107), Platform = Literal["x"], NextNode = 13 values (adding topic_checkpoint), GraphState = 38 fields in src/pred17ator/graph/state.py (adding llm_provider, reasoning_model, image_model, video_model, thinking_level + Studio/checkpoint fields), X-only WriterOutput (XThreadAdaptation with mode/hashtags), X-only SafetyOutput (x_policy category), provider-flexible VisualAsset (mime_type incl. image/svg+xml, attached_tweet_index, clip_similarity default 1.0), PublishReceipt status incl. dry_run_ok, RoutingDecision cost_cap_usd=5.0, LLMRequest provider & reasoning_effort ("max" default), ModelCatalogService (ProviderModelCatalog + CatalogModelItem), actual ERROR_CODES & exceptions in models/errors.py, full FastAPI REST + WebSocket contract catalog (§20b), and on-demand Pydantic/OpenAPI JSON Schema introspection. -->
+<!-- Doc version: 2.1 · Last updated: 2026-12-22 · Status: Production-synced (Round 3 · Universal Resume · Live Activity Bus & WS Streaming Frames) · Owner: Lead Engineer / Architect · Source of truth: src/pred17ator/models/*.py + src/pred17ator/graph/{state,checkpointer}.py + src/pred17ator/llm/{_gateway_types,catalog,gateway}.py + src/pred17ator/web/{routes,schemas,manager}.py -->
+<!-- v2.1 changelog: Added pred17ator.models.activity (ActivityKind, ActivityEvent, activity_scope/activity_node/emit_activity), POST /api/campaigns/{thread_id}/resume (ResumeCampaignRequest), CampaignStatus "interrupted" & RESUMABLE_STATUSES, CampaignSummary/CampaignDetail fields (last_completed_node, resumable, x_search_degraded, activity_log, live_thinking), strict-msgpack allowlisting in graph/checkpointer.py (get_allowed_msgpack_modules / build_checkpoint_serializer), and WebSocket StreamFrame streaming activity frames (snapshot, thinking_delta, token_delta, tool_call, tool_progress, tool_result, llm_start, llm_done, retry_notice, activity). -->
 
 # Interface & Contract Specifications — `pred17ator`
 
@@ -673,7 +673,8 @@ All REST routes are mounted under `/api` (`src/pred17ator/web/routes.py`) with s
 | `GET /api/budget` | — | `BudgetResponse` (`global_spend_usd`, `global_cap_usd=5.0`, `by_modality`, `by_model`, `calls[]`) | `200` |
 | `GET /api/campaigns` | — | `CampaignListResponse` (`campaigns[]`, `global_spend_usd`, `global_cap_usd`) | `200` |
 | `POST /api/campaigns` | `CreateCampaignRequest` (`demand`, `mode`, `pause_for_topic`, `generate_images`, `generate_video`, `image_count`, `budget_cap_usd`, `provider`, `reasoning_model`, `image_model`, `video_model`, `thinking_level="max"`, `video_resolution="720p"`, `video_duration_s=4`) | `CreateCampaignResponse` (`thread_id`, `status`) | `201`, `402`, `422` |
-| `GET /api/campaigns/{thread_id}` | — | `CampaignDetail` (complete workspace snapshot) | `200`, `404` |
+| `GET /api/campaigns/{thread_id}` | — | `CampaignDetail` (complete workspace snapshot incl. `last_completed_node`, `resumable`, `x_search_degraded`, `activity_log`, `live_thinking`) | `200`, `404` |
+| `POST /api/campaigns/{thread_id}/resume` | `ResumeCampaignRequest` (`budget_cap_usd?`, `provider?`, `reasoning_model?`, `image_model?`, `video_model?`, `thinking_level?`; `{}` keeps saved config) | `CampaignDetail` (resumes saved LangGraph checkpoint from exact `state.next`, restores waiting interrupt, or restarts cleanly if pre-node-1) | `200`, `402`, `404`, `409`, `422` |
 | `POST /api/campaigns/{thread_id}/select-topic` | `SelectTopicRequest` (`index`, `custom_title?`, `custom_angle?`) | `CampaignDetail` | `200`, `404`, `409`, `422` |
 | `PATCH /api/campaigns/{thread_id}/thread` | `PatchThreadRequest` (`posts[]`, `attachments?`) | `CampaignDetail` | `200`, `404`, `422` |
 | `POST /api/campaigns/{thread_id}/polish` | `PolishRequest` (`instruction`, `tweet_index?`, `provider?`, `reasoning_model?`, `thinking_level?`) | `CampaignDetail` | `200`, `402`, `404`, `422` |
@@ -683,7 +684,79 @@ All REST routes are mounted under `/api` (`src/pred17ator/web/routes.py`) with s
 | `POST /api/campaigns/{thread_id}/publish` | `PublishCampaignRequest` (`dry_run: bool = True`) | `CampaignDetail` | `200`, `400`, `404`, `409`, `502` |
 | `DELETE /api/campaigns/{thread_id}` | — | `DeleteCampaignResponse` (`deleted=True`, `thread_id`) | `200`, `404` |
 | `GET /api/media/{kind}/{filename}` | `Range: bytes=start-end` (optional) | Binary stream (`200` / `206 Partial Content` / `416`) with `X-Content-Type-Options: nosniff` + `CSP: sandbox` (SVG) | `200`, `206`, `400`, `404`, `416` |
-| `WS /api/campaigns/{thread_id}/stream` | WebSocket | JSON `PipelineEventItem` (`node_start \| node_end \| state_update \| cost_tick \| interrupt \| done \| error`) | Close `4404` if not found |
+| `WS /api/campaigns/{thread_id}/stream` | WebSocket | JSON `StreamFrame` (`PipelineEventItem \| ActivityStreamEvent`): immediate `snapshot` on connect, lifecycle (`node_start \| node_end \| state_update \| cost_tick \| interrupt \| done \| error`), and live activity (`thinking_delta \| token_delta \| llm_start \| llm_done \| retry_notice \| tool_call \| tool_progress \| tool_result \| activity`) | Close `4404` if not found |
+
+#### 20b.1 Universal Checkpoint Resume & Campaign State Extensions (`web/schemas.py`, `web/manager.py`)
+
+```python
+CampaignStatus = Literal[
+    "running", "awaiting_topic", "awaiting_review", "approved",
+    "published", "interrupted", "failed", "capped",
+]
+RESUMABLE_STATUSES: frozenset[str] = frozenset({"interrupted", "failed", "capped"})
+
+class ResumeCampaignRequest(APIModel):
+    budget_cap_usd: float | None = Field(default=None, gt=0.0, le=50.0)
+    provider: ProviderId | None = None
+    reasoning_model: str | None = Field(default=None, max_length=200)
+    image_model: str | None = Field(default=None, max_length=200)
+    video_model: str | None = Field(default=None, max_length=200)
+    thinking_level: ThinkingLevel | None = None
+```
+
+- **Startup Recovery:** On `CampaignManager.startup()`, any row persisted as `status == "running"` without an active task is recovered as `status = "interrupted"` (`error = "Interrupted by server restart — ready to resume from last checkpoint"`), backfilling `last_completed_node` from `pipeline_events` if absent and setting `resumable = status in RESUMABLE_STATUSES`.
+- **New Workspace Fields (`CampaignSummary` & `CampaignDetail`):**
+  - `last_completed_node: str | None = None` — most recent completed non-supervisor node (`scout`, `topic`, `researcher`, `writer`, etc.).
+  - `resumable: bool` — strictly synchronized with `status in RESUMABLE_STATUSES`.
+  - `x_search_degraded: bool = False` — set `True` when `XSearchTool` trips its 401/403 auth circuit breaker.
+  - `activity_log: list[ActivityLogItem]` *(on `CampaignDetail`, capped at 150 items, persisted in SQLite)* — durable record of tool calls, LLM invocations, retries, and agent activity.
+  - `live_thinking: str = ""` *(on `CampaignDetail`, capped at 24,000 chars, cleared on next node start)* — current active node's streamed reasoning text.
+- **Resume Execution Semantics (`POST /api/campaigns/{thread_id}/resume`):**
+  - **Case A (Waiting Interrupt):** If `graph.aget_state(config)` shows a pending `topic_checkpoint` or `human_checkpoint` interrupt, restores `awaiting_topic` / `awaiting_review` with `$0.00` token spend.
+  - **Case B (Mid-Pipeline Checkpoint):** If `state.next` has pending nodes (e.g., `('writer',)` after `researcher`), applies optional config overrides via `aupdate_state` and resumes with `graph.astream(None, config)` — skipping already completed nodes.
+  - **Case C (Pre-Node-1 Failure):** Restarts cleanly from saved `demand` and `config`.
+  - Returns `200` gracefully for `awaiting_topic`/`awaiting_review`, `409` for `running`/`approved`/`published`, `402` if still over budget cap, and `404` if missing.
+- **Strict Msgpack Compatibility (`graph/checkpointer.py`):** Both `SqliteSaver` and `AsyncSqliteSaver` use `build_checkpoint_serializer()` (`JsonPlusSerializer(allowed_msgpack_modules=get_allowed_msgpack_modules())`) allowlisting all 52 public `pred17ator.models.*` Pydantic/Enum classes for zero-warning deserialization under `LANGGRAPH_STRICT_MSGPACK=true`.
+
+#### 20b.2 Live Activity Bus & WebSocket Streaming Frames (`models/activity.py`, `web/schemas.py`)
+
+```python
+ActivityKind = Literal[
+    "thinking_delta", "token_delta", "llm_start", "llm_done",
+    "retry_notice", "tool_call", "tool_progress", "tool_result", "activity",
+]
+
+class ActivityEvent(BaseModel):  # frozen, extra="forbid" (pred17ator.models.activity)
+    kind: ActivityKind
+    node: str | None = None
+    title: str
+    detail: str = ""
+    delta: str = ""
+    meta: dict[str, Any] = Field(default_factory=dict)
+    timestamp: str  # UTC ISO-8601
+
+class ActivityLogItem(APIModel):
+    kind: ActivityKind
+    node: str | None = None
+    title: str
+    detail: str = ""
+    meta: dict[str, object] = Field(default_factory=dict)
+    timestamp: str
+
+class ActivityStreamEvent(APIModel):
+    type: ActivityKind
+    node: str | None = None
+    title: str = ""
+    detail: str = ""
+    delta: str = ""
+    message: str = ""
+    meta: dict[str, object] = Field(default_factory=dict)
+    data: dict[str, object] = Field(default_factory=dict)
+    timestamp: str
+```
+
+- **Context Propagation (`pred17ator.models.activity`):** `activity_scope(callback, *, node=None)` and `activity_node(node)` propagate an async-safe `ContextVar` listener across `LLMGateway`, `XSearchTool`, image/video adapters, and all 10 automated agents without introducing upward import dependencies (`import-linter` 2/2 kept). When an active listener is present, `LLMGateway` enables `stream=True` with `stream_options={"include_usage": True}`, emitting throttled `thinking_delta` and `token_delta` frames while preserving exact billing via final-chunk `usage.cost` / `_hidden_params["response_cost"]`.
+- **WebSocket Initial `snapshot` Frame:** On connection to `WS /api/campaigns/{thread_id}/stream`, the server immediately transmits `{"type": "snapshot", "data": {"status", "active_node", "last_completed_node", "resumable", "x_search_degraded", "live_thinking", "activity_log", "cost", "cost_usd"}}` so browsers catch up instantaneously without HTTP polling.
 
 **HTTP Exception Mapping (`web/routes.py::_raise_http`):**
 - `CampaignNotFoundError` → `404` · `CampaignConflictError` → `409` · `CampaignValidationError` → `422` · `HmacVerificationError` → `403` · **`CampaignBudgetError` → `402 Payment Required`** · `MediaGenerationError` → `502` · `PublishExecutionError` → `400` (`credentials_missing`) or `502`.
@@ -771,7 +844,7 @@ All contracts are verified offline in CI (`uv run pytest`) across:
 | Dry-Run + Live X `PublishReceipt` | §15 | `src/pred17ator/models/publisher.py` |
 | `TopicSelectionDecision` & HMAC `HumanCheckpointDecision` | §17 | `src/pred17ator/models/user.py` |
 | Dual-Provider `LLMRequest` (`max` thinking) & `ModelCatalogService` | §20 | `src/pred17ator/llm/_gateway_types.py`, `llm/catalog.py` |
-| Hybrid X Studio REST / Range / WebSocket API | §20b | `src/pred17ator/web/routes.py`, `web/schemas.py` |
+| Hybrid X Studio REST / Resume / Range / WebSocket API & Activity Bus | §20b | `src/pred17ator/web/{routes,schemas,manager}.py`, `models/activity.py` |
 
 ---
 
@@ -800,4 +873,4 @@ curl -s http://127.0.0.1:8000/openapi.json | head -n 40
 - **`NextNode`:** 13-value `Literal` including `"topic_checkpoint"`.
 - **`ProviderModelCatalog`:** Live/cached/curated reasoning, image, and video catalog returned by `ModelCatalogService` and `GET /api/providers/models`.
 
-<!-- End of Document #7 — Interface & Contract Specifications v2.0 -->
+<!-- End of Document #7 — Interface & Contract Specifications v2.1 -->

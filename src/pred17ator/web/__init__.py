@@ -12,6 +12,8 @@ from pred17ator.web.manager import (
     PublishExecutionError,
 )
 from pred17ator.web.schemas import (
+    ActivityLogItem,
+    ActivityStreamEvent,
     BudgetResponse,
     CampaignDetail,
     CampaignListResponse,
@@ -25,11 +27,14 @@ from pred17ator.web.schemas import (
     PublishCampaignRequest,
     RegenerateMediaRequest,
     RegenerateMediaResponse,
+    ResumeCampaignRequest,
     ReviewRequest,
     SelectTopicRequest,
 )
 
 __all__ = [
+    "ActivityLogItem",
+    "ActivityStreamEvent",
     "BudgetResponse",
     "CampaignBudgetError",
     "CampaignConflictError",
@@ -51,6 +56,7 @@ __all__ = [
     "PublishExecutionError",
     "RegenerateMediaRequest",
     "RegenerateMediaResponse",
+    "ResumeCampaignRequest",
     "ReviewRequest",
     "SelectTopicRequest",
     "create_app",

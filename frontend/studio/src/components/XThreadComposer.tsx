@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   Bookmark,
@@ -15,7 +16,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { humanizeNode } from '../api';
+import type { ReactNode } from 'react';
 import type { CampaignDetail, MediaAsset } from '../types';
 
 const X_LIMIT = 280;
@@ -35,7 +36,8 @@ export function CharRing({ count, testId }: CharRingProps) {
   const isOver = count > X_LIMIT;
   const isWarn = !isOver && count >= 250;
 
-  const strokeColor = isOver ? '#F43F5E' : isWarn ? '#F59E0B' : '#1D9BF0';
+  // Champagne gold (#E8C96D) normal, Amber (#F59E0B) 250..280, Crimson (#FB7185) >280
+  const strokeColor = isOver ? '#FB7185' : isWarn ? '#F59E0B' : '#E8C96D';
 
   return (
     <div
@@ -47,7 +49,7 @@ export function CharRing({ count, testId }: CharRingProps) {
       {(isWarn || isOver) && (
         <span
           className={`text-[11.5px] font-semibold tabular-nums ${
-            isOver ? 'text-rose-400' : 'text-amber-400'
+            isOver ? 'text-[#FB7185]' : 'text-[#F59E0B]'
           }`}
         >
           {remaining}
@@ -126,6 +128,7 @@ interface XThreadComposerProps {
   posts: string[];
   saveState: 'saved' | 'saving' | 'dirty';
   regeneratingAssetId: string | null;
+  resumeBanner?: ReactNode;
   onUpdatePost: (index: number, value: string) => void;
   onAddPost: () => void;
   onRemovePost: (index: number) => void;
@@ -150,6 +153,7 @@ export function XThreadComposer({
   posts,
   saveState,
   regeneratingAssetId,
+  resumeBanner,
   onUpdatePost,
   onAddPost,
   onRemovePost,
@@ -158,40 +162,23 @@ export function XThreadComposer({
   onExpandMedia,
   onRegenerateAsset,
 }: XThreadComposerProps) {
-  const isRunning = campaign.status === 'running';
   const media = campaign.media ?? [];
   const hasContent = posts.length > 0;
 
   return (
     <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
       <div className="mx-auto max-w-[640px]">
-        {/* Calm Running Progress Banner */}
-        {isRunning && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="mb-5 flex items-center gap-3 rounded-2xl border border-[#1D9BF0]/30 bg-[#1D9BF0]/8 px-4 py-3 text-[13px] text-[var(--text-primary)]"
-          >
-            <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#1D9BF0]" />
-            <div className="min-w-0 flex-1">
-              <p className="font-medium">{humanizeNode(campaign.active_node)}…</p>
-              <p className="truncate text-[12px] text-[var(--text-secondary)]">
-                Your X thread will appear here automatically as each step completes.
-              </p>
-            </div>
-          </div>
-        )}
+        {/* Optional Resume from Checkpoint Banner when campaign has existing draft */}
+        {resumeBanner}
 
-        {/* Error / Budget Capped Callout */}
-        {(campaign.status === 'failed' || campaign.status === 'capped') && campaign.error && (
+        {/* Subtle Degraded X Search Pill */}
+        {campaign.x_search_degraded && (
           <div
-            role="alert"
-            className="mb-5 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-[13px] text-rose-400"
+            data-testid="x-search-degraded-pill"
+            className="mb-4 inline-flex items-center gap-2 rounded-full border border-[#F59E0B]/35 bg-[#F59E0B]/10 px-3 py-1 text-[11.5px] font-medium text-[#F59E0B]"
           >
-            <p className="font-medium">
-              {campaign.status === 'capped' ? 'Budget cap reached' : 'Generation paused on error'}
-            </p>
-            <p className="mt-0.5 opacity-90">{campaign.error}</p>
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>X live search offline (401) · using model-estimated signals</span>
           </div>
         )}
 
@@ -213,21 +200,21 @@ export function XThreadComposer({
           >
             {saveState === 'saving' ? (
               <>
-                <Loader2 className="h-3 w-3 animate-spin" />
+                <Loader2 className="h-3 w-3 animate-spin text-[#D4AF37]" />
                 <span>Saving…</span>
               </>
             ) : saveState === 'dirty' ? (
               <span>Editing…</span>
             ) : (
               <>
-                <Check className="h-3.5 w-3.5 text-emerald-500" />
+                <Check className="h-3.5 w-3.5 text-[#34D399]" />
                 <span>Saved</span>
               </>
             )}
           </div>
         </div>
 
-        {/* Empty/Skeleton state while waiting for first draft */}
+        {/* Empty/Skeleton state if no draft posts exist yet */}
         {!hasContent ? (
           <div className="space-y-4 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-6">
             <div className="flex items-start gap-3">
@@ -243,7 +230,7 @@ export function XThreadComposer({
         ) : (
           /* Authentic Connected X Thread Timeline */
           <div
-            className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-panel)]"
+            className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-card)]"
             data-testid="x-thread-composer"
           >
             {posts.map((postText, idx) => {
@@ -258,12 +245,12 @@ export function XThreadComposer({
                   key={idx}
                   data-testid={`tweet-card-${idx}`}
                   className={`group relative flex gap-3.5 px-4 py-4 sm:px-5 ${
-                    !isLast ? 'border-b border-[var(--border-subtle)]/50' : ''
-                  } ${isOver ? 'bg-rose-500/[0.03]' : ''}`}
+                    !isLast ? 'border-b border-[var(--border-subtle)]' : ''
+                  } ${isOver ? 'bg-[#FB7185]/[0.04]' : ''}`}
                 >
                   {/* Left Avatar + Vertical Connector Line */}
                   <div className="flex flex-col items-center">
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--surface-card)] border border-[var(--border-strong)] text-[14px] font-bold text-[var(--text-primary)] select-none">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#D4AF37]/30 bg-[var(--surface-panel)] text-[14px] font-bold text-[#E8C96D] select-none">
                       𝕏
                     </div>
                     {!isLast && (
@@ -282,7 +269,7 @@ export function XThreadComposer({
                         <span className="font-semibold text-[var(--text-primary)]">You</span>
                         <span className="text-[var(--text-muted)]">@pred17ator</span>
                         {posts.length > 1 && (
-                          <span className="rounded-full bg-[var(--surface-card)] px-1.5 py-0.2 text-[11px] font-medium text-[var(--text-muted)] tabular-nums">
+                          <span className="rounded-full bg-[var(--surface-elevated)] px-1.5 py-0.2 text-[11px] font-medium text-[var(--text-muted)] tabular-nums">
                             {idx + 1}/{posts.length}
                           </span>
                         )}
@@ -294,7 +281,7 @@ export function XThreadComposer({
                           data-testid={`tweet-polish-btn-${idx}`}
                           onClick={() => onPolishTweet(idx)}
                           title="Polish this tweet with AI"
-                          className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11.5px] text-[var(--text-muted)] hover:bg-[var(--surface-card)] hover:text-[#1D9BF0]"
+                          className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11.5px] text-[var(--text-muted)] hover:bg-[var(--surface-elevated)] hover:text-[#E8C96D]"
                         >
                           <Sparkles className="h-3 w-3" />
                           <span className="hidden sm:inline">Polish</span>
@@ -307,7 +294,7 @@ export function XThreadComposer({
                               data-testid={`tweet-move-up-${idx}`}
                               onClick={() => onMovePost(idx, -1)}
                               aria-label={`Move tweet ${idx + 1} up`}
-                              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--surface-card)] hover:text-[var(--text-primary)] disabled:opacity-30"
+                              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--text-primary)] disabled:opacity-30"
                             >
                               <ArrowUp className="h-3.5 w-3.5" />
                             </button>
@@ -317,7 +304,7 @@ export function XThreadComposer({
                               data-testid={`tweet-move-down-${idx}`}
                               onClick={() => onMovePost(idx, 1)}
                               aria-label={`Move tweet ${idx + 1} down`}
-                              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--surface-card)] hover:text-[var(--text-primary)] disabled:opacity-30"
+                              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--text-primary)] disabled:opacity-30"
                             >
                               <ArrowDown className="h-3.5 w-3.5" />
                             </button>
@@ -326,7 +313,7 @@ export function XThreadComposer({
                               data-testid={`tweet-remove-${idx}`}
                               onClick={() => onRemovePost(idx)}
                               aria-label={`Remove tweet ${idx + 1}`}
-                              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-400"
+                              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[#FB7185]/10 hover:text-[#FB7185]"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
@@ -348,11 +335,7 @@ export function XThreadComposer({
                     {images.length > 0 && (
                       <div
                         className={`mt-2.5 grid gap-1.5 overflow-hidden rounded-2xl border border-[var(--border-subtle)] ${
-                          images.length === 1
-                            ? 'grid-cols-1'
-                            : images.length === 2
-                              ? 'grid-cols-2'
-                              : 'grid-cols-2'
+                          images.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
                         }`}
                       >
                         {images.map((img, mIdx) => {
@@ -361,7 +344,7 @@ export function XThreadComposer({
                           return (
                             <div
                               key={img.asset_id}
-                              className={`group/media relative overflow-hidden bg-[var(--surface-card)] ${
+                              className={`group/media relative overflow-hidden bg-[var(--surface-panel)] ${
                                 images.length === 1
                                   ? 'aspect-video'
                                   : spanTall
@@ -377,8 +360,8 @@ export function XThreadComposer({
                                 }`}
                               />
                               {isRegenerating && (
-                                <div className="absolute inset-0 flex items-center justify-center bg-black/40">
-                                  <Loader2 className="h-5 w-5 animate-spin text-white" />
+                                <div className="absolute inset-0 flex items-center justify-center bg-black/50">
+                                  <Loader2 className="h-5 w-5 animate-spin text-[#D4AF37]" />
                                 </div>
                               )}
                               <div className="absolute right-2 bottom-2 flex items-center gap-1.5 opacity-0 transition-opacity duration-150 group-hover/media:opacity-100 focus-within:opacity-100">
@@ -386,7 +369,7 @@ export function XThreadComposer({
                                   type="button"
                                   data-testid={`inline-media-expand-${mIdx}`}
                                   onClick={() => onExpandMedia(img.asset_id)}
-                                  className="inline-flex items-center gap-1 rounded-full bg-black/75 px-2.5 py-1 text-[11.5px] font-medium text-white backdrop-blur-sm hover:bg-black/90"
+                                  className="inline-flex items-center gap-1 rounded-full border border-[#D4AF37]/30 bg-[#08080A]/85 px-2.5 py-1 text-[11.5px] font-medium text-[#F6F4EF] backdrop-blur-sm hover:border-[#D4AF37]/60 hover:text-[#E8C96D]"
                                 >
                                   <Maximize2 className="h-3 w-3" />
                                   <span>Storyboard</span>
@@ -396,7 +379,7 @@ export function XThreadComposer({
                                   data-testid={`inline-media-regen-${mIdx}`}
                                   disabled={Boolean(regeneratingAssetId)}
                                   onClick={() => void onRegenerateAsset(img)}
-                                  className="inline-flex items-center gap-1 rounded-full bg-black/75 px-2.5 py-1 text-[11.5px] font-medium text-white backdrop-blur-sm hover:bg-black/90 disabled:opacity-50"
+                                  className="inline-flex items-center gap-1 rounded-full border border-[#D4AF37]/30 bg-[#08080A]/85 px-2.5 py-1 text-[11.5px] font-medium text-[#F6F4EF] backdrop-blur-sm hover:border-[#D4AF37]/60 hover:text-[#E8C96D] disabled:opacity-50"
                                 >
                                   <RefreshCw className="h-3 w-3" />
                                   <span>Regen</span>
@@ -427,7 +410,7 @@ export function XThreadComposer({
                             <button
                               type="button"
                               onClick={() => onExpandMedia(vid.asset_id)}
-                              className="inline-flex items-center gap-1 rounded-full bg-black/75 px-2.5 py-1 text-[11.5px] font-medium text-white backdrop-blur-sm hover:bg-black/90"
+                              className="inline-flex items-center gap-1 rounded-full border border-[#D4AF37]/30 bg-[#08080A]/85 px-2.5 py-1 text-[11.5px] font-medium text-[#F6F4EF] backdrop-blur-sm hover:border-[#D4AF37]/60 hover:text-[#E8C96D]"
                             >
                               <Maximize2 className="h-3 w-3" />
                               <span>Storyboard</span>
@@ -436,7 +419,7 @@ export function XThreadComposer({
                               type="button"
                               disabled={Boolean(regeneratingAssetId)}
                               onClick={() => void onRegenerateAsset(vid)}
-                              className="inline-flex items-center gap-1 rounded-full bg-black/75 px-2.5 py-1 text-[11.5px] font-medium text-white backdrop-blur-sm hover:bg-black/90 disabled:opacity-50"
+                              className="inline-flex items-center gap-1 rounded-full border border-[#D4AF37]/30 bg-[#08080A]/85 px-2.5 py-1 text-[11.5px] font-medium text-[#F6F4EF] backdrop-blur-sm hover:border-[#D4AF37]/60 hover:text-[#E8C96D] disabled:opacity-50"
                             >
                               <RefreshCw className="h-3 w-3" />
                               <span>Regen</span>
@@ -446,7 +429,7 @@ export function XThreadComposer({
                       );
                     })}
 
-                    {/* Authentic Minimal X Action Bar + 280-char Ring */}
+                    {/* Authentic Minimal X Action Bar + 280-char Champagne Gold Ring */}
                     <div className="mt-3 flex items-center justify-between pt-1">
                       <div
                         className="flex items-center gap-6 text-[var(--text-muted)]/60 select-none"
@@ -472,7 +455,7 @@ export function XThreadComposer({
                   type="button"
                   onClick={onAddPost}
                   data-testid="add-tweet-btn"
-                  className="inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-[13px] font-medium text-[#1D9BF0] transition-colors hover:bg-[#1D9BF0]/10"
+                  className="inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-[13px] font-medium text-[#E8C96D] transition-colors hover:bg-[#D4AF37]/12"
                 >
                   <Plus className="h-4 w-4" />
                   <span>Add tweet to thread</span>

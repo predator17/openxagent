@@ -26,6 +26,7 @@ from pred17ator.agents.base import (
 )
 from pred17ator.config.models import ModelRoutingEntry, ModelsConfig
 from pred17ator.llm._gateway_types import LLMRequest
+from pred17ator.models.activity import activity_node, emit_activity
 from pred17ator.models.base import CostBreakdown, TraceMetadata, evolve
 from pred17ator.models.errors import (
     BudgetExceededError,
@@ -141,25 +142,42 @@ class Scout:
 
     async def __call__(self, state: GraphState) -> dict[str, Any]:
         """Execute the Scout agent pipeline."""
-        user_demand = state.get("user_demand") or ""
-        run_uuid = uuid4()
-        safe_demand = self._run_injection_guard(user_demand)
-        search_context = await self._call_search_tool(safe_demand)
-        scout_output = await self._call_llm(
-            safe_demand,
-            search_context,
-            run_uuid,
-        )
-        logger.debug(
-            "scout_complete",
-            signal_count=len(scout_output.signals),
-            correlation_id=str(run_uuid),
-        )
-        return {
-            "messages": [
-                AIMessage(content=scout_output.model_dump_json()),
-            ],
-        }
+        with activity_node("scout"):
+            user_demand = state.get("user_demand") or ""
+            run_uuid = uuid4()
+            safe_demand = self._run_injection_guard(user_demand)
+            emit_activity(
+                "activity",
+                "Scanning X trend signals",
+                detail=safe_demand[:120] if safe_demand else "Discovering trending X topics",
+            )
+            search_context = await self._call_search_tool(safe_demand)
+            emit_activity(
+                "activity",
+                "Synthesizing trend & sentiment signals",
+                detail="Extracting ranked X signals from demand and search context",
+            )
+            scout_output = await self._call_llm(
+                safe_demand,
+                search_context,
+                run_uuid,
+            )
+            emit_activity(
+                "activity",
+                f"Synthesized {len(scout_output.signals)} trend signals",
+                detail=", ".join(s.keyword for s in scout_output.signals[:4]),
+                meta={"signal_count": len(scout_output.signals)},
+            )
+            logger.debug(
+                "scout_complete",
+                signal_count=len(scout_output.signals),
+                correlation_id=str(run_uuid),
+            )
+            return {
+                "messages": [
+                    AIMessage(content=scout_output.model_dump_json()),
+                ],
+            }
 
     # ------------------------------------------------------------------
     # Step 1: Injection guard
@@ -217,9 +235,9 @@ class Scout:
     ) -> ToolEnvelope[XSearchOutput] | None:
         """Execute the search tool; returns envelope or None on error."""
         try:
-            from pred17ator.tools.search._query_util import sanitise_x_query  # noqa: PLC0415
+            from pred17ator.tools.search._query_util import compact_x_query  # noqa: PLC0415
 
-            clean_query = sanitise_x_query(query)
+            clean_query = compact_x_query(query)
             inp = XSearchInput(
                 query=clean_query,
                 mode="semantic",

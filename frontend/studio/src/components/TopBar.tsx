@@ -2,12 +2,10 @@ import {
   Activity,
   DollarSign,
   LayoutGrid,
-  Moon,
   PanelLeft,
   PenLine,
   SlidersHorizontal,
   Sparkles,
-  Sun,
 } from 'lucide-react';
 import { formatShortModelName, formatThinkingLabel, formatUsd, humanizeNode } from '../api';
 import type {
@@ -33,8 +31,6 @@ interface TopBarProps {
   onToggleSidebar: () => void;
   globalSpendUsd: number;
   globalCapUsd: number;
-  darkMode: boolean;
-  onToggleTheme: () => void;
 }
 
 export function TopBar({
@@ -52,8 +48,6 @@ export function TopBar({
   onToggleSidebar,
   globalSpendUsd,
   globalCapUsd,
-  darkMode,
-  onToggleTheme,
 }: TopBarProps) {
   const isRunning = activeCampaign?.status === 'running';
   const hasDraftOrMedia =
@@ -67,10 +61,10 @@ export function TopBar({
   const spendPct = globalCapUsd > 0 ? globalSpendUsd / globalCapUsd : 0;
   const budgetTone =
     spendPct >= 1
-      ? 'border-rose-500/40 bg-rose-500/10 text-rose-400'
+      ? 'border-[#FB7185]/40 bg-[#FB7185]/10 text-[#FB7185]'
       : spendPct >= 0.8
-        ? 'border-amber-500/40 bg-amber-500/10 text-amber-400'
-        : 'border-[var(--border-subtle)] bg-[var(--surface-card)]/70 text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)]';
+        ? 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#F59E0B]'
+        : 'border-[var(--border-subtle)] bg-[var(--surface-card)]/80 text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)]';
 
   const providerLabel = modelPrefs.provider === 'gemini' ? 'Gemini' : 'OpenRouter';
   const providerReady =
@@ -88,18 +82,20 @@ export function TopBar({
         ? 'Ready to post'
         : activeCampaign?.status === 'published'
           ? 'Published'
-          : activeCampaign?.status === 'failed'
-            ? 'Needs attention'
-            : activeCampaign?.status === 'capped'
-              ? 'Budget reached'
-              : 'Pipeline';
+          : activeCampaign?.status === 'interrupted'
+            ? 'Interrupted'
+            : activeCampaign?.status === 'failed'
+              ? 'Needs attention'
+              : activeCampaign?.status === 'capped'
+                ? 'Budget reached'
+                : 'Pipeline';
 
   return (
     <header
       className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-panel)]/95 px-3 sm:px-4 backdrop-blur-md"
       role="banner"
     >
-      {/* Left: Sidebar toggle + Minimal Brand Mark */}
+      {/* Left: Sidebar toggle + Minimal Obsidian-Gold Brand Mark */}
       <div className="flex items-center gap-2.5">
         <button
           type="button"
@@ -114,7 +110,7 @@ export function TopBar({
 
         <div className="flex items-center gap-2 select-none">
           <span
-            className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-[var(--text-primary)] text-[13px] font-bold text-[var(--surface-canvas)]"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-[#D4AF37]/45 bg-[#15151B] text-[13px] font-bold text-[#E8C96D] shadow-[inset_0_1px_0_rgba(232,201,109,0.2)]"
             aria-hidden="true"
           >
             𝕏
@@ -141,8 +137,8 @@ export function TopBar({
               onClick={() => onModeChange('composer')}
               className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[12.5px] font-medium transition-all duration-150 ${
                 workspaceMode === 'composer' && !showAnglePicker
-                  ? 'bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-xs'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  ? 'border border-[#D4AF37]/30 bg-[#1C1C24] text-[#E8C96D] shadow-xs'
+                  : 'border border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
               <PenLine className="h-3.5 w-3.5" />
@@ -156,8 +152,8 @@ export function TopBar({
               onClick={() => onModeChange('storyboard')}
               className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[12.5px] font-medium transition-all duration-150 ${
                 workspaceMode === 'storyboard' && !showAnglePicker
-                  ? 'bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-xs'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  ? 'border border-[#D4AF37]/30 bg-[#1C1C24] text-[#E8C96D] shadow-xs'
+                  : 'border border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
               <LayoutGrid className="h-3.5 w-3.5" />
@@ -173,8 +169,8 @@ export function TopBar({
             data-testid="pick-angle-pill"
             className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12.5px] font-medium transition-colors duration-150 ${
               showAnglePicker
-                ? 'border-[#1D9BF0]/50 bg-[#1D9BF0]/15 text-[#1D9BF0]'
-                : 'border-[var(--border-subtle)] bg-[var(--surface-card)]/70 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+                ? 'border-[#D4AF37]/45 bg-[#D4AF37]/12 text-[#E8C96D]'
+                : 'border-[var(--border-subtle)] bg-[var(--surface-card)]/80 text-[var(--text-secondary)] hover:border-[#D4AF37]/30 hover:text-[var(--text-primary)]'
             }`}
           >
             <Sparkles className="h-3.5 w-3.5" />
@@ -183,22 +179,25 @@ export function TopBar({
         )}
       </div>
 
-      {/* Right: Model/Provider Pill · Quiet Pipeline Pill · Quiet Budget Pill · Theme Toggle */}
+      {/* Right: Model/Provider Pill · Quiet Pipeline Pill · Quiet Budget Pill (Dark-Only) */}
       <div className="flex items-center gap-2">
         <button
           type="button"
           onClick={onOpenModelSettings}
           data-testid="model-settings-pill"
           title="Configure API provider, models, and thinking level"
-          className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-card)]/70 px-2.5 py-1 text-[12px] font-medium text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+          className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-card)]/80 px-2.5 py-1 text-[12px] font-medium text-[var(--text-secondary)] transition-colors duration-150 hover:border-[#D4AF37]/35 hover:text-[var(--text-primary)]"
         >
           <span
             className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-              providerReady ? 'bg-emerald-500' : 'bg-amber-400'
+              providerReady ? 'bg-[#34D399]' : 'bg-[#F59E0B]'
             }`}
             aria-hidden="true"
           />
-          <SlidersHorizontal className="hidden h-3 w-3 opacity-70 sm:inline" aria-hidden="true" />
+          <SlidersHorizontal
+            className="hidden h-3 w-3 text-[#D4AF37]/80 sm:inline"
+            aria-hidden="true"
+          />
           <span className="max-w-[175px] truncate">
             {providerLabel} · {shortModel} · {shortThink}
           </span>
@@ -211,26 +210,27 @@ export function TopBar({
           aria-expanded={openDrawer === 'pipeline'}
           className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[12px] font-medium transition-colors duration-150 ${
             openDrawer === 'pipeline'
-              ? 'border-[#1D9BF0]/50 bg-[#1D9BF0]/10 text-[#1D9BF0]'
-              : 'border-[var(--border-subtle)] bg-[var(--surface-card)]/70 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+              ? 'border-[#D4AF37]/45 bg-[#D4AF37]/12 text-[#E8C96D]'
+              : 'border-[var(--border-subtle)] bg-[var(--surface-card)]/80 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
           }`}
         >
           <span className="relative flex h-2 w-2" aria-hidden="true">
             {isRunning && (
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#1D9BF0] opacity-75" />
+              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#D4AF37] opacity-75" />
             )}
             <span
               className={`relative inline-flex h-2 w-2 rounded-full ${
                 isRunning
-                  ? 'bg-[#1D9BF0]'
+                  ? 'bg-[#D4AF37]'
                   : activeCampaign?.status === 'failed' || activeCampaign?.status === 'capped'
-                    ? 'bg-rose-500'
-                    : activeCampaign?.status === 'awaiting_topic' ||
+                    ? 'bg-[#FB7185]'
+                    : activeCampaign?.status === 'interrupted' ||
+                        activeCampaign?.status === 'awaiting_topic' ||
                         activeCampaign?.status === 'awaiting_review'
-                      ? 'bg-amber-400'
+                      ? 'bg-[#F59E0B]'
                       : activeCampaign?.status === 'published'
-                        ? 'bg-emerald-500'
-                        : 'bg-zinc-500'
+                        ? 'bg-[#34D399]'
+                        : 'bg-[#6E6A61]'
               }`}
             />
           </span>
@@ -244,24 +244,16 @@ export function TopBar({
           data-testid="budget-pill"
           aria-expanded={openDrawer === 'budget'}
           className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[12px] font-medium tabular-nums transition-colors duration-150 ${
-            openDrawer === 'budget' ? 'border-[#1D9BF0]/50 bg-[#1D9BF0]/10 text-[#1D9BF0]' : budgetTone
+            openDrawer === 'budget'
+              ? 'border-[#D4AF37]/45 bg-[#D4AF37]/12 text-[#E8C96D]'
+              : budgetTone
           }`}
           title="Cumulative AI spend & budget cap"
         >
-          <DollarSign className="h-3 w-3 opacity-75" aria-hidden="true" />
+          <DollarSign className="h-3 w-3 opacity-80" aria-hidden="true" />
           <span>
             {formatUsd(globalSpendUsd)} / {formatUsd(globalCapUsd)}
           </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={onToggleTheme}
-          data-testid="theme-toggle"
-          aria-label={darkMode ? 'Switch to light theme' : 'Switch to dark theme'}
-          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-transparent text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-subtle)] hover:bg-[var(--surface-card)] hover:text-[var(--text-primary)]"
-        >
-          {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
         </button>
       </div>
     </header>

@@ -17,26 +17,29 @@ interface SidebarProps {
 function statusDotClass(status: CampaignSummary['status']): string {
   switch (status) {
     case 'running':
-      return 'bg-[#1D9BF0] animate-pulse';
+      return 'bg-[#D4AF37] animate-pulse';
+    case 'interrupted':
+      return 'bg-[#F59E0B]';
     case 'awaiting_topic':
     case 'awaiting_review':
-      return 'bg-amber-400';
+      return 'bg-[#E8C96D]';
     case 'approved':
     case 'published':
-      return 'bg-emerald-500';
+      return 'bg-[#34D399]';
     case 'failed':
     case 'capped':
-      return 'bg-rose-500';
+      return 'bg-[#FB7185]';
     default:
-      return 'bg-zinc-500';
+      return 'bg-[#6E6A61]';
   }
 }
 
 function statusMetaText(c: CampaignSummary): string {
   if (c.status === 'running') return 'Generating…';
+  if (c.status === 'interrupted') return 'Interrupted · resumable';
   if (c.status === 'awaiting_topic') return 'Pick an angle';
-  if (c.status === 'failed') return 'Failed';
-  if (c.status === 'capped') return 'Budget cap hit';
+  if (c.status === 'failed') return 'Failed · resumable';
+  if (c.status === 'capped') return 'Budget cap · resumable';
   const parts: string[] = [];
   if (c.tweet_count && c.tweet_count > 0) {
     parts.push(c.tweet_count === 1 ? '1 post' : `${c.tweet_count} tweets`);
@@ -89,9 +92,9 @@ export function Sidebar({
           type="button"
           onClick={onNewPost}
           data-testid="new-x-post-btn"
-          className="flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--surface-card)] px-3 py-2 text-[13px] font-medium text-[var(--text-primary)] transition-all duration-150 hover:border-[#1D9BF0]/50 hover:bg-[var(--surface-hover)]"
+          className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#D4AF37]/30 bg-[var(--surface-card)] px-3 py-2 text-[13px] font-medium text-[var(--text-primary)] transition-all duration-150 hover:border-[#D4AF37]/55 hover:bg-[var(--surface-hover)]"
         >
-          <Plus className="h-4 w-4 text-[#1D9BF0]" />
+          <Plus className="h-4 w-4 text-[#D4AF37]" />
           <span>New X Post</span>
         </button>
       </div>
@@ -111,7 +114,12 @@ export function Sidebar({
             {campaigns.map((item) => {
               const isSelected = item.thread_id === activeThreadId;
               const isConfirming = confirmingId === item.thread_id;
-              const displayTitle = (item.title?.trim() || item.demand || 'Untitled post').slice(0, 68);
+              const displayTitle = (item.title?.trim() || item.demand || 'Untitled post').slice(
+                0,
+                68,
+              );
+              const isInterrupted = item.status === 'interrupted';
+
               return (
                 <li key={item.thread_id} className="group relative">
                   <div
@@ -129,10 +137,10 @@ export function Sidebar({
                         onSelectCampaign(item.thread_id);
                       }
                     }}
-                    className={`flex w-full cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors duration-150 ${
+                    className={`flex w-full cursor-pointer items-start gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors duration-150 ${
                       isSelected
-                        ? 'bg-[var(--surface-card)] text-[var(--text-primary)]'
-                        : 'text-[var(--text-secondary)] hover:bg-[var(--surface-card)]/60 hover:text-[var(--text-primary)]'
+                        ? 'border-[#D4AF37]/28 bg-[var(--surface-card)] text-[var(--text-primary)]'
+                        : 'border-transparent text-[var(--text-secondary)] hover:bg-[var(--surface-card)]/60 hover:text-[var(--text-primary)]'
                     }`}
                   >
                     <span
@@ -143,10 +151,18 @@ export function Sidebar({
                       <p className="truncate text-[13px] font-medium leading-snug text-[var(--text-primary)]">
                         {displayTitle}
                       </p>
-                      <p className="mt-0.5 flex items-center gap-1.5 truncate text-[11.5px] text-[var(--text-muted)] tabular-nums">
-                        <span>{statusMetaText(item)}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{formatRelativeTime(item.updated_at || item.created_at)}</span>
+                      <p
+                        className={`mt-0.5 flex items-center gap-1.5 truncate text-[11.5px] tabular-nums ${
+                          isInterrupted ? 'text-[#F59E0B]' : 'text-[var(--text-muted)]'
+                        }`}
+                      >
+                        <span className="truncate">{statusMetaText(item)}</span>
+                        <span aria-hidden="true" className="text-[var(--text-muted)]">
+                          ·
+                        </span>
+                        <span className="shrink-0 text-[var(--text-muted)]">
+                          {formatRelativeTime(item.updated_at || item.created_at)}
+                        </span>
                       </p>
                     </div>
                   </div>
@@ -164,8 +180,8 @@ export function Sidebar({
                     title={isConfirming ? 'Click again to delete' : 'Delete'}
                     className={`absolute top-2 right-1.5 inline-flex h-6 items-center justify-center rounded-md px-1 text-[11px] transition-opacity duration-150 ${
                       isConfirming
-                        ? 'bg-rose-500/20 text-rose-400 opacity-100'
-                        : 'text-[var(--text-muted)] opacity-0 hover:bg-rose-500/10 hover:text-rose-400 group-hover:opacity-100 focus:opacity-100'
+                        ? 'bg-[#FB7185]/20 text-[#FB7185] opacity-100'
+                        : 'text-[var(--text-muted)] opacity-0 hover:bg-[#FB7185]/10 hover:text-[#FB7185] group-hover:opacity-100 focus:opacity-100'
                     }`}
                   >
                     {isConfirming ? 'Delete?' : <Trash2 className="h-3.5 w-3.5" />}
@@ -184,7 +200,9 @@ export function Sidebar({
             const isGemini = modelPrefs.provider === 'gemini';
             const ready = isGemini
               ? (health?.providers?.gemini?.configured ?? health?.gemini_configured ?? false)
-              : (health?.providers?.openrouter?.configured ?? health?.openrouter_configured ?? true);
+              : (health?.providers?.openrouter?.configured ??
+                health?.openrouter_configured ??
+                true);
             const label = ready
               ? `${formatShortModelName(modelPrefs.reasoning_model)} ready`
               : isGemini
@@ -194,7 +212,7 @@ export function Sidebar({
               <span className="flex min-w-0 items-center gap-1.5">
                 <span
                   className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                    ready ? 'bg-emerald-500' : 'bg-amber-400'
+                    ready ? 'bg-[#34D399]' : 'bg-[#F59E0B]'
                   }`}
                 />
                 <span className="truncate">{label}</span>

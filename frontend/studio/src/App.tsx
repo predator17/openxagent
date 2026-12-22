@@ -4,22 +4,27 @@ import {
   ApiError,
   connectCampaignStream,
   DEFAULT_PREFS_BY_PROVIDER,
+  humanizeNode,
   mapPrefsToProvider,
   THINKING_LEVEL_OPTIONS,
 } from './api';
 import { AnglePicker } from './components/AnglePicker';
 import { CompanionRail } from './components/CompanionRail';
 import { Drawers } from './components/Drawers';
+import { LiveActivityFeed } from './components/LiveActivityFeed';
 import { ModelSettingsModal } from './components/ModelSettingsModal';
 import { PublishModal } from './components/PublishModal';
+import { ResumeBanner } from './components/ResumeBanner';
 import { Sidebar } from './components/Sidebar';
 import { StoryboardCanvas } from './components/StoryboardCanvas';
 import { TopBar } from './components/TopBar';
 import { XThreadComposer } from './components/XThreadComposer';
 import { ZenLauncher } from './components/ZenLauncher';
 import type {
+  ActivityLogItem,
   BudgetResponse,
   CampaignDetail,
+  CampaignStatus,
   CampaignSummary,
   CreateCampaignRequest,
   DrawerKind,
@@ -27,6 +32,8 @@ import type {
   MediaAsset,
   ProviderModelsResponse,
   ProviderName,
+  ResumeCampaignRequest,
+  StreamEventMessage,
   StudioModelPreferences,
   ThinkingLevel,
   ToastNotice,
@@ -35,17 +42,18 @@ import type {
 } from './types';
 
 const PREFS_STORAGE_KEY = 'pred17ator-model-prefs';
+const MAX_LIVE_THINKING_CHARS = 24_000;
+const MAX_ACTIVITY_LOG_ITEMS = 150;
 
-function readInitialDarkMode(): boolean {
-  try {
-    const stored = window.localStorage.getItem('pred17ator-theme');
-    if (stored === 'light') return false;
-    if (stored === 'dark') return true;
-  } catch {
-    // Ignore storage access errors
-  }
-  return true;
-}
+const LIVE_ACTIVITY_TYPES = new Set<string>([
+  'tool_call',
+  'tool_progress',
+  'tool_result',
+  'llm_start',
+  'llm_done',
+  'retry_notice',
+  'activity',
+]);
 
 function readInitialModelPrefs(): StudioModelPreferences {
   const validLevels = new Set<string>(THINKING_LEVEL_OPTIONS.map((o) => o.value));
@@ -106,8 +114,51 @@ function syncCampaignToUrl(threadId: string | null): void {
   }
 }
 
+function isResumableCampaign(campaign: CampaignDetail | null): boolean {
+  if (!campaign) return false;
+  if (typeof campaign.resumable === 'boolean') return campaign.resumable;
+  return (
+    campaign.status === 'interrupted' ||
+    campaign.status === 'failed' ||
+    campaign.status === 'capped'
+  );
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  return undefined;
+}
+
+function extractActivityItem(evt: StreamEventMessage): ActivityLogItem {
+  const data = asRecord(evt.data);
+  const meta = evt.meta ?? asRecord(data?.meta) ?? {};
+  const node =
+    (typeof evt.node === 'string' && evt.node) ||
+    (typeof data?.node === 'string' && data.node) ||
+    null;
+  const title =
+    (typeof evt.title === 'string' && evt.title.trim()) ||
+    (typeof data?.title === 'string' && data.title.trim()) ||
+    (typeof evt.message === 'string' && evt.message.trim()) ||
+    humanizeNode(node);
+  const detail =
+    (typeof evt.detail === 'string' && evt.detail) ||
+    (typeof data?.detail === 'string' && data.detail) ||
+    '';
+
+  return {
+    kind: evt.kind ?? evt.type,
+    node,
+    title,
+    detail,
+    meta,
+    timestamp: evt.timestamp || new Date().toISOString(),
+  };
+}
+
 export default function App() {
-  const [darkMode, setDarkMode] = useState<boolean>(readInitialDarkMode);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('composer');
   const [showAnglePicker, setShowAnglePicker] = useState<boolean>(false);
@@ -127,6 +178,15 @@ export default function App() {
 
   const [activeThreadId, setActiveThreadId] = useState<string | null>(readInitialCampaignFromUrl);
   const [activeCampaign, setActiveCampaign] = useState<CampaignDetail | null>(null);
+
+  // Live streaming telemetry (WS-driven, zero polling storm while WS is open)
+  const [wsConnected, setWsConnected] = useState<boolean>(false);
+  const [liveThinking, setLiveThinking] = useState<string>('');
+  const [liveActivityLog, setLiveActivityLog] = useState<ActivityLogItem[]>([]);
+  const [liveCostUsd, setLiveCostUsd] = useState<number>(0);
+  const [runStartedAtMs, setRunStartedAtMs] = useState<number>(() => Date.now());
+  const [resuming, setResuming] = useState<boolean>(false);
+  const thinkingNodeRef = useRef<string | null>(null);
 
   // Local editable thread copy synced with backend via debounced PATCH
   const [posts, setPosts] = useState<string[]>([]);
@@ -163,20 +223,10 @@ export default function App() {
     }
   }, []);
 
-  // Apply Dark / Light class on <html>
+  // Ensure Obsidian dark-only root class is always active
   useEffect(() => {
-    const root = document.documentElement;
-    if (darkMode) {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
-    }
-    try {
-      window.localStorage.setItem('pred17ator-theme', darkMode ? 'dark' : 'light');
-    } catch {
-      // Ignore storage errors
-    }
-  }, [darkMode]);
+    document.documentElement.classList.add('dark');
+  }, []);
 
   // Persist user's model/provider/thinking preferences in localStorage
   useEffect(() => {
@@ -280,12 +330,38 @@ export default function App() {
     setSaveState('saved');
   }, []);
 
+  const hydrateLiveFromDetail = useCallback((detail: CampaignDetail, resetStream: boolean) => {
+    if (resetStream) {
+      setLiveThinking(detail.live_thinking ?? '');
+      setLiveActivityLog(detail.activity_log ?? []);
+      setLiveCostUsd(detail.cost?.total_usd ?? 0);
+      if (detail.status === 'running') {
+        setRunStartedAtMs(Date.now());
+      }
+      return;
+    }
+    if (typeof detail.live_thinking === 'string' && detail.live_thinking.length > 0) {
+      setLiveThinking((prev) =>
+        detail.live_thinking!.length >= prev.length ? detail.live_thinking! : prev,
+      );
+    }
+    if (Array.isArray(detail.activity_log) && detail.activity_log.length > 0) {
+      setLiveActivityLog((prev) =>
+        detail.activity_log!.length >= prev.length ? detail.activity_log! : prev,
+      );
+    }
+    if (typeof detail.cost?.total_usd === 'number') {
+      setLiveCostUsd((prev) => Math.max(prev, detail.cost!.total_usd));
+    }
+  }, []);
+
   const loadCampaign = useCallback(
     async (threadId: string, forcePosts = false) => {
       try {
         const detail = await api.getCampaign(threadId);
         setActiveCampaign(detail);
         syncLocalPostsFromCampaign(detail, forcePosts);
+        hydrateLiveFromDetail(detail, forcePosts);
         if (detail.media && detail.media.length > 0) {
           setSelectedAssetId((prev) =>
             prev && detail.media?.some((m) => m.asset_id === prev)
@@ -309,7 +385,7 @@ export default function App() {
         pushToast('error', msg);
       }
     },
-    [pushToast, syncLocalPostsFromCampaign],
+    [hydrateLiveFromDetail, pushToast, syncLocalPostsFromCampaign],
   );
 
   // Initial boot: load health + campaign list + active provider catalog + deep-linked ?campaign=
@@ -341,32 +417,199 @@ export default function App() {
     }
   }, [openDrawer, refreshBudget]);
 
-  // Live WebSocket subscription + polling fallback while active campaign is running
+  // Defect #3 fix: Real-time WebSocket stream with ZERO periodic HTTP polling while WS is open!
+  // Fallback polling runs ONLY when !wsConnected (connection error, drop, or connect timeout).
   useEffect(() => {
-    if (!activeThreadId || activeCampaign?.status !== 'running') return;
+    if (!activeThreadId || activeCampaign?.status !== 'running') {
+      setWsConnected(false);
+      return;
+    }
 
-    let pollId: number | null = null;
-    const startPolling = () => {
-      if (pollId !== null) return;
-      pollId = window.setInterval(() => {
+    let disposed = false;
+    let isWsOpen = false;
+    let fallbackPollId: number | null = null;
+    let connectGraceTimer: number | null = null;
+
+    const clearFallbackPolling = () => {
+      if (fallbackPollId !== null) {
+        window.clearInterval(fallbackPollId);
+        fallbackPollId = null;
+      }
+    };
+
+    const startFallbackPolling = () => {
+      if (disposed || isWsOpen || fallbackPollId !== null) return;
+      fallbackPollId = window.setInterval(() => {
+        if (disposed || isWsOpen) {
+          clearFallbackPolling();
+          return;
+        }
         void loadCampaign(activeThreadId, false);
         void refreshCampaignList();
       }, 2500);
     };
 
+    // Only start fallback polling if WS fails to open within 3.5s
+    connectGraceTimer = window.setTimeout(() => {
+      if (!isWsOpen && !disposed) {
+        startFallbackPolling();
+      }
+    }, 3500);
+
     const disconnect = connectCampaignStream(activeThreadId, {
+      onOpen: () => {
+        if (disposed) return;
+        isWsOpen = true;
+        setWsConnected(true);
+        if (connectGraceTimer !== null) {
+          window.clearTimeout(connectGraceTimer);
+          connectGraceTimer = null;
+        }
+        clearFallbackPolling();
+      },
       onEvent: (evt) => {
+        if (disposed) return;
+        const data = asRecord(evt.data);
+
+        if (evt.type === 'snapshot' || evt.type === 'state_update') {
+          const snapStatus = (evt.status ?? data?.status) as CampaignStatus | undefined;
+          const snapActiveNode =
+            (typeof evt.node === 'string' && evt.node) ||
+            (typeof data?.active_node === 'string' && data.active_node) ||
+            undefined;
+          const snapLastDone =
+            typeof data?.last_completed_node === 'string' ? data.last_completed_node : undefined;
+          const snapDegraded =
+            typeof data?.x_search_degraded === 'boolean' ? data.x_search_degraded : undefined;
+          const snapThinking =
+            typeof data?.live_thinking === 'string' ? data.live_thinking : undefined;
+          const snapLog = Array.isArray(data?.activity_log)
+            ? (data.activity_log as ActivityLogItem[])
+            : undefined;
+          const snapCostObj = asRecord(data?.cost);
+          const snapCostUsd =
+            typeof evt.cost_usd === 'number'
+              ? evt.cost_usd
+              : typeof data?.cost_usd === 'number'
+                ? data.cost_usd
+                : typeof snapCostObj?.total_usd === 'number'
+                  ? snapCostObj.total_usd
+                  : undefined;
+
+          if (snapThinking !== undefined) {
+            setLiveThinking(snapThinking.slice(-MAX_LIVE_THINKING_CHARS));
+          }
+          if (snapLog !== undefined && snapLog.length > 0) {
+            setLiveActivityLog(snapLog.slice(-MAX_ACTIVITY_LOG_ITEMS));
+          }
+          if (typeof snapCostUsd === 'number') {
+            setLiveCostUsd((prev) => Math.max(prev, snapCostUsd));
+          }
+
+          setActiveCampaign((prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              active_node: snapActiveNode ?? prev.active_node,
+              last_completed_node: snapLastDone ?? prev.last_completed_node,
+              x_search_degraded: snapDegraded ?? prev.x_search_degraded,
+              cost:
+                typeof snapCostUsd === 'number'
+                  ? {
+                      total_usd: snapCostUsd,
+                      cap_usd: prev.cost?.cap_usd ?? prev.config?.budget_cap_usd ?? 5.0,
+                      call_count: prev.cost?.call_count,
+                      by_modality: prev.cost?.by_modality,
+                    }
+                  : prev.cost,
+            };
+          });
+
+          // If backend already transitioned away from 'running' before WS attached, hydrate once!
+          if (snapStatus && snapStatus !== 'running') {
+            void loadCampaign(activeThreadId, true);
+            void refreshCampaignList();
+          }
+          return;
+        }
+
+        if (evt.type === 'thinking_delta') {
+          const delta =
+            typeof evt.delta === 'string'
+              ? evt.delta
+              : typeof data?.delta === 'string'
+                ? data.delta
+                : '';
+          const nextNode = typeof evt.node === 'string' && evt.node ? evt.node : null;
+          const switchedNode =
+            nextNode !== null &&
+            thinkingNodeRef.current !== null &&
+            thinkingNodeRef.current !== nextNode;
+          if (nextNode !== null) {
+            thinkingNodeRef.current = nextNode;
+          }
+          if (delta) {
+            setLiveThinking((prev) =>
+              ((switchedNode ? '' : prev) + delta).slice(-MAX_LIVE_THINKING_CHARS),
+            );
+          }
+          if (nextNode) {
+            setActiveCampaign((prev) =>
+              prev && prev.active_node !== nextNode ? { ...prev, active_node: nextNode } : prev,
+            );
+          }
+          return;
+        }
+
+        if (evt.type === 'token_delta') {
+          return;
+        }
+
+        if (LIVE_ACTIVITY_TYPES.has(evt.type)) {
+          const item = extractActivityItem(evt);
+          setLiveActivityLog((prev) => [...prev.slice(-(MAX_ACTIVITY_LOG_ITEMS - 1)), item]);
+
+          const isDegraded =
+            item.meta?.x_search_degraded === true || data?.x_search_degraded === true;
+          const callCost =
+            typeof item.meta?.cost_usd === 'number' && item.meta.cost_usd > 0
+              ? item.meta.cost_usd
+              : null;
+
+          if (callCost !== null && evt.type === 'llm_done') {
+            setLiveCostUsd((prev) => Number((prev + callCost).toFixed(6)));
+          }
+
+          if (isDegraded || (item.node && item.node !== 'supervisor')) {
+            setActiveCampaign((prev) => {
+              if (!prev) return prev;
+              return {
+                ...prev,
+                active_node:
+                  item.node && item.node !== 'supervisor' ? item.node : prev.active_node,
+                x_search_degraded: isDegraded ? true : prev.x_search_degraded,
+              };
+            });
+          }
+          return;
+        }
+
         if (evt.type === 'node_start' && evt.node) {
+          const startedNode = evt.node;
+          if (startedNode.toLowerCase() !== 'supervisor') {
+            thinkingNodeRef.current = startedNode;
+            setLiveThinking('');
+          }
           setActiveCampaign((prev) =>
             prev
               ? {
                   ...prev,
-                  active_node: evt.node ?? prev.active_node,
+                  active_node: startedNode,
                   pipeline_events: [
                     ...(prev.pipeline_events ?? []),
                     {
                       type: evt.type,
-                      node: evt.node,
+                      node: startedNode,
                       message: evt.message,
                       timestamp: evt.timestamp || new Date().toISOString(),
                     },
@@ -374,43 +617,81 @@ export default function App() {
                 }
               : prev,
           );
-        } else if (evt.type === 'cost_tick') {
+          return;
+        }
+
+        if (evt.type === 'cost_tick') {
           const tickGlobal =
             evt.global_spend_usd ??
-            (typeof (evt.data as Record<string, unknown> | undefined)?.global_spend_usd === 'number'
-              ? ((evt.data as Record<string, unknown>).global_spend_usd as number)
-              : undefined);
+            (typeof data?.global_spend_usd === 'number' ? data.global_spend_usd : undefined);
+          const tickCampaign =
+            evt.cost_usd ?? (typeof data?.cost_usd === 'number' ? data.cost_usd : undefined);
           if (typeof tickGlobal === 'number') {
             setGlobalSpendUsd(tickGlobal);
           }
-        } else if (
-          evt.type === 'node_end' ||
-          evt.type === 'state_update' ||
-          evt.type === 'interrupt' ||
-          evt.type === 'done' ||
-          evt.type === 'error'
-        ) {
-          void loadCampaign(activeThreadId, evt.type === 'interrupt' || evt.type === 'done');
+          if (typeof tickCampaign === 'number') {
+            setLiveCostUsd(tickCampaign);
+          }
+          return;
+        }
+
+        if (evt.type === 'node_end') {
+          const finishedNode = evt.node ?? undefined;
+          setActiveCampaign((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  last_completed_node:
+                    finishedNode && finishedNode.toLowerCase() !== 'supervisor'
+                      ? finishedNode
+                      : prev.last_completed_node,
+                  pipeline_events: [
+                    ...(prev.pipeline_events ?? []),
+                    {
+                      type: evt.type,
+                      node: finishedNode,
+                      message: evt.message,
+                      timestamp: evt.timestamp || new Date().toISOString(),
+                    },
+                  ],
+                }
+              : prev,
+          );
+          if (finishedNode && finishedNode.toLowerCase() !== 'supervisor') {
+            void loadCampaign(activeThreadId, false);
+          }
+          return;
+        }
+
+        if (evt.type === 'interrupt' || evt.type === 'done' || evt.type === 'error') {
+          void loadCampaign(activeThreadId, true);
           void refreshCampaignList();
           if (evt.type === 'error' && evt.error) {
             pushToast('error', evt.error);
           }
         }
       },
-      onError: startPolling,
-      onClose: startPolling,
+      onError: () => {
+        if (disposed) return;
+        isWsOpen = false;
+        setWsConnected(false);
+        startFallbackPolling();
+      },
+      onClose: () => {
+        if (disposed) return;
+        isWsOpen = false;
+        setWsConnected(false);
+        startFallbackPolling();
+      },
     });
 
-    // Backup safety poll in case backend completes before WS attaches
-    const safetyPoll = window.setInterval(() => {
-      void loadCampaign(activeThreadId, false);
-      void refreshCampaignList();
-    }, 4000);
-
     return () => {
+      disposed = true;
+      isWsOpen = false;
+      setWsConnected(false);
+      if (connectGraceTimer !== null) window.clearTimeout(connectGraceTimer);
+      clearFallbackPolling();
       disconnect();
-      if (pollId !== null) window.clearInterval(pollId);
-      window.clearInterval(safetyPoll);
     };
   }, [activeThreadId, activeCampaign?.status, loadCampaign, refreshCampaignList, pushToast]);
 
@@ -483,6 +764,9 @@ export default function App() {
       setPolishTargetIndex(null);
       setWorkspaceMode('composer');
       setShowAnglePicker(false);
+      setLiveThinking('');
+      setLiveActivityLog([]);
+      setLiveCostUsd(0);
       void loadCampaign(threadId, true);
     },
     [activeThreadId, flushThreadSave, loadCampaign],
@@ -502,6 +786,9 @@ export default function App() {
     setShowAnglePicker(false);
     setWorkspaceMode('composer');
     setLaunchError(null);
+    setLiveThinking('');
+    setLiveActivityLog([]);
+    setLiveCostUsd(0);
   }, [activeThreadId, flushThreadSave]);
 
   const handleLaunch = useCallback(
@@ -517,6 +804,10 @@ export default function App() {
           video_model: payload.video_model ?? modelPrefs.video_model,
           thinking_level: payload.thinking_level ?? modelPrefs.thinking_level,
         });
+        setLiveThinking('');
+        setLiveActivityLog([]);
+        setLiveCostUsd(0);
+        setRunStartedAtMs(Date.now());
         setActiveThreadId(created.thread_id);
         setWorkspaceMode('composer');
         setShowAnglePicker(false);
@@ -532,6 +823,35 @@ export default function App() {
     [loadCampaign, modelPrefs, refreshCampaignList],
   );
 
+  const handleResumeCampaign = useCallback(
+    async (payload: ResumeCampaignRequest) => {
+      if (!activeThreadId) return;
+      setResuming(true);
+      try {
+        const updated = await api.resumeCampaign(activeThreadId, payload);
+        setActiveCampaign(updated);
+        syncLocalPostsFromCampaign(updated, true);
+        setLiveThinking(updated.live_thinking ?? '');
+        setLiveActivityLog(updated.activity_log ?? []);
+        setLiveCostUsd(updated.cost?.total_usd ?? 0);
+        if (updated.status === 'running') {
+          setRunStartedAtMs(Date.now());
+          setShowAnglePicker(false);
+          setWorkspaceMode('composer');
+        } else if (updated.status === 'awaiting_topic') {
+          setShowAnglePicker(true);
+        }
+        void refreshCampaignList();
+      } catch (err) {
+        const msg = err instanceof ApiError ? err.message : 'Could not resume campaign';
+        pushToast('error', msg);
+      } finally {
+        setResuming(false);
+      }
+    },
+    [activeThreadId, pushToast, refreshCampaignList, syncLocalPostsFromCampaign],
+  );
+
   const handleSelectAngle = useCallback(
     async (payload: { index: number; custom_title?: string; custom_angle?: string }) => {
       if (!activeThreadId) return;
@@ -540,6 +860,11 @@ export default function App() {
         const updated = await api.selectTopic(activeThreadId, payload);
         setActiveCampaign(updated);
         syncLocalPostsFromCampaign(updated, true);
+        if (updated.status === 'running') {
+          setLiveThinking(updated.live_thinking ?? '');
+          setLiveActivityLog(updated.activity_log ?? []);
+          setRunStartedAtMs(Date.now());
+        }
         setShowAnglePicker(false);
         void refreshCampaignList();
       } catch (err) {
@@ -645,14 +970,17 @@ export default function App() {
         const resp = await api.regenerateMedia(activeThreadId, {
           asset_id: asset.asset_id,
           kind: asset.kind,
-          prompt: asset.prompt || activeCampaign?.selected_topic?.title || activeCampaign?.demand || '',
+          prompt:
+            asset.prompt || activeCampaign?.selected_topic?.title || activeCampaign?.demand || '',
           aspect_ratio: asset.aspect_ratio || '16:9',
           style: asset.style || 'Editorial',
           attached_tweet_index: asset.attached_tweet_index ?? 0,
           provider: modelPrefs.provider,
           model: asset.kind === 'video' ? modelPrefs.video_model : modelPrefs.image_model,
           thinking_level: modelPrefs.thinking_level,
-          ...(asset.kind === 'video' ? { resolution: '720p' as VideoResolution, duration_s: 4 } : {}),
+          ...(asset.kind === 'video'
+            ? { resolution: '720p' as VideoResolution, duration_s: 4 }
+            : {}),
         });
         setActiveCampaign((prev) =>
           prev
@@ -751,7 +1079,6 @@ export default function App() {
           await flushThreadSave(activeThreadId, latestPostsRef.current);
         }
 
-        // If campaign is paused at review checkpoint, submit deliberate human approval first
         if (activeCampaign.status === 'awaiting_review' && !activeCampaign.human_approved) {
           const approved = await api.submitReview(activeThreadId, {
             decision: 'approve',
@@ -816,9 +1143,12 @@ export default function App() {
     Boolean(activeCampaign) &&
     (activeCampaign?.status === 'awaiting_topic' || showAnglePicker);
 
+  const isRunning = activeCampaign?.status === 'running';
+  const resumable = isResumableCampaign(activeCampaign);
+
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[var(--surface-canvas)] text-[var(--text-primary)]">
-      {/* Minimal Top Utility Bar (52px) */}
+      {/* Minimal Obsidian & Gold Top Utility Bar (52px, Dark-Only) */}
       <TopBar
         activeCampaign={activeCampaign}
         health={health}
@@ -837,8 +1167,6 @@ export default function App() {
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
         globalSpendUsd={globalSpendUsd}
         globalCapUsd={globalCapUsd}
-        darkMode={darkMode}
-        onToggleTheme={() => setDarkMode((v) => !v)}
       />
 
       {/* Main Workspace Shell */}
@@ -882,6 +1210,23 @@ export default function App() {
                   : undefined
               }
             />
+          ) : isRunning ? (
+            <LiveActivityFeed
+              campaign={activeCampaign}
+              liveThinking={liveThinking}
+              activityLog={liveActivityLog}
+              wsConnected={wsConnected}
+              liveCostUsd={liveCostUsd}
+              runStartedAtMs={runStartedAtMs}
+              posts={posts}
+            />
+          ) : resumable && posts.length === 0 ? (
+            <ResumeBanner
+              campaign={activeCampaign}
+              modelPrefs={modelPrefs}
+              resuming={resuming}
+              onResume={handleResumeCampaign}
+            />
           ) : workspaceMode === 'storyboard' ? (
             <StoryboardCanvas
               campaign={activeCampaign}
@@ -905,6 +1250,17 @@ export default function App() {
                 posts={posts}
                 saveState={saveState}
                 regeneratingAssetId={regeneratingAssetId}
+                resumeBanner={
+                  resumable ? (
+                    <ResumeBanner
+                      campaign={activeCampaign}
+                      modelPrefs={modelPrefs}
+                      resuming={resuming}
+                      compact
+                      onResume={handleResumeCampaign}
+                    />
+                  ) : undefined
+                }
                 onUpdatePost={handleUpdatePost}
                 onAddPost={handleAddPost}
                 onRemovePost={handleRemovePost}
@@ -952,6 +1308,8 @@ export default function App() {
         openDrawer={openDrawer}
         onClose={() => setOpenDrawer(null)}
         campaign={activeCampaign}
+        liveThinking={liveThinking}
+        liveActivityLog={liveActivityLog}
         budget={budget}
         loadingBudget={loadingBudget}
       />
@@ -978,9 +1336,9 @@ export default function App() {
               data-testid={`toast-${toast.kind}`}
               className={`pointer-events-auto flex items-center gap-3 rounded-full border px-4 py-2 text-[12.5px] font-medium shadow-lg backdrop-blur-md ${
                 toast.kind === 'error'
-                  ? 'border-rose-500/40 bg-rose-950/90 text-rose-200'
+                  ? 'border-[#FB7185]/40 bg-[#1F0D12]/95 text-[#FDA4AF]'
                   : toast.kind === 'success'
-                    ? 'border-emerald-500/40 bg-zinc-900/95 text-emerald-300'
+                    ? 'border-[#D4AF37]/35 bg-[#15151B]/95 text-[#E8C96D]'
                     : 'border-[var(--border-strong)] bg-[var(--surface-panel)]/95 text-[var(--text-primary)]'
               }`}
             >

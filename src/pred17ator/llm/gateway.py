@@ -39,6 +39,12 @@ from pred17ator.llm._gateway_types import (
     LLMRequest,
     LLMResponse,
     ReasoningEffort,
+    StreamDeltaBuffer,
+    build_streamed_response,
+    extract_thinking_delta,
+    extract_usage_cost_from_chunk,
+    is_async_stream,
+    is_streaming_unsupported_error,
     map_finish_reason,
     strip_thinking_tags,
     validate_structured_output,
@@ -46,6 +52,11 @@ from pred17ator.llm._gateway_types import (
 from pred17ator.llm.catalog import (
     resolve_effective_thinking_level,
     strip_model_prefixes,
+)
+from pred17ator.models.activity import (
+    current_activity_node,
+    emit_activity,
+    has_activity_listener,
 )
 from pred17ator.models.base import CostBreakdown, ModelId, StrictModel
 from pred17ator.models.errors import BudgetExceededError, ErrorEnvelope, LLMError
@@ -195,6 +206,10 @@ def _extract_openrouter_cost(response: Any) -> float | None:  # noqa: ANN401
     usage = getattr(response, "usage", None)
     if usage is not None:
         raw = usage.get("cost") if isinstance(usage, dict) else getattr(usage, "cost", None)
+        if raw is None and not isinstance(usage, dict):
+            extra = getattr(usage, "model_extra", None)
+            if isinstance(extra, dict):
+                raw = extra.get("cost")
         cost = _as_real_number(raw)
         if cost is not None:
             return cost
@@ -444,6 +459,23 @@ class LLMGateway:
                 if is_validation and attempts < max_validation_retries:
                     attempts += 1
                     wasted_cost_usd += getattr(exc, "cost_usd", 0.0) or 0.0
+                    agent_tag = current.tags[0] if current.tags else "unknown"
+                    resolved_node = current_activity_node() or (
+                        agent_tag if agent_tag != "unknown" else None
+                    )
+                    emit_activity(
+                        "retry_notice",
+                        f"Retrying structured output ({attempts}/{max_validation_retries})",
+                        node=resolved_node,
+                        detail=_clean_validation_error(exc.envelope.message, max_chars=240),
+                        meta={
+                            "model": model,
+                            "attempt": attempts,
+                            "max_retries": max_validation_retries,
+                            "reason": "validation_failed",
+                            "agent": agent_tag,
+                        },
+                    )
                     corrective = {
                         "role": "user",
                         "content": _build_corrective_retry_content(
@@ -461,39 +493,22 @@ class LLMGateway:
 
     # -- LiteLLM call --------------------------------------------------------
 
-    async def _call_litellm(  # noqa: PLR0912
+    def _build_litellm_kwargs(  # noqa: PLR0912
         self,
         *,
         model: ModelId,
+        active_provider: LLMProvider,
+        litellm_model: str,
+        effective_effort: str | None,
         messages: list[dict[str, str]],
         temperature: float,
         max_tokens: int,
         timeout_s: float,
         tags: list[str],
-        response_schema_name: str | None = None,
-        seed: int | None = None,
-        json_mode: bool = False,
-        reasoning_effort: str | None = None,
-        provider: LLMProvider | None = None,
-    ) -> tuple[Any, float, int, int, int]:
-        """Call ``litellm.acompletion()`` with pre-flight budget guard.
-
-        Returns:
-            Tuple of ``(response, cost_usd, prompt_tokens, completion_tokens, latency_ms)``.
-        """
-        # Iron-clad pre-flight budget check before every API call.
-        self._preflight_budget_check()
-
-        active_provider: LLMProvider = provider or self.provider
-        litellm_model = _normalize_litellm_model(model, active_provider)
-        requested_effort = reasoning_effort if reasoning_effort is not None else self.thinking_level
-        effective_effort = resolve_effective_thinking_level(
-            model,
-            requested_effort,
-            provider=active_provider,
-        )
-
-        # Auto-bump max_tokens & timeout so thinking tokens never starve JSON output.
+        seed: int | None,
+        json_mode: bool,
+    ) -> dict[str, Any]:
+        """Build provider-aware LiteLLM completion kwargs with thinking token/timeout floors."""
         effective_max_tokens = max_tokens
         effective_timeout_s = timeout_s
         if effective_effort in {"xhigh", "max"}:
@@ -540,10 +555,99 @@ class LLMGateway:
             kwargs["response_format"] = {"type": "json_object"}
         if seed is not None:
             kwargs["seed"] = seed
+        return kwargs
+
+    async def _call_litellm(
+        self,
+        *,
+        model: ModelId,
+        messages: list[dict[str, str]],
+        temperature: float,
+        max_tokens: int,
+        timeout_s: float,
+        tags: list[str],
+        response_schema_name: str | None = None,
+        seed: int | None = None,
+        json_mode: bool = False,
+        reasoning_effort: str | None = None,
+        provider: LLMProvider | None = None,
+    ) -> tuple[Any, float, int, int, int]:
+        """Call ``litellm.acompletion()`` with pre-flight budget guard.
+
+        Returns:
+            Tuple of ``(response, cost_usd, prompt_tokens, completion_tokens, latency_ms)``.
+        """
+        # Iron-clad pre-flight budget check before every API call.
+        self._preflight_budget_check()
+
+        active_provider: LLMProvider = provider or self.provider
+        litellm_model = _normalize_litellm_model(model, active_provider)
+        requested_effort = reasoning_effort if reasoning_effort is not None else self.thinking_level
+        effective_effort = resolve_effective_thinking_level(
+            model,
+            requested_effort,
+            provider=active_provider,
+        )
+        kwargs = self._build_litellm_kwargs(
+            model=model,
+            active_provider=active_provider,
+            litellm_model=litellm_model,
+            effective_effort=effective_effort,
+            messages=messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            timeout_s=timeout_s,
+            tags=tags,
+            seed=seed,
+            json_mode=json_mode,
+        )
+
+        agent_tag = tags[0] if tags else "unknown"
+        resolved_node = current_activity_node() or (agent_tag if agent_tag != "unknown" else None)
+        want_stream = has_activity_listener()
+
+        emit_activity(
+            "llm_start",
+            f"Calling {model}",
+            node=resolved_node,
+            detail=f"{active_provider} · thinking={effective_effort or 'none'}",
+            meta={
+                "model": model,
+                "provider": active_provider,
+                "thinking_level": effective_effort or "none",
+                "agent": agent_tag,
+            },
+        )
 
         t0 = time.monotonic()
+        did_stream = False
         try:
-            response = await litellm.acompletion(**kwargs)
+            raw_response = await self._dispatch_litellm(
+                kwargs=kwargs,
+                want_stream=want_stream,
+                model=model,
+                provider=active_provider,
+            )
+            if is_async_stream(raw_response):
+                did_stream = True
+                response = await self._consume_stream(
+                    raw_response,
+                    model=model,
+                    litellm_model=litellm_model,
+                    provider=active_provider,
+                    agent=agent_tag,
+                    node=resolved_node,
+                )
+            else:
+                response = raw_response
+                if want_stream:
+                    self._emit_non_stream_thinking(
+                        response,
+                        model=model,
+                        provider=active_provider,
+                        agent=agent_tag,
+                        node=resolved_node,
+                    )
         except Exception as exc:
             code = classify_litellm_error(exc)
             retryable = code not in {
@@ -562,14 +666,187 @@ class LLMGateway:
             ) from exc
 
         latency_ms = int((time.monotonic() - t0) * 1000)
-        prompt_tokens, completion_tokens, _reasoning_tokens = _extract_usage_tokens(response)
+        prompt_tokens, completion_tokens, reasoning_tokens = _extract_usage_tokens(response)
         cost_usd = self._extract_cost_usd(
             response=response,
             model=model,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
         )
+        emit_activity(
+            "llm_done",
+            f"Completed {model}",
+            node=resolved_node,
+            detail=f"{prompt_tokens + completion_tokens:,} tok · {latency_ms}ms · ${cost_usd:.4f}",
+            meta={
+                "model": model,
+                "provider": active_provider,
+                "agent": agent_tag,
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "reasoning_tokens": reasoning_tokens,
+                "latency_ms": latency_ms,
+                "cost_usd": cost_usd,
+                "streamed": did_stream,
+            },
+        )
         return response, cost_usd, prompt_tokens, completion_tokens, latency_ms
+
+    @staticmethod
+    async def _dispatch_litellm(
+        *,
+        kwargs: dict[str, Any],
+        want_stream: bool,
+        model: ModelId,
+        provider: LLMProvider,
+    ) -> Any:  # noqa: ANN401
+        """Invoke ``litellm.acompletion``, falling back to non-streaming if unsupported."""
+        if not want_stream:
+            return await litellm.acompletion(**kwargs)
+        stream_kwargs = {
+            **kwargs,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        try:
+            return await litellm.acompletion(**stream_kwargs)
+        except Exception as stream_exc:
+            if is_streaming_unsupported_error(stream_exc):
+                logger.debug(
+                    "llm_streaming_unsupported_fallback",
+                    model=model,
+                    provider=provider,
+                    error=str(stream_exc)[:200],
+                )
+                return await litellm.acompletion(**kwargs)
+            raise
+
+    @staticmethod
+    def _emit_non_stream_thinking(
+        response: Any,  # noqa: ANN401
+        *,
+        model: str,
+        provider: LLMProvider,
+        agent: str,
+        node: str | None,
+    ) -> None:
+        """Emit a single ``thinking_delta`` if a non-streamed response carries reasoning text."""
+        choices = getattr(response, "choices", None)
+        if not isinstance(choices, list) or not choices:
+            return
+        msg = getattr(choices[0], "message", None)
+        thinking = extract_thinking_delta(msg)
+        if thinking:
+            emit_activity(
+                "thinking_delta",
+                f"{agent} thinking",
+                node=node,
+                delta=thinking,
+                meta={"model": model, "provider": provider, "agent": agent},
+            )
+
+    @staticmethod
+    async def _consume_stream(
+        stream: Any,  # noqa: ANN401
+        *,
+        model: str,
+        litellm_model: str,
+        provider: LLMProvider,
+        agent: str,
+        node: str | None,
+    ) -> Any:  # noqa: ANN401
+        """Consume a LiteLLM async stream, emitting throttled thinking & token deltas."""
+        meta = {"model": model, "provider": provider, "agent": agent}
+        thinking_buf = StreamDeltaBuffer(
+            kind="thinking_delta",
+            title=f"{agent} thinking",
+            node=node,
+            meta=meta,
+        )
+        token_buf = StreamDeltaBuffer(
+            kind="token_delta",
+            title=f"{agent} generating",
+            node=node,
+            meta=meta,
+        )
+
+        content_parts: list[str] = []
+        thinking_parts: list[str] = []
+        finish_reason = ""
+        final_usage: Any = None
+        final_model = litellm_model
+        hidden_params: dict[str, Any] = {}
+
+        try:
+            async for chunk in stream:
+                chunk_model = (
+                    chunk.get("model") if isinstance(chunk, dict) else getattr(chunk, "model", None)
+                )
+                if isinstance(chunk_model, str) and chunk_model:
+                    final_model = chunk_model
+
+                chunk_usage = (
+                    chunk.get("usage") if isinstance(chunk, dict) else getattr(chunk, "usage", None)
+                )
+                if chunk_usage is not None:
+                    final_usage = chunk_usage
+
+                chunk_cost = extract_usage_cost_from_chunk(chunk)
+                if chunk_cost is not None:
+                    hidden_params["response_cost"] = chunk_cost
+
+                choices = (
+                    chunk.get("choices")
+                    if isinstance(chunk, dict)
+                    else getattr(chunk, "choices", None)
+                )
+                if not isinstance(choices, list) or not choices:
+                    continue
+
+                choice = choices[0]
+                fr = (
+                    choice.get("finish_reason")
+                    if isinstance(choice, dict)
+                    else getattr(choice, "finish_reason", None)
+                )
+                if isinstance(fr, str) and fr:
+                    finish_reason = fr
+
+                delta = (
+                    choice.get("delta")
+                    if isinstance(choice, dict)
+                    else getattr(choice, "delta", None)
+                )
+                if delta is None:
+                    continue
+
+                thought = extract_thinking_delta(delta)
+                if thought:
+                    thinking_parts.append(thought)
+                    thinking_buf.push(thought)
+
+                text = (
+                    delta.get("content")
+                    if isinstance(delta, dict)
+                    else getattr(delta, "content", None)
+                )
+                if isinstance(text, str) and text:
+                    # Flush any remaining reasoning text cleanly before content begins.
+                    thinking_buf.flush()
+                    content_parts.append(text)
+                    token_buf.push(text)
+        finally:
+            thinking_buf.flush()
+            token_buf.flush()
+
+        return build_streamed_response(
+            content="".join(content_parts),
+            reasoning_content="".join(thinking_parts),
+            finish_reason=finish_reason or "stop",
+            model=final_model,
+            usage=final_usage,
+            hidden_params=hidden_params,
+        )
 
     @staticmethod
     def _extract_cost_usd(

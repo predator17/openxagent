@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 import json
+import time
+from types import SimpleNamespace
 from typing import Any, Literal
 
 from pydantic import Field, ValidationError
@@ -22,18 +24,28 @@ from pred17ator.llm._json_fixer import (
     parse_llm_json,
     strip_thinking_tags,
 )
+from pred17ator.models.activity import emit_activity
 from pred17ator.models.base import CostBreakdown, ModelId, StrictModel
 from pred17ator.models.errors import ErrorEnvelope, LLMError
 
 LLMProvider = Literal["openrouter", "gemini"]
 ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
+_STREAM_FLUSH_CHARS = 60
+_STREAM_FLUSH_INTERVAL_S = 0.10
+
 __all__ = [
     "LLMProvider",
     "LLMRequest",
     "LLMResponse",
     "ReasoningEffort",
+    "StreamDeltaBuffer",
+    "build_streamed_response",
     "extract_and_fix_json",
+    "extract_thinking_delta",
+    "extract_usage_cost_from_chunk",
+    "is_async_stream",
+    "is_streaming_unsupported_error",
     "map_finish_reason",
     "parse_llm_json",
     "strip_thinking_tags",
@@ -198,3 +210,191 @@ def validate_structured_output(
         raise err from exc
 
     return instance.model_dump()
+
+
+# ---------------------------------------------------------------------------
+# Streaming helpers (thinking & content delta extraction + throttling)
+# ---------------------------------------------------------------------------
+
+
+def _get_field(obj: Any, key: str) -> Any:  # noqa: ANN401
+    """Safely read attribute or mapping key *key* from *obj*."""
+    if obj is None:
+        return None
+    if isinstance(obj, dict):
+        return obj.get(key)
+    return getattr(obj, key, None)
+
+
+def _extract_reasoning_details_text(details: Any) -> str:  # noqa: ANN401
+    """Concatenate text/summary items from OpenRouter ``reasoning_details`` list."""
+    if not isinstance(details, list):
+        return ""
+    parts: list[str] = []
+    for item in details:
+        if isinstance(item, str) and item:
+            parts.append(item)
+            continue
+        if isinstance(item, dict) or hasattr(item, "text") or hasattr(item, "summary"):
+            for field_name in ("text", "summary", "content"):
+                val = _get_field(item, field_name)
+                if isinstance(val, str) and val:
+                    parts.append(val)
+                    break
+    return "".join(parts)
+
+
+def extract_thinking_delta(delta: Any) -> str:  # noqa: ANN401
+    """Extract incremental reasoning/thinking text from a stream delta or message.
+
+    Checks ``reasoning_content``, ``reasoning``, ``reasoning_details`` (text /
+    summary items), and ``provider_specific_fields`` in priority order,
+    returning the first non-empty string so mirrored fields never duplicate.
+    """
+    if delta is None:
+        return ""
+    for field_name in ("reasoning_content", "reasoning"):
+        val = _get_field(delta, field_name)
+        if isinstance(val, str) and val:
+            return val
+
+    details_text = _extract_reasoning_details_text(_get_field(delta, "reasoning_details"))
+    if details_text:
+        return details_text
+
+    provider_fields = _get_field(delta, "provider_specific_fields")
+    if isinstance(provider_fields, dict):
+        for field_name in ("reasoning_content", "reasoning"):
+            val = provider_fields.get(field_name)
+            if isinstance(val, str) and val:
+                return val
+        nested_details = _extract_reasoning_details_text(provider_fields.get("reasoning_details"))
+        if nested_details:
+            return nested_details
+
+    return ""
+
+
+def is_async_stream(obj: Any) -> bool:  # noqa: ANN401
+    """Return ``True`` for genuine async iterators, excluding mocked ModelResponses."""
+    if obj is None or isinstance(obj, (dict, list, str, bytes)):
+        return False
+    # Non-streaming ModelResponse instances (real or MagicMock) expose a choices list.
+    if isinstance(getattr(obj, "choices", None), list):
+        return False
+    return hasattr(obj, "__aiter__")
+
+
+def is_streaming_unsupported_error(exc: Exception) -> bool:
+    """Detect provider errors indicating ``stream=True`` / ``stream_options`` is unsupported."""
+    cls_name = type(exc).__name__.lower()
+    msg = str(exc).lower()
+    if "unsupportedparams" in cls_name:
+        return True
+    if isinstance(exc, NotImplementedError) and "stream" in msg:
+        return True
+    mentions_stream = "stream_options" in msg or "stream" in msg
+    unsupported_hint = any(
+        hint in msg
+        for hint in (
+            "unsupported",
+            "not supported",
+            "does not support",
+            "unrecognized",
+            "unknown field",
+            "unknown parameter",
+            "additional properties",
+            "invalid_argument",
+        )
+    )
+    return mentions_stream and unsupported_hint
+
+
+def extract_usage_cost_from_chunk(chunk: Any) -> float | None:  # noqa: ANN401
+    """Read ``_hidden_params['response_cost']`` from a stream chunk if present."""
+    hidden = getattr(chunk, "_hidden_params", None)
+    if isinstance(hidden, dict):
+        raw = hidden.get("response_cost")
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool) and float(raw) > 0.0:
+            return float(raw)
+    return None
+
+
+def build_streamed_response(
+    *,
+    content: str,
+    reasoning_content: str,
+    finish_reason: str,
+    model: str,
+    usage: Any,  # noqa: ANN401
+    hidden_params: dict[str, Any],
+) -> SimpleNamespace:
+    """Synthesise a LiteLLM-compatible response object from consumed stream chunks."""
+    message = SimpleNamespace(
+        content=content,
+        reasoning_content=reasoning_content or None,
+    )
+    choice = SimpleNamespace(
+        message=message,
+        finish_reason=finish_reason or "stop",
+    )
+    return SimpleNamespace(
+        choices=[choice],
+        model=model,
+        usage=usage,
+        _hidden_params=hidden_params,
+    )
+
+
+class StreamDeltaBuffer:
+    """Throttles streamed text deltas, flushing every ~60 chars or ~100ms."""
+
+    def __init__(
+        self,
+        *,
+        kind: Literal["thinking_delta", "token_delta"],
+        title: str,
+        node: str | None,
+        meta: dict[str, Any],
+        char_threshold: int = _STREAM_FLUSH_CHARS,
+        interval_s: float = _STREAM_FLUSH_INTERVAL_S,
+    ) -> None:
+        """Initialise the throttle buffer."""
+        self._kind = kind
+        self._title = title
+        self._node = node
+        self._meta = meta
+        self._char_threshold = char_threshold
+        self._interval_s = interval_s
+        self._parts: list[str] = []
+        self._buffered_chars = 0
+        self._last_flush = time.monotonic()
+
+    def push(self, text: str) -> None:
+        """Append *text* and emit a throttled event once a flush threshold is hit."""
+        if not text:
+            return
+        self._parts.append(text)
+        self._buffered_chars += len(text)
+        now = time.monotonic()
+        if (
+            self._buffered_chars >= self._char_threshold
+            or (now - self._last_flush) >= self._interval_s
+        ):
+            self.flush()
+
+    def flush(self) -> None:
+        """Emit any remaining buffered text immediately."""
+        if not self._parts:
+            return
+        delta = "".join(self._parts)
+        self._parts.clear()
+        self._buffered_chars = 0
+        self._last_flush = time.monotonic()
+        emit_activity(
+            self._kind,
+            self._title,
+            node=self._node,
+            delta=delta,
+            meta=self._meta,
+        )

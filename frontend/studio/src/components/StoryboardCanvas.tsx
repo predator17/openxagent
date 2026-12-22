@@ -126,14 +126,12 @@ export function StoryboardCanvas({
   const overLimit = posts.some((p) => p.length > 280);
   const safetyBlocked = campaign.safety?.recommended_action === 'block';
   const videoEstimateUsd = estimateOmniVideoUsd(durationS, resolution);
-  const videoModelLabel =
-    modelPrefs.video_model.includes('omni-1.2-flash')
-      ? 'Google Omni 1.2 Flash'
-      : formatShortModelName(modelPrefs.video_model);
-  const imageModelLabel =
-    modelPrefs.image_model.includes('nano-banana-3')
-      ? 'Google Nano Banana 3'
-      : formatShortModelName(modelPrefs.image_model);
+  const videoModelLabel = modelPrefs.video_model.includes('omni-1.2-flash')
+    ? 'Google Omni 1.2 Flash'
+    : formatShortModelName(modelPrefs.video_model);
+  const imageModelLabel = modelPrefs.image_model.includes('nano-banana-3')
+    ? 'Google Nano Banana 3'
+    : formatShortModelName(modelPrefs.image_model);
 
   return (
     <div
@@ -146,8 +144,8 @@ export function StoryboardCanvas({
         <div className="relative flex min-h-[300px] items-center justify-center overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[#050507] sm:min-h-[360px]">
           {regenerating ? (
             <div className="flex flex-col items-center gap-3 text-center">
-              <Loader2 className="h-7 w-7 animate-spin text-[#1D9BF0]" />
-              <p className="text-[13.5px] font-medium text-zinc-200">
+              <Loader2 className="h-7 w-7 animate-spin text-[#D4AF37]" />
+              <p className="text-[13.5px] font-medium text-[#F6F4EF]">
                 {kind === 'video'
                   ? `Rendering ${durationS}s ${resolution} clip with ${videoModelLabel}…`
                   : `Generating visual with ${imageModelLabel}…`}
@@ -170,20 +168,20 @@ export function StoryboardCanvas({
               />
             )
           ) : (
-            <div className="flex flex-col items-center gap-2 px-6 text-center text-zinc-400">
+            <div className="flex flex-col items-center gap-2 px-6 text-center text-[#A39E93]">
               {kind === 'video' ? (
-                <Film className="h-8 w-8 opacity-60" />
+                <Film className="h-8 w-8 text-[#D4AF37]/70" />
               ) : (
-                <ImageIcon className="h-8 w-8 opacity-60" />
+                <ImageIcon className="h-8 w-8 text-[#D4AF37]/70" />
               )}
-              <p className="text-[13.5px] font-medium text-zinc-200">
+              <p className="text-[13.5px] font-medium text-[#F6F4EF]">
                 {creatingNew
                   ? kind === 'video'
                     ? `New ${durationS}s ${videoModelLabel} video`
                     : `New ${imageModelLabel} image`
                   : 'No visuals yet'}
               </p>
-              <p className="max-w-sm text-[12px] text-zinc-500">
+              <p className="max-w-sm text-[12px] text-[#6E6A61]">
                 Tune the prompt, aspect ratio, and style preset below to generate media for your X
                 thread.
               </p>
@@ -193,12 +191,12 @@ export function StoryboardCanvas({
           {/* Subtle Model Tag */}
           {!creatingNew && activeAsset && (
             <div className="absolute top-3 left-3 flex items-center gap-1.5">
-              <span className="rounded-full bg-black/70 px-2.5 py-1 text-[11px] font-medium text-zinc-200 backdrop-blur-sm">
+              <span className="rounded-full border border-[#D4AF37]/25 bg-[#08080A]/80 px-2.5 py-1 text-[11px] font-medium text-[#F6F4EF] backdrop-blur-sm">
                 {activeAsset.kind === 'video' ? `${videoModelLabel} · MP4` : 'Nano Banana 3'}
                 {activeAsset.duration_s ? ` · ${activeAsset.duration_s}s` : ''}
               </span>
               {activeAsset.kind === 'video' && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2 py-1 text-[10.5px] font-medium text-emerald-300 backdrop-blur-sm">
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#34D399]/18 px-2 py-1 text-[10.5px] font-medium text-[#34D399] backdrop-blur-sm">
                   <Volume2 className="h-3 w-3" />
                   Native Audio
                 </span>
@@ -223,19 +221,19 @@ export function StoryboardCanvas({
                 aria-label={`Select visual ${idx + 1}`}
                 className={`relative h-14 w-20 overflow-hidden rounded-xl border transition-all ${
                   selected
-                    ? 'border-[#1D9BF0] ring-2 ring-[#1D9BF0]/30'
+                    ? 'border-[#D4AF37] ring-2 ring-[#D4AF37]/30'
                     : 'border-[var(--border-subtle)] opacity-75 hover:opacity-100'
                 }`}
               >
                 {item.kind === 'video' ? (
-                  <div className="flex h-full w-full items-center justify-center bg-zinc-900 text-zinc-300">
+                  <div className="flex h-full w-full items-center justify-center bg-[#15151B] text-[#E8C96D]">
                     <Film className="h-4 w-4" />
                   </div>
                 ) : (
                   <img src={item.url} alt="" className="h-full w-full object-cover" />
                 )}
-                <span className="absolute right-1 bottom-1 rounded bg-black/75 px-1 text-[10px] font-medium text-white tabular-nums">
-                  #{((item.attached_tweet_index ?? 0) + 1)}
+                <span className="absolute right-1 bottom-1 rounded bg-black/75 px-1 text-[10px] font-medium text-[#F6F4EF] tabular-nums">
+                  #{(item.attached_tweet_index ?? 0) + 1}
                 </span>
               </button>
             );
@@ -247,8 +245,8 @@ export function StoryboardCanvas({
             onClick={() => handleStartNew('image')}
             className={`inline-flex h-14 items-center gap-1.5 rounded-xl border border-dashed px-3 text-[12px] font-medium transition-colors ${
               creatingNew && kind === 'image'
-                ? 'border-[#1D9BF0] bg-[#1D9BF0]/10 text-[#1D9BF0]'
-                : 'border-[var(--border-strong)] text-[var(--text-secondary)] hover:border-[#1D9BF0]/50 hover:text-[var(--text-primary)]'
+                ? 'border-[#D4AF37] bg-[#D4AF37]/12 text-[#E8C96D]'
+                : 'border-[var(--border-strong)] text-[var(--text-secondary)] hover:border-[#D4AF37]/45 hover:text-[var(--text-primary)]'
             }`}
           >
             <Plus className="h-3.5 w-3.5" />
@@ -261,13 +259,13 @@ export function StoryboardCanvas({
             onClick={() => handleStartNew('video')}
             className={`inline-flex h-14 items-center gap-1.5 rounded-xl border border-dashed px-3 text-[12px] font-medium transition-colors ${
               creatingNew && kind === 'video'
-                ? 'border-[#1D9BF0] bg-[#1D9BF0]/10 text-[#1D9BF0]'
-                : 'border-[var(--border-strong)] text-[var(--text-secondary)] hover:border-[#1D9BF0]/50 hover:text-[var(--text-primary)]'
+                ? 'border-[#D4AF37] bg-[#D4AF37]/12 text-[#E8C96D]'
+                : 'border-[var(--border-strong)] text-[var(--text-secondary)] hover:border-[#D4AF37]/45 hover:text-[var(--text-primary)]'
             }`}
           >
             <Film className="h-3.5 w-3.5" />
             <span>Omni 1.2 Video</span>
-            <span className="text-[10.5px] opacity-70 tabular-nums">
+            <span className="text-[10.5px] opacity-75 tabular-nums">
               ~${videoEstimateUsd.toFixed(2)}
             </span>
           </button>
@@ -287,7 +285,7 @@ export function StoryboardCanvas({
                   onClick={() => setAspectRatio(r)}
                   className={`rounded-lg border px-2 py-1 text-[11.5px] font-medium tabular-nums transition-colors ${
                     aspectRatio === r
-                      ? 'border-[#1D9BF0]/50 bg-[#1D9BF0]/12 text-[#1D9BF0]'
+                      ? 'border-[#D4AF37]/45 bg-[#D4AF37]/12 text-[#E8C96D]'
                       : 'border-[var(--border-subtle)] bg-[var(--surface-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
@@ -320,11 +318,11 @@ export function StoryboardCanvas({
             </label>
           </div>
 
-          {/* Omni 1.2 Flash Video Controls: Resolution + Duration + Native Audio Badge */}
+          {/* Omni 1.2 Flash Video Controls */}
           {kind === 'video' && (
             <div
               data-testid="omni-video-controls"
-              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)]/60 px-3 py-2"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 py-2"
             >
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-[11.5px] text-[var(--text-muted)]">Resolution</span>
@@ -336,7 +334,7 @@ export function StoryboardCanvas({
                     onClick={() => setResolution(res)}
                     className={`rounded-md border px-2 py-0.5 text-[11.5px] font-medium tabular-nums transition-colors ${
                       resolution === res
-                        ? 'border-[#1D9BF0]/50 bg-[#1D9BF0]/12 text-[#1D9BF0]'
+                        ? 'border-[#D4AF37]/45 bg-[#D4AF37]/12 text-[#E8C96D]'
                         : 'border-[var(--border-subtle)] bg-[var(--surface-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                     }`}
                   >
@@ -364,7 +362,7 @@ export function StoryboardCanvas({
 
                 <span
                   data-testid="omni-audio-badge"
-                  className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[11px] font-medium text-emerald-400"
+                  className="inline-flex items-center gap-1 rounded-full bg-[#34D399]/12 px-2 py-0.5 text-[11px] font-medium text-[#34D399]"
                 >
                   <Volume2 className="h-3 w-3" />
                   <span>Native audio</span>
@@ -384,7 +382,7 @@ export function StoryboardCanvas({
                 onClick={() => setStyle(preset)}
                 className={`rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
                   style === preset
-                    ? 'border-[var(--text-primary)] bg-[var(--text-primary)] text-[var(--surface-canvas)]'
+                    ? 'border-[#D4AF37] bg-[#D4AF37] text-[#09090B]'
                     : 'border-[var(--border-subtle)] bg-[var(--surface-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
@@ -408,7 +406,7 @@ export function StoryboardCanvas({
               onChange={(e) => setPrompt(e.target.value)}
               rows={3}
               placeholder="Describe the scene, lighting, composition, or data graphic…"
-              className="w-full resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)] p-3 text-[13.5px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[#1D9BF0]/60 focus:outline-none"
+              className="w-full resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)] p-3 text-[13.5px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[#D4AF37]/55 focus:outline-none"
             />
           </div>
 
@@ -426,7 +424,7 @@ export function StoryboardCanvas({
               disabled={regenerating || !prompt.trim()}
               onClick={() => void handleRunGenerate()}
               data-testid="storyboard-regenerate-btn"
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#1D9BF0] px-4 py-2 text-[13px] font-semibold text-white transition-colors hover:bg-[#1A8CD8] disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#D4AF37] px-4 py-2 text-[13px] font-semibold text-[#09090B] transition-colors hover:bg-[#E5C458] disabled:cursor-not-allowed disabled:opacity-50"
             >
               {regenerating ? (
                 <>
@@ -468,15 +466,15 @@ export function StoryboardCanvas({
                 data-testid={`storyboard-tweet-${idx}`}
                 className={`rounded-2xl border p-3.5 transition-colors ${
                   isLinked
-                    ? 'border-[#1D9BF0]/50 bg-[var(--surface-panel)]'
-                    : 'border-[var(--border-subtle)] bg-[var(--surface-panel)]/80'
+                    ? 'border-[#D4AF37]/45 bg-[var(--surface-card)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--surface-panel)]'
                 }`}
               >
                 <div className="mb-1.5 flex items-center justify-between text-[11.5px]">
                   <span className="font-medium text-[var(--text-secondary)]">
                     Tweet #{idx + 1}
                     {isLinked && (
-                      <span className="ml-2 rounded-full bg-[#1D9BF0]/15 px-2 py-0.5 text-[10.5px] text-[#1D9BF0]">
+                      <span className="ml-2 rounded-full border border-[#D4AF37]/30 bg-[#D4AF37]/12 px-2 py-0.5 text-[10.5px] text-[#E8C96D]">
                         Showing visual
                       </span>
                     )}
@@ -509,7 +507,7 @@ export function StoryboardCanvas({
               type="checkbox"
               checked={dryRun}
               onChange={(e) => onToggleDryRun(e.target.checked)}
-              className="h-3.5 w-3.5 accent-[#1D9BF0]"
+              className="h-3.5 w-3.5 accent-[#D4AF37]"
             />
             <span>Dry-Run Check</span>
           </label>
@@ -519,7 +517,7 @@ export function StoryboardCanvas({
             disabled={publishing || overLimit || safetyBlocked || posts.length === 0}
             onClick={onPublishClick}
             data-testid="storyboard-publish-btn"
-            className="inline-flex items-center gap-1.5 rounded-full bg-[#1D9BF0] px-4 py-2 text-[13px] font-semibold text-white transition-colors hover:bg-[#1A8CD8] disabled:cursor-not-allowed disabled:opacity-45"
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#D4AF37] px-4 py-2 text-[13px] font-semibold text-[#09090B] transition-colors hover:bg-[#E5C458] disabled:cursor-not-allowed disabled:opacity-45"
           >
             {publishing ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />

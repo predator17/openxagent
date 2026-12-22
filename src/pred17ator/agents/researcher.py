@@ -34,6 +34,7 @@ from pred17ator.agents.base import (
 )
 from pred17ator.config.models import ModelRoutingEntry, ModelsConfig
 from pred17ator.llm._gateway_types import LLMRequest
+from pred17ator.models.activity import activity_node, emit_activity
 from pred17ator.models.errors import BudgetExceededError
 from pred17ator.models.research import ResearchBrief
 from pred17ator.models.scout import TopicProposal
@@ -97,65 +98,84 @@ class Researcher:
 
     async def __call__(self, state: GraphState) -> dict[str, Any]:
         """Execute the Researcher pipeline."""
-        run_uuid = uuid4()
-        iteration = self._get_iteration(state)
+        with activity_node("researcher"):
+            run_uuid = uuid4()
+            iteration = self._get_iteration(state)
 
-        if iteration >= _BR04_RESEARCHER_LIMIT:
-            logger.warning(
-                "researcher_br04_exceeded",
+            if iteration >= _BR04_RESEARCHER_LIMIT:
+                logger.warning(
+                    "researcher_br04_exceeded",
+                    iteration=iteration,
+                    correlation_id=str(run_uuid),
+                )
+                return self._error_result(run_uuid)
+
+            proposal = self._extract_topic_proposal(state)
+            if proposal is None:
+                logger.warning(
+                    "researcher_no_topic_proposal",
+                    correlation_id=str(run_uuid),
+                )
+                return self._error_result(run_uuid)
+
+            existing = state.get("research_brief")
+            # H-06 fix: only enter P-07 when an existing ResearchBrief actually exists!
+            if iteration > 0 and isinstance(existing, ResearchBrief):
+                emit_activity(
+                    "activity",
+                    "Re-verifying flagged citations & claims",
+                    detail=proposal.title[:120],
+                    meta={"iteration": iteration},
+                )
+                brief = await self._p07_path(proposal, existing, state, run_uuid, iteration)
+            else:
+                emit_activity(
+                    "activity",
+                    "Cross-checking citations & claims",
+                    detail=proposal.title[:120],
+                    meta={"iteration": iteration},
+                )
+                brief = await self._p06_path(proposal, state, run_uuid, iteration)
+
+            if brief is None:
+                logger.warning(
+                    "researcher_llm_fallback",
+                    correlation_id=str(run_uuid),
+                )
+                return self._error_result(run_uuid)
+
+            ledger = CitationLedger()
+            ledger.track(brief.key_facts)
+            coverage = ledger.coverage_percent()
+            emit_activity(
+                "activity",
+                f"Compiled {len(brief.key_facts)} cited claims ({coverage:.0f}% coverage)",
+                detail=brief.summary[:140],
+                meta={"claim_count": len(brief.key_facts), "coverage_percent": coverage},
+            )
+            logger.debug(
+                "researcher_citation_coverage",
+                coverage_percent=coverage,
+                total_citations=len(ledger.entries),
+                correlation_id=str(run_uuid),
+            )
+            if coverage < _FULL_COVERAGE_THRESHOLD:
+                logger.warning(
+                    "researcher_incomplete_citation_coverage",
+                    coverage_percent=coverage,
+                    correlation_id=str(run_uuid),
+                )
+
+            logger.debug(
+                "researcher_complete",
+                claims=len(brief.key_facts),
                 iteration=iteration,
                 correlation_id=str(run_uuid),
             )
-            return self._error_result(run_uuid)
-
-        proposal = self._extract_topic_proposal(state)
-        if proposal is None:
-            logger.warning(
-                "researcher_no_topic_proposal",
-                correlation_id=str(run_uuid),
-            )
-            return self._error_result(run_uuid)
-
-        existing = state.get("research_brief")
-        # H-06 fix: only enter P-07 when an existing ResearchBrief actually exists!
-        if iteration > 0 and isinstance(existing, ResearchBrief):
-            brief = await self._p07_path(proposal, existing, state, run_uuid, iteration)
-        else:
-            brief = await self._p06_path(proposal, state, run_uuid, iteration)
-
-        if brief is None:
-            logger.warning(
-                "researcher_llm_fallback",
-                correlation_id=str(run_uuid),
-            )
-            return self._error_result(run_uuid)
-
-        ledger = CitationLedger()
-        ledger.track(brief.key_facts)
-        coverage = ledger.coverage_percent()
-        logger.debug(
-            "researcher_citation_coverage",
-            coverage_percent=coverage,
-            total_citations=len(ledger.entries),
-            correlation_id=str(run_uuid),
-        )
-        if coverage < _FULL_COVERAGE_THRESHOLD:
-            logger.warning(
-                "researcher_incomplete_citation_coverage",
-                coverage_percent=coverage,
-                correlation_id=str(run_uuid),
-            )
-
-        logger.debug(
-            "researcher_complete",
-            claims=len(brief.key_facts),
-            iteration=iteration,
-            correlation_id=str(run_uuid),
-        )
-        return {
-            "research_brief": brief,
-            "messages": [AIMessage(content=brief.model_dump_json())],
-        }
+            return {
+                "research_brief": brief,
+                "messages": [AIMessage(content=brief.model_dump_json())],
+            }
 
     @staticmethod
     def _get_iteration(state: GraphState) -> int:

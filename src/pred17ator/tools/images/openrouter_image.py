@@ -27,6 +27,7 @@ import httpx
 from PIL import Image
 import structlog
 
+from pred17ator.models.activity import emit_activity
 from pred17ator.models.base import CostBreakdown
 from pred17ator.models.errors import (
     BudgetExceededError,
@@ -245,6 +246,17 @@ class OpenRouterImageAdapter:
         }
 
         t0 = time.monotonic()
+        emit_activity(
+            "tool_call",
+            f"Generating image ({self._model})",
+            detail=f"{resolution} · {aspect_ratio}",
+            meta={
+                "tool": self.name,
+                "model": self._model,
+                "resolution": resolution,
+                "aspect_ratio": aspect_ratio,
+            },
+        )
         owns_client = self._client is None
         client = self._client or httpx.AsyncClient(timeout=httpx.Timeout(self._timeout_s))
         try:
@@ -252,6 +264,19 @@ class OpenRouterImageAdapter:
             resp.raise_for_status()
             resp_json: dict[str, Any] = resp.json()
             raw_bytes = await self._extract_image_bytes(resp_json, client)
+        except Exception as exc:
+            emit_activity(
+                "tool_result",
+                f"Image generation failed ({self._model})",
+                detail=str(exc)[:180],
+                meta={
+                    "tool": self.name,
+                    "model": self._model,
+                    "ok": False,
+                    "latency_ms": int((time.monotonic() - t0) * 1000),
+                },
+            )
+            raise
         finally:
             if owns_client:
                 await client.aclose()
@@ -269,6 +294,21 @@ class OpenRouterImageAdapter:
 
         # Record cost (may raise BudgetExceededError if this call crossed cap).
         self._record_cost(tid, cost_usd, latency_ms)
+
+        emit_activity(
+            "tool_result",
+            f"Generated image ({width}x{height})",
+            detail=f"{self._model} · {latency_ms}ms · ${cost_usd:.4f}",
+            meta={
+                "tool": self.name,
+                "model": self._model,
+                "width_px": width,
+                "height_px": height,
+                "mime_type": mime,
+                "cost_usd": cost_usd,
+                "latency_ms": latency_ms,
+            },
+        )
 
         logger.info(
             "openrouter_image_generated",

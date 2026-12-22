@@ -1,9 +1,9 @@
 """Pydantic request and response schemas for the pred17ator FastAPI studio API."""
 
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 CampaignStatus = Literal[
     "running",
@@ -11,11 +11,14 @@ CampaignStatus = Literal[
     "awaiting_review",
     "approved",
     "published",
+    "interrupted",
     "failed",
     "capped",
 ]
+RESUMABLE_STATUSES: frozenset[str] = frozenset({"interrupted", "failed", "capped"})
 
 ProviderName = Literal["openrouter", "gemini"]
+ProviderId = ProviderName
 ThinkingLevel = Literal["minimal", "low", "medium", "high", "xhigh", "max"]
 VideoResolution = Literal["360p", "720p", "1080p", "4K"]
 CatalogModality = Literal["reasoning", "image", "video"]
@@ -23,7 +26,19 @@ CampaignMode = Literal["thread", "single"]
 MediaKind = Literal["image", "video"]
 InterruptKind = Literal["topic_selection", "human_review"]
 ReviewDecision = Literal["approve", "revise", "reject"]
+ActivityKind = Literal[
+    "thinking_delta",
+    "token_delta",
+    "llm_start",
+    "llm_done",
+    "retry_notice",
+    "tool_call",
+    "tool_progress",
+    "tool_result",
+    "activity",
+]
 EventType = Literal[
+    "snapshot",
     "node_start",
     "node_end",
     "state_update",
@@ -31,6 +46,15 @@ EventType = Literal[
     "interrupt",
     "done",
     "error",
+    "thinking_delta",
+    "token_delta",
+    "llm_start",
+    "llm_done",
+    "retry_notice",
+    "tool_call",
+    "tool_progress",
+    "tool_result",
+    "activity",
 ]
 DraftSource = Literal["pipeline", "polish", "user_edit", "revise"]
 
@@ -337,6 +361,31 @@ class PublishReceiptItem(APIModel):
     error: str | None = None
 
 
+class ActivityLogItem(APIModel):
+    """Persisted real-time tool, LLM, retry, or agent activity log item."""
+
+    kind: ActivityKind
+    node: str | None = None
+    title: str
+    detail: str = ""
+    meta: dict[str, object] = Field(default_factory=dict)
+    timestamp: str = Field(default_factory=utc_now_iso)
+
+
+class ActivityStreamEvent(APIModel):
+    """Real-time thinking, token, tool, or LLM activity frame streamed over WebSocket."""
+
+    type: ActivityKind
+    node: str | None = None
+    title: str = ""
+    detail: str = ""
+    delta: str = ""
+    message: str = ""
+    meta: dict[str, object] = Field(default_factory=dict)
+    data: dict[str, object] = Field(default_factory=dict)
+    timestamp: str = Field(default_factory=utc_now_iso)
+
+
 class PipelineEventItem(APIModel):
     """Single pipeline lifecycle or streaming event."""
 
@@ -345,6 +394,9 @@ class PipelineEventItem(APIModel):
     message: str = ""
     timestamp: str = Field(default_factory=utc_now_iso)
     data: dict[str, object] = Field(default_factory=dict)
+
+
+StreamFrame = PipelineEventItem | ActivityStreamEvent
 
 
 class CampaignCostDetail(APIModel):
@@ -373,6 +425,9 @@ class CampaignSummary(APIModel):
     mode: CampaignMode = "thread"
     status: CampaignStatus
     active_node: str | None = None
+    last_completed_node: str | None = None
+    resumable: bool = False
+    x_search_degraded: bool = False
     provider: ProviderName = DEFAULT_PROVIDER
     thinking_level: ThinkingLevel = DEFAULT_THINKING_LEVEL
     tweet_count: int = Field(ge=0, default=0)
@@ -381,6 +436,12 @@ class CampaignSummary(APIModel):
     cost_usd: float = Field(ge=0.0, default=0.0)
     created_at: str
     updated_at: str
+
+    @model_validator(mode="after")
+    def _sync_resumable(self) -> Self:
+        """Keep ``resumable`` strictly aligned with ``status``."""
+        self.resumable = self.status in RESUMABLE_STATUSES
+        return self
 
 
 class CampaignListResponse(APIModel):
@@ -399,6 +460,9 @@ class CampaignDetail(APIModel):
     mode: CampaignMode = "thread"
     status: CampaignStatus
     active_node: str | None = None
+    last_completed_node: str | None = None
+    resumable: bool = False
+    x_search_degraded: bool = False
     human_approved: bool = False
     provider: ProviderName = DEFAULT_PROVIDER
     reasoning_model: str = DEFAULT_REASONING_MODEL
@@ -419,9 +483,28 @@ class CampaignDetail(APIModel):
     media: list[MediaAssetItem] = Field(default_factory=list)
     publish_receipt: PublishReceiptItem | None = None
     pipeline_events: list[PipelineEventItem] = Field(default_factory=list)
+    activity_log: list[ActivityLogItem] = Field(default_factory=list)
+    live_thinking: str = ""
     cost: CampaignCostDetail = Field(default_factory=CampaignCostDetail)
     interrupt: InterruptDetail | None = None
     error: str | None = None
+
+    @model_validator(mode="after")
+    def _sync_resumable(self) -> Self:
+        """Keep ``resumable`` strictly aligned with ``status``."""
+        self.resumable = self.status in RESUMABLE_STATUSES
+        return self
+
+
+class ResumeCampaignRequest(APIModel):
+    """Optional override settings for ``POST /api/campaigns/{thread_id}/resume``."""
+
+    budget_cap_usd: float | None = Field(default=None, gt=0.0, le=50.0)
+    provider: ProviderId | None = None
+    reasoning_model: str | None = Field(default=None, max_length=200)
+    image_model: str | None = Field(default=None, max_length=200)
+    video_model: str | None = Field(default=None, max_length=200)
+    thinking_level: ThinkingLevel | None = None
 
 
 class SelectTopicRequest(APIModel):

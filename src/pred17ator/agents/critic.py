@@ -38,6 +38,7 @@ from pred17ator.agents.base import (
 )
 from pred17ator.config.models import ModelRoutingEntry, ModelsConfig
 from pred17ator.llm._gateway_types import LLMRequest
+from pred17ator.models.activity import activity_node, emit_activity
 from pred17ator.models.base import CostBreakdown, TraceMetadata
 from pred17ator.models.critic import _FROZEN_WEIGHTS, CriticOutput
 from pred17ator.models.errors import BudgetExceededError
@@ -212,58 +213,85 @@ class Critic:
 
     async def __call__(self, state: GraphState) -> dict[str, Any]:
         """Execute the Critic evaluation pipeline."""
-        run_uuid = uuid4()
+        with activity_node("critic"):
+            run_uuid = uuid4()
 
-        draft = self._extract_current_draft(state)
-        if draft is None:
-            logger.warning("critic_no_draft", correlation_id=str(run_uuid))
-            return self._error_result(run_uuid)
+            draft = self._extract_current_draft(state)
+            if draft is None:
+                logger.warning("critic_no_draft", correlation_id=str(run_uuid))
+                return self._error_result(run_uuid)
 
-        previous_critic = self._extract_previous_critic(state)
-        research_brief = self._extract_research_brief(state)
-        writer_model = self._resolve_writer_model()
-        model_id = self._resolve_eval_model(writer_model)
-        iteration = len(state.get("critic_history") or [])
+            previous_critic = self._extract_previous_critic(state)
+            research_brief = self._extract_research_brief(state)
+            writer_model = self._resolve_writer_model()
+            model_id = self._resolve_eval_model(writer_model)
+            iteration = len(state.get("critic_history") or [])
 
-        critic_output = await self._call_p14(
-            draft=draft,
-            previous_critic=previous_critic,
-            research_brief=research_brief,
-            visual_assets=state.get("visual_assets"),
-            writer_model=writer_model,
-            model_id=model_id,
-            run_uuid=run_uuid,
-            iteration=iteration,
-        )
-
-        if critic_output is None:
-            logger.warning("critic_p14_failure", correlation_id=str(run_uuid))
-            return self._error_result(run_uuid)
-
-        critic_output = compute_delta(critic_output, previous_critic)
-        critic_output = compute_quality_band(critic_output)
-        critic_output = build_rubric_failures(critic_output)
-        critic_output = set_factual_flags(critic_output)
-
-        if previous_critic is not None:
-            critic_output = await self._call_p15(
-                draft=draft,
-                previous_critic=previous_critic,
-                critic_output=critic_output,
-                model_id=model_id,
-                run_uuid=run_uuid,
+            emit_activity(
+                "activity",
+                "Scoring draft against 7-dimension Critic rubric",
+                detail=f"Pass #{iteration + 1} · model={model_id}",
+                meta={"iteration": iteration, "model": model_id},
             )
 
-        logger.debug(
-            "critic_complete",
-            overall_score=critic_output.overall_score,
-            quality_band=critic_output.quality_band,
-            correlation_id=str(run_uuid),
-        )
-        return {
-            "critic_history": [critic_output],
-            "messages": [AIMessage(content=critic_output.model_dump_json())],
-        }
+            critic_output = await self._call_p14(
+                draft=draft,
+                previous_critic=previous_critic,
+                research_brief=research_brief,
+                visual_assets=state.get("visual_assets"),
+                writer_model=writer_model,
+                model_id=model_id,
+                run_uuid=run_uuid,
+                iteration=iteration,
+            )
+
+            if critic_output is None:
+                logger.warning("critic_p14_failure", correlation_id=str(run_uuid))
+                return self._error_result(run_uuid)
+
+            critic_output = compute_delta(critic_output, previous_critic)
+            critic_output = compute_quality_band(critic_output)
+            critic_output = build_rubric_failures(critic_output)
+            critic_output = set_factual_flags(critic_output)
+
+            if previous_critic is not None:
+                emit_activity(
+                    "activity",
+                    "Explaining score delta vs previous draft",
+                    detail=f"Score {critic_output.overall_score:.1f}/100",
+                    meta={"overall_score": critic_output.overall_score},
+                )
+                critic_output = await self._call_p15(
+                    draft=draft,
+                    previous_critic=previous_critic,
+                    critic_output=critic_output,
+                    model_id=model_id,
+                    run_uuid=run_uuid,
+                )
+
+            emit_activity(
+                "activity",
+                (
+                    f"Critic scored draft {critic_output.overall_score:.1f}/100 "
+                    f"({critic_output.quality_band})"
+                ),
+                detail=f"{len(critic_output.revise_suggestions)} revision suggestion(s)",
+                meta={
+                    "overall_score": critic_output.overall_score,
+                    "quality_band": critic_output.quality_band,
+                    "iteration": iteration,
+                },
+            )
+            logger.debug(
+                "critic_complete",
+                overall_score=critic_output.overall_score,
+                quality_band=critic_output.quality_band,
+                correlation_id=str(run_uuid),
+            )
+            return {
+                "critic_history": [critic_output],
+                "messages": [AIMessage(content=critic_output.model_dump_json())],
+            }
 
     @staticmethod
     def _extract_current_draft(state: GraphState) -> WriterOutput | None:

@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from pred17ator.llm.gateway import LLMGateway
 
 from pred17ator.config.models import CostConfig
+from pred17ator.models.activity import ActivityEvent, ActivityKind, activity_scope
 from pred17ator.models.base import TraceMetadata
 from pred17ator.models.errors import BudgetExceededError
 from pred17ator.models.publisher import PublishReceipt, PublishRequest
@@ -44,8 +45,11 @@ from pred17ator.web.schemas import (
     DEFAULT_VIDEO_DURATION_S,
     DEFAULT_VIDEO_MODEL,
     DEFAULT_VIDEO_RESOLUTION,
+    RESUMABLE_STATUSES,
     THINKING_LEVELS,
     X_POST_CHAR_LIMIT,
+    ActivityLogItem,
+    ActivityStreamEvent,
     BudgetCallItem,
     BudgetResponse,
     CampaignConfig,
@@ -81,12 +85,14 @@ from pred17ator.web.schemas import (
     PublishReceiptItem,
     RegenerateMediaRequest,
     RegenerateMediaResponse,
+    ResumeCampaignRequest,
     ReviewRequest,
     RubricDimensionItem,
     SafetyDetail,
     SafetyFlagItem,
     ScoutSignalItem,
     SelectTopicRequest,
+    StreamFrame,
     ThinkingLevel,
     TopicAlternativeItem,
     XThreadDetail,
@@ -109,6 +115,10 @@ _COST_EPSILON = 1e-9
 _MIN_SAFETY_DESC_LEN = 5
 _TITLE_PREVIEW_LEN = 72
 _MAX_STORED_EVENTS = 500
+_MAX_ACTIVITY_LOG_ITEMS = 150
+_MAX_LIVE_THINKING_CHARS = 24_000
+_WS_QUEUE_MAXSIZE = 512
+_INTERRUPTED_RESTART_MSG = "Interrupted by server restart — ready to resume from last checkpoint"
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _CREATE_CAMPAIGNS_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS campaigns (
@@ -790,6 +800,14 @@ def _parse_publish_receipt(
     )
 
 
+def _infer_last_completed_node(events: list[PipelineEventItem]) -> str | None:
+    """Return the most recent non-supervisor ``node_end`` node from ``events``."""
+    for event in reversed(events):
+        if event.type == "node_end" and event.node and event.node != "supervisor":
+            return event.node
+    return None
+
+
 def _extract_hashtags(posts: list[str]) -> list[str]:
     """Extract unique hashtags in order of appearance across X posts."""
     seen: set[str] = set()
@@ -1012,11 +1030,13 @@ class CampaignManager:
         self._started = False
         self._checkpointer: object | None = None
         self._checkpointer_cm: object | None = None
+        self._checkpointer_init_task: asyncio.Task[object] | None = None
 
         self._campaigns: dict[str, CampaignDetail] = {}
         self._graphs: dict[str, CompiledGraphProtocol] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
-        self._subscribers: dict[str, set[asyncio.Queue[PipelineEventItem]]] = {}
+        self._subscribers: dict[str, set[asyncio.Queue[StreamFrame]]] = {}
+        self._thinking_node: dict[str, str | None] = {}
 
     @property
     def cost_tracker(self) -> CostTracker:
@@ -1027,6 +1047,37 @@ class CampaignManager:
                 self._global_budget_cap_usd,
             )
         return self._cost_tracker
+
+    def _recover_campaign_row(self, payload_json: str) -> tuple[CampaignDetail | None, bool]:
+        """Deserialise and recover a persisted SQLite campaign row on startup."""
+        try:
+            detail = CampaignDetail.model_validate_json(payload_json)
+        except Exception:
+            logger.warning("corrupt_campaign_row_skipped")
+            return None, False
+
+        changed = False
+        if detail.last_completed_node is None:
+            inferred = _infer_last_completed_node(detail.pipeline_events)
+            if inferred is not None:
+                detail.last_completed_node = inferred
+                changed = True
+
+        if detail.status == "running" and detail.thread_id not in self._tasks:
+            if detail.interrupt is not None:
+                detail.status = (
+                    "awaiting_topic"
+                    if detail.interrupt.kind == "topic_selection"
+                    else "awaiting_review"
+                )
+            else:
+                detail.status = "interrupted"
+                detail.error = detail.error or _INTERRUPTED_RESTART_MSG
+                detail.active_node = None
+            changed = True
+
+        detail.resumable = detail.status in RESUMABLE_STATUSES
+        return detail, changed
 
     async def startup(self) -> None:
         """Open SQLite campaign storage, restore persisted history, and prepare checkpointer."""
@@ -1050,24 +1101,32 @@ class CampaignManager:
                 "SELECT payload_json FROM campaigns ORDER BY created_at DESC"
             ) as cursor:
                 rows = await cursor.fetchall()
+            dirty_rows: list[CampaignDetail] = []
             for (payload_json,) in rows:
-                try:
-                    detail = CampaignDetail.model_validate_json(payload_json)
-                except Exception:
-                    logger.warning("corrupt_campaign_row_skipped")
+                detail, changed = self._recover_campaign_row(payload_json)
+                if detail is None:
                     continue
-                if detail.status == "running" and detail.thread_id not in self._tasks:
-                    if detail.interrupt is not None:
-                        detail.status = (
-                            "awaiting_topic"
-                            if detail.interrupt.kind == "topic_selection"
-                            else "awaiting_review"
-                        )
-                    else:
-                        detail.status = "failed"
-                        detail.error = detail.error or "Interrupted by server restart"
-                        detail.active_node = None
                 self._campaigns[detail.thread_id] = detail
+                if changed:
+                    dirty_rows.append(detail)
+            for detail in dirty_rows:
+                detail.updated_at = utc_now_iso()
+                await self._db.execute(
+                    """
+                    UPDATE campaigns
+                    SET status = ?, active_node = ?, updated_at = ?, payload_json = ?
+                    WHERE thread_id = ?
+                    """,
+                    (
+                        detail.status,
+                        detail.active_node,
+                        detail.updated_at,
+                        detail.model_dump_json(),
+                        detail.thread_id,
+                    ),
+                )
+            if dirty_rows:
+                await self._db.commit()
             self._started = True
 
     async def shutdown(self) -> None:
@@ -1081,6 +1140,12 @@ class CampaignManager:
         self._tasks.clear()
         self._graphs.clear()
         self._subscribers.clear()
+        self._thinking_node.clear()
+
+        if self._checkpointer_init_task is not None:
+            with suppress(asyncio.CancelledError, Exception):
+                self._checkpointer = await self._checkpointer_init_task
+            self._checkpointer_init_task = None
 
         if self._checkpointer_cm is not None:
             aexit = getattr(self._checkpointer_cm, "__aexit__", None)
@@ -1111,6 +1176,7 @@ class CampaignManager:
 
     async def _persist_campaign(self, campaign: CampaignDetail) -> None:
         """Persist the latest campaign snapshot into SQLite."""
+        campaign.resumable = campaign.status in RESUMABLE_STATUSES
         campaign.updated_at = utc_now_iso()
         self._campaigns[campaign.thread_id] = campaign
         payload = campaign.model_dump_json()
@@ -1145,6 +1211,12 @@ class CampaignManager:
             )
             await self._db.commit()
 
+    def _broadcast_frame(self, thread_id: str, frame: StreamFrame) -> None:
+        """Deliver a WebSocket frame to every active subscriber queue for ``thread_id``."""
+        for queue in list(self._subscribers.get(thread_id, ())):
+            with suppress(asyncio.QueueFull):
+                queue.put_nowait(frame)
+
     def _emit_event(
         self,
         campaign: CampaignDetail,
@@ -1165,21 +1237,140 @@ class CampaignManager:
         campaign.pipeline_events.append(event)
         if len(campaign.pipeline_events) > _MAX_STORED_EVENTS:
             campaign.pipeline_events = campaign.pipeline_events[-_MAX_STORED_EVENTS:]
-        for queue in list(self._subscribers.get(campaign.thread_id, ())):
-            with suppress(asyncio.QueueFull):
-                queue.put_nowait(event)
+        self._broadcast_frame(campaign.thread_id, event)
         return event
 
-    def subscribe(self, thread_id: str) -> asyncio.Queue[PipelineEventItem]:
-        """Subscribe a WebSocket client to live pipeline events for ``thread_id``."""
+    def _handle_activity_event(self, campaign: CampaignDetail, event: ActivityEvent) -> None:
+        """Project a live ``ActivityEvent`` onto ``campaign`` and fan it out over WS."""
+        node = event.node or campaign.active_node
+        meta: dict[str, object] = dict(event.meta)
+        if meta.get("x_search_degraded"):
+            campaign.x_search_degraded = True
+
+        if event.kind == "thinking_delta":
+            prev_node = self._thinking_node.get(campaign.thread_id)
+            if node is not None and prev_node is not None and prev_node != node:
+                campaign.live_thinking = ""
+            if node is not None:
+                self._thinking_node[campaign.thread_id] = node
+            if event.delta:
+                combined = campaign.live_thinking + event.delta
+                if len(combined) > _MAX_LIVE_THINKING_CHARS:
+                    combined = combined[-_MAX_LIVE_THINKING_CHARS:]
+                campaign.live_thinking = combined
+            frame = ActivityStreamEvent(
+                type="thinking_delta",
+                node=node,
+                title=event.title,
+                detail=event.detail,
+                delta=event.delta,
+                message=event.title,
+                meta=meta,
+                data={
+                    "delta": event.delta,
+                    "title": event.title,
+                    "detail": event.detail,
+                    "meta": meta,
+                },
+                timestamp=event.timestamp,
+            )
+            self._broadcast_frame(campaign.thread_id, frame)
+            return
+
+        if event.kind == "token_delta":
+            frame = ActivityStreamEvent(
+                type="token_delta",
+                node=node,
+                title=event.title,
+                detail=event.detail,
+                delta=event.delta,
+                message=event.title,
+                meta=meta,
+                data={
+                    "delta": event.delta,
+                    "title": event.title,
+                    "detail": event.detail,
+                    "meta": meta,
+                },
+                timestamp=event.timestamp,
+            )
+            self._broadcast_frame(campaign.thread_id, frame)
+            return
+
+        log_item = ActivityLogItem(
+            kind=event.kind,
+            node=node,
+            title=event.title,
+            detail=event.detail,
+            meta=meta,
+            timestamp=event.timestamp,
+        )
+        campaign.activity_log.append(log_item)
+        if len(campaign.activity_log) > _MAX_ACTIVITY_LOG_ITEMS:
+            campaign.activity_log = campaign.activity_log[-_MAX_ACTIVITY_LOG_ITEMS:]
+
+        frame = ActivityStreamEvent(
+            type=event.kind,
+            node=node,
+            title=event.title,
+            detail=event.detail,
+            delta="",
+            message=event.title,
+            meta=meta,
+            data={
+                "title": event.title,
+                "detail": event.detail,
+                "meta": meta,
+                "x_search_degraded": campaign.x_search_degraded,
+            },
+            timestamp=event.timestamp,
+        )
+        self._broadcast_frame(campaign.thread_id, frame)
+
+        if event.kind == "llm_done":
+            with suppress(Exception):
+                if self._refresh_campaign_cost(campaign):
+                    self._emit_cost_tick(campaign)
+
+    def _make_activity_callback(self, campaign: CampaignDetail) -> Callable[[ActivityEvent], None]:
+        """Return a listener callback binding incoming ``ActivityEvent``s to ``campaign``."""
+
+        def _on_activity(event: ActivityEvent) -> None:
+            self._handle_activity_event(campaign, event)
+
+        return _on_activity
+
+    def _record_activity(
+        self,
+        campaign: CampaignDetail,
+        kind: ActivityKind,
+        title: str,
+        *,
+        node: str | None = None,
+        detail: str = "",
+        meta: dict[str, object] | None = None,
+    ) -> None:
+        """Create and broadcast an ``ActivityEvent`` directly from ``CampaignManager``."""
+        event = ActivityEvent(
+            kind=kind,
+            node=node,
+            title=title,
+            detail=detail,
+            meta=dict(meta) if meta else {},
+            timestamp=utc_now_iso(),
+        )
+        self._handle_activity_event(campaign, event)
+
+    def subscribe(self, thread_id: str) -> asyncio.Queue[StreamFrame]:
+        """Subscribe a WebSocket client to live pipeline and activity events for ``thread_id``."""
         if thread_id not in self._campaigns:
             msg = f"Campaign '{thread_id}' not found"
             raise CampaignNotFoundError(msg)
-        queue: asyncio.Queue[PipelineEventItem] = asyncio.Queue(maxsize=256)
+        queue: asyncio.Queue[StreamFrame] = asyncio.Queue(maxsize=_WS_QUEUE_MAXSIZE)
         self._subscribers.setdefault(thread_id, set()).add(queue)
         return queue
 
-    def unsubscribe(self, thread_id: str, queue: asyncio.Queue[PipelineEventItem]) -> None:
+    def unsubscribe(self, thread_id: str, queue: asyncio.Queue[StreamFrame]) -> None:
         """Unsubscribe a WebSocket client queue."""
         subs = self._subscribers.get(thread_id)
         if subs is not None:
@@ -1296,6 +1487,9 @@ class CampaignManager:
             mode=campaign.mode,
             status=campaign.status,
             active_node=campaign.active_node,
+            last_completed_node=campaign.last_completed_node,
+            resumable=campaign.status in RESUMABLE_STATUSES,
+            x_search_degraded=campaign.x_search_degraded,
             provider=campaign.provider,
             thinking_level=campaign.thinking_level,
             tweet_count=tweet_count,
@@ -1368,8 +1562,37 @@ class CampaignManager:
         if campaign is None:
             msg = f"Campaign '{thread_id}' not found"
             raise CampaignNotFoundError(msg)
+        campaign.resumable = campaign.status in RESUMABLE_STATUSES
         self._refresh_campaign_cost(campaign)
         return campaign.model_copy(deep=True)
+
+    @staticmethod
+    def _build_initial_graph_state(campaign: CampaignDetail) -> dict[str, object]:
+        """Build the initial ``GraphState`` dictionary from a campaign's brief & config."""
+        config = campaign.config
+        return {
+            "thread_id": campaign.thread_id,
+            "user_demand": campaign.demand,
+            "post_mode": config.mode,
+            "llm_provider": config.provider,
+            "reasoning_model": config.reasoning_model,
+            "image_model": config.image_model,
+            "video_model": config.video_model,
+            "thinking_level": config.thinking_level,
+            "messages": [],
+            "iteration_count": {
+                "editor_critic": 0,
+                "researcher": 0,
+                "human_editor": 0,
+                "safety": 0,
+            },
+            "pause_for_topic_selection": config.pause_for_topic,
+            "generate_images": config.generate_images,
+            "generate_video": config.generate_video,
+            "image_count": config.image_count,
+            "safety_agent_enabled": True,
+            "dry_run": True,
+        }
 
     async def create_campaign(self, req: CreateCampaignRequest) -> CreateCampaignResponse:
         """Create a campaign record, enforce pre-flight budget, and start async execution."""
@@ -1432,31 +1655,252 @@ class CampaignManager:
         )
         await self._persist_campaign(campaign)
 
-        initial_state: dict[str, object] = {
-            "thread_id": thread_id,
-            "user_demand": campaign.demand,
-            "post_mode": config.mode,
-            "llm_provider": config.provider,
-            "reasoning_model": config.reasoning_model,
-            "image_model": config.image_model,
-            "video_model": config.video_model,
-            "thinking_level": config.thinking_level,
-            "messages": [],
-            "iteration_count": {
-                "editor_critic": 0,
-                "researcher": 0,
-                "human_editor": 0,
-                "safety": 0,
-            },
-            "pause_for_topic_selection": config.pause_for_topic,
-            "generate_images": config.generate_images,
-            "generate_video": config.generate_video,
-            "image_count": config.image_count,
-            "safety_agent_enabled": True,
-            "dry_run": True,
-        }
+        initial_state = self._build_initial_graph_state(campaign)
+        self._thinking_node[thread_id] = "guard"
         self._spawn_pipeline_task(thread_id, initial_state)
         return CreateCampaignResponse(thread_id=thread_id, status=campaign.status)
+
+    def _apply_resume_overrides(
+        self,
+        campaign: CampaignDetail,
+        req: ResumeCampaignRequest,
+    ) -> dict[str, object]:
+        """Apply optional resume config overrides and return changed LangGraph state keys."""
+        overrides: dict[str, object] = {}
+        provider_changed = req.provider is not None and req.provider != campaign.provider
+        new_provider: ProviderName = req.provider or campaign.provider
+        def_reasoning, def_image, def_video = default_models_for_provider(new_provider)
+
+        if provider_changed:
+            campaign.provider = new_provider
+            campaign.config.provider = new_provider
+            overrides["llm_provider"] = new_provider
+
+        req_reasoning = (req.reasoning_model or "").strip()
+        if req_reasoning:
+            campaign.reasoning_model = req_reasoning
+            campaign.config.reasoning_model = req_reasoning
+            overrides["reasoning_model"] = req_reasoning
+        elif provider_changed:
+            campaign.reasoning_model = def_reasoning
+            campaign.config.reasoning_model = def_reasoning
+            overrides["reasoning_model"] = def_reasoning
+
+        req_image = (req.image_model or "").strip()
+        if req_image:
+            campaign.image_model = req_image
+            campaign.config.image_model = req_image
+            overrides["image_model"] = req_image
+        elif provider_changed:
+            campaign.image_model = def_image
+            campaign.config.image_model = def_image
+            overrides["image_model"] = def_image
+
+        req_video = (req.video_model or "").strip()
+        if req_video:
+            campaign.video_model = req_video
+            campaign.config.video_model = req_video
+            overrides["video_model"] = req_video
+        elif provider_changed:
+            campaign.video_model = def_video
+            campaign.config.video_model = def_video
+            overrides["video_model"] = def_video
+
+        if req.thinking_level is not None:
+            campaign.thinking_level = req.thinking_level
+            campaign.config.thinking_level = req.thinking_level
+            overrides["thinking_level"] = req.thinking_level
+
+        if req.budget_cap_usd is not None:
+            new_cap = min(req.budget_cap_usd, self._global_budget_cap_usd)
+            campaign.config.budget_cap_usd = new_cap
+            campaign.cost.cap_usd = new_cap
+
+        if overrides:
+            # Force graph rebuild with updated provider/model/thinking gateway on same checkpointer.
+            self._graphs.pop(campaign.thread_id, None)
+        return overrides
+
+    @staticmethod
+    def _extract_snapshot_interrupts(snapshot: object) -> list[object]:
+        """Extract any pending LangGraph interrupt items from a ``StateSnapshot``."""
+        if snapshot is None:
+            return []
+        tasks = getattr(snapshot, "tasks", None)
+        if not isinstance(tasks, tuple | list):
+            return []
+        found: list[object] = []
+        for task_item in tasks:
+            intr = getattr(task_item, "interrupts", None)
+            if not intr:
+                continue
+            if isinstance(intr, tuple | list):
+                found.extend(intr)
+            else:
+                found.append(intr)
+        return found
+
+    @staticmethod
+    def _extract_snapshot_next_nodes(snapshot: object) -> list[str]:
+        """Extract pending ``next`` node names from a LangGraph ``StateSnapshot``."""
+        if snapshot is None:
+            return []
+        raw_next = getattr(snapshot, "next", None)
+        if isinstance(raw_next, tuple | list):
+            return [str(node) for node in raw_next if node]
+        return []
+
+    def _hydrate_from_snapshot_values(
+        self,
+        campaign: CampaignDetail,
+        snapshot: object,
+    ) -> None:
+        """Backfill missing campaign artefacts from saved checkpoint ``snapshot.values``."""
+        values = getattr(snapshot, "values", None)
+        if not isinstance(values, Mapping):
+            return
+        plain = cast("Mapping[str, object]", values)
+        self._project_discovery_delta(campaign, plain)
+        self._project_content_delta(campaign, campaign.last_completed_node or "writer", plain)
+        self._project_review_delta(campaign, plain)
+
+    async def _resume_from_snapshot(
+        self,
+        campaign: CampaignDetail,
+        graph: CompiledGraphProtocol,
+        config: dict[str, object],
+        snapshot: object | None,
+        state_overrides: dict[str, object],
+    ) -> CampaignDetail:
+        """Dispatch checkpoint resume across Case A (interrupt), Case B (next), or Case C."""
+        thread_id = campaign.thread_id
+
+        # Case A: Saved checkpoint paused at topic_checkpoint / human_checkpoint interrupt.
+        pending_interrupts = self._extract_snapshot_interrupts(snapshot)
+        if pending_interrupts:
+            campaign.error = None
+            self._hydrate_from_snapshot_values(campaign, snapshot)
+            self._handle_interrupt_chunk(campaign, pending_interrupts)
+            is_topic = (
+                campaign.interrupt is not None and campaign.interrupt.kind == "topic_selection"
+            )
+            label = "topic selection" if is_topic else "human review"
+            self._record_activity(
+                campaign,
+                "activity",
+                f"Restored waiting checkpoint ({label})",
+                node=campaign.active_node,
+                meta={"resume_mode": "interrupt_restore", "status": campaign.status},
+            )
+            await self._persist_campaign(campaign)
+            return campaign.model_copy(deep=True)
+
+        # Case B: Saved checkpoint mid-pipeline with pending next node(s) -> astream(None, config).
+        next_nodes = self._extract_snapshot_next_nodes(snapshot)
+        if next_nodes:
+            next_node = next_nodes[0]
+            if state_overrides:
+                aupdate = getattr(graph, "aupdate_state", None)
+                if callable(aupdate):
+                    with suppress(Exception):
+                        await cast("Awaitable[object]", aupdate(config, state_overrides))
+            campaign.error = None
+            campaign.interrupt = None
+            campaign.status = "running"
+            campaign.resumable = False
+            campaign.active_node = next_node
+            campaign.live_thinking = ""
+            self._thinking_node[thread_id] = next_node
+            self._record_activity(
+                campaign,
+                "activity",
+                f"Resuming from checkpoint (next: {next_node})",
+                node=next_node,
+                detail=f"Last completed: {campaign.last_completed_node or 'start'}",
+                meta={"resume_mode": "checkpoint", "next_node": next_node},
+            )
+            self._emit_event(
+                campaign,
+                "node_start",
+                node=next_node,
+                message=f"Resuming from checkpoint (next: {next_node})",
+                data={"resume_mode": "checkpoint", "next_node": next_node},
+            )
+            await self._persist_campaign(campaign)
+            self._spawn_pipeline_task(thread_id, None)
+            return campaign.model_copy(deep=True)
+
+        # Case C: No usable checkpoint (e.g. failed before node 1) -> restart cleanly.
+        campaign.error = None
+        campaign.interrupt = None
+        campaign.status = "running"
+        campaign.resumable = False
+        campaign.active_node = "guard"
+        campaign.live_thinking = ""
+        self._thinking_node[thread_id] = "guard"
+        self._record_activity(
+            campaign,
+            "activity",
+            "Restarting campaign from saved brief (no checkpoint)",
+            node="guard",
+            meta={"resume_mode": "restart"},
+        )
+        self._emit_event(
+            campaign,
+            "node_start",
+            node="guard",
+            message="Restarting campaign from start",
+            data={"resume_mode": "restart"},
+        )
+        await self._persist_campaign(campaign)
+        self._spawn_pipeline_task(thread_id, self._build_initial_graph_state(campaign))
+        return campaign.model_copy(deep=True)
+
+    async def resume_campaign(
+        self,
+        thread_id: str,
+        req: ResumeCampaignRequest | None = None,
+    ) -> CampaignDetail:
+        """Resume any interrupted, failed, or capped campaign from its saved checkpoint."""
+        await self._ensure_started()
+        campaign = self._require_campaign(thread_id)
+        resume_req = req or ResumeCampaignRequest()
+
+        if campaign.status == "running":
+            msg = f"Campaign '{thread_id}' is already running"
+            raise CampaignConflictError(msg)
+        if campaign.status in {"awaiting_topic", "awaiting_review"}:
+            return await self.get_campaign(thread_id)
+        if campaign.status not in RESUMABLE_STATUSES:
+            msg = f"Campaign '{thread_id}' is not resumable (status={campaign.status})"
+            raise CampaignConflictError(msg)
+
+        prior_status = campaign.status
+        state_overrides = self._apply_resume_overrides(campaign, resume_req)
+
+        self._refresh_campaign_cost(campaign)
+        try:
+            _check_tracker_budget(self.cost_tracker, thread_id, estimated_usd=0.0)
+        except BudgetExceededError as exc:
+            msg = f"Budget cap exceeded before resume: {exc}"
+            raise CampaignBudgetError(msg) from exc
+        if (
+            prior_status == "capped"
+            and campaign.cost.total_usd >= campaign.config.budget_cap_usd - _COST_EPSILON
+        ):
+            msg = (
+                f"Campaign budget cap (${campaign.config.budget_cap_usd:.2f}) reached "
+                f"(spent ${campaign.cost.total_usd:.4f}); raise budget_cap_usd to resume"
+            )
+            raise CampaignBudgetError(msg)
+
+        graph = await self._get_or_create_graph(campaign)
+        config: dict[str, object] = {"configurable": {"thread_id": thread_id}}
+        snapshot: object | None = None
+        with suppress(Exception):
+            snapshot = await graph.aget_state(config)
+
+        return await self._resume_from_snapshot(campaign, graph, config, snapshot, state_overrides)
 
     async def select_topic(
         self,
@@ -1497,8 +1941,11 @@ class CampaignManager:
 
         campaign.selected_topic = selected
         campaign.status = "running"
+        campaign.resumable = False
         campaign.interrupt = None
         campaign.active_node = "researcher"
+        campaign.live_thinking = ""
+        self._thinking_node[thread_id] = "researcher"
         self._emit_event(
             campaign,
             "state_update",
@@ -1590,19 +2037,20 @@ class CampaignManager:
             raise CampaignBudgetError(msg) from exc
 
         try:
-            if self._polish_fn is not None:
-                polished_posts = await self._polish_fn(
-                    posts,
-                    req.instruction,
-                    req.tweet_index,
-                    thread_id,
-                )
-            else:
-                polished_posts = await self._default_polish(
-                    campaign,
-                    posts,
-                    req,
-                )
+            with activity_scope(self._make_activity_callback(campaign), node="editor"):
+                if self._polish_fn is not None:
+                    polished_posts = await self._polish_fn(
+                        posts,
+                        req.instruction,
+                        req.tweet_index,
+                        thread_id,
+                    )
+                else:
+                    polished_posts = await self._default_polish(
+                        campaign,
+                        posts,
+                        req,
+                    )
         except BudgetExceededError as exc:
             campaign.status = "capped"
             campaign.error = str(exc)
@@ -1693,13 +2141,14 @@ class CampaignManager:
         """Dispatch to the image or video generator while translating budget/upstream errors."""
         thread_id = campaign.thread_id
         try:
-            if req.kind == "image":
-                if self._image_generator is not None:
-                    return await self._image_generator(req, thread_id, self.drafts_dir)
-                return await self._default_generate_image(campaign, req)
-            if self._video_generator is not None:
-                return await self._video_generator(req, thread_id, self.drafts_dir)
-            return await self._default_generate_video(campaign, req)
+            with activity_scope(self._make_activity_callback(campaign), node="visual"):
+                if req.kind == "image":
+                    if self._image_generator is not None:
+                        return await self._image_generator(req, thread_id, self.drafts_dir)
+                    return await self._default_generate_image(campaign, req)
+                if self._video_generator is not None:
+                    return await self._video_generator(req, thread_id, self.drafts_dir)
+                return await self._default_generate_video(campaign, req)
         except BudgetExceededError as exc:
             campaign.status = "capped"
             campaign.error = str(exc)
@@ -1786,8 +2235,11 @@ class CampaignManager:
             )
             campaign.human_approved = False
             campaign.status = "running"
+            campaign.resumable = False
             campaign.interrupt = None
             campaign.active_node = "editor"
+            campaign.live_thinking = ""
+            self._thinking_node[thread_id] = "editor"
             self._emit_event(
                 campaign,
                 "state_update",
@@ -1979,6 +2431,7 @@ class CampaignManager:
         self._campaigns.pop(thread_id, None)
         self._graphs.pop(thread_id, None)
         self._subscribers.pop(thread_id, None)
+        self._thinking_node.pop(thread_id, None)
 
         async with self._db_lock:
             if self._db is not None:
@@ -2133,52 +2586,82 @@ class CampaignManager:
                     return True
         return False
 
+    async def _process_node_chunk(
+        self,
+        campaign: CampaignDetail,
+        node_str: str,
+        delta: object,
+    ) -> None:
+        """Apply one streamed node delta, recording ``node_end`` before routing ``node_start``."""
+        campaign.active_node = node_str
+        next_node: str | None = None
+        if isinstance(delta, Mapping):
+            next_node = self._apply_graph_delta(
+                campaign,
+                node_str,
+                cast("Mapping[str, object]", delta),
+            )
+        if node_str != "supervisor":
+            campaign.last_completed_node = node_str
+        self._emit_event(
+            campaign,
+            "node_end",
+            node=node_str,
+            message=f"Completed {node_str}",
+            data={
+                "status": campaign.status,
+                "last_completed_node": campaign.last_completed_node,
+            },
+        )
+        if self._refresh_campaign_cost(campaign):
+            self._emit_cost_tick(campaign)
+        if next_node is not None and next_node != "end":
+            campaign.active_node = next_node
+            campaign.live_thinking = ""
+            self._thinking_node[campaign.thread_id] = next_node
+            self._emit_event(
+                campaign,
+                "node_start",
+                node=next_node,
+                message=f"Routing to {next_node}",
+            )
+        await self._persist_campaign(campaign)
+
     async def _run_pipeline_step(self, thread_id: str, graph_input: object) -> None:
         """Stream LangGraph node updates until completion, interrupt, budget cap, or error."""
         campaign = self._campaigns.get(thread_id)
         if campaign is None:
             return
         try:
-            graph = await self._get_or_create_graph(campaign)
-            config: dict[str, object] = {"configurable": {"thread_id": thread_id}}
-            interrupted = False
+            with activity_scope(
+                self._make_activity_callback(campaign),
+                node=campaign.active_node,
+            ):
+                graph = await self._get_or_create_graph(campaign)
+                config: dict[str, object] = {"configurable": {"thread_id": thread_id}}
+                interrupted = False
 
-            async for chunk in graph.astream(graph_input, config=config, stream_mode="updates"):
-                if "__interrupt__" in chunk:
-                    interrupted = self._handle_interrupt_chunk(campaign, chunk["__interrupt__"])
-                    await self._persist_campaign(campaign)
-                    continue
+                async for chunk in graph.astream(graph_input, config=config, stream_mode="updates"):
+                    if "__interrupt__" in chunk:
+                        interrupted = self._handle_interrupt_chunk(campaign, chunk["__interrupt__"])
+                        await self._persist_campaign(campaign)
+                        continue
 
-                for node_name, delta in chunk.items():
-                    campaign.active_node = str(node_name)
-                    if isinstance(delta, Mapping):
-                        self._apply_graph_delta(
-                            campaign,
-                            str(node_name),
-                            cast("Mapping[str, object]", delta),
-                        )
-                    self._emit_event(
-                        campaign,
-                        "node_end",
-                        node=str(node_name),
-                        message=f"Completed {node_name}",
-                        data={"status": campaign.status},
-                    )
-                    if self._refresh_campaign_cost(campaign):
-                        self._emit_cost_tick(campaign)
-                    await self._persist_campaign(campaign)
+                    for node_name, delta in chunk.items():
+                        await self._process_node_chunk(campaign, str(node_name), delta)
 
-            # Double-check LangGraph snapshot for interrupts if stream finished cleanly.
-            if not interrupted:
-                interrupted = await self._inspect_snapshot_interrupt(campaign, graph, config)
+                # Double-check LangGraph snapshot for interrupts if stream finished cleanly.
+                if not interrupted:
+                    interrupted = await self._inspect_snapshot_interrupt(campaign, graph, config)
 
-            if not interrupted:
-                self._finalize_completed_campaign(campaign)
-            await self._persist_campaign(campaign)
+                if not interrupted:
+                    self._finalize_completed_campaign(campaign)
+                await self._persist_campaign(campaign)
         except asyncio.CancelledError:
             raise
         except BudgetExceededError as exc:
             campaign.status = "capped"
+            campaign.resumable = True
             campaign.active_node = None
             campaign.error = str(exc)
             self._refresh_campaign_cost(campaign)
@@ -2193,6 +2676,7 @@ class CampaignManager:
         except Exception as exc:
             logger.exception("campaign_pipeline_failed", thread_id=thread_id, error=str(exc))
             campaign.status = "failed"
+            campaign.resumable = True
             campaign.active_node = None
             campaign.error = str(exc)
             self._emit_event(
@@ -2250,6 +2734,7 @@ class CampaignManager:
             or f"{campaign.thread_id}:{kind}:{len(campaign.draft_history)}"
         )
         campaign.status = new_status
+        campaign.resumable = new_status in RESUMABLE_STATUSES
         campaign.active_node = "topic_checkpoint" if kind == "topic_selection" else "human"
         campaign.interrupt = InterruptDetail(kind=kind, idempotency_key=ikey, payload=payload)
         self._emit_event(
@@ -2294,6 +2779,7 @@ class CampaignManager:
             campaign.status = "approved"
         elif campaign.status == "running":
             campaign.status = "awaiting_review" if campaign.x_thread is not None else "failed"
+        campaign.resumable = campaign.status in RESUMABLE_STATUSES
         self._emit_event(
             campaign,
             "done",
@@ -2306,15 +2792,20 @@ class CampaignManager:
         campaign: CampaignDetail,
         node_name: str,
         delta: Mapping[str, object],
-    ) -> None:
-        """Project a LangGraph node's state delta onto ``CampaignDetail``."""
+    ) -> str | None:
+        """Project a LangGraph node's state delta onto ``CampaignDetail``.
+
+        Returns the next routed node name when ``routing_decision`` names a
+        non-terminal target, so the caller records ``node_end`` strictly before
+        emitting ``node_start`` for the next node.
+        """
         raw_messages = delta.get("messages")
         if isinstance(raw_messages, list):
             self._project_messages(campaign, node_name, raw_messages)
 
         self._project_discovery_delta(campaign, delta)
         self._project_content_delta(campaign, node_name, delta)
-        self._project_review_delta(campaign, delta)
+        return self._project_review_delta(campaign, delta)
 
     def _project_discovery_delta(
         self,
@@ -2364,7 +2855,7 @@ class CampaignManager:
         self,
         campaign: CampaignDetail,
         delta: Mapping[str, object],
-    ) -> None:
+    ) -> str | None:
         """Project Critic, Safety, Human, Publisher, and Supervisor outputs onto ``campaign``."""
         raw_critics = delta.get("critic_history")
         if isinstance(raw_critics, list) and raw_critics:
@@ -2392,12 +2883,8 @@ class CampaignManager:
         if routing is not None and routing.get("next_node"):
             next_node = str(routing["next_node"])
             if next_node != "end":
-                self._emit_event(
-                    campaign,
-                    "node_start",
-                    node=next_node,
-                    message=f"Routing to {next_node}",
-                )
+                return next_node
+        return None
 
     def _project_messages(
         self,
@@ -2500,11 +2987,8 @@ class CampaignManager:
     # Default production integrations (used when DI overrides are not given)
     # -----------------------------------------------------------------------
 
-    async def _get_or_create_checkpointer(self) -> object:
-        """Initialise the shared AsyncSqliteSaver checkpointer on demand."""
-        if self._checkpointer is not None:
-            return self._checkpointer
-
+    async def _open_checkpointer(self) -> object:
+        """Open the shared ``AsyncSqliteSaver`` checkpointer."""
         import pred17ator.graph.checkpointer as cp_mod  # noqa: PLC0415
 
         async_factory = getattr(cp_mod, "create_async_sqlite_checkpointer", None)
@@ -2524,15 +3008,22 @@ class CampaignManager:
         self._checkpointer = await cm.__aenter__()
         return self._checkpointer
 
+    async def _get_or_create_checkpointer(self) -> object:
+        """Initialise the shared AsyncSqliteSaver checkpointer on demand without leaking."""
+        if self._checkpointer is not None:
+            return self._checkpointer
+        if self._checkpointer_init_task is None or self._checkpointer_init_task.done():
+            self._checkpointer_init_task = asyncio.create_task(self._open_checkpointer())
+        self._checkpointer = await asyncio.shield(self._checkpointer_init_task)
+        return self._checkpointer
+
     async def _get_or_create_graph(self, campaign: CampaignDetail) -> CompiledGraphProtocol:
         """Return or construct the compiled LangGraph for ``campaign.thread_id``."""
         cached = self._graphs.get(campaign.thread_id)
         if cached is not None:
             return cached
 
-        checkpointer = (
-            None if self._graph_factory is not None else await self._get_or_create_checkpointer()
-        )
+        checkpointer = await self._get_or_create_checkpointer()
         if self._graph_factory is not None:
             built = self._graph_factory(campaign.thread_id, campaign.config, checkpointer)
             graph = await built if inspect.isawaitable(built) else built
@@ -2862,7 +3353,8 @@ class CampaignManager:
             req_kwargs["provider"] = provider
         if "reasoning_effort" in LLMRequest.model_fields:
             req_kwargs["reasoning_effort"] = thinking_level
-        response = await gateway.complete(LLMRequest.model_validate(req_kwargs))
+        with activity_scope(self._make_activity_callback(campaign), node="editor"):
+            response = await gateway.complete(LLMRequest.model_validate(req_kwargs))
 
         raw_content = response.content
         if isinstance(raw_content, dict):
@@ -2944,34 +3436,37 @@ class CampaignManager:
         )
         prompt = f"{req.prompt}. Visual style: {req.style}." if req.style else req.prompt
         gen_fn = getattr(adapter, "generate_image", None)
-        if callable(gen_fn):
-            gen_params = inspect.signature(gen_fn).parameters
-            gen_kwargs: dict[str, object] = {"prompt": prompt}
-            if "aspect_ratio" in gen_params:
-                gen_kwargs["aspect_ratio"] = req.aspect_ratio
-            if "style_keywords" in gen_params and req.style:
-                gen_kwargs["style_keywords"] = [req.style]
-            if "thread_id" in gen_params:
-                gen_kwargs["thread_id"] = thread_id
-            asset_obj = await cast("Awaitable[object]", gen_fn(**gen_kwargs))
-        else:
-            from pred17ator.models.tools import ImageGenInput  # noqa: PLC0415
+        with activity_scope(self._make_activity_callback(campaign), node="visual"):
+            if callable(gen_fn):
+                gen_params = inspect.signature(gen_fn).parameters
+                gen_kwargs: dict[str, object] = {"prompt": prompt}
+                if "aspect_ratio" in gen_params:
+                    gen_kwargs["aspect_ratio"] = req.aspect_ratio
+                if "style_keywords" in gen_params and req.style:
+                    gen_kwargs["style_keywords"] = [req.style]
+                if "thread_id" in gen_params:
+                    gen_kwargs["thread_id"] = thread_id
+                asset_obj = await cast("Awaitable[object]", gen_fn(**gen_kwargs))
+            else:
+                from pred17ator.models.tools import ImageGenInput  # noqa: PLC0415
 
-            payload = ImageGenInput.model_validate(
-                {
-                    "prompt": prompt,
-                    "kind": "image",
-                    "aspect_ratio": req.aspect_ratio,
-                    "style_keywords": [req.style] if req.style else [],
-                }
-            )
-            call_adapter = cast("Callable[..., Awaitable[object]]", adapter)
-            env = await call_adapter(payload, idempotency_key=f"{thread_id}:img:{uuid4().hex[:8]}")
-            if not getattr(env, "ok", False) or getattr(env, "value", None) is None:
-                err_obj = getattr(env, "error", None)
-                err_msg = getattr(err_obj, "message", None) or "Image generation failed"
-                raise MediaGenerationError(str(err_msg))
-            asset_obj = getattr(env.value, "asset", None)  # type: ignore[attr-defined]
+                payload = ImageGenInput.model_validate(
+                    {
+                        "prompt": prompt,
+                        "kind": "image",
+                        "aspect_ratio": req.aspect_ratio,
+                        "style_keywords": [req.style] if req.style else [],
+                    }
+                )
+                call_adapter = cast("Callable[..., Awaitable[object]]", adapter)
+                env = await call_adapter(
+                    payload, idempotency_key=f"{thread_id}:img:{uuid4().hex[:8]}"
+                )
+                if not getattr(env, "ok", False) or getattr(env, "value", None) is None:
+                    err_obj = getattr(env, "error", None)
+                    err_msg = getattr(err_obj, "message", None) or "Image generation failed"
+                    raise MediaGenerationError(str(err_msg))
+                asset_obj = getattr(env.value, "asset", None)  # type: ignore[attr-defined]
 
         parsed = _parse_media_assets([asset_obj])
         if not parsed:
@@ -3010,44 +3505,47 @@ class CampaignManager:
         )
         prompt = f"{req.prompt}. Visual style: {req.style}." if req.style else req.prompt
         gen_fn = getattr(adapter, "generate_video", None)
-        if callable(gen_fn):
-            gen_params = inspect.signature(gen_fn).parameters
-            gen_kwargs: dict[str, object] = {
-                "prompt": prompt,
-                **{
-                    k: v
-                    for k, v in (
-                        ("duration_s", duration_s),
-                        ("resolution", resolution),
-                        ("aspect_ratio", req.aspect_ratio),
-                        ("thread_id", thread_id),
-                    )
-                    if k in gen_params
-                },
-            }
-            if "style_keywords" in gen_params and req.style:
-                gen_kwargs["style_keywords"] = [req.style]
-            asset_obj = await cast("Awaitable[object]", gen_fn(**gen_kwargs))
-        else:
-            from pred17ator.models.tools import ImageGenInput  # noqa: PLC0415
-
-            payload = ImageGenInput.model_validate(
-                {
+        with activity_scope(self._make_activity_callback(campaign), node="visual"):
+            if callable(gen_fn):
+                gen_params = inspect.signature(gen_fn).parameters
+                gen_kwargs: dict[str, object] = {
                     "prompt": prompt,
-                    "kind": "video",
-                    "aspect_ratio": req.aspect_ratio,
-                    "duration_s": float(duration_s),
-                    "resolution": resolution,
-                    "style_keywords": [req.style] if req.style else [],
+                    **{
+                        k: v
+                        for k, v in (
+                            ("duration_s", duration_s),
+                            ("resolution", resolution),
+                            ("aspect_ratio", req.aspect_ratio),
+                            ("thread_id", thread_id),
+                        )
+                        if k in gen_params
+                    },
                 }
-            )
-            call_adapter = cast("Callable[..., Awaitable[object]]", adapter)
-            env = await call_adapter(payload, idempotency_key=f"{thread_id}:vid:{uuid4().hex[:8]}")
-            if not getattr(env, "ok", False) or getattr(env, "value", None) is None:
-                err_obj = getattr(env, "error", None)
-                err_msg = getattr(err_obj, "message", None) or "Video generation failed"
-                raise MediaGenerationError(str(err_msg))
-            asset_obj = getattr(env.value, "asset", None)  # type: ignore[attr-defined]
+                if "style_keywords" in gen_params and req.style:
+                    gen_kwargs["style_keywords"] = [req.style]
+                asset_obj = await cast("Awaitable[object]", gen_fn(**gen_kwargs))
+            else:
+                from pred17ator.models.tools import ImageGenInput  # noqa: PLC0415
+
+                payload = ImageGenInput.model_validate(
+                    {
+                        "prompt": prompt,
+                        "kind": "video",
+                        "aspect_ratio": req.aspect_ratio,
+                        "duration_s": float(duration_s),
+                        "resolution": resolution,
+                        "style_keywords": [req.style] if req.style else [],
+                    }
+                )
+                call_adapter = cast("Callable[..., Awaitable[object]]", adapter)
+                env = await call_adapter(
+                    payload, idempotency_key=f"{thread_id}:vid:{uuid4().hex[:8]}"
+                )
+                if not getattr(env, "ok", False) or getattr(env, "value", None) is None:
+                    err_obj = getattr(env, "error", None)
+                    err_msg = getattr(err_obj, "message", None) or "Video generation failed"
+                    raise MediaGenerationError(str(err_msg))
+                asset_obj = getattr(env.value, "asset", None)  # type: ignore[attr-defined]
 
         parsed = _parse_media_assets([asset_obj])
         if not parsed:

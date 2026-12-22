@@ -35,6 +35,7 @@ graph TD
   - **Image Generation:** **`google/gemini-nano-banana-3`** via OpenRouter (`POST /api/v1/images`) or Direct Gemini (`POST /v1beta/models/gemini-nano-banana-3:generateContent`), `1K`–`8K`, PNG/WebP Pillow-verified, with offline SVG fallback (`LLMImageAdapter`).
   - **Video Generation:** **`google/gemini-omni-1.2-flash`** (`google/gemini-omni-1.2-flash-20261105`) via OpenRouter (`POST /api/v1/videos`) or Direct Gemini Interactions API (`POST /v1beta/interactions`), `3–15s` (default `4s`), `360p` / `720p` / `1080p` / `4K` (default `720p`, `~$0.28` for 4s), `16:9` / `9:16`, with native synchronized audio always on (`FFmpegVideoAdapter` local fallback).
 - **Iron-clad `$5.00` global budget guard:** WAL-mode SQLite `cost_ledger.sqlite` persists every LLM, image, and video call across restarts with pre-flight `check_budget()` (HTTP 402 `BudgetExceededError`), authoritative OpenRouter `usage.cost` extraction, and verified Direct Gemini price tables.
+- **Obsidian & Brushed Gold Dark Studio + Live Thinking Stream + Universal Checkpoint Resume:** Dark-only **"Noir & Gold"** workspace (`#08080A` obsidian / `#D4AF37` brushed gold) featuring `LiveActivityFeed` (real-time streamed model thinking tokens, backend LLM/tool/search activity feed, ticking `MM:SS` timer, and degraded X-search circuit indicator over WebSocket with zero polling storm) and one-click **Resume from Checkpoint** (`POST /api/campaigns/{id}/resume` + `ResumeBanner`) backed by strict-msgpack-safe `AsyncSqliteSaver` checkpoints so interrupted, failed, or capped runs continue seamlessly without repeating completed stages.
 - **No auto-publish, ever:** Real LangGraph `interrupt()` + `Command(resume=...)` backed by `AsyncSqliteSaver` and HMAC-signed approve/reject tokens.
 
 ---
@@ -47,7 +48,7 @@ graph TD
 | **Orchestration** | `langgraph` (`>=1.1,<2.0`) · `AsyncSqliteSaver` (`aiosqlite`) · deterministic YAML rule engine |
 | **LLM / Media Gateway** | Dual-provider **OpenRouter** + **Direct Google Gemini API** (`litellm` + `httpx`, `ModelCatalogService`, default `google/gemini-4-neon`, `google/gemini-nano-banana-3`, `google/gemini-omni-1.2-flash`) |
 | **Web Studio Backend** | **FastAPI** + **Uvicorn** + **WebSockets** on port `:8000` (REST API, live stream, `/api/providers/models`, media `Range` serving, HMAC callbacks) |
-| **Web Studio Frontend** | **React 19 + TypeScript + Vite + Tailwind CSS v4** SPA (`frontend/studio/`, prebuilt into `src/pred17ator/web/static/`, dark + light themes, `lucide-react` icons) |
+| **Web Studio Frontend** | **React 19 + TypeScript + Vite + Tailwind CSS v4** SPA (`frontend/studio/`, prebuilt into `src/pred17ator/web/static/`, Obsidian & Brushed Gold dark-only theme, `LiveActivityFeed`, `ResumeBanner`, `lucide-react` icons) |
 | **Vector Memory** | **ChromaDB** (`1.5.x`, native Rust HNSW) + `sentence-transformers` (cached singleton) + PII redaction + JSON backup/restore (`schemas/memory_export.schema.json`) |
 | **Publishing & Search** | **X (Twitter) only** — `tweepy` v2 (`XPublisher`) + `XSearchTool` (supports `HTTPS_PROXY` tunnel) |
 | **Observability & Safety** | `structlog`, `langfuse` (v5, PII-scrubbed), 5-layer `InjectionGuard`, regex `PIIScrubber`, SQLite `CostTracker` |
@@ -136,7 +137,7 @@ uv run pytest -m "not slow and not live_llm" -q
 uv run pred17ator serve --host 127.0.0.1 --port 8000
 ```
 
-Open **http://127.0.0.1:8000** to switch between **OpenRouter** and **Direct Google Gemini API**, search live reasoning/image/video model catalogs, set **Thinking Level** (default **Maximum**), pick from 3 cited X angles, watch live WebSocket telemetry, edit tweets inline with 280-char counter rings and `v1 ↔ v2` diffs, generate/attach **Nano Banana 3** images and **Google Omni 1.2 Flash** native-audio video clips, approve via real LangGraph HITL checkpoints, dry-run or publish to X, and audit every cent in the SQLite budget ledger.
+Open **http://127.0.0.1:8000** to craft in the **Obsidian & Brushed Gold** dark Studio: switch between **OpenRouter** and **Direct Google Gemini API**, search live reasoning/image/video model catalogs, set **Thinking Level** (default **Maximum**), watch real-time streamed model thinking and backend tool activity over WebSocket (`LiveActivityFeed`), resume any interrupted or capped run from its exact LangGraph checkpoint (`ResumeBanner`), pick from 3 parallel-generated cited X angles, edit tweets inline with 280-char gold counter rings and `v1 ↔ v2` diffs, generate/attach **Nano Banana 3** images and **Google Omni 1.2 Flash** native-audio video clips, approve via real LangGraph HITL checkpoints, dry-run or publish to X, and audit every cent in the SQLite budget ledger.
 
 ### CLI Commands
 

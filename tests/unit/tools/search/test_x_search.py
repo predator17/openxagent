@@ -473,3 +473,93 @@ class TestXSearchV2APIContractAndQuerySanitizer:
         assert " NOT " not in f" {cleaned} "
         assert "AI" in cleaned
         assert "ML" in cleaned
+
+    def test_compact_x_query_distils_long_sentence_to_keywords(self) -> None:
+        from pred17ator.tools.search._query_util import compact_x_query
+
+        long_sentence = (
+            "Trending: How Autonomous AI Agents Are Quietly Reshaping the Future "
+            "of Modern Software Engineering Workflows in 2026 (NYSE: NVDA) — "
+            "from:someone AND a deep technical breakdown of orchestration"
+        )
+        compact = compact_x_query(long_sentence, max_words=6)
+        words = compact.split()
+        assert 1 <= len(words) <= 6
+        assert "the" not in [w.lower() for w in words]
+        assert "of" not in [w.lower() for w in words]
+        assert "from" not in [w.lower() for w in words]
+        assert "Autonomous" in words
+        assert "AI" in words
+        assert "Agents" in words
+
+    @pytest.mark.asyncio
+    async def test_401_trips_per_token_circuit_and_emits_degraded_activity(self) -> None:
+        from pred17ator.models.activity import ActivityEvent, activity_scope
+        from pred17ator.tools.search.x_search import reset_x_auth_circuit
+
+        def _tool_for(token: str) -> XSearchTool:
+            t = XSearchTool.__new__(XSearchTool)
+            t._base_url, t._timeout_s, t._bearer_token, t._client = (
+                "https://api.x.com/2",
+                30.0,
+                token,
+                MagicMock(),
+            )
+            return t
+
+        reset_x_auth_circuit()
+        try:
+            tool = _tool_for("bad-token-401")  # pragma: allowlist secret
+            events: list[ActivityEvent] = []
+            with (
+                activity_scope(events.append, node="researcher"),
+                patch.object(tool, "_client") as mock_client,
+            ):
+                mock_client.get = AsyncMock(return_value=_make_mock_response(status_code=401))
+                env1 = await tool(
+                    XSearchInput(
+                        query=(
+                            "This is a twenty word natural language sentence about how "
+                            "autonomous multi agent systems transform production workflows daily"
+                        )
+                    ),
+                    idempotency_key="t1:x.search:0",
+                )
+                assert not env1.ok and env1.error and env1.error.code == "tool.x_search.auth_failed"
+                assert mock_client.get.call_count == 1
+                assert len(mock_client.get.call_args.kwargs["params"]["query"].split()) <= 6
+
+                # Second call with same token MUST short-circuit without hitting HTTP!
+                env2 = await tool(
+                    XSearchInput(query="another topic query"),
+                    idempotency_key="t1:x.search:1",
+                )
+                assert not env2.ok and env2.error and env2.error.code == "tool.x_search.auth_failed"
+                assert "short-circuited" in env2.error.message.lower()
+                assert mock_client.get.call_count == 1
+
+            tool_results = [e for e in events if e.kind == "tool_result"]
+            assert len(tool_results) == 2
+            assert tool_results[0].meta["x_search_degraded"] is True
+            assert tool_results[0].meta["status_code"] == 401
+            assert tool_results[0].meta["short_circuited"] is False
+            assert tool_results[1].meta["x_search_degraded"] is True
+            assert tool_results[1].meta["short_circuited"] is True
+
+            # A different token must NOT be blocked by the first token's circuit.
+            other_tool = _tool_for("good-token-200")  # pragma: allowlist secret
+            ok_events: list[ActivityEvent] = []
+            with (
+                activity_scope(ok_events.append, node="scout"),
+                patch.object(other_tool, "_client") as other_client,
+            ):
+                other_client.get = AsyncMock(return_value=_make_mock_response(status_code=200))
+                env3 = await other_tool(
+                    XSearchInput(query="AI agents"),
+                    idempotency_key="t2:x.search:0",
+                )
+            assert env3.ok is True
+            result_ev = next(e for e in ok_events if e.kind == "tool_result")
+            assert result_ev.meta["tweet_count"] == 2
+        finally:
+            reset_x_auth_circuit()
