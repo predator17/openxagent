@@ -63,7 +63,11 @@ jobs:
         continue-on-error: false
 
       - name: Security (pip-audit)
-        # Ignore upstream-unpatched / tweepy-capped transitive advisories (re-evaluate on next release)
+        # Ignore upstream-unpatched / tweepy-capped advisories (re-evaluate on next release):
+        # - chromadb 1.5.9 (latest): CVE-2026-45829, PYSEC-2026-3813..3815
+        # - orjson 3.13.0 (latest): PYSEC-2026-4403..4406
+        # - oauthlib 3.3.1 (capped <4 by tweepy 4.17.0): PYSEC-2026-4114, CVE-2026-49272
+        # - pillow 13.0.0 (latest): CVE-2026-137940 (no upstream fix available yet as of 2026-12-22)
         run: >-
           uv run pip-audit --skip-editable
           --ignore-vuln CVE-2026-45829
@@ -76,6 +80,7 @@ jobs:
           --ignore-vuln PYSEC-2026-4406
           --ignore-vuln PYSEC-2026-4114
           --ignore-vuln CVE-2026-49272
+          --ignore-vuln CVE-2026-137940
         continue-on-error: false
 
   test:
