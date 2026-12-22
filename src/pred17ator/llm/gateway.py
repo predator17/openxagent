@@ -115,11 +115,22 @@ _UNKNOWN_USAGE_FLOOR_USD: float = 0.001
 _CORRECTIVE_ERROR_MAX_CHARS: int = 1000
 
 # Thinking tokens share max_tokens / maxOutputTokens on Gemini 4 & frontier models.
-_XHIGH_MIN_MAX_TOKENS = 16_384
-_XHIGH_MIN_TIMEOUT_S = 180.0
-_HIGH_MIN_MAX_TOKENS = 8_192
+_XHIGH_MIN_MAX_TOKENS = 32_768
+_XHIGH_MIN_TIMEOUT_S = 240.0
+_HIGH_MIN_MAX_TOKENS = 16_384
 _HIGH_MIN_TIMEOUT_S = 120.0
 _DIRECT_GEMINI_MAX_OUTPUT_CAP = 65_536
+_TRUNCATION_MAX_TOKENS_CAP = 65_536
+_TRUNCATION_REASONING_RATIO = 0.80
+_TRUNCATION_MAX_STRUCTURED_RETRIES = 2
+
+_EFFORT_STEP_DOWN: dict[str, ReasoningEffort] = {
+    "max": "high",
+    "xhigh": "high",
+    "high": "medium",
+    "medium": "low",
+    "low": "low",
+}
 
 _PYDANTIC_URL_RE = re.compile(r"\s*For further information visit https?://\S+", re.IGNORECASE)
 _PYDANTIC_INPUT_RE = re.compile(r",?\s*input_value=.*?(?=,\s*input_type=|\])", re.DOTALL)
@@ -155,6 +166,70 @@ def _build_corrective_retry_content(
         f"{schema_hint} "
         "Reply again with ONLY valid JSON matching the requested schema — "
         "no prose, no code fences."
+    )
+
+
+def _build_truncation_retry_content(
+    error_message: str,
+    response_schema: type[StrictModel] | None,
+) -> str:
+    """Build a concise-JSON retry nudge after reasoning exhausted output tokens."""
+    cleaned = _clean_validation_error(error_message)
+    schema_hint = ""
+    if response_schema is not None:
+        allowed_keys = sorted(response_schema.model_fields.keys())
+        required_keys = sorted(
+            name for name, field in response_schema.model_fields.items() if field.is_required()
+        )
+        schema_hint = (
+            f" Allowed top-level JSON keys: {allowed_keys}. Required keys: {required_keys}."
+        )
+    return (
+        f"Your previous response was truncated ({cleaned}) because reasoning exhausted the "
+        f"output token budget.{schema_hint} Keep your internal reasoning brief and reply "
+        "immediately with ONLY a concise, complete, valid JSON object — no prose, no code fences."
+    )
+
+
+def _compute_effective_limits(
+    *,
+    active_provider: LLMProvider,
+    effective_effort: str | None,
+    max_tokens: int,
+    timeout_s: float,
+) -> tuple[int, float]:
+    """Compute effective ``(max_tokens, timeout_s)`` honoring thinking floors and caps."""
+    effective_max_tokens = max_tokens
+    effective_timeout_s = timeout_s
+    if effective_effort in {"xhigh", "max"}:
+        effective_max_tokens = max(max_tokens, _XHIGH_MIN_MAX_TOKENS)
+        effective_timeout_s = max(timeout_s, _XHIGH_MIN_TIMEOUT_S)
+    elif effective_effort == "high":
+        effective_max_tokens = max(max_tokens, _HIGH_MIN_MAX_TOKENS)
+        effective_timeout_s = max(timeout_s, _HIGH_MIN_TIMEOUT_S)
+    if active_provider == "gemini":
+        effective_max_tokens = min(effective_max_tokens, _DIRECT_GEMINI_MAX_OUTPUT_CAP)
+    return effective_max_tokens, effective_timeout_s
+
+
+def _step_down_reasoning_effort(effort: str | None) -> ReasoningEffort:
+    """Step reasoning effort down one notch so thinking cannot starve JSON again."""
+    if effort is None:
+        return "high"
+    return _EFFORT_STEP_DOWN.get(effort, "medium")
+
+
+def _is_truncation_validation_error(exc: LLMError) -> bool:
+    """Return ``True`` when a structured validation failure was caused by token truncation."""
+    if getattr(exc, "finish_reason", None) == "length":
+        return True
+    empty_content = bool(getattr(exc, "empty_content", False))
+    reasoning_tokens = int(getattr(exc, "reasoning_tokens", 0) or 0)
+    max_tokens = int(getattr(exc, "max_tokens", 0) or 0)
+    return (
+        empty_content
+        and max_tokens > 0
+        and reasoning_tokens >= _TRUNCATION_REASONING_RATIO * max_tokens
     )
 
 
@@ -425,12 +500,14 @@ class LLMGateway:
         response_schema: type[StrictModel] | None,
         max_validation_retries: int,
     ) -> LLMResponse:
-        """Call a single model, retrying on validation failure."""
+        """Call a single model, retrying on validation failure or token truncation."""
         attempts = 0
         wasted_cost_usd = 0.0
         current = request
+        effective_max_retries = max_validation_retries
+        truncation_bonus_granted = False
 
-        while attempts <= max_validation_retries:
+        while attempts <= effective_max_retries:
             try:
                 resp = await self._call_and_build_response(
                     model=model,
@@ -456,36 +533,97 @@ class LLMGateway:
                 is_validation = hasattr(exc, "envelope") and (
                     exc.envelope.code == "llm.validation_failed"
                 )
-                if is_validation and attempts < max_validation_retries:
+                is_truncated = is_validation and _is_truncation_validation_error(exc)
+                if is_truncated and max_validation_retries > 0 and not truncation_bonus_granted:
+                    truncation_bonus_granted = True
+                    effective_max_retries = max(
+                        effective_max_retries, _TRUNCATION_MAX_STRUCTURED_RETRIES
+                    )
+                if is_validation and attempts < effective_max_retries:
                     attempts += 1
                     wasted_cost_usd += getattr(exc, "cost_usd", 0.0) or 0.0
                     agent_tag = current.tags[0] if current.tags else "unknown"
                     resolved_node = current_activity_node() or (
                         agent_tag if agent_tag != "unknown" else None
                     )
-                    emit_activity(
-                        "retry_notice",
-                        f"Retrying structured output ({attempts}/{max_validation_retries})",
-                        node=resolved_node,
-                        detail=_clean_validation_error(exc.envelope.message, max_chars=240),
-                        meta={
-                            "model": model,
-                            "attempt": attempts,
-                            "max_retries": max_validation_retries,
-                            "reason": "validation_failed",
-                            "agent": agent_tag,
-                        },
-                    )
-                    corrective = {
-                        "role": "user",
-                        "content": _build_corrective_retry_content(
-                            exc.envelope.message,
-                            response_schema,
-                        ),
-                    }
-                    current = current.model_copy(
-                        update={"messages": [*current.messages, corrective]},
-                    )
+                    if is_truncated:
+                        prior_max_tokens = max(
+                            current.max_tokens,
+                            int(getattr(exc, "max_tokens", 0) or 0),
+                        )
+                        next_max_tokens = min(
+                            max(prior_max_tokens, _XHIGH_MIN_MAX_TOKENS) * 2,
+                            _TRUNCATION_MAX_TOKENS_CAP,
+                        )
+                        prior_effort = (
+                            getattr(exc, "effective_effort", None)
+                            or current.reasoning_effort
+                            or self.thinking_level
+                        )
+                        next_effort = _step_down_reasoning_effort(prior_effort)
+                        emit_activity(
+                            "retry_notice",
+                            (
+                                "Token budget exhausted during reasoning — retrying with "
+                                "expanded max_tokens and stepped-down thinking"
+                            ),
+                            node=resolved_node,
+                            detail=(
+                                f"max_tokens {prior_max_tokens}->{next_max_tokens} · "
+                                f"thinking {prior_effort}->{next_effort}"
+                            ),
+                            meta={
+                                "model": model,
+                                "attempt": attempts,
+                                "max_retries": effective_max_retries,
+                                "reason": "token_truncation",
+                                "finish_reason": getattr(exc, "finish_reason", None),
+                                "reasoning_tokens": int(getattr(exc, "reasoning_tokens", 0) or 0),
+                                "previous_max_tokens": prior_max_tokens,
+                                "next_max_tokens": next_max_tokens,
+                                "previous_effort": prior_effort,
+                                "next_effort": next_effort,
+                                "agent": agent_tag,
+                            },
+                        )
+                        corrective = {
+                            "role": "user",
+                            "content": _build_truncation_retry_content(
+                                exc.envelope.message,
+                                response_schema,
+                            ),
+                        }
+                        current = current.model_copy(
+                            update={
+                                "max_tokens": next_max_tokens,
+                                "reasoning_effort": next_effort,
+                                "messages": [*current.messages, corrective],
+                            },
+                        )
+                    else:
+                        emit_activity(
+                            "retry_notice",
+                            f"Retrying structured output ({attempts}/{effective_max_retries})",
+                            node=resolved_node,
+                            detail=_clean_validation_error(exc.envelope.message, max_chars=240),
+                            meta={
+                                "model": model,
+                                "attempt": attempts,
+                                "max_retries": effective_max_retries,
+                                "reason": "validation_failed",
+                                "agent": agent_tag,
+                            },
+                        )
+                        corrective = {
+                            "role": "user",
+                            "content": _build_corrective_retry_content(
+                                exc.envelope.message,
+                                response_schema,
+                            ),
+                        }
+                        current = current.model_copy(
+                            update={"messages": [*current.messages, corrective]},
+                        )
                     continue
                 raise
 
@@ -493,7 +631,7 @@ class LLMGateway:
 
     # -- LiteLLM call --------------------------------------------------------
 
-    def _build_litellm_kwargs(  # noqa: PLR0912
+    def _build_litellm_kwargs(
         self,
         *,
         model: ModelId,
@@ -509,16 +647,12 @@ class LLMGateway:
         json_mode: bool,
     ) -> dict[str, Any]:
         """Build provider-aware LiteLLM completion kwargs with thinking token/timeout floors."""
-        effective_max_tokens = max_tokens
-        effective_timeout_s = timeout_s
-        if effective_effort in {"xhigh", "max"}:
-            effective_max_tokens = max(max_tokens, _XHIGH_MIN_MAX_TOKENS)
-            effective_timeout_s = max(timeout_s, _XHIGH_MIN_TIMEOUT_S)
-        elif effective_effort == "high":
-            effective_max_tokens = max(max_tokens, _HIGH_MIN_MAX_TOKENS)
-            effective_timeout_s = max(timeout_s, _HIGH_MIN_TIMEOUT_S)
-        if active_provider == "gemini":
-            effective_max_tokens = min(effective_max_tokens, _DIRECT_GEMINI_MAX_OUTPUT_CAP)
+        effective_max_tokens, effective_timeout_s = _compute_effective_limits(
+            active_provider=active_provider,
+            effective_effort=effective_effort,
+            max_tokens=max_tokens,
+            timeout_s=timeout_s,
+        )
 
         kwargs: dict[str, Any] = {
             "model": litellm_model,
@@ -935,13 +1069,39 @@ class LLMGateway:
         finish_reason = map_finish_reason(finish_reason_raw)
 
         if response_schema is not None:
+            active_provider: LLMProvider = request.provider or self.provider
+            requested_effort = (
+                request.reasoning_effort
+                if request.reasoning_effort is not None
+                else self.thinking_level
+            )
+            effective_effort = resolve_effective_thinking_level(
+                model,
+                requested_effort,
+                provider=active_provider,
+            )
+            effective_max_tokens, _ = _compute_effective_limits(
+                active_provider=active_provider,
+                effective_effort=effective_effort,
+                max_tokens=request.max_tokens,
+                timeout_s=request.timeout_s,
+            )
+            _, _, reasoning_tokens = _extract_usage_tokens(response)
             try:
                 validated = validate_structured_output(
                     raw_content,
                     response_schema,
                     cost_usd=cost_usd,
+                    finish_reason=finish_reason,
+                    reasoning_tokens=reasoning_tokens,
+                    max_tokens=effective_max_tokens,
                 )
-            except LLMError:
+            except LLMError as exc:
+                exc.finish_reason = finish_reason  # type: ignore[attr-defined]
+                exc.reasoning_tokens = reasoning_tokens  # type: ignore[attr-defined]
+                exc.max_tokens = effective_max_tokens  # type: ignore[attr-defined]
+                exc.empty_content = not raw_content  # type: ignore[attr-defined]
+                exc.effective_effort = effective_effort  # type: ignore[attr-defined]
                 # Always record paid call even when structured validation fails.
                 self._record_cost(
                     agent=agent_tag,

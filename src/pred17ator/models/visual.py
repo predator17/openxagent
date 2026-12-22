@@ -38,6 +38,12 @@ class VisualAsset(StrictModel):
     provider: str = Field(min_length=1)
     cost_usd: float = Field(ge=0.0)
     attached_tweet_index: int | None = Field(ge=0, default=None)
+    resolution: str | None = None
+    aspect_ratio: str | None = None
+    fps: int | None = Field(ge=1, default=None)
+    has_audio: bool | None = None
+    output_format: str | None = None
+    seed: int | None = None
 
     @model_validator(mode="after")
     def _kind_dimensions(self) -> VisualAsset:

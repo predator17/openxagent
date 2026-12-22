@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID, uuid4
 
 from langchain_core.messages import AIMessage
@@ -31,14 +31,20 @@ from pred17ator.models.activity import activity_node, emit_activity
 from pred17ator.models.base import CostBreakdown, TraceMetadata
 from pred17ator.models.errors import BudgetExceededError
 from pred17ator.models.tools import (
+    ImageAspectRatio,
+    ImageBackground,
     ImageGenInput,
     ImageGenOutput,
+    ImageOutputFormat,
     ToolEnvelope,
+    VideoFps,
 )
 from pred17ator.models.visual import VisualAsset, VisualOutput
 from pred17ator.settings import get_settings
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from pred17ator.graph.state import GraphState
     from pred17ator.llm.gateway import LLMGateway
     from pred17ator.llm.prompts import PromptLoader
@@ -52,6 +58,27 @@ _MAX_REFERENCES = 5
 _CLIP_THRESHOLD = 0.85
 _DEFAULT_IMAGE_COUNT = 2
 _P13_PROMPT_ID = "P-13.visual_artist.image_prompt"
+_VALID_IMAGE_RATIOS: frozenset[str] = frozenset(
+    {
+        "1:1",
+        "16:9",
+        "9:16",
+        "4:5",
+        "3:4",
+        "4:3",
+        "3:2",
+        "2:3",
+        "21:9",
+        "5:4",
+        "1:4",
+        "4:1",
+        "1:8",
+        "8:1",
+    }
+)
+_VALID_IMAGE_BACKGROUNDS: frozenset[str] = frozenset({"auto", "opaque", "transparent"})
+_VALID_IMAGE_FORMATS: frozenset[str] = frozenset({"png", "jpeg", "webp"})
+_VALID_VIDEO_FPS: frozenset[int] = frozenset({24, 30, 60})
 
 _DEFAULT_AGENT_CONFIG = ModelRoutingEntry(
     model=DEFAULT_REASONING_MODEL,
@@ -73,14 +100,33 @@ class VisualArtist:
         prompt_loader: PromptLoader,
         injection_guard: InjectionGuard,
         models_config: ModelsConfig | None = None,
+        media_config: Mapping[str, Any] | None = None,
     ) -> None:
-        """Initialise VisualArtist with all dependencies."""
+        """Initialise VisualArtist with all dependencies and optional media settings."""
         self._gateway = gateway
         self._memory_store = memory_store
         self._tool_registry = tool_registry
         self._prompt_loader = prompt_loader
         self._injection_guard = injection_guard
         self._agent_config = self._resolve_agent_config(models_config)
+        self._media_config: dict[str, Any] = dict(media_config) if media_config else {}
+
+    def _resolve_media_param(
+        self,
+        state: GraphState | None,
+        key: str,
+        default: object,
+    ) -> Any:  # noqa: ANN401
+        """Read a media setting from state, nested ``media_config``, or instance config."""
+        raw_state = cast("Mapping[str, Any]", state) if state is not None else {}
+        if raw_state.get(key) is not None:
+            return raw_state[key]
+        nested = raw_state.get("media_config")
+        if isinstance(nested, dict) and nested.get(key) is not None:
+            return nested[key]
+        if self._media_config.get(key) is not None:
+            return self._media_config[key]
+        return default
 
     @staticmethod
     def _resolve_agent_config(
@@ -261,6 +307,7 @@ class VisualArtist:
                 img_assets, img_fb, img_gate_passed = await self._generate_images(
                     image_prompts[:image_count],
                     reference_uris,
+                    state=state,
                     thread_key=thread_key,
                     iteration=iteration,
                     provider=active_provider,
@@ -276,6 +323,7 @@ class VisualArtist:
                 vid_asset, vid_fb = await self._generate_video(
                     vid_prompt,
                     reference_uris,
+                    state=state,
                     thread_key=thread_key,
                     iteration=iteration,
                     provider=active_provider,
@@ -424,6 +472,43 @@ class VisualArtist:
         except Exception:
             return None
 
+    def _resolve_image_params(self, state: GraphState | None = None) -> dict[str, Any]:
+        """Resolve all image generation parameters from state or instance media_config."""
+        raw_ratio = str(self._resolve_media_param(state, "image_aspect_ratio", "16:9"))
+        aspect_ratio: ImageAspectRatio = (
+            cast("ImageAspectRatio", raw_ratio) if raw_ratio in _VALID_IMAGE_RATIOS else "16:9"
+        )
+        raw_bg = self._resolve_media_param(state, "image_background", None)
+        background: ImageBackground | None = (
+            cast("ImageBackground", str(raw_bg))
+            if raw_bg is not None and str(raw_bg) in _VALID_IMAGE_BACKGROUNDS
+            else None
+        )
+        raw_fmt = str(self._resolve_media_param(state, "image_output_format", "png")).lower()
+        output_format: ImageOutputFormat = (
+            cast("ImageOutputFormat", raw_fmt) if raw_fmt in _VALID_IMAGE_FORMATS else "png"
+        )
+        raw_style = self._resolve_media_param(state, "image_style_preset", None)
+        style_preset = str(raw_style).strip() if raw_style else None
+        raw_neg = self._resolve_media_param(state, "image_negative_prompt", None)
+        raw_seed = self._resolve_media_param(state, "image_seed", None)
+        seed = (
+            int(raw_seed) if isinstance(raw_seed, int) and not isinstance(raw_seed, bool) else None
+        )
+        return {
+            "aspect_ratio": aspect_ratio,
+            "resolution": str(self._resolve_media_param(state, "image_resolution", "1K")),
+            "background": background,
+            "output_format": output_format,
+            "output_quality": max(
+                50, min(100, int(self._resolve_media_param(state, "image_output_quality", 92)))
+            ),
+            "style_preset": style_preset,
+            "style_keywords": [style_preset] if style_preset else [],
+            "negative_prompt": str(raw_neg).strip() if raw_neg else None,
+            "seed": seed,
+        }
+
     async def _generate_images(  # noqa: PLR0912
         self,
         image_prompts: list[str],
@@ -432,6 +517,7 @@ class VisualArtist:
         thread_key: str,
         iteration: int,
         provider: str | None,
+        state: GraphState | None = None,
     ) -> tuple[list[VisualAsset], bool, bool]:
         """Generate images via active provider tool (fallback ``llm.image_gen``)."""
         preferred = self._get_image_tool_name(provider)
@@ -445,6 +531,7 @@ class VisualArtist:
             logger.warning("visual_artist_no_image_tool_registered")
             return [], False, True
 
+        img_params = self._resolve_image_params(state)
         assets: list[VisualAsset] = []
         fallback_used = False
         all_gates_passed = True
@@ -453,10 +540,8 @@ class VisualArtist:
             gen_input = ImageGenInput(
                 prompt=prompt,
                 reference_image_uris=reference_uris,
-                style_keywords=[],
-                aspect_ratio="16:9",
                 kind="image",
-                resolution="1K",
+                **img_params,
             )
             envelope: ToolEnvelope[ImageGenOutput] | None = None
             used_fb = False
@@ -515,8 +600,9 @@ class VisualArtist:
         thread_key: str,
         iteration: int,
         provider: str | None,
+        state: GraphState | None = None,
     ) -> tuple[VisualAsset | None, bool]:
-        """Generate a 4s 720p video via active provider tool (fallback ``ffmpeg.video``)."""
+        """Generate a video via active provider tool (fallback ``ffmpeg.video``)."""
         preferred = self._get_video_tool_name(provider)
         primary = (
             self._resolve_tool(preferred)
@@ -528,14 +614,45 @@ class VisualArtist:
             logger.warning("visual_artist_no_video_tool_registered")
             return None, False
 
+        raw_ratio = str(self._resolve_media_param(state, "video_aspect_ratio", "16:9"))
+        aspect_ratio: ImageAspectRatio = (
+            cast("ImageAspectRatio", raw_ratio) if raw_ratio in _VALID_IMAGE_RATIOS else "16:9"
+        )
+        resolution = str(self._resolve_media_param(state, "video_resolution", "720p"))
+        raw_dur = self._resolve_media_param(state, "video_duration_s", 4.0)
+        duration_s = max(3.0, min(30.0, float(raw_dur)))
+        raw_audio = self._resolve_media_param(state, "video_generate_audio", True)
+        generate_audio = bool(raw_audio) if raw_audio is not None else True
+        raw_audio_prompt = self._resolve_media_param(state, "video_audio_prompt", None)
+        audio_prompt = str(raw_audio_prompt).strip() if raw_audio_prompt else None
+        raw_fps = int(self._resolve_media_param(state, "video_fps", 24))
+        fps: VideoFps = cast("VideoFps", raw_fps) if raw_fps in _VALID_VIDEO_FPS else 24
+        raw_cam = self._resolve_media_param(state, "video_camera_motion", None)
+        camera_motion = str(raw_cam).strip() if raw_cam else None
+        raw_neg = self._resolve_media_param(state, "video_negative_prompt", None)
+        negative_prompt = str(raw_neg).strip() if raw_neg else None
+        raw_seed = self._resolve_media_param(state, "video_seed", None)
+        seed = (
+            int(raw_seed) if isinstance(raw_seed, int) and not isinstance(raw_seed, bool) else None
+        )
+        raw_person = self._resolve_media_param(state, "video_person_generation", None)
+        person_generation = str(raw_person).strip() if raw_person else None
+
         gen_input = ImageGenInput(
             prompt=prompt,
             reference_image_uris=reference_uris,
             style_keywords=[],
-            aspect_ratio="16:9",
+            aspect_ratio=aspect_ratio,
             kind="video",
-            duration_s=4.0,
-            resolution="720p",
+            duration_s=duration_s,
+            resolution=resolution,
+            generate_audio=generate_audio,
+            audio_prompt=audio_prompt,
+            fps=fps,
+            camera_motion=camera_motion,
+            negative_prompt=negative_prompt,
+            seed=seed,
+            person_generation=person_generation,
         )
         envelope: ToolEnvelope[ImageGenOutput] | None = None
         used_fb = False

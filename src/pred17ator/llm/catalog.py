@@ -47,6 +47,33 @@ THINKING_LEVELS: list[str] = ["minimal", "low", "medium", "high", "xhigh", "max"
 _EFFORT_ORDER: tuple[str, ...] = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 _EFFORT_RANK: dict[str, int] = {lvl: idx for idx, lvl in enumerate(_EFFORT_ORDER)}
 
+# All 14 aspect ratios natively supported by Google Nano Banana 3.
+_NB3_ASPECT_RATIOS: tuple[str, ...] = (
+    "16:9",
+    "1:1",
+    "9:16",
+    "4:5",
+    "3:4",
+    "4:3",
+    "3:2",
+    "2:3",
+    "21:9",
+    "5:4",
+    "1:4",
+    "4:1",
+    "1:8",
+    "8:1",
+)
+_DEFAULT_IMAGE_OUTPUT_FORMATS: tuple[str, ...] = ("png", "jpeg", "webp")
+_BG_SUPPORTED_VALUES: tuple[str, ...] = ("auto", "opaque", "transparent")
+_VIDEO_AUDIO_TOGGLE_TOKENS: tuple[str, ...] = (
+    "veo-3.1",
+    "veo-3",
+    "seedance",
+    "happywan",
+    "grok-imagine-video",
+)
+
 # Verified supported reasoning efforts by canonical bare model ID.
 _KNOWN_SUPPORTED_EFFORTS: dict[str, tuple[str, ...]] = {
     "gemini-4-neon": ("low", "medium", "high", "xhigh"),
@@ -123,7 +150,15 @@ class CatalogModelItem(_CatalogModel):
     supported_resolutions: list[str] = Field(default_factory=list)
     supported_aspect_ratios: list[str] = Field(default_factory=list)
     supported_durations: list[int] = Field(default_factory=list)
+    supported_backgrounds: list[str] = Field(default_factory=list)
+    supported_output_formats: list[str] = Field(
+        default_factory=lambda: list(_DEFAULT_IMAGE_OUTPUT_FORMATS)
+    )
+    supported_fps: list[int] = Field(default_factory=lambda: [24])
     has_native_audio: bool = False
+    supports_audio_toggle: bool = False
+    supports_seed: bool = False
+    supports_negative_prompt: bool = False
     recommended: bool = False
 
 
@@ -368,7 +403,11 @@ def _curated_openrouter_catalog() -> ProviderModelCatalog:
             description="Latest Google native raster image generator (1K-8K, transparent PNG).",
             pricing_summary="~$0.025 / 1K",
             supported_resolutions=["1K", "2K", "4K", "8K"],
-            supported_aspect_ratios=["16:9", "1:1", "9:16", "4:5", "3:4", "4:3", "21:9"],
+            supported_aspect_ratios=list(_NB3_ASPECT_RATIOS),
+            supported_backgrounds=list(_BG_SUPPORTED_VALUES),
+            supported_output_formats=list(_DEFAULT_IMAGE_OUTPUT_FORMATS),
+            supports_seed=False,
+            supports_negative_prompt=False,
             recommended=True,
         ),
         CatalogModelItem(
@@ -380,6 +419,10 @@ def _curated_openrouter_catalog() -> ProviderModelCatalog:
             pricing_summary="~$0.025 / 1K",
             supported_resolutions=["1K", "2K", "4K"],
             supported_aspect_ratios=["16:9", "1:1", "9:16", "4:5", "3:4", "4:3"],
+            supported_backgrounds=[],
+            supported_output_formats=list(_DEFAULT_IMAGE_OUTPUT_FORMATS),
+            supports_seed=False,
+            supports_negative_prompt=False,
         ),
         CatalogModelItem(
             id="google/gemini-3.1-flash-image",
@@ -390,6 +433,10 @@ def _curated_openrouter_catalog() -> ProviderModelCatalog:
             pricing_summary="~$0.02 / 1K",
             supported_resolutions=["512", "1K", "2K", "4K"],
             supported_aspect_ratios=["16:9", "1:1", "9:16", "4:5"],
+            supported_backgrounds=[],
+            supported_output_formats=list(_DEFAULT_IMAGE_OUTPUT_FORMATS),
+            supports_seed=False,
+            supports_negative_prompt=False,
         ),
     ]
     videos = [
@@ -403,7 +450,12 @@ def _curated_openrouter_catalog() -> ProviderModelCatalog:
             supported_resolutions=["360p", "720p", "1080p", "4K"],
             supported_aspect_ratios=["16:9", "9:16"],
             supported_durations=list(range(3, 16)),
+            supported_output_formats=["mp4"],
+            supported_fps=[24],
             has_native_audio=True,
+            supports_audio_toggle=False,
+            supports_seed=True,
+            supports_negative_prompt=False,
             recommended=True,
         ),
         CatalogModelItem(
@@ -416,7 +468,12 @@ def _curated_openrouter_catalog() -> ProviderModelCatalog:
             supported_resolutions=["360p", "720p", "1080p", "4K"],
             supported_aspect_ratios=["16:9", "9:16"],
             supported_durations=list(range(3, 11)),
+            supported_output_formats=["mp4"],
+            supported_fps=[24],
             has_native_audio=True,
+            supports_audio_toggle=False,
+            supports_seed=True,
+            supports_negative_prompt=False,
         ),
         CatalogModelItem(
             id="google/veo-3.1-fast",
@@ -428,7 +485,12 @@ def _curated_openrouter_catalog() -> ProviderModelCatalog:
             supported_resolutions=["720p", "1080p", "4K"],
             supported_aspect_ratios=["16:9", "9:16"],
             supported_durations=[4, 6, 8],
+            supported_output_formats=["mp4"],
+            supported_fps=[24],
             has_native_audio=True,
+            supports_audio_toggle=True,
+            supports_seed=True,
+            supports_negative_prompt=True,
         ),
         CatalogModelItem(
             id="google/veo-3.1-lite",
@@ -440,7 +502,12 @@ def _curated_openrouter_catalog() -> ProviderModelCatalog:
             supported_resolutions=["720p", "1080p"],
             supported_aspect_ratios=["16:9", "9:16"],
             supported_durations=[4, 6, 8],
+            supported_output_formats=["mp4"],
+            supported_fps=[24],
             has_native_audio=True,
+            supports_audio_toggle=True,
+            supports_seed=True,
+            supports_negative_prompt=True,
         ),
     ]
     return ProviderModelCatalog(
@@ -551,7 +618,11 @@ def _curated_gemini_catalog() -> ProviderModelCatalog:
             max_output_tokens=65_536,
             pricing_summary="~$0.025 / 1K",
             supported_resolutions=["1K", "2K", "4K", "8K"],
-            supported_aspect_ratios=["16:9", "1:1", "9:16", "4:5", "3:4", "4:3", "21:9"],
+            supported_aspect_ratios=list(_NB3_ASPECT_RATIOS),
+            supported_backgrounds=list(_BG_SUPPORTED_VALUES),
+            supported_output_formats=list(_DEFAULT_IMAGE_OUTPUT_FORMATS),
+            supports_seed=False,
+            supports_negative_prompt=False,
             recommended=True,
         ),
         CatalogModelItem(
@@ -565,6 +636,10 @@ def _curated_gemini_catalog() -> ProviderModelCatalog:
             pricing_summary="~$0.025 / 1K",
             supported_resolutions=["1K", "2K", "4K"],
             supported_aspect_ratios=["16:9", "1:1", "9:16", "4:5", "3:4", "4:3"],
+            supported_backgrounds=[],
+            supported_output_formats=list(_DEFAULT_IMAGE_OUTPUT_FORMATS),
+            supports_seed=False,
+            supports_negative_prompt=False,
         ),
         CatalogModelItem(
             id="gemini-3.1-flash-image",
@@ -577,6 +652,10 @@ def _curated_gemini_catalog() -> ProviderModelCatalog:
             pricing_summary="~$0.02 / 1K",
             supported_resolutions=["512", "1K", "2K", "4K"],
             supported_aspect_ratios=["16:9", "1:1", "9:16", "4:5"],
+            supported_backgrounds=[],
+            supported_output_formats=list(_DEFAULT_IMAGE_OUTPUT_FORMATS),
+            supports_seed=False,
+            supports_negative_prompt=False,
         ),
     ]
     videos = [
@@ -592,7 +671,12 @@ def _curated_gemini_catalog() -> ProviderModelCatalog:
             supported_resolutions=["360p", "720p", "1080p", "4K"],
             supported_aspect_ratios=["16:9", "9:16"],
             supported_durations=list(range(3, 16)),
+            supported_output_formats=["mp4"],
+            supported_fps=[24],
             has_native_audio=True,
+            supports_audio_toggle=False,
+            supports_seed=False,
+            supports_negative_prompt=False,
             recommended=True,
         ),
         CatalogModelItem(
@@ -607,7 +691,12 @@ def _curated_gemini_catalog() -> ProviderModelCatalog:
             supported_resolutions=["360p", "720p", "1080p", "4K"],
             supported_aspect_ratios=["16:9", "9:16"],
             supported_durations=list(range(3, 11)),
+            supported_output_formats=["mp4"],
+            supported_fps=[24],
             has_native_audio=True,
+            supports_audio_toggle=False,
+            supports_seed=False,
+            supports_negative_prompt=False,
         ),
     ]
     return ProviderModelCatalog(
@@ -688,15 +777,69 @@ def _parse_openrouter_reasoning(items: list[dict[str, Any]]) -> list[CatalogMode
     return out
 
 
+def _extract_param_values(spec: object) -> list[str]:
+    """Extract string enum values from an OpenRouter parameter descriptor."""
+    if isinstance(spec, dict):
+        vals = spec.get("values")
+        if isinstance(vals, list):
+            return [str(v) for v in vals if str(v).strip()]
+    if isinstance(spec, list):
+        return [str(v) for v in spec if str(v).strip()]
+    return []
+
+
+def _collect_video_param_names(raw: dict[str, Any]) -> set[str]:
+    """Collect declared parameter and passthrough names from a video model record."""
+    names: set[str] = set()
+    sp = raw.get("supported_parameters")
+    if isinstance(sp, dict):
+        names.update(str(k) for k, v in sp.items() if v)
+    elif isinstance(sp, list):
+        names.update(str(k) for k in sp if k)
+
+    out_mods = raw.get("output_modalities")
+    if isinstance(out_mods, list):
+        for entry in out_mods:
+            if not isinstance(entry, dict):
+                continue
+            mod_sp = entry.get("supported_parameters")
+            if isinstance(mod_sp, dict):
+                names.update(str(k) for k, v in mod_sp.items() if v)
+            elif isinstance(mod_sp, list):
+                names.update(str(k) for k in mod_sp if k)
+
+    passthrough = raw.get("allowed_passthrough_parameters")
+    if isinstance(passthrough, list):
+        names.update(str(k) for k in passthrough if k)
+    return names
+
+
 def _parse_openrouter_images(items: list[dict[str, Any]]) -> list[CatalogModelItem]:
     out: list[CatalogModelItem] = []
     for raw in items:
         mid = str(raw.get("id") or "").strip()
         if not mid or ":batch" in mid:
             continue
-        sp = raw.get("supported_parameters") or {}
-        res_vals = (sp.get("resolution") or {}).get("values") or []
-        ar_vals = (sp.get("aspect_ratio") or {}).get("values") or []
+        sp = raw.get("supported_parameters")
+        sp_dict = sp if isinstance(sp, dict) else {}
+        res_vals = _extract_param_values(sp_dict.get("resolution"))
+        ar_vals = _extract_param_values(sp_dict.get("aspect_ratio"))
+        bg_spec = sp_dict.get("background")
+        bg_vals = _extract_param_values(bg_spec)
+        if not bg_vals and bg_spec is True:
+            bg_vals = list(_BG_SUPPORTED_VALUES)
+        fmt_vals = [v.lower() for v in _extract_param_values(sp_dict.get("output_format"))]
+        out_formats = list(_DEFAULT_IMAGE_OUTPUT_FORMATS)
+        for fmt in fmt_vals:
+            norm = "jpeg" if fmt == "jpg" else fmt
+            if norm not in out_formats:
+                out_formats.append(norm)
+        passthrough = raw.get("allowed_passthrough_parameters") or []
+        passthrough_lower = {str(p).lower() for p in passthrough if p}
+        supports_seed = bool(sp_dict.get("seed"))
+        supports_neg = bool(sp_dict.get("negative_prompt")) or bool(
+            passthrough_lower & {"negative_prompt", "negativeprompt"}
+        )
         created_raw = raw.get("created")
         created = int(created_raw) if isinstance(created_raw, int) else None
         out.append(
@@ -708,8 +851,12 @@ def _parse_openrouter_images(items: list[dict[str, Any]]) -> list[CatalogModelIt
                 description=str(raw.get("description") or "")[:240],
                 created=created,
                 pricing_summary="~$0.025 / 1K" if "nano-banana" in mid else "",
-                supported_resolutions=[str(v) for v in res_vals],
-                supported_aspect_ratios=[str(v) for v in ar_vals],
+                supported_resolutions=res_vals,
+                supported_aspect_ratios=ar_vals,
+                supported_backgrounds=bg_vals,
+                supported_output_formats=out_formats,
+                supports_seed=supports_seed,
+                supports_negative_prompt=supports_neg,
                 recommended=(mid == DEFAULT_OPENROUTER_IMAGE),
             )
         )
@@ -723,6 +870,7 @@ def _parse_openrouter_videos(items: list[dict[str, Any]]) -> list[CatalogModelIt
         mid = str(raw.get("id") or "").strip()
         if not mid:
             continue
+        lower_mid = mid.lower()
         res_vals = [str(v) for v in (raw.get("supported_resolutions") or [])]
         ar_vals = [str(v) for v in (raw.get("supported_aspect_ratios") or [])]
         dur_vals = [int(d) for d in (raw.get("supported_durations") or []) if int(d) > 0]
@@ -733,9 +881,25 @@ def _parse_openrouter_videos(items: list[dict[str, Any]]) -> list[CatalogModelIt
             or _safe_float(skus.get("duration_seconds_with_audio"))
             or _safe_float(skus.get("duration_seconds_without_audio"))
         )
-        has_audio = bool(raw.get("generate_audio"))
+        param_names = _collect_video_param_names(raw)
+        param_names_lower = {p.lower() for p in param_names}
+        is_omni = "gemini-omni" in lower_mid
+        has_audio = bool(raw.get("generate_audio")) or "generate_audio" in param_names_lower
+        supports_audio_toggle = (not is_omni) and (
+            "generate_audio" in param_names_lower
+            or any(tok in lower_mid for tok in _VIDEO_AUDIO_TOGGLE_TOKENS)
+        )
+        supports_seed = (
+            bool(raw.get("seed"))
+            or "seed" in param_names_lower
+            or is_omni
+            or "veo-3.1" in lower_mid
+        )
+        supports_neg = bool(param_names_lower & {"negative_prompt", "negativeprompt"}) or (
+            "veo-3.1" in lower_mid
+        )
         price_summary = (
-            f"${rate_720:.3f}/s" + (" (w/ audio)" if has_audio and "omni" in mid else "")
+            f"${rate_720:.3f}/s" + (" (w/ audio)" if has_audio and "omni" in lower_mid else "")
             if rate_720 is not None
             else ""
         )
@@ -753,7 +917,12 @@ def _parse_openrouter_videos(items: list[dict[str, Any]]) -> list[CatalogModelIt
                 supported_resolutions=res_vals,
                 supported_aspect_ratios=ar_vals,
                 supported_durations=sorted(dur_vals),
+                supported_output_formats=["mp4"],
+                supported_fps=[24],
                 has_native_audio=has_audio,
+                supports_audio_toggle=supports_audio_toggle,
+                supports_seed=supports_seed,
+                supports_negative_prompt=supports_neg,
                 recommended=(mid == DEFAULT_OPENROUTER_VIDEO),
             )
         )
@@ -804,7 +973,11 @@ def _parse_gemini_models(
         max_out = int(out_lim) if isinstance(out_lim, int) and out_lim > 0 else None
 
         if "nano-banana" in lower or "-image" in lower:
-            res = ["1K", "2K", "4K", "8K"] if "nano-banana-3" in lower else ["1K", "2K", "4K"]
+            is_nb3 = "nano-banana-3" in lower
+            res = ["1K", "2K", "4K", "8K"] if is_nb3 else ["1K", "2K", "4K"]
+            ratios = (
+                list(_NB3_ASPECT_RATIOS) if is_nb3 else ["16:9", "1:1", "9:16", "4:5", "3:4", "4:3"]
+            )
             images.append(
                 CatalogModelItem(
                     id=bare,
@@ -816,7 +989,11 @@ def _parse_gemini_models(
                     max_output_tokens=max_out,
                     pricing_summary="~$0.025 / 1K",
                     supported_resolutions=res,
-                    supported_aspect_ratios=["16:9", "1:1", "9:16", "4:5", "3:4", "4:3"],
+                    supported_aspect_ratios=ratios,
+                    supported_backgrounds=list(_BG_SUPPORTED_VALUES) if is_nb3 else [],
+                    supported_output_formats=list(_DEFAULT_IMAGE_OUTPUT_FORMATS),
+                    supports_seed=False,
+                    supports_negative_prompt=False,
                     recommended=(bare == DEFAULT_GEMINI_IMAGE),
                 )
             )
@@ -837,7 +1014,12 @@ def _parse_gemini_models(
                     supported_resolutions=["360p", "720p", "1080p", "4K"],
                     supported_aspect_ratios=["16:9", "9:16"],
                     supported_durations=list(range(3, max_dur + 1)),
+                    supported_output_formats=["mp4"],
+                    supported_fps=[24],
                     has_native_audio=True,
+                    supports_audio_toggle=False,
+                    supports_seed=False,
+                    supports_negative_prompt=False,
                     recommended=(bare == DEFAULT_GEMINI_VIDEO),
                 )
             )

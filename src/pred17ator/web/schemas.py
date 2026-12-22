@@ -20,7 +20,11 @@ RESUMABLE_STATUSES: frozenset[str] = frozenset({"interrupted", "failed", "capped
 ProviderName = Literal["openrouter", "gemini"]
 ProviderId = ProviderName
 ThinkingLevel = Literal["minimal", "low", "medium", "high", "xhigh", "max"]
-VideoResolution = Literal["360p", "720p", "1080p", "4K"]
+VideoResolution = Literal["360p", "480p", "720p", "1080p", "4K"]
+ImageBackground = Literal["auto", "opaque", "transparent"]
+ImageOutputFormat = Literal["png", "jpeg", "webp"]
+VideoFps = Literal[24, 30, 60]
+XSearchBackendStatus = Literal["grok", "x_api", "none"]
 CatalogModality = Literal["reasoning", "image", "video"]
 CampaignMode = Literal["thread", "single"]
 MediaKind = Literal["image", "video"]
@@ -66,8 +70,16 @@ DEFAULT_VIDEO_MODEL = "google/gemini-omni-1.2-flash"
 DEFAULT_GEMINI_REASONING_MODEL = "gemini-4-neon"
 DEFAULT_GEMINI_IMAGE_MODEL = "gemini-nano-banana-3"
 DEFAULT_GEMINI_VIDEO_MODEL = "gemini-omni-1.2-flash"
+DEFAULT_GROK_X_SEARCH_MODEL = "x-ai/grok-4.7"
 DEFAULT_VIDEO_RESOLUTION: VideoResolution = "720p"
 DEFAULT_VIDEO_DURATION_S = 4
+DEFAULT_IMAGE_RESOLUTION = "1K"
+DEFAULT_IMAGE_ASPECT_RATIO = "16:9"
+DEFAULT_IMAGE_BACKGROUND: ImageBackground = "opaque"
+DEFAULT_IMAGE_OUTPUT_FORMAT: ImageOutputFormat = "png"
+DEFAULT_IMAGE_OUTPUT_QUALITY = 92
+DEFAULT_VIDEO_ASPECT_RATIO = "16:9"
+DEFAULT_VIDEO_FPS: VideoFps = 24
 DEFAULT_BUDGET_CAP_USD = 5.0
 X_POST_CHAR_LIMIT = 280
 THINKING_LEVELS: tuple[ThinkingLevel, ...] = (
@@ -139,6 +151,8 @@ class HealthResponse(APIModel):
     openrouter_configured: bool
     gemini_configured: bool = False
     x_configured: bool
+    x_search_backend: XSearchBackendStatus = "grok"
+    grok_x_search_model: str = DEFAULT_GROK_X_SEARCH_MODEL
 
 
 class CatalogDefaultsInfo(APIModel):
@@ -170,7 +184,13 @@ class CatalogModelItem(APIModel):
     supported_resolutions: list[str] = Field(default_factory=list)
     supported_aspect_ratios: list[str] = Field(default_factory=list)
     supported_durations: list[int] = Field(default_factory=list)
+    supported_backgrounds: list[str] = Field(default_factory=list)
+    supported_output_formats: list[str] = Field(default_factory=lambda: ["png", "jpeg", "webp"])
+    supported_fps: list[int] = Field(default_factory=lambda: [24])
     has_native_audio: bool = False
+    supports_audio_toggle: bool = False
+    supports_seed: bool = False
+    supports_negative_prompt: bool = False
     recommended: bool = False
 
 
@@ -195,15 +215,30 @@ class CampaignConfig(APIModel):
     pause_for_topic: bool = True
     generate_images: bool = True
     generate_video: bool = False
-    image_count: int = Field(default=2, ge=0, le=4)
-    budget_cap_usd: float = Field(default=DEFAULT_BUDGET_CAP_USD, gt=0.0, le=50.0)
+    image_count: int = Field(default=3, ge=0, le=4)
+    image_resolution: str = Field(default=DEFAULT_IMAGE_RESOLUTION, max_length=16)
+    image_aspect_ratio: str = Field(default=DEFAULT_IMAGE_ASPECT_RATIO, max_length=16)
+    image_background: ImageBackground = DEFAULT_IMAGE_BACKGROUND
+    image_output_format: ImageOutputFormat = DEFAULT_IMAGE_OUTPUT_FORMAT
+    image_output_quality: int = Field(default=DEFAULT_IMAGE_OUTPUT_QUALITY, ge=50, le=100)
+    image_style_preset: str | None = Field(default=None, max_length=64)
+    image_negative_prompt: str | None = Field(default=None, max_length=1000)
+    image_seed: int | None = None
+    budget_cap_usd: float = Field(default=DEFAULT_BUDGET_CAP_USD, gt=0.0, le=500.0)
     provider: ProviderName = DEFAULT_PROVIDER
     reasoning_model: str = DEFAULT_REASONING_MODEL
     image_model: str = DEFAULT_IMAGE_MODEL
     video_model: str = DEFAULT_VIDEO_MODEL
     thinking_level: ThinkingLevel = DEFAULT_THINKING_LEVEL
     video_resolution: VideoResolution = DEFAULT_VIDEO_RESOLUTION
-    video_duration_s: int = Field(default=DEFAULT_VIDEO_DURATION_S, ge=3, le=15)
+    video_aspect_ratio: str = Field(default=DEFAULT_VIDEO_ASPECT_RATIO, max_length=16)
+    video_duration_s: int = Field(default=DEFAULT_VIDEO_DURATION_S, ge=3, le=30)
+    video_generate_audio: bool = True
+    video_audio_prompt: str | None = Field(default=None, max_length=500)
+    video_fps: VideoFps = DEFAULT_VIDEO_FPS
+    video_camera_motion: str | None = Field(default=None, max_length=64)
+    video_negative_prompt: str | None = Field(default=None, max_length=1000)
+    video_seed: int | None = None
 
 
 class CreateCampaignRequest(APIModel):
@@ -214,15 +249,30 @@ class CreateCampaignRequest(APIModel):
     pause_for_topic: bool = True
     generate_images: bool = True
     generate_video: bool = False
-    image_count: int = Field(default=2, ge=0, le=4)
-    budget_cap_usd: float = Field(default=DEFAULT_BUDGET_CAP_USD, gt=0.0, le=50.0)
+    image_count: int = Field(default=3, ge=0, le=4)
+    image_resolution: str = Field(default=DEFAULT_IMAGE_RESOLUTION, max_length=16)
+    image_aspect_ratio: str = Field(default=DEFAULT_IMAGE_ASPECT_RATIO, max_length=16)
+    image_background: ImageBackground = DEFAULT_IMAGE_BACKGROUND
+    image_output_format: ImageOutputFormat = DEFAULT_IMAGE_OUTPUT_FORMAT
+    image_output_quality: int = Field(default=DEFAULT_IMAGE_OUTPUT_QUALITY, ge=50, le=100)
+    image_style_preset: str | None = Field(default=None, max_length=64)
+    image_negative_prompt: str | None = Field(default=None, max_length=1000)
+    image_seed: int | None = None
+    budget_cap_usd: float = Field(default=DEFAULT_BUDGET_CAP_USD, gt=0.0, le=500.0)
     provider: ProviderName = DEFAULT_PROVIDER
     reasoning_model: str | None = Field(default=None, max_length=200)
     image_model: str | None = Field(default=None, max_length=200)
     video_model: str | None = Field(default=None, max_length=200)
     thinking_level: ThinkingLevel = DEFAULT_THINKING_LEVEL
     video_resolution: VideoResolution = DEFAULT_VIDEO_RESOLUTION
-    video_duration_s: int = Field(default=DEFAULT_VIDEO_DURATION_S, ge=3, le=15)
+    video_aspect_ratio: str = Field(default=DEFAULT_VIDEO_ASPECT_RATIO, max_length=16)
+    video_duration_s: int = Field(default=DEFAULT_VIDEO_DURATION_S, ge=3, le=30)
+    video_generate_audio: bool = True
+    video_audio_prompt: str | None = Field(default=None, max_length=500)
+    video_fps: VideoFps = DEFAULT_VIDEO_FPS
+    video_camera_motion: str | None = Field(default=None, max_length=64)
+    video_negative_prompt: str | None = Field(default=None, max_length=1000)
+    video_seed: int | None = None
 
 
 class CreateCampaignResponse(APIModel):
@@ -341,10 +391,18 @@ class MediaAssetItem(APIModel):
     duration_s: float | None = None
     prompt: str
     style: str | None = None
+    resolution: str | None = None
     aspect_ratio: str | None = None
+    fps: int | None = None
+    has_audio: bool | None = None
+    output_format: str | None = None
+    seed: int | None = None
     provider: str
     cost_usd: float = Field(ge=0.0, default=0.0)
     attached_tweet_index: int | None = None
+
+
+MediaAssetView = MediaAssetItem
 
 
 class PublishReceiptItem(APIModel):
@@ -499,12 +557,33 @@ class CampaignDetail(APIModel):
 class ResumeCampaignRequest(APIModel):
     """Optional override settings for ``POST /api/campaigns/{thread_id}/resume``."""
 
-    budget_cap_usd: float | None = Field(default=None, gt=0.0, le=50.0)
+    budget_cap_usd: float | None = Field(default=None, gt=0.0, le=500.0)
+    global_cap_usd: float | None = Field(default=None, gt=0.0, le=500.0)
     provider: ProviderId | None = None
     reasoning_model: str | None = Field(default=None, max_length=200)
     image_model: str | None = Field(default=None, max_length=200)
     video_model: str | None = Field(default=None, max_length=200)
     thinking_level: ThinkingLevel | None = None
+    generate_images: bool | None = None
+    generate_video: bool | None = None
+    image_count: int | None = Field(default=None, ge=0, le=4)
+    image_resolution: str | None = Field(default=None, max_length=16)
+    image_aspect_ratio: str | None = Field(default=None, max_length=16)
+    image_background: ImageBackground | None = None
+    image_output_format: ImageOutputFormat | None = None
+    image_output_quality: int | None = Field(default=None, ge=50, le=100)
+    image_style_preset: str | None = Field(default=None, max_length=64)
+    image_negative_prompt: str | None = Field(default=None, max_length=1000)
+    image_seed: int | None = None
+    video_resolution: VideoResolution | None = None
+    video_aspect_ratio: str | None = Field(default=None, max_length=16)
+    video_duration_s: int | None = Field(default=None, ge=3, le=30)
+    video_generate_audio: bool | None = None
+    video_audio_prompt: str | None = Field(default=None, max_length=500)
+    video_fps: VideoFps | None = None
+    video_camera_motion: str | None = Field(default=None, max_length=64)
+    video_negative_prompt: str | None = Field(default=None, max_length=1000)
+    video_seed: int | None = None
 
 
 class SelectTopicRequest(APIModel):
@@ -546,8 +625,42 @@ class RegenerateMediaRequest(APIModel):
     image_model: str | None = Field(default=None, max_length=200)
     video_model: str | None = Field(default=None, max_length=200)
     thinking_level: ThinkingLevel | None = None
-    resolution: VideoResolution | None = None
-    duration_s: int | None = Field(default=None, ge=3, le=15)
+    resolution: str | None = Field(default=None, max_length=16)
+    duration_s: int | None = Field(default=None, ge=3, le=30)
+    # Short-form per-asset parameters
+    background: ImageBackground | None = None
+    output_format: ImageOutputFormat | None = None
+    output_quality: int | None = Field(default=None, ge=50, le=100)
+    style_preset: str | None = Field(default=None, max_length=64)
+    negative_prompt: str | None = Field(default=None, max_length=1000)
+    seed: int | None = None
+    generate_audio: bool | None = None
+    audio_prompt: str | None = Field(default=None, max_length=500)
+    fps: VideoFps | None = None
+    camera_motion: str | None = Field(default=None, max_length=64)
+    person_generation: str | None = Field(default=None, max_length=64)
+    # Prefixed image_* / video_* aliases (shared studio contract)
+    image_count: int | None = Field(default=None, ge=0, le=4)
+    image_resolution: str | None = Field(default=None, max_length=16)
+    image_aspect_ratio: str | None = Field(default=None, max_length=16)
+    image_background: ImageBackground | None = None
+    image_output_format: ImageOutputFormat | None = None
+    image_output_quality: int | None = Field(default=None, ge=50, le=100)
+    image_style_preset: str | None = Field(default=None, max_length=64)
+    image_negative_prompt: str | None = Field(default=None, max_length=1000)
+    image_seed: int | None = None
+    video_resolution: VideoResolution | None = None
+    video_aspect_ratio: str | None = Field(default=None, max_length=16)
+    video_duration_s: int | None = Field(default=None, ge=3, le=30)
+    video_generate_audio: bool | None = None
+    video_audio_prompt: str | None = Field(default=None, max_length=500)
+    video_fps: VideoFps | None = None
+    video_camera_motion: str | None = Field(default=None, max_length=64)
+    video_negative_prompt: str | None = Field(default=None, max_length=1000)
+    video_seed: int | None = None
+
+
+MediaRegenerateRequest = RegenerateMediaRequest
 
 
 class RegenerateMediaResponse(APIModel):
@@ -602,6 +715,12 @@ class BudgetCallItem(APIModel):
     latency_ms: int = Field(ge=0, default=0)
     status: str = "ok"
     created_at: str = ""
+
+
+class BudgetCapUpdateRequest(APIModel):
+    """Request body for ``PATCH /api/budget/cap``."""
+
+    global_cap_usd: float = Field(gt=0.0, le=500.0)
 
 
 class BudgetResponse(APIModel):

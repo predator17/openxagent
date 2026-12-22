@@ -18,6 +18,7 @@ from pydantic import Field, ValidationInfo, field_validator, model_validator
 
 from pred17ator.models.base import (
     Citation,
+    CoercedStrList,
     QualityBand,
     StrictModel,
     TraceMetadata,
@@ -95,8 +96,8 @@ class CriticOutput(VersionedModel):
     delta_summary: str | None = None
     rubric: list[RubricScore] = Field(min_length=7, max_length=7)
     weighted_average: float = Field(ge=0.0, le=100.0)
-    rubric_failures: list[str] = Field(default_factory=list)
-    revise_suggestions: list[str] = Field(default_factory=list)
+    rubric_failures: CoercedStrList = Field(default_factory=list)
+    revise_suggestions: CoercedStrList = Field(default_factory=list)
     factual_accuracy_pct: float = Field(ge=0.0, le=100.0, default=100.0)
     re_invoke_researcher: bool = False
     quality_band: QualityBand = "amber"

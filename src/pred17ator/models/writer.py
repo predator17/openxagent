@@ -16,6 +16,7 @@ from pydantic import Field, field_validator, model_validator
 
 from pred17ator.models.base import (
     Citation,
+    CoercedStrList,
     LangCode,
     StrictModel,
     TraceMetadata,
@@ -28,9 +29,9 @@ _X_POST_CHAR_LIMIT = 280
 class XThreadAdaptation(StrictModel):
     """X (Twitter) post or thread payload."""
 
-    thread_posts: list[str] = Field(min_length=1, max_length=25)
-    media_attachments: list[str] = Field(default_factory=list)
-    hashtags: list[str] = Field(default_factory=list)
+    thread_posts: CoercedStrList = Field(min_length=1, max_length=25)
+    media_attachments: CoercedStrList = Field(default_factory=list)
+    hashtags: CoercedStrList = Field(default_factory=list)
     mode: Literal["thread", "single"] = "thread"
 
     @field_validator("thread_posts")
@@ -51,7 +52,7 @@ class WriterOutput(VersionedModel):
     draft_markdown: str
     x_thread: XThreadAdaptation
     confidence_score: float = Field(ge=0.0, le=1.0)
-    sources: list[str] = Field(default_factory=list)
+    sources: CoercedStrList = Field(default_factory=list)
     citations: list[Citation] = Field(default_factory=list)
     word_count: int | None = Field(default=None, ge=0)
     primary_language: LangCode = "en"

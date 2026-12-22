@@ -11,6 +11,8 @@ Env-var overrides (prefix ``PRED17_``):
     * ``PRED17_OPENROUTER_API_KEY``         — OpenRouter API key
     * ``PRED17_GEMINI_API_KEY``             — Direct Google Gemini API key
     * ``PRED17_X_BEARER_TOKEN``             — X API v2 bearer token (search)
+    * ``PRED17_GROK_X_SEARCH_MODEL``        — default ``x-ai/grok-4.7``
+    * ``PRED17_X_SEARCH_BACKEND``           — ``auto`` (default) | ``grok`` | ``x_api``
     * ``PRED17_COST_CAP_USD``               — per-run cost ceiling (default ``5.0``)
     * ``PRED17_GLOBAL_COST_CAP_USD``        — global cumulative cost ceiling (default ``5.0``)
     * ``PRED17_COST_WARN_PCT``              — warning fraction (default ``0.80``)
@@ -41,6 +43,7 @@ from pred17ator.config.models import CheckpointerConfig
 
 LLMProvider = Literal["openrouter", "gemini"]
 ThinkingLevel = Literal["minimal", "low", "medium", "high", "xhigh", "max"]
+XSearchBackend = Literal["auto", "grok", "x_api"]
 
 
 class Settings(BaseSettings):
@@ -61,6 +64,8 @@ class Settings(BaseSettings):
     openrouter_api_key: str = Field(default="", repr=False)
     gemini_api_key: str = Field(default="", repr=False)
     x_bearer_token: str = Field(default="", repr=False)
+    grok_x_search_model: str = "x-ai/grok-4.7"
+    x_search_backend: XSearchBackend = "auto"
     cost_cap_usd: float = 5.0
     global_cost_cap_usd: float = 5.0
     cost_warn_pct: float = 0.80

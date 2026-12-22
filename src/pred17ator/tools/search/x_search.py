@@ -16,14 +16,14 @@ from datetime import UTC, datetime
 import hashlib
 import os
 import time
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 import httpx
 import structlog
 
 from pred17ator.models.activity import emit_activity
 from pred17ator.models.base import CostBreakdown
-from pred17ator.models.errors import ErrorEnvelope
+from pred17ator.models.errors import BudgetExceededError, ErrorEnvelope
 from pred17ator.models.tools import (
     ToolEnvelope,
     XSearchHit,
@@ -31,9 +31,18 @@ from pred17ator.models.tools import (
     XSearchOutput,
 )
 from pred17ator.tools.search._query_util import compact_x_query
+from pred17ator.tools.search.grok_x_search import (
+    DEFAULT_GROK_X_SEARCH_MODEL,
+    GrokXSearchClient,
+    resolve_grok_model,
+    resolve_openrouter_api_key,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+
+XSearchBackend = Literal["auto", "grok", "x_api"]
+ActiveXSearchBackend = Literal["grok", "x_api", "none"]
 
 logger = structlog.get_logger(__name__)
 
@@ -65,14 +74,37 @@ def reset_x_auth_circuit() -> None:
     _AUTH_FAILED_TOKENS.clear()
 
 
+def _resolve_backend(explicit: XSearchBackend | None) -> XSearchBackend:
+    """Resolve X search backend from explicit arg, ``PRED17_X_SEARCH_BACKEND``, or ``auto``."""
+    if explicit is not None:
+        return explicit
+    raw = os.environ.get("PRED17_X_SEARCH_BACKEND", "auto").strip().lower()
+    if raw == "grok":
+        return "grok"
+    if raw == "x_api":
+        return "x_api"
+    return "auto"
+
+
+def _agent_from_idempotency_key(idempotency_key: str) -> str:
+    """Extract a readable agent label from a tool idempotency key."""
+    prefix = idempotency_key.split(":", 1)[0].strip()
+    return prefix or "x_search"
+
+
 class XSearchTool:
-    """X (Twitter) search tool using httpx async client.
+    """X (Twitter) search tool supporting Grok 4.7 live X Search and X API v2.
 
     Args:
         base_url: X API base URL (default ``https://api.x.com/2``).
         timeout_s: HTTP request timeout in seconds.
-        bearer_token: Bearer token for API auth.
+        bearer_token: Explicit bearer token for X API v2 auth.
         proxy: Optional egress proxy URL.
+        cost_tracker: Optional CostTracker for Grok X-search budget tracking.
+        thread_id: Optional campaign thread ID for cost attribution.
+        backend: Search backend preference (``"auto"``, ``"grok"``, ``"x_api"``).
+        grok_model: Optional OpenRouter Grok model slug override.
+        openrouter_api_key: Optional OpenRouter API key override for Grok search.
     """
 
     name: ClassVar[str] = "x.search"
@@ -82,18 +114,45 @@ class XSearchTool:
     is_idempotent: ClassVar[bool] = True
     idempotency_key_template: ClassVar[str] = "{thread_id}:x.search:{iteration}"
 
+    # Safe class defaults so tests using XSearchTool.__new__(XSearchTool) stay on x_api.
+    _cost_tracker: Any | None = None
+    _thread_id: str | None = None
+    _backend: XSearchBackend = "x_api"
+    _grok_model: str = DEFAULT_GROK_X_SEARCH_MODEL
+    _openrouter_api_key: str | None = None
+    _explicit_bearer_token: bool = True
+    _proxy: str | None = None
+    _grok_client: GrokXSearchClient | None = None
+
     def __init__(
         self,
         base_url: str = _DEFAULT_BASE_URL,
         timeout_s: float = _DEFAULT_TIMEOUT_S,
         bearer_token: str | None = None,
         proxy: str | None = None,
+        *,
+        cost_tracker: Any | None = None,  # noqa: ANN401
+        thread_id: str | None = None,
+        backend: XSearchBackend | None = None,
+        grok_model: str | None = None,
+        openrouter_api_key: str | None = None,
     ) -> None:
-        """Initialise XSearchTool with httpx client."""
+        """Initialise XSearchTool with httpx client and optional Grok 4.7 backend."""
         self._base_url = base_url
         self._timeout_s = timeout_s
-        self._bearer_token = bearer_token if bearer_token is not None else ""
+        self._explicit_bearer_token = bearer_token is not None
+        self._bearer_token = (
+            bearer_token if bearer_token is not None else os.environ.get("X_BEARER_TOKEN", "")
+        )
+        self._cost_tracker = cost_tracker
+        self._thread_id = thread_id
+        self._backend = _resolve_backend(backend)
+        self._grok_model = resolve_grok_model(grok_model)
+        self._openrouter_api_key = resolve_openrouter_api_key(openrouter_api_key)
+        self._grok_client = None
+
         resolved_proxy = proxy or os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY")
+        self._proxy = resolved_proxy
         client_kwargs: dict[str, Any] = {
             "base_url": self._base_url,
             "timeout": httpx.Timeout(self._timeout_s),
@@ -103,9 +162,65 @@ class XSearchTool:
             client_kwargs["proxy"] = resolved_proxy
         self._client = httpx.AsyncClient(**client_kwargs)
 
+    @property
+    def active_backend(self) -> ActiveXSearchBackend:
+        """Return the active search backend: ``"grok"``, ``"x_api"``, or ``"none"``."""
+        has_grok = self._grok_client is not None or bool(self._openrouter_api_key)
+        has_x_api = self._explicit_bearer_token or bool(self._bearer_token)
+        if self._backend == "grok":
+            return "grok" if has_grok else "none"
+        if self._backend == "x_api":
+            return "x_api" if has_x_api else "none"
+        # "auto": prefer Grok unless a caller explicitly injected a bearer token;
+        # even then, 401/403 on X API automatically falls back to Grok when configured.
+        if not self._explicit_bearer_token and has_grok:
+            return "grok"
+        if has_x_api:
+            return "x_api"
+        if has_grok:
+            return "grok"
+        return "none"
+
+    def bind_context(
+        self,
+        *,
+        cost_tracker: Any | None = None,  # noqa: ANN401
+        thread_id: str | None = None,
+    ) -> None:
+        """Fill missing cost_tracker / thread_id without overwriting explicit config."""
+        if self._cost_tracker is None and cost_tracker is not None:
+            self._cost_tracker = cost_tracker
+        if self._thread_id is None and thread_id is not None:
+            self._thread_id = thread_id
+        if self._grok_client is not None:
+            self._grok_client.bind_context(
+                cost_tracker=self._cost_tracker,
+                thread_id=self._thread_id,
+            )
+
+    def _get_grok_client(self) -> GrokXSearchClient:
+        """Lazily create and return the Grok 4.7 X Search client."""
+        if self._grok_client is None:
+            self._grok_client = GrokXSearchClient(
+                api_key=self._openrouter_api_key,
+                model=self._grok_model,
+                timeout_s=max(self._timeout_s, 60.0),
+                proxy=self._proxy,
+                cost_tracker=self._cost_tracker,
+                thread_id=self._thread_id,
+            )
+        else:
+            self._grok_client.bind_context(
+                cost_tracker=self._cost_tracker,
+                thread_id=self._thread_id,
+            )
+        return self._grok_client
+
     async def aclose(self) -> None:
-        """Close the underlying httpx client."""
+        """Close the underlying httpx clients."""
         await self._client.aclose()
+        if self._grok_client is not None:
+            await self._grok_client.aclose()
 
     def _build_headers(self) -> dict[str, str]:
         """Build HTTP headers for X API requests."""
@@ -117,20 +232,131 @@ class XSearchTool:
             headers["Authorization"] = f"Bearer {self._bearer_token}"
         return headers
 
-    async def __call__(
+    def _can_fallback_to_grok(self) -> bool:
+        """Return ``True`` when auto-mode can fail over from X API auth failure to Grok."""
+        return self._backend == "auto" and (
+            self._grok_client is not None or bool(self._openrouter_api_key)
+        )
+
+    async def _search_via_grok(
+        self,
+        payload: XSearchInput,
+        *,
+        compact_query: str,
+        idempotency_key: str,
+        start: float,
+    ) -> ToolEnvelope[XSearchOutput]:
+        """Execute search through Grok 4.7 Responses API and wrap in ToolEnvelope."""
+        client = self._get_grok_client()
+        agent = _agent_from_idempotency_key(idempotency_key)
+        try:
+            result = await client.search(
+                compact_query,
+                max_results=payload.max_results,
+                since=payload.since,
+                thread_id=self._thread_id,
+                agent=agent,
+            )
+            latency_ms = max(result.latency_ms, int((time.monotonic() - start) * 1000))
+            cost = CostBreakdown(
+                llm_usd=0.0,
+                tools_usd=result.cost_usd,
+                total_usd=result.cost_usd,
+                model_id=result.model,
+            )
+            return ToolEnvelope[XSearchOutput](
+                ok=True,
+                value=XSearchOutput(hits=result.hits, rate_limit_remaining=100),
+                attempts=1,
+                cost=cost,
+                latency_ms=latency_ms,
+                idempotency_key=idempotency_key,
+                tool_name=self.name,
+                tool_version=self.version,
+            )
+        except BudgetExceededError:
+            raise
+        except Exception as exc:
+            latency_ms = int((time.monotonic() - start) * 1000)
+            status_code = (
+                exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+            )
+            emit_activity(
+                "tool_result",
+                "Grok 4.7 X search unavailable",
+                detail=str(exc)[:180],
+                meta={
+                    "tool": self.name,
+                    "backend": "grok",
+                    "model": self._grok_model,
+                    "query": compact_query,
+                    "status_code": status_code,
+                    "x_search_degraded": True,
+                    "ok": False,
+                    "latency_ms": latency_ms,
+                },
+            )
+            logger.warning(
+                "grok_x_search_error",
+                error=str(exc),
+                model=self._grok_model,
+                status_code=status_code,
+                latency_ms=latency_ms,
+                idempotency_key=idempotency_key,
+            )
+            return self._make_error_envelope(exc, 1, latency_ms, idempotency_key)
+
+    async def __call__(  # noqa: PLR0911
         self,
         payload: XSearchInput,
         *,
         idempotency_key: str,
     ) -> ToolEnvelope[XSearchOutput]:
-        """Execute X search; never raises, returns error envelope."""
+        """Execute X search; re-raises BudgetExceededError, wraps all other errors."""
         start = time.monotonic()
         compact_query = compact_x_query(payload.query)
+        active = self.active_backend
+
+        if active == "grok":
+            return await self._search_via_grok(
+                payload,
+                compact_query=compact_query,
+                idempotency_key=idempotency_key,
+                start=start,
+            )
+
+        if active == "none":
+            latency_ms = int((time.monotonic() - start) * 1000)
+            error_env = ErrorEnvelope(
+                code="tool.x_search.not_configured",
+                message="X search is not configured (missing OpenRouter API key and X bearer).",
+                severity="medium",
+                retryable=False,
+                occurred_at=datetime.now(UTC),
+            )
+            return ToolEnvelope[XSearchOutput](
+                ok=False,
+                error=error_env,
+                attempts=1,
+                cost=_ZERO_COST,
+                latency_ms=latency_ms,
+                idempotency_key=idempotency_key,
+                tool_name=self.name,
+                tool_version=self.version,
+            )
+
         token_key = _token_fingerprint(self._bearer_token)
 
         # Short-circuit immediately (<1ms) if this token already failed 401/403.
         cached_auth_status = _AUTH_FAILED_TOKENS.get(token_key)
         if cached_auth_status is not None:
+            if self._can_fallback_to_grok():
+                return await self._search_via_grok(
+                    payload,
+                    compact_query=compact_query,
+                    idempotency_key=idempotency_key,
+                    start=start,
+                )
             latency_ms = int((time.monotonic() - start) * 1000)
             emit_activity(
                 "tool_call",
@@ -138,6 +364,7 @@ class XSearchTool:
                 detail="Checking X search circuit",
                 meta={
                     "tool": self.name,
+                    "backend": "x_api",
                     "query": compact_query,
                     "short_circuited": True,
                 },
@@ -148,6 +375,7 @@ class XSearchTool:
                 detail="Short-circuited after prior auth failure; using model-estimated signals",
                 meta={
                     "tool": self.name,
+                    "backend": "x_api",
                     "query": compact_query,
                     "x_search_degraded": True,
                     "status_code": cached_auth_status,
@@ -172,6 +400,7 @@ class XSearchTool:
             detail="X API v2 recent search",
             meta={
                 "tool": self.name,
+                "backend": "x_api",
                 "query": compact_query,
                 "max_results": payload.max_results,
             },
@@ -188,6 +417,7 @@ class XSearchTool:
                 detail=f"{compact_query} · {latency_ms}ms",
                 meta={
                     "tool": self.name,
+                    "backend": "x_api",
                     "query": compact_query,
                     "tweet_count": len(output.hits),
                     "rate_limit_remaining": output.rate_limit_remaining,
@@ -204,6 +434,8 @@ class XSearchTool:
                 tool_name=self.name,
                 tool_version=self.version,
             )
+        except BudgetExceededError:
+            raise
         except Exception as exc:
             latency_ms = int((time.monotonic() - start) * 1000)
             status_code = (
@@ -211,12 +443,26 @@ class XSearchTool:
             )
             if status_code in _HTTP_AUTH_FAILURE_CODES:
                 _AUTH_FAILED_TOKENS[token_key] = status_code
+                if self._can_fallback_to_grok():
+                    logger.info(
+                        "x_search_auth_fallback_to_grok",
+                        status_code=status_code,
+                        model=self._grok_model,
+                        idempotency_key=idempotency_key,
+                    )
+                    return await self._search_via_grok(
+                        payload,
+                        compact_query=compact_query,
+                        idempotency_key=idempotency_key,
+                        start=start,
+                    )
                 emit_activity(
                     "tool_result",
                     f"X live search offline (HTTP {status_code})",
                     detail="Auth failed — falling back to model-estimated signals",
                     meta={
                         "tool": self.name,
+                        "backend": "x_api",
                         "query": compact_query,
                         "x_search_degraded": True,
                         "status_code": status_code,
@@ -231,6 +477,7 @@ class XSearchTool:
                     detail=str(exc)[:180],
                     meta={
                         "tool": self.name,
+                        "backend": "x_api",
                         "query": compact_query,
                         "status_code": status_code,
                         "ok": False,

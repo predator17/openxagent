@@ -203,20 +203,36 @@ class Researcher:
                 continue
         return None
 
+    def _gateway_cost_context(self, state: GraphState) -> tuple[Any | None, str | None]:
+        """Extract configured ``(cost_tracker, thread_id)`` from gateway/state safely."""
+        gw_vars = vars(self._gateway) if hasattr(self._gateway, "__dict__") else {}
+        cost_tracker = gw_vars.get("cost_tracker")
+        state_thread = state.get("thread_id")
+        gw_thread = gw_vars.get("thread_id")
+        resolved_thread = (
+            state_thread
+            if isinstance(state_thread, str) and state_thread
+            else (gw_thread if isinstance(gw_thread, str) and gw_thread else None)
+        )
+        return cost_tracker, resolved_thread
+
     async def _p06_path(
         self,
         proposal: TopicProposal,
-        state: GraphState,  # noqa: ARG002
+        state: GraphState,
         run_uuid: UUID,
         iteration: int,
     ) -> ResearchBrief | None:
         """P-06: full brief composition from topic + RAG + X search."""
         rag_context = self._call_rag(proposal)
+        cost_tracker, thread_id = self._gateway_cost_context(state)
         search_context = await call_search(
             proposal,
             run_uuid,
             self._tool_registry,
             self._injection_guard,
+            cost_tracker=cost_tracker,
+            thread_id=thread_id,
         )
         messages = build_p06_messages(
             self._prompt_loader,
@@ -242,11 +258,14 @@ class Researcher:
     ) -> ResearchBrief | None:
         """P-07: fix only flagged claims from existing brief."""
         critic_flags = self._extract_critic_flags(state)
+        cost_tracker, thread_id = self._gateway_cost_context(state)
         search_context = await call_search(
             proposal,
             run_uuid,
             self._tool_registry,
             self._injection_guard,
+            cost_tracker=cost_tracker,
+            thread_id=thread_id,
         )
         messages = build_p07_messages(
             self._prompt_loader,

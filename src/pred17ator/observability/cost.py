@@ -74,6 +74,17 @@ CREATE INDEX IF NOT EXISTS idx_cost_calls_thread_id
 ON cost_calls (thread_id)
 """
 
+_CREATE_SETTINGS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS budget_settings (
+    key TEXT PRIMARY KEY,
+    value REAL NOT NULL,
+    updated_at TEXT NOT NULL
+)
+"""
+
+_GLOBAL_CAP_SETTING_KEY = "global_cap_usd"
+_THREAD_CAP_PREFIX = "thread_cap:"
+
 
 def _parse_env_float(name: str) -> float | None:
     """Parse a positive float from environment variable *name*, if set."""
@@ -212,6 +223,7 @@ class CostTracker:
             self._global_cap_usd = self._per_run_cap_usd
 
         self._campaigns: dict[str, _MutableBudget] = {}
+        self._thread_caps: dict[str, float] = {}
         self._global_total_usd: float = 0.0
         self._global_by_modality: dict[str, float] = {}
         self._global_by_model: dict[str, float] = {}
@@ -220,6 +232,7 @@ class CostTracker:
 
         if self._db_path is not None:
             self._init_db()
+            self._load_settings_from_db(explicit_global_cap=global_cap_usd is not None)
             self._load_from_db()
 
     # -- SQLite helpers ------------------------------------------------------
@@ -237,10 +250,59 @@ class CostTracker:
         return conn
 
     def _init_db(self) -> None:
-        """Ensure the ``cost_calls`` table and index exist."""
+        """Ensure the ``cost_calls`` and ``budget_settings`` tables and indexes exist."""
         with closing(self._connect()) as conn, conn:
             conn.execute(_CREATE_TABLE_SQL)
             conn.execute(_CREATE_INDEX_SQL)
+            conn.execute(_CREATE_SETTINGS_TABLE_SQL)
+
+    def _load_settings_from_db(self, *, explicit_global_cap: bool) -> None:
+        """Hydrate persisted global and per-thread budget caps from SQLite."""
+        with closing(self._connect()) as conn:
+            rows = conn.execute("SELECT key, value FROM budget_settings").fetchall()
+
+        for row in rows:
+            key = str(row["key"])
+            val = float(row["value"])
+            if not math.isfinite(val) or val <= 0.0:
+                continue
+            if key == _GLOBAL_CAP_SETTING_KEY:
+                if explicit_global_cap:
+                    self._global_cap_usd = max(self._global_cap_usd, val)
+                else:
+                    self._global_cap_usd = val
+            elif key.startswith(_THREAD_CAP_PREFIX):
+                tid = key.removeprefix(_THREAD_CAP_PREFIX)
+                if tid:
+                    self._thread_caps[tid] = val
+
+    def _persist_setting(self, key: str, value: float) -> None:
+        """Persist a budget setting key/value pair into SQLite when configured."""
+        if self._db_path is None:
+            return
+        now_iso = datetime.now(UTC).isoformat()
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                "INSERT INTO budget_settings (key, value, updated_at) "
+                "VALUES (?, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET "
+                "value = excluded.value, updated_at = excluded.updated_at",
+                (key, float(value), now_iso),
+            )
+
+    def _db_get_setting(self, key: str) -> float | None:
+        """Fetch a persisted positive float setting from SQLite, if present."""
+        if self._db_path is None:
+            return None
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT value FROM budget_settings WHERE key = ?",
+                (key,),
+            ).fetchone()
+        if row is None:
+            return None
+        val = float(row[0])
+        return val if math.isfinite(val) and val > 0.0 else None
 
     def _load_from_db(self) -> None:
         """Hydrate per-thread and global accumulators from SQLite."""
@@ -291,11 +353,25 @@ class CostTracker:
 
     # -- Internal state helpers (caller holds self._lock) --------------------
 
+    def _get_thread_cap_unlocked(self, thread_id: str) -> float:
+        """Return the effective per-thread cap for *thread_id* (lock held)."""
+        budget = self._campaigns.get(thread_id)
+        if budget is not None:
+            return budget.cap_usd
+        cached = self._thread_caps.get(thread_id)
+        if cached is not None:
+            return cached
+        persisted = self._db_get_setting(f"{_THREAD_CAP_PREFIX}{thread_id}")
+        if persisted is not None:
+            self._thread_caps[thread_id] = persisted
+            return persisted
+        return self._per_run_cap_usd
+
     def _get_or_create_unlocked(self, thread_id: str) -> _MutableBudget:
         """Get or create a mutable budget for *thread_id* (lock held)."""
         if thread_id not in self._campaigns:
             self._campaigns[thread_id] = _MutableBudget(
-                cap_usd=self._per_run_cap_usd,
+                cap_usd=self._get_thread_cap_unlocked(thread_id),
                 warn_pct=self._warn_pct,
             )
         return self._campaigns[thread_id]
@@ -333,7 +409,7 @@ class CostTracker:
             global_total = self._global_total_usd
             thread_total = budget.total_usd if budget is not None else 0.0
 
-        thread_cap = budget.cap_usd if budget is not None else self._per_run_cap_usd
+        thread_cap = self._get_thread_cap_unlocked(thread_id)
 
         # Check global cap first so cross-thread limit cannot be bypassed.
         global_breached = global_total >= self._global_cap_usd - _COST_TOLERANCE or (
@@ -503,7 +579,60 @@ class CostTracker:
 
     def get_global_cap(self) -> float:
         """Return the configured hard global cap (in USD)."""
-        return self._global_cap_usd
+        with self._lock:
+            return self._global_cap_usd
+
+    def set_global_cap(self, cap_usd: float) -> float:
+        """Update and durably persist the hard global budget cap (in USD).
+
+        Args:
+            cap_usd: New finite positive USD ceiling across all threads.
+
+        Returns:
+            The updated global cap in USD.
+
+        Raises:
+            ValueError: If *cap_usd* is not finite or not strictly positive.
+        """
+        if isinstance(cap_usd, bool) or not math.isfinite(cap_usd) or cap_usd <= 0.0:
+            msg = f"cap_usd must be finite and positive, got {cap_usd!r}"
+            raise ValueError(msg)
+        val = float(cap_usd)
+        with self._lock:
+            self._global_cap_usd = val
+            self._persist_setting(_GLOBAL_CAP_SETTING_KEY, val)
+            return self._global_cap_usd
+
+    def set_thread_cap(self, thread_id: str, cap_usd: float) -> float:
+        """Update and durably persist the per-campaign budget cap for *thread_id*.
+
+        Args:
+            thread_id: Campaign thread identifier.
+            cap_usd: New finite positive USD ceiling for this thread.
+
+        Returns:
+            The updated thread cap in USD.
+
+        Raises:
+            ValueError: If *cap_usd* is not finite or not strictly positive.
+        """
+        if isinstance(cap_usd, bool) or not math.isfinite(cap_usd) or cap_usd <= 0.0:
+            msg = f"cap_usd must be finite and positive, got {cap_usd!r}"
+            raise ValueError(msg)
+        val = float(cap_usd)
+        with self._lock:
+            self._thread_caps[thread_id] = val
+            self._persist_setting(f"{_THREAD_CAP_PREFIX}{thread_id}", val)
+            budget = self._get_or_create_unlocked(thread_id)
+            budget.cap_usd = val
+            if budget.total_usd < budget.cap_usd * budget.warn_pct - _COST_TOLERANCE:
+                budget.warning_fired = False
+            return val
+
+    def get_thread_cap(self, thread_id: str) -> float:
+        """Return the persisted or in-memory cap for *thread_id*, else default per-run cap."""
+        with self._lock:
+            return self._get_thread_cap_unlocked(thread_id)
 
     def get_summary(self, thread_id: str) -> dict[str, Any]:
         """Return structured cost breakdown for *thread_id* plus global totals."""
@@ -516,7 +645,7 @@ class CostTracker:
                 return {
                     "thread_id": thread_id,
                     "total_usd": 0.0,
-                    "cap_usd": self._per_run_cap_usd,
+                    "cap_usd": self._get_thread_cap_unlocked(thread_id),
                     "global_spend_usd": round(global_spend, 6),
                     "global_cap_usd": self._global_cap_usd,
                     "call_count": 0,

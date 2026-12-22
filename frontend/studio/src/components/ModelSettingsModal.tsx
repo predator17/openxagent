@@ -20,13 +20,30 @@ import {
   resolveEffectiveThinkingEffort,
   THINKING_LEVEL_OPTIONS,
 } from '../api';
+import {
+  ALL_IMAGE_ASPECT_RATIOS,
+  ALL_VIDEO_ASPECT_RATIOS,
+  IMAGE_BACKGROUND_OPTIONS,
+  IMAGE_OUTPUT_FORMAT_OPTIONS,
+  IMAGE_RESOLUTIONS,
+  IMAGE_STYLE_PRESET_OPTIONS,
+  VIDEO_CAMERA_MOTION_OPTIONS,
+  VIDEO_FPS_OPTIONS,
+  VIDEO_RESOLUTIONS_ALL,
+} from '../mediaParams';
 import type {
   CatalogModelItem,
   HealthResponse,
+  ImageBackground,
+  ImageOutputFormat,
+  ImageResolution,
   ProviderModelsResponse,
   ProviderName,
+  StudioMediaPreferences,
   StudioModelPreferences,
   ThinkingLevel,
+  VideoFps,
+  VideoResolution,
 } from '../types';
 
 type PickerSlot = 'reasoning' | 'image' | 'video';
@@ -35,11 +52,13 @@ interface ModelSettingsModalProps {
   open: boolean;
   health: HealthResponse | null;
   prefs: StudioModelPreferences;
+  mediaPrefs: StudioMediaPreferences;
   catalog: ProviderModelsResponse | null;
   loadingCatalog: boolean;
   onClose: () => void;
   onChangeProvider: (provider: ProviderName) => void;
   onUpdatePrefs: (patch: Partial<StudioModelPreferences>) => void;
+  onUpdateMediaPrefs: (patch: Partial<StudioMediaPreferences>) => void;
   onResetDefaults: () => void;
   onRefreshCatalog: () => Promise<void>;
 }
@@ -256,7 +275,12 @@ function ModelPickerRow({
                           )}
                           {item.has_native_audio && (
                             <span className="rounded-full bg-[#34D399]/12 px-1.5 py-0.2 text-[10px] font-medium text-[#34D399]">
-                              Native Audio
+                              {item.supports_audio_toggle ? 'Audio Toggle' : 'Native Audio'}
+                            </span>
+                          )}
+                          {item.supported_backgrounds && item.supported_backgrounds.length > 0 && (
+                            <span className="rounded-full bg-[#D4AF37]/12 px-1.5 py-0.2 text-[10px] font-medium text-[#E8C96D]">
+                              Alpha BG
                             </span>
                           )}
                         </div>
@@ -309,11 +333,13 @@ export function ModelSettingsModal({
   open,
   health,
   prefs,
+  mediaPrefs,
   catalog,
   loadingCatalog,
   onClose,
   onChangeProvider,
   onUpdatePrefs,
+  onUpdateMediaPrefs,
   onResetDefaults,
   onRefreshCatalog,
 }: ModelSettingsModalProps) {
@@ -578,6 +604,230 @@ export function ModelSettingsModal({
               }
               onSelect={(id) => onUpdatePrefs({ video_model: id })}
             />
+          </section>
+
+          {/* 4. Default Media Parameters (persisted in localStorage) */}
+          <section
+            data-testid="settings-media-defaults"
+            className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-3.5"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[12px] font-medium text-[var(--text-secondary)]">
+                Default Media Parameters
+              </span>
+              <span className="text-[10.5px] text-[var(--text-muted)]">Saved locally</span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 text-[11.5px] sm:grid-cols-3">
+              <label className="block">
+                <span className="mb-1 block text-[10.5px] text-[var(--text-muted)]">
+                  Image Count
+                </span>
+                <select
+                  value={mediaPrefs.image_count}
+                  data-testid="settings-image-count"
+                  onChange={(e) =>
+                    onUpdateMediaPrefs({
+                      image_count: Number.parseInt(e.target.value, 10) || 0,
+                    })
+                  }
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 py-1 text-[var(--text-primary)]"
+                >
+                  {[0, 1, 2, 3, 4].map((n) => (
+                    <option key={n} value={n}>
+                      {n === 0 ? '0 (Off)' : `${n} image${n > 1 ? 's' : ''}`}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block">
+                <span className="mb-1 block text-[10.5px] text-[var(--text-muted)]">
+                  Image Resolution
+                </span>
+                <select
+                  value={mediaPrefs.image_resolution}
+                  data-testid="settings-image-resolution"
+                  onChange={(e) =>
+                    onUpdateMediaPrefs({ image_resolution: e.target.value as ImageResolution })
+                  }
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 py-1 text-[var(--text-primary)]"
+                >
+                  {IMAGE_RESOLUTIONS.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block">
+                <span className="mb-1 block text-[10.5px] text-[var(--text-muted)]">
+                  Image Ratio
+                </span>
+                <select
+                  value={mediaPrefs.image_aspect_ratio}
+                  data-testid="settings-image-ratio"
+                  onChange={(e) => onUpdateMediaPrefs({ image_aspect_ratio: e.target.value })}
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 py-1 font-mono text-[var(--text-primary)]"
+                >
+                  {ALL_IMAGE_ASPECT_RATIOS.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block">
+                <span className="mb-1 block text-[10.5px] text-[var(--text-muted)]">
+                  Image Format
+                </span>
+                <select
+                  value={mediaPrefs.image_output_format}
+                  data-testid="settings-image-format"
+                  onChange={(e) =>
+                    onUpdateMediaPrefs({
+                      image_output_format: e.target.value as ImageOutputFormat,
+                    })
+                  }
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 py-1 text-[var(--text-primary)]"
+                >
+                  {IMAGE_OUTPUT_FORMAT_OPTIONS.map((f) => (
+                    <option key={f.value} value={f.value}>
+                      {f.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block">
+                <span className="mb-1 block text-[10.5px] text-[var(--text-muted)]">
+                  Background
+                </span>
+                <select
+                  value={mediaPrefs.image_background}
+                  data-testid="settings-image-background"
+                  onChange={(e) =>
+                    onUpdateMediaPrefs({ image_background: e.target.value as ImageBackground })
+                  }
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 py-1 text-[var(--text-primary)]"
+                >
+                  {IMAGE_BACKGROUND_OPTIONS.map((bg) => (
+                    <option key={bg.value} value={bg.value}>
+                      {bg.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block">
+                <span className="mb-1 block text-[10.5px] text-[var(--text-muted)]">
+                  Style Preset
+                </span>
+                <select
+                  value={mediaPrefs.image_style_preset}
+                  data-testid="settings-image-style"
+                  onChange={(e) => onUpdateMediaPrefs({ image_style_preset: e.target.value })}
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 py-1 text-[var(--text-primary)]"
+                >
+                  {IMAGE_STYLE_PRESET_OPTIONS.map((st) => (
+                    <option key={st.value || 'auto'} value={st.value}>
+                      {st.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block">
+                <span className="mb-1 block text-[10.5px] text-[var(--text-muted)]">
+                  Video Resolution
+                </span>
+                <select
+                  value={mediaPrefs.video_resolution}
+                  data-testid="settings-video-resolution"
+                  onChange={(e) =>
+                    onUpdateMediaPrefs({ video_resolution: e.target.value as VideoResolution })
+                  }
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 py-1 text-[var(--text-primary)]"
+                >
+                  {VIDEO_RESOLUTIONS_ALL.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block">
+                <span className="mb-1 block text-[10.5px] text-[var(--text-muted)]">
+                  Video Ratio
+                </span>
+                <select
+                  value={mediaPrefs.video_aspect_ratio}
+                  data-testid="settings-video-ratio"
+                  onChange={(e) => onUpdateMediaPrefs({ video_aspect_ratio: e.target.value })}
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 py-1 font-mono text-[var(--text-primary)]"
+                >
+                  {ALL_VIDEO_ASPECT_RATIOS.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block">
+                <span className="mb-1 block text-[10.5px] text-[var(--text-muted)]">
+                  Video FPS
+                </span>
+                <select
+                  value={mediaPrefs.video_fps}
+                  data-testid="settings-video-fps"
+                  onChange={(e) =>
+                    onUpdateMediaPrefs({
+                      video_fps: (Number.parseInt(e.target.value, 10) || 24) as VideoFps,
+                    })
+                  }
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 py-1 text-[var(--text-primary)]"
+                >
+                  {VIDEO_FPS_OPTIONS.map((f) => (
+                    <option key={f.value} value={f.value}>
+                      {f.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block">
+                <span className="mb-1 block text-[10.5px] text-[var(--text-muted)]">
+                  Camera Motion
+                </span>
+                <select
+                  value={mediaPrefs.video_camera_motion}
+                  data-testid="settings-video-camera-motion"
+                  onChange={(e) => onUpdateMediaPrefs({ video_camera_motion: e.target.value })}
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 py-1 text-[var(--text-primary)]"
+                >
+                  {VIDEO_CAMERA_MOTION_OPTIONS.map((m) => (
+                    <option key={m.value || 'auto'} value={m.value}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="col-span-2 flex items-center gap-2 pt-3 text-[11.5px] text-[var(--text-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={mediaPrefs.video_generate_audio}
+                  data-testid="settings-video-audio"
+                  onChange={(e) => onUpdateMediaPrefs({ video_generate_audio: e.target.checked })}
+                  className="h-3.5 w-3.5 accent-[#D4AF37]"
+                />
+                <span>Generate video with Sound &amp; Music</span>
+              </label>
+            </div>
           </section>
         </div>
 

@@ -1,5 +1,5 @@
-<!-- Doc version: 2.1 · Last updated: 2026-12-22 · Status: Production-synced (Round 3 · Dark-Only Obsidian & Brushed Gold · Live Thinking & Activity Stream · Universal Checkpoint Resume) · Owner: Principal Product Designer & Frontend Architect · Source of truth: docs/product_requirements_document.md v2.0 + frontend/studio/ + src/pred17ator/web/ -->
-<!-- v2.1 changelog: Updated theme specification to Dark-Only Obsidian & Brushed Gold ("Noir & Gold", removing Light Mode and theme toggle), added LiveActivityFeed (real-time model thinking + tool/LLM activity stream + 1s ticking timer + degraded X-search pill + zero WS polling storm), added ResumeBanner & Sidebar "Interrupted · resumable" state for universal checkpoint resume, documented persisted activity_log in Pipeline Inspector Drawer, and synced Playwright E2E coverage (16 tests incl. test_13 & test_14). -->
+<!-- Doc version: 2.2 · Last updated: 2026-12-22 · Status: Production-synced (Round 4 · Granular Media Parameters Studio · Global Cap Resume & Budget Drawer · Grok 4.7 Live X Badge) · Owner: Principal Product Designer & Frontend Architect · Source of truth: docs/product_requirements_document.md v2.0 + frontend/studio/ + src/pred17ator/web/ -->
+<!-- v2.2 changelog: Added Round 4 Granular Media Parameters panel across ZenLauncher, ModelSettingsModal, and StoryboardCanvas (image resolution/14 aspect ratios/background/format/quality/style/negative prompt/seed + video resolution/ratio/duration/Sound & Music toggle & audio direction/FPS/camera motion/negative prompt/seed + asset spec chips), added Global Cap Resume auto-open controls in ResumeBanner & inline Update Global Cap ($) form in Budget Drawer (PATCH /api/budget/cap), added champagne-gold Grok 4.7 Live X badge in TopBar, and synced Playwright E2E coverage to 18 passing tests (incl. test_15 & test_16). -->
 
 # UI/UX Design Specifications & Interactive Architecture — `pred17ator` Hybrid X Studio
 
@@ -115,9 +115,10 @@ Hybrid X Studio is intentionally **Dark-Only** (`color-scheme: dark`; Light Mode
 - **Left Zone:** Sidebar collapse/expand button (`data-testid="toggle-sidebar-btn"`, `aria-pressed`), brand mark (`𝕏 pred17ator`).
 - **Center Zone:** Contextual `role="tablist"` (`Composer` / `Storyboard`) visible whenever the active campaign has draft posts or media, plus optional `Pick Angle` button when `topic_alternatives.length > 0`.
 - **Right Zone (Quiet Utility Pills):**
-  1. **Model & Provider Status Pill:** Opens `ModelSettingsModal`. Displays active provider (`OpenRouter` or `Gemini`), credential status dot, shortened reasoning model name (e.g., `Gemini 4 Neon`), and compact thinking level badge (`Max`).
-  2. **Pipeline Status Pill (`data-testid="pipeline-pill"`):** Live pulsing brushed-gold dot + humanized active node while running (`Scanning X trends`, `Drafting X thread`, etc.), amber on `awaiting_topic` / `awaiting_review` / `interrupted`, emerald on `published`, crimson on `failed` / `capped`. Opens the Pipeline Inspector slide-over drawer.
-  3. **Budget Ledger Pill (`data-testid="budget-pill"`):** Displays `{globalSpendUsd} / $5.00` in tabular numerals; switches border/text to amber at `>= 80%` (`$4.00`) and crimson at `100%` (`$5.00`). Opens the Cost Ledger drawer.
+  1. **Grok 4.7 Live X Badge (`data-testid="grok-x-search-badge"`):** Champagne-gold pill (`"Grok 4.7 Live X"`) displayed whenever `GET /api/health` reports `x_search_backend === "grok"`, clearly signalling live X trend & citation grounding via `x-ai/grok-4.7`. (The separate amber `x-search-degraded-pill` inside `LiveActivityFeed` appears strictly when `campaign.x_search_degraded === true`.)
+  2. **Model & Provider Status Pill:** Opens `ModelSettingsModal`. Displays active provider (`OpenRouter` or `Gemini`), credential status dot, shortened reasoning model name (e.g., `Gemini 4 Neon`), and compact thinking level badge (`Max`).
+  3. **Pipeline Status Pill (`data-testid="pipeline-pill"`):** Live pulsing brushed-gold dot + humanized active node while running (`Scanning X trends`, `Drafting X thread`, etc.), amber on `awaiting_topic` / `awaiting_review` / `interrupted`, emerald on `published`, crimson on `failed` / `capped`. Opens the Pipeline Inspector slide-over drawer.
+  4. **Budget Ledger Pill (`data-testid="budget-pill"`):** Displays `{globalSpendUsd} / {globalCapUsd}` in tabular numerals (reflecting live `PATCH /api/budget/cap` updates); switches border/text to amber at `>= 80%` and crimson at `100%`. Opens the Cost Ledger drawer.
 
 #### 4.2 `ModelSettingsModal` (`frontend/studio/src/components/ModelSettingsModal.tsx`)
 Centered accessible dialog (`role="dialog"`, `aria-modal="true"`, Escape to close) governing dual-provider AI configuration across all new launches, AI Polish calls, and Storyboard regenerations:
@@ -129,7 +130,8 @@ Centered accessible dialog (`role="dialog"`, `aria-modal="true"`, Escape to clos
 - **Thinking Level Selector (Default: `"max"` / `"Maximum"`):**
   - Six selectable tiers: `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, and **`"max"` ("Maximum", default)**.
   - **Live Effective Effort Indicator:** Computes `resolveEffectiveThinkingEffort()` in real time so creators see exactly what the provider executes (e.g., *"Maximum → effective `xhigh` on Gemini 4 Neon"*, *"Maximum → effective `high` on Gemini 4 Carbon"*, or *"Maximum → native `max` on Claude Opus 5.6"*).
-- **Reset to Defaults:** Restores canonical Round 2 defaults (`Maximum` thinking, Gemini 4 Neon, Nano Banana 3, Google Omni 1.2 Flash).
+- **Default Media Parameters Section:** Synced bidirectionally with `ZenLauncher` and persisted in `localStorage` (`pred17ator-media-prefs` via `frontend/studio/src/mediaParams.ts`), exposing default Image (`count 0..4`, `1K/2K/4K/8K`, all 14 Nano Banana 3 aspect ratios, `Auto/Opaque/Transparent` background, `PNG/JPEG/WebP` + quality `50..100`, style preset, negative prompt, seed) and Video (`360p..4K`, aspect ratios, model-aware durations, **Sound & Music** toggle + audio direction prompt, `24/30/60 fps`, camera motion, negative prompt, seed) preferences filtered strictly by live catalog model capabilities.
+- **Reset to Defaults:** Restores canonical defaults (`Maximum` thinking, Gemini 4 Neon, Nano Banana 3, Google Omni 1.2 Flash, and default media parameters).
 
 #### 4.3 `ZenLauncher` (`frontend/studio/src/components/ZenLauncher.tsx`)
 Centered `680px` calm entry experience shown when no campaign is active:
@@ -158,7 +160,11 @@ Centered `680px` calm entry experience shown when no campaign is active:
   - `3 Angles` (`role="switch"`, default `true` — pauses at `topic_checkpoint`).
   - `Nano Banana 3` image toggle (default `true`) with inline `1 | 2 | 3` image count picker.
   - `Google Omni 1.2 Flash` opt-in video toggle (default `false`, displays transparent `~$0.28/4s · Audio` estimate).
-  - Per-run budget cap input (`Cap $`, clamped `0.10..5.00`, defaulting to remaining global budget).
+  - Per-run budget cap input (`Cap $`, up to `$500.00`, defaulting to remaining global budget).
+- **Granular `Media Parameters` Drawer (`data-testid="media-params-toggle"` / `"media-params-panel"`):**
+  - Displays a live collapsed summary chip (`data-testid="media-params-summary"`, e.g. `2K · 4:5 · WEBP · 1080p · 8s · 30fps`) and expands cleanly inside a scrollable `my-auto` flex stage (zero top-composer clipping on `1440×900`).
+  - **Image Controls:** Count (`0..4`), resolution (`1K`/`2K`/`4K`/`8K`), all 14 Nano Banana 3 aspect ratios (`16:9`, `1:1`, `9:16`, `4:5`, `3:4`, `4:3`, `3:2`, `2:3`, `21:9`, `5:4`, `1:4`, `4:1`, `1:8`, `8:1`), background (`Auto`/`Opaque`/`Transparent`), output format (`PNG`/`JPEG`/`WebP`) with conditional compression quality slider (`50..100` for JPEG/WebP), style presets (`Editorial`, `Photoreal`, `Cinematic`, `Minimalist`, `3D Render`, `Cyber Noir`), negative prompt, and deterministic seed.
+  - **Video Controls:** Resolution (`360p`/`480p`/`720p`/`1080p`/`4K`), aspect ratio (`16:9`/`9:16`/`1:1`/`4:3`/`3:4`/`21:9`), model-aware durations, **Sound & Music** switch (`data-testid="video-audio-toggle"`, `With Sound` / `Muted` with honest model capability badge for Omni always-on native audio vs Veo 3.1 toggleable audio) + audio direction prompt (`data-testid="video-audio-prompt"`), frame rate (`24`/`30`/`60 fps`), camera motion (`Static`, `Slow Pan`, `Dolly In`, `Tracking`, `Orbit`, `Handheld`), negative prompt, and seed.
 - **Credential Notice:** Non-blocking amber callout if the selected provider's API key is unconfigured in `.env`.
 - **3 Clickable Starter Prompt Cards:** Populate the textarea with ready-to-run X campaign ideas.
 
@@ -172,10 +178,10 @@ Rendered in the main stage whenever `campaign.status === "running"` (`data-testi
 
 #### 4.3c `ResumeBanner` (`frontend/studio/src/components/ResumeBanner.tsx`)
 Rendered in the main stage whenever `campaign.resumable === true` (`status` in `{"interrupted", "failed", "capped"}`, `data-testid="resume-banner"`):
-- **Status & Reason Callout:** Semantic status pill (`Interrupted · Resumable`, `Budget Cap Reached · Resumable`, or `Paused on Error · Resumable`) plus a single `role="alert"` callout describing the interruption/cap/error reason.
-- **Checkpoint Telemetry Tiles:** Three Obsidian tiles displaying **Last Completed Stage** (`data-testid="resume-last-stage"` showing humanized label + `last_completed_node`), **Spend So Far** (`$X.XXXX / $cap`, prior work preserved), and **Saved Model Stack** (provider, reasoning model, thinking level).
-- **Optional Inline Overrides (`data-testid="resume-tweaks-toggle"`):** Collapsible controls to adjust `budget_cap_usd`, `provider`, or `thinking_level` before resuming.
-- **Primary Brushed-Gold CTA (`data-testid="resume-campaign-btn"`):** Executes `POST /api/campaigns/{id}/resume` and transitions immediately into `LiveActivityFeed` streaming from the saved LangGraph checkpoint (zero re-execution of completed earlier nodes).
+- **Status & Reason Callout:** Semantic status pill (`Global Budget Cap Reached · Resumable`, `Budget Cap Reached · Resumable`, `Interrupted · Resumable`, or `Paused on Error · Resumable`), a single `role="alert"` callout describing the interruption/cap/error reason, and a tabular breakdown (`data-testid="resume-cap-breakdown"`) showing **both** Campaign (`Campaign: $X.XXXX / $cap`) and Global (`Global: $X.XX / $cap`) spend whenever capped.
+- **Checkpoint Telemetry Tiles:** Three Obsidian tiles displaying **Last Completed Stage** (`data-testid="resume-last-stage"` showing humanized label + `last_completed_node`), **Spend So Far** (campaign + global totals), and **Saved Model Stack** (provider, reasoning model, thinking level).
+- **Global & Campaign Cap Overrides (`data-testid="resume-tweaks-toggle"`):** Auto-opens whenever `campaign.status === "capped"` or `global_spend_usd >= global_cap_usd`, exposing string-buffered **`Global Cap ($)`** (`data-testid="resume-global-cap-input"`, pre-filled cleanly above current global spend) and **`Campaign Cap ($)`** (`budget_cap_usd`), plus optional `provider` and `thinking_level` overrides.
+- **Primary Brushed-Gold CTA (`data-testid="resume-campaign-btn"`):** Submits both `global_cap_usd` and `budget_cap_usd` to `POST /api/campaigns/{id}/resume` (persisting the updated cap via SQLite `budget_settings`) and transitions immediately into `LiveActivityFeed` streaming from the saved LangGraph checkpoint (zero re-execution of completed earlier nodes).
 
 #### 4.4 `AnglePicker` (`frontend/studio/src/components/AnglePicker.tsx`)
 Displayed automatically when `campaign.status === "awaiting_topic"` (or toggled via TopBar `Pick Angle`):
@@ -197,19 +203,15 @@ Authentic X-native vertical thread composer with vertical connector lines betwee
 
 #### 4.6 `StoryboardCanvas` (`frontend/studio/src/components/StoryboardCanvas.tsx` — Hybrid Mode B)
 Runway-inspired **55% Visual Stage / 45% Compact Thread** split view (`data-testid="storyboard-canvas"`):
-- **Left 55% — Hero Media Stage & Creative Controls:**
+- **Left 55% — Hero Media Stage, Spec Chips & Per-Asset Parameters:**
   - Deep obsidian `#050507` preview stage rendering the active Nano Banana 3 image or Google Omni 1.2 Flash `<video controls playsInline>` (streamed with HTTP `Range` seeking via `/api/media/...`).
-  - Asset filmstrip strip + `+ New Image` (Nano Banana 3) / `+ New Video` (Google Omni 1.2 Flash) creation buttons.
-  - **Creative Parameters Panel:**
-    - Editable prompt textarea.
-    - Aspect Ratio selector: `16:9`, `1:1`, `9:16` (video supports `16:9` & `9:16`).
-    - Style Preset pills: `Editorial`, `Minimal 3D`, `Data Graphic`, `Cinematic`.
-    - **Google Omni 1.2 Flash Video Controls (when `kind === "video"`):**
-      - Resolution selector: `360p` (`$0.023/s`), `720p` (`$0.070/s`, default), `1080p` (`$0.104/s`), with `4K` (`$0.209/s`) API support.
-      - Duration selector: `3s`, `4s` (default), `6s`, `8s` (backend supports `3..15s`).
-      - Emerald **`Native Audio Included`** badge + real-time estimated USD cost (`estimateOmniVideoUsd(durationS, resolution)`, e.g. `~$0.28`).
-    - Attach-to-Tweet dropdown (`Tweet #1 .. #N`), updating `attached_tweet_index` immediately via `PATCH /thread`.
-    - `Regenerate` / `Generate` primary CTA calling `POST /api/campaigns/{id}/media/regenerate`.
+  - **Obsidian-Gold Spec Chips Overlay (`data-testid="storyboard-asset-specs"`):** Displays rendered asset specs directly over the preview stage — e.g., `Nano Banana 3 · 1344×756 · 1K · 16:9 · JPEG · Seed 42` for images and `Google Omni 1.2 Flash · MP4 · 720p · 4s · 16:9 · 24fps · Audio ON` (emerald) or `Muted` (amber) for videos (also echoed as compact inline badges inside `XThreadComposer`).
+  - Asset filmstrip strip + `+ Add Image` (Nano Banana 3) / `+ Omni 1.2 Video` creation buttons.
+  - **Creative Parameters & Per-Asset Collapsible `Parameters` Drawer (`data-testid="storyboard-params-toggle"` / `"storyboard-params-panel"`):**
+    - Quick Aspect Ratio selector (`16:9`, `1:1`, `9:16` + full capability-filtered dropdown), Style Preset pills (`Editorial`, `Minimal 3D`, `Data Graphic`, `Cinematic`), editable prompt textarea, and Attach-to-Tweet dropdown (`Tweet #1 .. #N`, syncing immediately via `PATCH /thread`).
+    - **Expanded Per-Asset Image Parameters:** Resolution (`1K`/`2K`/`4K`/`8K`), background (`Auto`/`Opaque`/`Transparent`), output format (`PNG`/`JPEG`/`WebP`) + quality slider (`50..100`), negative prompt, and seed.
+    - **Expanded Per-Asset Video Parameters:** Resolution (`360p`/`480p`/`720p`/`1080p`/`4K`), model-aware duration (`3s..15s`), **Sound & Music** toggle (`storyboard-video-audio-toggle`) + audio direction prompt (`storyboard-video-audio-prompt`), frame rate (`24`/`30`/`60 fps`), camera motion preset (`storyboard-video-camera-motion`), negative prompt, and seed + real-time estimated USD cost (`estimateOmniVideoUsd(durationS, resolution)`).
+    - `Regenerate` / `Generate` primary CTA forwarding every active image/video override to `POST /api/campaigns/{id}/media/regenerate`.
 - **Right 45% — Compact Inline Thread & Publish Bar:** Keeps tweets editable alongside visuals with `CharRing` and shares the same Dry-Run toggle + Publish button.
 
 #### 4.7 `CompanionRail` (`frontend/studio/src/components/CompanionRail.tsx` — 320px Right Rail in Mode A)
@@ -228,7 +230,8 @@ Runway-inspired **55% Visual Stage / 45% Compact Thread** split view (`data-test
    - **Steps & Activity Tab:** Real-time 10-step execution timeline (`X Trend Scan` → `3 Angle Proposals` → `Fact & Context Research` → `X Thread Draft` → `Visuals & Video` → `Editorial Refinement` → `Quality Scoring` → `Safety Verification` → `Creator Review` → `Post to X`) displaying active provider/model/thinking metadata, completion ticks, persisted `activity_log` (`data-testid="drawer-activity-log"`), and latest `live_thinking` summary surviving page reloads.
    - **Version Diff Tab (`v1 ↔ v2`):** Side-by-side version dropdowns comparing any two `draft_history` snapshots (`pipeline`, `polish`, `user_edit`, `revise`) with inline emerald/crimson word-level diff highlighting (`computeWordDiff`).
 2. **Cost Ledger Drawer (`data-testid="budget-drawer"`):**
-   - Global spend progress bar (`global_spend_usd / $5.00`) across both OpenRouter and Direct Gemini calls.
+   - Global spend progress bar (`global_spend_usd / global_cap_usd`) across OpenRouter, Grok 4.7 Live X Search, and Direct Gemini calls.
+   - Inline **`Update Global Cap ($)`** form (`data-testid="budget-global-cap-input"` / `"budget-global-cap-save"`) calling `PATCH /api/budget/cap` to update and durably persist the studio global budget ceiling across restarts without editing `.env`.
    - Modality breakdown bar (`Text`, `Image`, `Video`) and per-model summary.
    - Chronological call ledger table (`agent`, `model`, `modality`, tokens, `latency_ms`, micro-USD cost, timestamp) backed by `GET /api/budget`.
 
@@ -265,8 +268,8 @@ Deliberate confirmation gate shown **only** when Dry-Run is OFF and the creator 
 
 ### 6. Automated UI Verification Matrix (`tests/ui/`)
 
-The Hybrid X Studio is verified end-to-end with **Playwright** (**16 passing browser E2E tests**) against a real FastAPI server running the prebuilt `src/pred17ator/web/static/` bundle:
+The Hybrid X Studio is verified end-to-end with **Playwright** (**18 passing browser E2E tests**) against a real FastAPI server running the prebuilt `src/pred17ator/web/static/` bundle:
 - `tests/ui/test_studio_e2e.py` (2 tests) — full campaign creation, WebSocket progress, 3-angle `AnglePicker`, inline editing + auto-save, Storyboard, drawers, and Obsidian & Brushed Gold dark-only theme enforcement (`AT-111`).
-- `tests/ui/test_studio_human_e2e.py` (14 human-mimicking tests) — Dark-Only Noir & Gold verification (no light toggle), `ModelSettingsModal` OpenRouter ↔ Gemini switching & catalog fetch dedup, `ZenLauncher`, `AnglePicker`, `XThreadComposer` `CharRing` & auto-save, AI Polish, `StoryboardCanvas` Nano Banana 3 & Google Omni 1.2 Flash HTTP 206 video streaming, Dry-Run & `PublishModal` Cancel-focus safety, Sidebar switching & two-step delete, Budget cap & missing-key guards, 390px mobile responsiveness, **`test_13`** (live `thinking_delta`, `tool_call`/`tool_result`, ticking timer, `x-search-degraded-pill`, persisted drawer `activity_log`, and `<= 1` GET proving zero WS polling storm), and **`test_14`** (SQLite restart recovery → Sidebar `"Interrupted · resumable"` → `ResumeBanner` → live `writer` streaming to `awaiting_review` without re-running `scout`/`researcher`).
+- `tests/ui/test_studio_human_e2e.py` (16 human-mimicking tests) — Dark-Only Noir & Gold verification (no light toggle), `ModelSettingsModal` OpenRouter ↔ Gemini switching & catalog fetch dedup, `ZenLauncher`, `AnglePicker`, `XThreadComposer` `CharRing` & auto-save, AI Polish, `StoryboardCanvas` Nano Banana 3 & Google Omni 1.2 Flash HTTP 206 video streaming, Dry-Run & `PublishModal` Cancel-focus safety, Sidebar switching & two-step delete, Budget cap & missing-key guards, 390px mobile responsiveness, **`test_13`** (live `thinking_delta`, `tool_call`/`tool_result`, ticking timer, `x-search-degraded-pill`, persisted drawer `activity_log`, and `<= 1` GET proving zero WS polling storm), **`test_14`** (SQLite restart recovery → Sidebar `"Interrupted · resumable"` → `ResumeBanner` → live `writer` streaming to `awaiting_review` without re-running `scout`/`researcher`), **`test_15`** (`Grok 4.7 Live X` top-bar badge, `ZenLauncher` `Media Parameters` image & video controls persisted into campaign config, and `StoryboardCanvas` spec chips + per-asset `Parameters` drawer regeneration), and **`test_16`** (globally capped `$5.26 / $5.00` campaign → auto-opened `Global Cap ($)` input → 200 OK checkpoint resume + inline Budget Drawer `PATCH /api/budget/cap` persistence across reload).
 
-<!-- End of Document #5 — Hybrid X Studio UI/UX Design Specification v2.1 -->
+<!-- End of Document #5 — Hybrid X Studio UI/UX Design Specification v2.2 -->

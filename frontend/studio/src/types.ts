@@ -13,7 +13,12 @@ export type DrawerKind = null | 'pipeline' | 'budget';
 export type PostMode = 'thread' | 'single';
 export type ProviderName = 'openrouter' | 'gemini';
 export type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
-export type VideoResolution = '360p' | '720p' | '1080p' | '4K';
+export type ImageResolution = '512' | '1K' | '2K' | '4K' | '8K';
+export type ImageBackground = 'auto' | 'opaque' | 'transparent';
+export type ImageOutputFormat = 'png' | 'jpeg' | 'webp';
+export type VideoResolution = '360p' | '480p' | '720p' | '1080p' | '4K';
+export type VideoFps = 24 | 30 | 60;
+export type XSearchBackend = 'grok' | 'x_api' | 'none';
 
 export type ActivityKind =
   | 'thinking_delta'
@@ -43,6 +48,27 @@ export interface StudioModelPreferences {
   thinking_level: ThinkingLevel;
 }
 
+export interface StudioMediaPreferences {
+  image_count: number;
+  image_resolution: ImageResolution;
+  image_aspect_ratio: string;
+  image_background: ImageBackground;
+  image_output_format: ImageOutputFormat;
+  image_output_quality: number;
+  image_style_preset: string;
+  image_negative_prompt: string;
+  image_seed: number | null;
+  video_resolution: VideoResolution;
+  video_aspect_ratio: string;
+  video_duration_s: number;
+  video_generate_audio: boolean;
+  video_audio_prompt: string;
+  video_fps: VideoFps;
+  video_camera_motion: string;
+  video_negative_prompt: string;
+  video_seed: number | null;
+}
+
 export interface ProviderStatusInfo {
   configured: boolean;
 }
@@ -64,6 +90,8 @@ export interface HealthResponse {
   openrouter_configured?: boolean;
   gemini_configured?: boolean;
   x_configured?: boolean;
+  x_search_backend?: XSearchBackend;
+  grok_x_search_model?: string;
 }
 
 export interface CatalogModelItem {
@@ -84,7 +112,13 @@ export interface CatalogModelItem {
   supported_resolutions?: string[];
   supported_aspect_ratios?: string[];
   supported_durations?: number[];
+  supported_backgrounds?: string[];
+  supported_output_formats?: string[];
+  supported_fps?: number[];
   has_native_audio?: boolean;
+  supports_audio_toggle?: boolean;
+  supports_seed?: boolean;
+  supports_negative_prompt?: boolean;
   recommended?: boolean;
 }
 
@@ -105,7 +139,28 @@ export interface ProviderModelsResponse {
   video: CatalogModelItem[];
 }
 
-export interface CampaignConfig {
+export interface MediaParameterFields {
+  image_count?: number;
+  image_resolution?: string;
+  image_aspect_ratio?: string;
+  image_background?: ImageBackground;
+  image_output_format?: ImageOutputFormat;
+  image_output_quality?: number;
+  image_style_preset?: string | null;
+  image_negative_prompt?: string | null;
+  image_seed?: number | null;
+  video_resolution?: VideoResolution;
+  video_aspect_ratio?: string;
+  video_duration_s?: number;
+  video_generate_audio?: boolean;
+  video_audio_prompt?: string | null;
+  video_fps?: VideoFps;
+  video_camera_motion?: string | null;
+  video_negative_prompt?: string | null;
+  video_seed?: number | null;
+}
+
+export interface CampaignConfig extends MediaParameterFields {
   mode: PostMode;
   pause_for_topic: boolean;
   generate_images: boolean;
@@ -117,8 +172,6 @@ export interface CampaignConfig {
   image_model?: string;
   video_model?: string;
   thinking_level?: ThinkingLevel;
-  video_resolution?: VideoResolution;
-  video_duration_s?: number;
 }
 
 export interface CampaignSummary {
@@ -148,7 +201,7 @@ export interface CampaignListResponse {
   global_cap_usd: number;
 }
 
-export interface CreateCampaignRequest {
+export interface CreateCampaignRequest extends MediaParameterFields {
   demand: string;
   mode: PostMode;
   pause_for_topic: boolean;
@@ -161,8 +214,6 @@ export interface CreateCampaignRequest {
   image_model?: string;
   video_model?: string;
   thinking_level?: ThinkingLevel;
-  video_resolution?: VideoResolution;
-  video_duration_s?: number;
 }
 
 export interface CreateCampaignResponse {
@@ -170,13 +221,30 @@ export interface CreateCampaignResponse {
   status: CampaignStatus;
 }
 
-export interface ResumeCampaignRequest {
+export interface ResumeCampaignRequest extends MediaParameterFields {
   budget_cap_usd?: number | null;
+  global_cap_usd?: number | null;
   provider?: ProviderName | null;
   reasoning_model?: string | null;
   image_model?: string | null;
   video_model?: string | null;
   thinking_level?: ThinkingLevel | null;
+}
+
+export interface MediaRegenerateRequest extends MediaParameterFields {
+  asset_id?: string;
+  kind: 'image' | 'video';
+  prompt: string;
+  aspect_ratio?: string;
+  style?: string;
+  attached_tweet_index?: number | null;
+  provider?: ProviderName;
+  model?: string;
+  image_model?: string;
+  video_model?: string;
+  thinking_level?: ThinkingLevel;
+  resolution?: VideoResolution;
+  duration_s?: number;
 }
 
 export interface ScoutSignal {
@@ -258,8 +326,13 @@ export interface MediaAsset {
   height_px?: number | null;
   duration_s?: number | null;
   prompt?: string;
-  aspect_ratio?: string;
-  style?: string;
+  resolution?: string | null;
+  aspect_ratio?: string | null;
+  fps?: number | null;
+  has_audio?: boolean | null;
+  output_format?: string | null;
+  seed?: number | null;
+  style?: string | null;
   provider?: string;
   cost_usd?: number;
   attached_tweet_index?: number | null;

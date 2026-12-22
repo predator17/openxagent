@@ -20,6 +20,11 @@ import { StoryboardCanvas } from './components/StoryboardCanvas';
 import { TopBar } from './components/TopBar';
 import { XThreadComposer } from './components/XThreadComposer';
 import { ZenLauncher } from './components/ZenLauncher';
+import {
+  DEFAULT_MEDIA_PREFS,
+  MEDIA_PREFS_STORAGE_KEY,
+  readInitialMediaPrefs,
+} from './mediaParams';
 import type {
   ActivityLogItem,
   BudgetResponse,
@@ -30,10 +35,12 @@ import type {
   DrawerKind,
   HealthResponse,
   MediaAsset,
+  MediaRegenerateRequest,
   ProviderModelsResponse,
   ProviderName,
   ResumeCampaignRequest,
   StreamEventMessage,
+  StudioMediaPreferences,
   StudioModelPreferences,
   ThinkingLevel,
   ToastNotice,
@@ -166,6 +173,7 @@ export default function App() {
   const [modelSettingsOpen, setModelSettingsOpen] = useState<boolean>(false);
 
   const [modelPrefs, setModelPrefs] = useState<StudioModelPreferences>(readInitialModelPrefs);
+  const [mediaPrefs, setMediaPrefs] = useState<StudioMediaPreferences>(readInitialMediaPrefs);
   const [catalogsByProvider, setCatalogsByProvider] = useState<
     Partial<Record<ProviderName, ProviderModelsResponse>>
   >({});
@@ -211,6 +219,7 @@ export default function App() {
 
   const [budget, setBudget] = useState<BudgetResponse | null>(null);
   const [loadingBudget, setLoadingBudget] = useState(false);
+  const [updatingGlobalCap, setUpdatingGlobalCap] = useState(false);
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
 
   const pushToast = useCallback((kind: ToastNotice['kind'], message: string) => {
@@ -228,7 +237,7 @@ export default function App() {
     document.documentElement.classList.add('dark');
   }, []);
 
-  // Persist user's model/provider/thinking preferences in localStorage
+  // Persist user's model/provider/thinking & media preferences in localStorage
   useEffect(() => {
     try {
       window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(modelPrefs));
@@ -236,6 +245,14 @@ export default function App() {
       // Ignore storage errors
     }
   }, [modelPrefs]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(MEDIA_PREFS_STORAGE_KEY, JSON.stringify(mediaPrefs));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [mediaPrefs]);
 
   // Sync activeThreadId to URL query ?campaign=<id> cleanly
   useEffect(() => {
@@ -283,6 +300,10 @@ export default function App() {
     setModelPrefs((prev) => ({ ...prev, ...patch }));
   }, []);
 
+  const handleUpdateMediaPrefs = useCallback((patch: Partial<StudioMediaPreferences>) => {
+    setMediaPrefs((prev) => ({ ...prev, ...patch }));
+  }, []);
+
   const handleResetModelDefaults = useCallback(() => {
     const prov = modelPrefs.provider;
     const cat = catalogsByProvider[prov];
@@ -294,6 +315,7 @@ export default function App() {
       video_model: cat?.defaults.video ?? fallback.video_model,
       thinking_level: cat?.defaults.thinking_level ?? 'max',
     });
+    setMediaPrefs({ ...DEFAULT_MEDIA_PREFS });
   }, [catalogsByProvider, modelPrefs.provider]);
 
   const refreshCampaignList = useCallback(async () => {
@@ -320,6 +342,25 @@ export default function App() {
       setLoadingBudget(false);
     }
   }, []);
+
+  const handleUpdateGlobalCap = useCallback(
+    async (nextCapUsd: number) => {
+      setUpdatingGlobalCap(true);
+      try {
+        const updated = await api.updateGlobalBudgetCap(nextCapUsd);
+        setBudget(updated);
+        setGlobalSpendUsd(updated.global_spend_usd ?? 0);
+        setGlobalCapUsd(updated.global_cap_usd ?? nextCapUsd);
+        pushToast('success', `Global budget cap updated to $${updated.global_cap_usd.toFixed(2)}`);
+      } catch (err) {
+        const msg = err instanceof ApiError ? err.message : 'Failed to update global budget cap';
+        pushToast('error', msg);
+      } finally {
+        setUpdatingGlobalCap(false);
+      }
+    },
+    [pushToast],
+  );
 
   const syncLocalPostsFromCampaign = useCallback((detail: CampaignDetail, force = false) => {
     if (!force && dirtyRef.current) return;
@@ -388,13 +429,14 @@ export default function App() {
     [hydrateLiveFromDetail, pushToast, syncLocalPostsFromCampaign],
   );
 
-  // Initial boot: load health + campaign list + active provider catalog + deep-linked ?campaign=
+  // Initial boot: load health + campaign list + budget + active provider catalog + deep-linked ?campaign=
   useEffect(() => {
     void api
       .health()
       .then(setHealth)
       .catch(() => {});
     void refreshCampaignList();
+    void refreshBudget();
     void fetchProviderCatalog(modelPrefs.provider, false);
     const initialCampaign = readInitialCampaignFromUrl();
     if (initialCampaign) {
@@ -569,8 +611,12 @@ export default function App() {
           const item = extractActivityItem(evt);
           setLiveActivityLog((prev) => [...prev.slice(-(MAX_ACTIVITY_LOG_ITEMS - 1)), item]);
 
-          const isDegraded =
-            item.meta?.x_search_degraded === true || data?.x_search_degraded === true;
+          const degradedFlag =
+            typeof item.meta?.x_search_degraded === 'boolean'
+              ? item.meta.x_search_degraded
+              : typeof data?.x_search_degraded === 'boolean'
+                ? data.x_search_degraded
+                : undefined;
           const callCost =
             typeof item.meta?.cost_usd === 'number' && item.meta.cost_usd > 0
               ? item.meta.cost_usd
@@ -580,14 +626,15 @@ export default function App() {
             setLiveCostUsd((prev) => Number((prev + callCost).toFixed(6)));
           }
 
-          if (isDegraded || (item.node && item.node !== 'supervisor')) {
+          if (degradedFlag !== undefined || (item.node && item.node !== 'supervisor')) {
             setActiveCampaign((prev) => {
               if (!prev) return prev;
               return {
                 ...prev,
                 active_node:
                   item.node && item.node !== 'supervisor' ? item.node : prev.active_node,
-                x_search_degraded: isDegraded ? true : prev.x_search_degraded,
+                x_search_degraded:
+                  degradedFlag !== undefined ? degradedFlag : prev.x_search_degraded,
               };
             });
           }
@@ -842,6 +889,7 @@ export default function App() {
           setShowAnglePicker(true);
         }
         void refreshCampaignList();
+        void refreshBudget();
       } catch (err) {
         const msg = err instanceof ApiError ? err.message : 'Could not resume campaign';
         pushToast('error', msg);
@@ -849,7 +897,7 @@ export default function App() {
         setResuming(false);
       }
     },
-    [activeThreadId, pushToast, refreshCampaignList, syncLocalPostsFromCampaign],
+    [activeThreadId, pushToast, refreshBudget, refreshCampaignList, syncLocalPostsFromCampaign],
   );
 
   const handleSelectAngle = useCallback(
@@ -1004,24 +1052,17 @@ export default function App() {
   );
 
   const handleStoryboardRegenerate = useCallback(
-    async (payload: {
-      asset_id?: string;
-      kind: 'image' | 'video';
-      prompt: string;
-      aspect_ratio: string;
-      style: string;
-      attached_tweet_index: number;
-      resolution?: VideoResolution;
-      duration_s?: number;
-    }) => {
+    async (payload: MediaRegenerateRequest) => {
       if (!activeThreadId) return;
       setStoryboardRegenerating(true);
       try {
         const resp = await api.regenerateMedia(activeThreadId, {
           ...payload,
-          provider: modelPrefs.provider,
-          model: payload.kind === 'video' ? modelPrefs.video_model : modelPrefs.image_model,
-          thinking_level: modelPrefs.thinking_level,
+          provider: payload.provider ?? modelPrefs.provider,
+          model:
+            payload.model ??
+            (payload.kind === 'video' ? modelPrefs.video_model : modelPrefs.image_model),
+          thinking_level: payload.thinking_level ?? modelPrefs.thinking_level,
         });
         setActiveCampaign((prev) =>
           prev
@@ -1139,6 +1180,17 @@ export default function App() {
     [globalCapUsd, globalSpendUsd],
   );
 
+  const effectiveBudget: BudgetResponse = useMemo(
+    () =>
+      budget ?? {
+        global_spend_usd: globalSpendUsd,
+        global_cap_usd: globalCapUsd,
+      },
+    [budget, globalSpendUsd, globalCapUsd],
+  );
+
+  const activeCatalog = catalogsByProvider[modelPrefs.provider] ?? null;
+
   const isAnglePickerActive =
     Boolean(activeCampaign) &&
     (activeCampaign?.status === 'awaiting_topic' || showAnglePicker);
@@ -1189,9 +1241,13 @@ export default function App() {
             <ZenLauncher
               health={health}
               modelPrefs={modelPrefs}
+              mediaPrefs={mediaPrefs}
+              catalog={activeCatalog}
               onChangeProvider={handleChangeProvider}
+              onUpdateMediaPrefs={handleUpdateMediaPrefs}
               onOpenModelSettings={() => setModelSettingsOpen(true)}
               remainingBudgetUsd={remainingBudgetUsd}
+              globalCapUsd={globalCapUsd}
               submitting={launching}
               error={launchError}
               onLaunch={handleLaunch}
@@ -1213,6 +1269,7 @@ export default function App() {
           ) : isRunning ? (
             <LiveActivityFeed
               campaign={activeCampaign}
+              health={health}
               liveThinking={liveThinking}
               activityLog={liveActivityLog}
               wsConnected={wsConnected}
@@ -1224,6 +1281,7 @@ export default function App() {
             <ResumeBanner
               campaign={activeCampaign}
               modelPrefs={modelPrefs}
+              budget={effectiveBudget}
               resuming={resuming}
               onResume={handleResumeCampaign}
             />
@@ -1231,6 +1289,8 @@ export default function App() {
             <StoryboardCanvas
               campaign={activeCampaign}
               modelPrefs={modelPrefs}
+              mediaPrefs={mediaPrefs}
+              catalog={activeCatalog}
               posts={posts}
               selectedAssetId={selectedAssetId}
               onSelectAsset={setSelectedAssetId}
@@ -1255,6 +1315,7 @@ export default function App() {
                     <ResumeBanner
                       campaign={activeCampaign}
                       modelPrefs={modelPrefs}
+                      budget={effectiveBudget}
                       resuming={resuming}
                       compact
                       onResume={handleResumeCampaign}
@@ -1292,11 +1353,13 @@ export default function App() {
         open={modelSettingsOpen}
         health={health}
         prefs={modelPrefs}
-        catalog={catalogsByProvider[modelPrefs.provider] ?? null}
+        mediaPrefs={mediaPrefs}
+        catalog={activeCatalog}
         loadingCatalog={loadingCatalog}
         onClose={() => setModelSettingsOpen(false)}
         onChangeProvider={handleChangeProvider}
         onUpdatePrefs={handleUpdateModelPrefs}
+        onUpdateMediaPrefs={handleUpdateMediaPrefs}
         onResetDefaults={handleResetModelDefaults}
         onRefreshCatalog={async () => {
           await fetchProviderCatalog(modelPrefs.provider, true);
@@ -1310,8 +1373,10 @@ export default function App() {
         campaign={activeCampaign}
         liveThinking={liveThinking}
         liveActivityLog={liveActivityLog}
-        budget={budget}
+        budget={effectiveBudget}
         loadingBudget={loadingBudget}
+        onUpdateGlobalCap={handleUpdateGlobalCap}
+        updatingGlobalCap={updatingGlobalCap}
       />
 
       {/* Deliberate Live Publish Confirmation Modal */}

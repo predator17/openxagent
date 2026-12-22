@@ -241,9 +241,19 @@ class TestModelCatalogService:
                                 "name": "Google: Nano Banana 3",
                                 "supported_parameters": {
                                     "resolution": {"values": ["1K", "2K", "4K", "8K"]},
-                                    "aspect_ratio": {"values": ["16:9", "1:1"]},
+                                    "aspect_ratio": {"values": ["16:9", "1:1", "21:9"]},
+                                    "background": {"values": ["auto", "opaque", "transparent"]},
                                 },
-                            }
+                            },
+                            {
+                                "id": "black-forest-labs/flux.2-pro",
+                                "name": "FLUX.2 Pro",
+                                "supported_parameters": {
+                                    "aspect_ratio": {"values": ["16:9", "1:1"]},
+                                    "output_format": {"values": ["png", "jpeg", "webp"]},
+                                    "seed": True,
+                                },
+                            },
                         ]
                     },
                 )
@@ -260,7 +270,23 @@ class TestModelCatalogService:
                                 "supported_durations": [3, 4, 5, 15],
                                 "generate_audio": True,
                                 "pricing_skus": {"duration_seconds_with_audio_720p": "0.069504"},
-                            }
+                            },
+                            {
+                                "id": "google/veo-3.1-lite",
+                                "name": "Google: Veo 3.1 Lite",
+                                "supported_resolutions": ["720p", "1080p"],
+                                "supported_aspect_ratios": ["16:9", "9:16"],
+                                "supported_durations": [4, 6, 8],
+                                "generate_audio": True,
+                                "output_modalities": [
+                                    {"supported_parameters": ["generate_audio", "seed"]}
+                                ],
+                                "allowed_passthrough_parameters": [
+                                    "negativePrompt",
+                                    "personGeneration",
+                                ],
+                                "pricing_skus": {"duration_seconds_without_audio_720p": "0.03"},
+                            },
                         ]
                     },
                 )
@@ -277,7 +303,22 @@ class TestModelCatalogService:
             assert first.defaults.thinking_level == "max"
             assert [m.id for m in first.reasoning] == ["google/gemini-4-neon"]
             assert first.reasoning[0].max_effort == "xhigh"
-            assert [m.id for m in first.video] == ["google/gemini-omni-1.2-flash"]
+            nb3 = next(m for m in first.image if m.id == "google/gemini-nano-banana-3")
+            flux = next(m for m in first.image if m.id == "black-forest-labs/flux.2-pro")
+            assert nb3.supported_backgrounds == ["auto", "opaque", "transparent"]
+            assert nb3.supports_seed is False
+            assert flux.supported_backgrounds == []
+            assert flux.supports_seed is True
+            assert flux.supported_output_formats == ["png", "jpeg", "webp"]
+            omni = next(m for m in first.video if m.id == "google/gemini-omni-1.2-flash")
+            veo = next(m for m in first.video if m.id == "google/veo-3.1-lite")
+            assert omni.has_native_audio is True
+            assert omni.supports_audio_toggle is False
+            assert omni.supports_seed is True
+            assert omni.supported_fps == [24]
+            assert veo.supports_audio_toggle is True
+            assert veo.supports_seed is True
+            assert veo.supports_negative_prompt is True
             assert calls == 3
 
             cached = await svc.get_catalog("openrouter")
@@ -338,7 +379,12 @@ class TestModelCatalogService:
             assert cat.reasoning[0].id == "gemini-4-neon"
             assert cat.reasoning[0].max_effort == "xhigh"
             assert cat.image[0].id == "gemini-nano-banana-3"
+            assert len(cat.image[0].supported_aspect_ratios) == 14
+            assert cat.image[0].supported_backgrounds == ["auto", "opaque", "transparent"]
             assert cat.video[0].id == "gemini-omni-1.2-flash"
+            assert cat.video[0].has_native_audio is True
+            assert cat.video[0].supports_audio_toggle is False
+            assert cat.video[0].supported_fps == [24]
 
     @pytest.mark.asyncio
     async def test_offline_fallback_on_network_error(self, monkeypatch: pytest.MonkeyPatch) -> None:

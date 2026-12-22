@@ -6,6 +6,7 @@ import type {
   CreateCampaignRequest,
   CreateCampaignResponse,
   HealthResponse,
+  MediaRegenerateRequest,
   MediaRegenerateResponse,
   ProviderModelsResponse,
   ProviderName,
@@ -48,6 +49,7 @@ export const THINKING_LEVEL_OPTIONS: ReadonlyArray<{
 
 export const OMNI_VIDEO_RATES_PER_SEC: Record<VideoResolution, number> = {
   '360p': 0.023172,
+  '480p': 0.034752,
   '720p': 0.069504,
   '1080p': 0.104256,
   '4K': 0.208512,
@@ -55,7 +57,7 @@ export const OMNI_VIDEO_RATES_PER_SEC: Record<VideoResolution, number> = {
 
 export function estimateOmniVideoUsd(durationS: number, resolution: VideoResolution): number {
   const rate = OMNI_VIDEO_RATES_PER_SEC[resolution] ?? OMNI_VIDEO_RATES_PER_SEC['720p'];
-  const clamped = Math.max(3, Math.min(15, Math.round(durationS)));
+  const clamped = Math.max(3, Math.min(30, Math.round(durationS)));
   return Number((rate * clamped).toFixed(4));
 }
 
@@ -337,21 +339,7 @@ export const api = {
 
   regenerateMedia: (
     threadId: string,
-    payload: {
-      asset_id?: string;
-      kind: 'image' | 'video';
-      prompt: string;
-      aspect_ratio?: string;
-      style?: string;
-      attached_tweet_index?: number | null;
-      provider?: ProviderName;
-      model?: string;
-      image_model?: string;
-      video_model?: string;
-      thinking_level?: ThinkingLevel;
-      resolution?: VideoResolution;
-      duration_s?: number;
-    },
+    payload: MediaRegenerateRequest,
   ): Promise<MediaRegenerateResponse> =>
     request<MediaRegenerateResponse>(
       `/api/campaigns/${encodeURIComponent(threadId)}/media/regenerate`,
@@ -392,7 +380,17 @@ export const api = {
     ),
 
   budget: (): Promise<BudgetResponse> => request<BudgetResponse>('/api/budget'),
+
+  updateGlobalBudgetCap: (globalCapUsd: number): Promise<BudgetResponse> =>
+    request<BudgetResponse>('/api/budget/cap', {
+      method: 'PATCH',
+      body: JSON.stringify({ global_cap_usd: globalCapUsd }),
+    }),
 };
+
+export function updateGlobalBudgetCap(globalCapUsd: number): Promise<BudgetResponse> {
+  return api.updateGlobalBudgetCap(globalCapUsd);
+}
 
 export function connectCampaignStream(
   threadId: string,

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
+from pathlib import Path
 import sqlite3
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -86,7 +87,6 @@ from pred17ator.web.schemas import (
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
-    from pathlib import Path
 
 
 def _budget_err() -> BudgetExceededError:
@@ -325,6 +325,26 @@ class TestManagerLifecycleAndDefaultGraph:
             with patch.object(manager, "_build_default_graph", return_value=compiled):
                 g = await manager._get_or_create_graph(camp)
             assert g is compiled
+
+            # Verify _build_x_search_tool wires cost_tracker, thread_id, backend, grok_model
+            from pred17ator.tools.search.x_search import XSearchTool
+
+            x_tool: Any = manager._build_x_search_tool(XSearchTool, camp.thread_id)
+            assert getattr(x_tool, "_thread_id", None) == camp.thread_id
+            assert getattr(x_tool, "_cost_tracker", None) is manager.cost_tracker
+
+            # Verify _build_supervisor forwards campaign budget_cap_usd
+            from pred17ator.agents._rule_engine import _RuleEngine
+            from pred17ator.agents.supervisor import Supervisor
+
+            camp.config.budget_cap_usd = 12.5
+            sup: Any = manager._build_supervisor(
+                Supervisor,
+                _RuleEngine(Path("config/routing-v1.0.yaml")),
+                None,
+                camp,
+            )
+            assert sup._cost_cap_usd == pytest.approx(12.5)
         finally:
             await manager.shutdown()
 

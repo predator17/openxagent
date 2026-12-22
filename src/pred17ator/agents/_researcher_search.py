@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from pred17ator.models.errors import ToolNotAllowedError
+from pred17ator.models.errors import BudgetExceededError, ToolNotAllowedError
 from pred17ator.models.tools import XSearchInput
 
 if TYPE_CHECKING:
@@ -36,6 +36,9 @@ async def call_search(
     run_uuid: UUID,  # noqa: ARG001
     tool_registry: ToolRegistry,
     injection_guard: InjectionGuard,
+    *,
+    cost_tracker: Any | None = None,  # noqa: ANN401
+    thread_id: str | None = None,
 ) -> str:
     """Call x_search tool for web results; sanitize with L1-L5.
 
@@ -44,6 +47,8 @@ async def call_search(
         run_uuid: Correlation ID for this run.
         tool_registry: Registry for resolving the x_search tool.
         injection_guard: Guard for L1-L5 sanitization of results.
+        cost_tracker: Optional CostTracker bound onto XSearchTool when unset.
+        thread_id: Optional campaign thread ID bound onto XSearchTool when unset.
 
     Returns:
         Sanitized search context string, or empty string on failure.
@@ -51,6 +56,9 @@ async def call_search(
     tool = resolve_tool(tool_registry)
     if tool is None:
         return ""
+    bind_fn = getattr(tool, "bind_context", None)
+    if callable(bind_fn):
+        bind_fn(cost_tracker=cost_tracker, thread_id=thread_id)
     envelope = await execute_tool(tool, proposal)
     if envelope is None or not envelope.ok or envelope.value is None:
         return ""
@@ -99,9 +107,9 @@ async def execute_tool(
         ToolEnvelope with search results, or None on failure.
     """
     try:
-        from pred17ator.tools.search._query_util import sanitise_x_query  # noqa: PLC0415
+        from pred17ator.tools.search._query_util import compact_x_query  # noqa: PLC0415
 
-        clean_query = sanitise_x_query(f"{proposal.title} {proposal.angle}")
+        clean_query = compact_x_query(f"{proposal.title} {proposal.angle}")
         inp = XSearchInput(
             query=clean_query,
             mode="semantic",
@@ -111,6 +119,8 @@ async def execute_tool(
             inp,
             idempotency_key=f"researcher:{proposal.title[:32]}",
         )
+    except BudgetExceededError:
+        raise
     except NotImplementedError:
         logger.debug("search_tool_stub_skipped")
         return None

@@ -10,6 +10,7 @@ from fastapi import FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 
+from pred17ator.settings import get_settings
 from pred17ator.web.manager import CampaignManager, ModelCatalogProtocol
 from pred17ator.web.routes import api_router
 
@@ -85,7 +86,11 @@ def create_app(
         if catalog_service is not None:
             campaign_manager.set_catalog_service(catalog_service)
     else:
-        campaign_manager = CampaignManager(catalog_service=catalog_service)
+        settings = get_settings()
+        campaign_manager = CampaignManager(
+            catalog_service=catalog_service,
+            global_budget_cap_usd=settings.global_cost_cap_usd,
+        )
     resolved_static_dir = Path(static_dir) if static_dir is not None else _DEFAULT_STATIC_DIR
 
     @asynccontextmanager

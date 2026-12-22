@@ -25,7 +25,7 @@ import pytest
 from pred17ator.llm._gateway_types import LLMResponse
 from pred17ator.models.base import CostBreakdown
 from pred17ator.models.errors import BudgetExceededError, ErrorEnvelope
-from pred17ator.models.tools import ImageGenInput
+from pred17ator.models.tools import ImageGenInput, VideoGenInput
 from pred17ator.observability.cost import CostTracker
 from pred17ator.tools.images.llm_image_gen import LLMImageAdapter, sanitize_svg
 from pred17ator.tools.images.openrouter_image import OpenRouterImageAdapter
@@ -171,6 +171,101 @@ class TestOpenRouterImageAdapter:
         assert env.error is not None
         assert env.error.code == "tool.publisher.auth_failed"
 
+    @pytest.mark.asyncio
+    async def test_input_references_background_pillow_conversion_and_prompt_injection(
+        self, tmp_path: Path
+    ) -> None:
+        import json
+
+        # Create an RGBA PNG to verify RGBA -> RGB JPEG alpha flattening + WebP conversion
+        buf = io.BytesIO()
+        Image.new("RGBA", (32, 24), (212, 175, 55, 128)).save(buf, format="PNG")
+        rgba_png = buf.getvalue()
+        b64_rgba = base64.b64encode(rgba_png).decode("ascii")
+        local_ref = tmp_path / "ref.png"
+        local_ref.write_bytes(_make_png_bytes(16, 16))
+        captured: list[dict[str, object]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(
+                200,
+                json={"data": [{"b64_json": b64_rgba}], "usage": {"cost": 0.05}},
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            nb3 = OpenRouterImageAdapter(
+                api_key="sk-or-test",  # pragma: allowlist secret
+                model="google/gemini-nano-banana-3",
+                output_dir=tmp_path / "images",
+                client=client,
+            )
+            env_jpg = await nb3(
+                ImageGenInput(
+                    prompt="Obsidian emblem",
+                    aspect_ratio="21:9",
+                    resolution="2K",
+                    background="transparent",
+                    output_format="jpeg",
+                    output_quality=85,
+                    style_preset="cyber_noir",
+                    negative_prompt="blur, watermark",
+                    seed=123,
+                    reference_image_uris=[f"file://{local_ref}", "https://cdn.example/style.png"],
+                ),
+                idempotency_key="camp-r:img:0",
+            )
+            nb21 = OpenRouterImageAdapter(
+                api_key="sk-or-test",  # pragma: allowlist secret
+                model="google/gemini-nano-banana-2.1",
+                output_dir=tmp_path / "images",
+                client=client,
+            )
+            env_webp = await nb21(
+                ImageGenInput(
+                    prompt="Clean chart",
+                    aspect_ratio="4:5",
+                    resolution="1K",
+                    background="transparent",
+                    output_format="webp",
+                    output_quality=80,
+                ),
+                idempotency_key="camp-r:img:1",
+            )
+
+        assert env_jpg.ok and env_jpg.value is not None
+        jpg_asset = env_jpg.value.asset
+        assert jpg_asset.mime_type == "image/jpeg"
+        assert jpg_asset.output_format == "jpeg"
+        assert jpg_asset.aspect_ratio == "21:9"
+        assert jpg_asset.resolution == "2K"
+        assert jpg_asset.seed is None  # NB3 doesn't accept seed natively
+        jpg_path = Path(jpg_asset.uri.removeprefix("file://"))
+        assert jpg_path.read_bytes().startswith(b"\xff\xd8\xff")  # noqa: ASYNC240
+
+        nb3_body = captured[0]
+        assert "image_references" not in nb3_body
+        refs = nb3_body["input_references"]
+        assert isinstance(refs, list) and len(refs) == 2
+        assert refs[0]["type"] == "image_url"
+        assert refs[0]["image_url"]["url"].startswith("data:image/png;base64,")
+        assert refs[1] == {
+            "type": "image_url",
+            "image_url": {"url": "https://cdn.example/style.png"},
+        }
+        assert nb3_body["background"] == "transparent"
+        assert "seed" not in nb3_body
+        assert "output_format" not in nb3_body
+        assert "cyber noir" in str(nb3_body["prompt"]).lower()
+        assert "Avoid: blur, watermark." in str(nb3_body["prompt"])
+
+        # NB 2.1 omits unsupported background and Pillow converts to WebP
+        assert env_webp.ok and env_webp.value is not None
+        webp_asset = env_webp.value.asset
+        assert webp_asset.mime_type == "image/webp"
+        assert webp_asset.output_format == "webp"
+        assert "background" not in captured[1]
+
 
 class TestOpenRouterVideoAdapter:
     """Tests for Google Veo 3.1 Lite video generation adapter."""
@@ -291,6 +386,102 @@ class TestOpenRouterVideoAdapter:
         assert env.ok is False
         assert env.error is not None
         assert "safety_filtered" in env.error.message
+
+    @pytest.mark.asyncio
+    async def test_video_gen_input_veo_passthrough_and_omni_silent_prompt(
+        self, tmp_path: Path
+    ) -> None:
+        import json
+
+        fake_mp4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
+        sent_bodies: list[dict[str, object]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "POST":
+                sent_bodies.append(json.loads(request.content.decode("utf-8")))
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": "vid_p",
+                        "status": "completed",
+                        "unsigned_urls": ["https://cdn.example.com/p.mp4"],
+                        "usage": {"cost": 0.25},
+                    },
+                )
+            return httpx.Response(200, content=fake_mp4)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            veo = OpenRouterVideoAdapter(
+                api_key="sk-or-test",  # pragma: allowlist secret
+                model="google/veo-3.1-lite",
+                output_dir=tmp_path / "videos",
+                client=client,
+            )
+            env_veo = await veo(
+                VideoGenInput(
+                    prompt="Drone shot over obsidian skyline",
+                    aspect_ratio="9:16",
+                    resolution="1080p",
+                    duration_s=8.0,
+                    generate_audio=True,
+                    audio_prompt="Deep orchestral swell",
+                    fps=30,
+                    camera_motion="dolly_in",
+                    negative_prompt="jitter, text overlay",
+                    seed=777,
+                    person_generation="dont_allow",
+                ),
+                idempotency_key="camp-vp:vid:0",
+            )
+            omni = OpenRouterVideoAdapter(
+                api_key="sk-or-test",  # pragma: allowlist secret
+                model="google/gemini-omni-1.2-flash",
+                output_dir=tmp_path / "videos",
+                client=client,
+            )
+            env_omni = await omni(
+                VideoGenInput(
+                    prompt="Product hero turntable",
+                    aspect_ratio="16:9",
+                    resolution="720p",
+                    duration_s=5.0,
+                    generate_audio=False,
+                    camera_motion="orbit",
+                    negative_prompt="lens flare",
+                    seed=888,
+                ),
+                idempotency_key="camp-vp:vid:1",
+            )
+
+        assert env_veo.ok and env_veo.value is not None
+        veo_body = sent_bodies[0]
+        assert veo_body["generate_audio"] is True
+        assert veo_body["seed"] == 777
+        assert "fps" not in veo_body
+        assert veo_body["provider"] == {
+            "options": {
+                "google-vertex": {
+                    "parameters": {
+                        "negativePrompt": "jitter, text overlay",
+                        "personGeneration": "dont_allow",
+                    }
+                }
+            }
+        }
+        assert "Audio direction: Deep orchestral swell." in str(veo_body["prompt"])
+        assert "dolly-in" in str(veo_body["prompt"]).lower()
+        assert "Avoid:" not in str(veo_body["prompt"])
+        assert env_veo.value.asset.has_audio is True
+        assert env_veo.value.asset.seed == 777
+        assert env_veo.value.asset.fps == 24  # stub fake_mp4 keeps original 24fps intact
+
+        assert env_omni.ok and env_omni.value is not None
+        omni_body = sent_bodies[1]
+        assert "generate_audio" not in omni_body
+        assert omni_body["seed"] == 888
+        assert "Silent ambient atmosphere with no speech or music." in str(omni_body["prompt"])
+        assert "Avoid: lens flare." in str(omni_body["prompt"])
+        assert "orbital camera" in str(omni_body["prompt"]).lower()
 
 
 class TestFallbackMediaHardening:

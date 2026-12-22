@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from pydantic import Field, field_validator, model_validator
 
-from pred17ator.models.base import NextNode, VersionedModel
+from pred17ator.models.base import CoercedStrList, NextNode, VersionedModel
 
 _RE_INVOKE_ALLOWED: frozenset[str] = frozenset(
     {"researcher", "writer", "visual", "editor", "critic", "safety"},
@@ -39,7 +39,7 @@ class RoutingDecision(VersionedModel):
     next_node: NextNode
     reason: str = Field(min_length=3, max_length=400)
     max_iterations_remaining: int = Field(ge=0)
-    re_invoke_nodes: list[str] = Field(default_factory=list)
+    re_invoke_nodes: CoercedStrList = Field(default_factory=list)
     rule_id: str | None = None
     fallback_to_llm: bool = False
     cost_so_far_usd: float = Field(ge=0.0, default=0.0)

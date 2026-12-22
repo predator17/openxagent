@@ -37,6 +37,8 @@ interface DrawersProps {
   liveActivityLog?: ActivityLogItem[];
   budget: BudgetResponse | null;
   loadingBudget: boolean;
+  onUpdateGlobalCap?: (globalCapUsd: number) => Promise<void>;
+  updatingGlobalCap?: boolean;
 }
 
 const PIPELINE_STEPS = [
@@ -66,12 +68,23 @@ export function Drawers({
   liveActivityLog = [],
   budget,
   loadingBudget,
+  onUpdateGlobalCap,
+  updatingGlobalCap = false,
 }: DrawersProps) {
   const [pipelineTab, setPipelineTab] = useState<'steps' | 'diff'>('steps');
   const [leftVersion, setLeftVersion] = useState(0);
   const [rightVersion, setRightVersion] = useState(1);
+  const [globalCapInput, setGlobalCapInput] = useState<string>(() =>
+    String((budget?.global_cap_usd ?? 5).toFixed(2)),
+  );
 
   const history = campaign?.draft_history ?? [];
+
+  useEffect(() => {
+    if (typeof budget?.global_cap_usd === 'number' && Number.isFinite(budget.global_cap_usd)) {
+      setGlobalCapInput(budget.global_cap_usd.toFixed(2));
+    }
+  }, [budget?.global_cap_usd]);
 
   useEffect(() => {
     if (history.length >= 2) {
@@ -486,6 +499,52 @@ export function Drawers({
                       style={{ width: `${spendPct}%` }}
                     />
                   </div>
+
+                  {/* Inline Update Global Cap ($) Form */}
+                  {onUpdateGlobalCap && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const parsed = Number.parseFloat(globalCapInput);
+                        if (Number.isFinite(parsed) && parsed > 0 && parsed <= 500) {
+                          void onUpdateGlobalCap(parsed);
+                        }
+                      }}
+                      className="mt-4 flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3"
+                    >
+                      <label
+                        htmlFor="budget-global-cap-input"
+                        className="text-[11.5px] font-medium text-[var(--text-secondary)]"
+                      >
+                        Update Global Cap ($)
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          id="budget-global-cap-input"
+                          type="number"
+                          min={0.5}
+                          max={500}
+                          step={0.5}
+                          value={globalCapInput}
+                          data-testid="budget-global-cap-input"
+                          onChange={(e) => setGlobalCapInput(e.target.value)}
+                          className="w-24 rounded-lg border border-[var(--border-strong)] bg-[var(--surface-panel)] px-2.5 py-1 text-right font-mono text-[12px] text-[var(--text-primary)] tabular-nums focus:border-[#D4AF37]/60 focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={updatingGlobalCap}
+                          data-testid="budget-global-cap-save"
+                          className="inline-flex items-center gap-1 rounded-full bg-[#D4AF37] px-3 py-1 text-[11.5px] font-semibold text-[#09090B] transition-colors hover:bg-[#E5C458] disabled:opacity-50"
+                        >
+                          {updatingGlobalCap ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <span>Save</span>
+                          )}
+                        </button>
+                      </div>
+                    </form>
+                  )}
                 </div>
 
                 {/* Modality Breakdown Bar */}

@@ -359,6 +359,23 @@ export function XThreadComposer({
                                   isRegenerating ? 'opacity-40 blur-[1px]' : ''
                                 }`}
                               />
+                              {(img.width_px || img.aspect_ratio || img.output_format) && (
+                                <span className="pointer-events-none absolute bottom-2 left-2 rounded-full border border-[#D4AF37]/25 bg-[#08080A]/80 px-2 py-0.5 font-mono text-[10px] font-medium text-[#E8C96D] backdrop-blur-sm tabular-nums">
+                                  {[
+                                    img.width_px && img.height_px
+                                      ? `${img.width_px}×${img.height_px}`
+                                      : img.resolution,
+                                    img.aspect_ratio,
+                                    (
+                                      img.output_format ||
+                                      img.mime_type?.split('/')[1] ||
+                                      ''
+                                    ).toUpperCase(),
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                </span>
+                              )}
                               {isRegenerating && (
                                 <div className="absolute inset-0 flex items-center justify-center bg-black/50">
                                   <Loader2 className="h-5 w-5 animate-spin text-[#D4AF37]" />
@@ -406,6 +423,16 @@ export function XThreadComposer({
                             preload="metadata"
                             className={`max-h-[360px] w-full ${isRegenerating ? 'opacity-40' : ''}`}
                           />
+                          <span className="pointer-events-none absolute top-2 left-2 rounded-full border border-[#D4AF37]/25 bg-[#08080A]/80 px-2 py-0.5 font-mono text-[10px] font-medium text-[#E8C96D] backdrop-blur-sm tabular-nums">
+                            {[
+                              vid.resolution || (vid.height_px ? `${vid.height_px}p` : null),
+                              vid.duration_s ? `${vid.duration_s}s` : null,
+                              `${vid.fps ?? 24}fps`,
+                              vid.has_audio === false ? 'Muted' : 'Audio ON',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </span>
                           <div className="absolute top-2 right-2 flex items-center gap-1.5 opacity-0 transition-opacity group-hover/media:opacity-100 focus-within:opacity-100">
                             <button
                               type="button"

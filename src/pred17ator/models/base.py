@@ -11,12 +11,14 @@ References:
 from __future__ import annotations
 
 from datetime import UTC, datetime
+import re
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from pydantic import (
     AfterValidator,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     ValidationInfo,
@@ -24,6 +26,7 @@ from pydantic import (
 )
 
 _COST_TOLERANCE = 1e-6
+_BULLET_LINE_RE = re.compile(r"^(?:[-*\u2022\u2013\u2014]|\d+[.)])\s+")
 
 
 class _NaiveDatetimeError(ValueError):
@@ -51,6 +54,42 @@ UTCDatetime = Annotated[
     datetime,
     Field(description="Timezone-aware UTC datetime (RFC 3339)"),
     AfterValidator(_ensure_utc),
+]
+
+
+def coerce_str_list(v: Any) -> Any:  # noqa: ANN401
+    """Coerce LLM-emitted ``None`` or string values into ``list[str]``.
+
+    Handles:
+      * ``None`` -> ``[]``
+      * ``str`` -> ``[]`` if blank; splits multi-line bulleted/numbered lists
+        into cleaned items; otherwise wraps as ``[stripped]``.
+      * ``list`` -> filters out ``None`` entries while preserving string items
+        so strict downstream validators still enforce non-empty constraints.
+      * Other types (``dict``, ``int``, ``bool``, etc.) -> passed through
+        unchanged so Pydantic raises a standard ``ValidationError``.
+    """
+    if v is None:
+        return []
+    if isinstance(v, str):
+        stripped = v.strip()
+        if not stripped:
+            return []
+        if "\n" in stripped:
+            lines = [ln.strip() for ln in stripped.splitlines() if ln.strip()]
+            bullet_hits = sum(1 for ln in lines if _BULLET_LINE_RE.match(ln))
+            if len(lines) >= 2 and bullet_hits >= 2:
+                items = [_BULLET_LINE_RE.sub("", ln).strip() for ln in lines]
+                return [item for item in items if item]
+        return [stripped]
+    if isinstance(v, list):
+        return [item for item in v if item is not None]
+    return v
+
+
+CoercedStrList = Annotated[
+    list[str],
+    BeforeValidator(coerce_str_list),
 ]
 
 # Type aliases (Doc #7 §4 — X-only unified platform) -----------------------

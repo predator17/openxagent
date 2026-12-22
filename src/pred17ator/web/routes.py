@@ -30,6 +30,7 @@ from pred17ator.web.manager import (
     PublishExecutionError,
 )
 from pred17ator.web.schemas import (
+    BudgetCapUpdateRequest,
     BudgetResponse,
     CampaignDetail,
     CampaignListResponse,
@@ -145,6 +146,19 @@ async def list_provider_models(
 async def get_budget(manager: ManagerDep) -> BudgetResponse:
     """Return cumulative global spend, cap, modality/model breakdowns, and call ledger."""
     return await manager.get_budget()
+
+
+@api_router.patch("/budget/cap", response_model=BudgetResponse)
+async def update_budget_cap(
+    body: BudgetCapUpdateRequest,
+    manager: ManagerDep,
+) -> BudgetResponse:
+    """Update and persist the studio global budget cap in USD."""
+    try:
+        return await manager.update_global_budget_cap(body.global_cap_usd)
+    except Exception as exc:
+        _raise_http(exc)
+        raise
 
 
 # ---------------------------------------------------------------------------

@@ -151,7 +151,11 @@ class Scout:
                 "Scanning X trend signals",
                 detail=safe_demand[:120] if safe_demand else "Discovering trending X topics",
             )
-            search_context = await self._call_search_tool(safe_demand)
+            state_thread_id = state.get("thread_id")
+            search_context = await self._call_search_tool(
+                safe_demand,
+                thread_id=state_thread_id if isinstance(state_thread_id, str) else None,
+            )
             emit_activity(
                 "activity",
                 "Synthesizing trend & sentiment signals",
@@ -203,11 +207,28 @@ class Scout:
     # Step 2: Search tool invocation
     # ------------------------------------------------------------------
 
-    async def _call_search_tool(self, query: str) -> str:
+    def _gateway_cost_context(self, thread_id: str | None = None) -> tuple[Any | None, str | None]:
+        """Extract configured ``(cost_tracker, thread_id)`` from gateway safely."""
+        gw_vars = vars(self._gateway) if hasattr(self._gateway, "__dict__") else {}
+        cost_tracker = gw_vars.get("cost_tracker")
+        gw_thread = gw_vars.get("thread_id")
+        resolved_thread = thread_id or (gw_thread if isinstance(gw_thread, str) else None)
+        return cost_tracker, resolved_thread
+
+    async def _call_search_tool(
+        self,
+        query: str,
+        *,
+        thread_id: str | None = None,
+    ) -> str:
         """Call x.search tool; returns JSON string or empty."""
         tool = self._resolve_tool()
         if tool is None or not query:
             return ""
+        bind_fn = getattr(tool, "bind_context", None)
+        if callable(bind_fn):
+            cost_tracker, resolved_thread = self._gateway_cost_context(thread_id)
+            bind_fn(cost_tracker=cost_tracker, thread_id=resolved_thread)
         envelope = await self._execute_tool(tool, query)
         if envelope is None:
             return ""
@@ -247,6 +268,8 @@ class Scout:
                 inp,
                 idempotency_key=f"scout:{query[:32]}",
             )
+        except BudgetExceededError:
+            raise
         except NotImplementedError:
             logger.debug("search_tool_stub_skipped")
             return None

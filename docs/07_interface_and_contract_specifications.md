@@ -1,5 +1,5 @@
-<!-- Doc version: 2.1 · Last updated: 2026-12-22 · Status: Production-synced (Round 3 · Universal Resume · Live Activity Bus & WS Streaming Frames) · Owner: Lead Engineer / Architect · Source of truth: src/pred17ator/models/*.py + src/pred17ator/graph/{state,checkpointer}.py + src/pred17ator/llm/{_gateway_types,catalog,gateway}.py + src/pred17ator/web/{routes,schemas,manager}.py -->
-<!-- v2.1 changelog: Added pred17ator.models.activity (ActivityKind, ActivityEvent, activity_scope/activity_node/emit_activity), POST /api/campaigns/{thread_id}/resume (ResumeCampaignRequest), CampaignStatus "interrupted" & RESUMABLE_STATUSES, CampaignSummary/CampaignDetail fields (last_completed_node, resumable, x_search_degraded, activity_log, live_thinking), strict-msgpack allowlisting in graph/checkpointer.py (get_allowed_msgpack_modules / build_checkpoint_serializer), and WebSocket StreamFrame streaming activity frames (snapshot, thinking_delta, token_delta, tool_call, tool_progress, tool_result, llm_start, llm_done, retry_notice, activity). -->
+<!-- Doc version: 2.2 · Last updated: 2026-12-22 · Status: Production-synced (Round 4 · Grok 4.7 Live X Search · Granular Image/Video Schemas · PATCH /api/budget/cap · CoercedStrList) · Owner: Lead Engineer / Architect · Source of truth: src/pred17ator/models/*.py + src/pred17ator/graph/{state,checkpointer}.py + src/pred17ator/llm/{_gateway_types,catalog,gateway}.py + src/pred17ator/tools/search/grok_x_search.py + src/pred17ator/web/{routes,schemas,manager}.py -->
+<!-- v2.2 changelog: Added CoercedStrList (models/base.py across 11 LLM-output list[str] fields), GrokXSearchClient (x-ai/grok-4.7 POST /api/v1/responses + openrouter:web_search x_search), expanded ImageGenInput + dedicated VideoGenInput + VisualAsset/MediaAssetItem metadata fields, expanded CatalogModelItem/CampaignConfig/CreateCampaignRequest/ResumeCampaignRequest/RegenerateMediaRequest/HealthResponse schemas, added PATCH /api/budget/cap (BudgetCapUpdateRequest) and persistent CostTracker budget_settings caps, and updated strict-msgpack allowlist count to 53 domain models. -->
 
 # Interface & Contract Specifications — `pred17ator`
 
@@ -126,6 +126,17 @@ type NextNode = Literal[
 type ModelId = str
 type LangCode = Literal["en", "zh-CN", "zh-TW"]
 type QualityBand = Literal["red", "amber", "green"]
+
+# CoercedStrList (models/base.py — D9 LLM-output resilience)
+# Annotated[list[str], BeforeValidator(coerce_str_list)]
+# Coerces None -> [], bare str -> [s], multi-line bullet/numbered strings -> split items,
+# drops None elements inside lists, while strictly rejecting non-str items (dict/int)
+# and preserving downstream Pydantic constraints (min_length, max_length, non-empty).
+# Applied across all 11 LLM-output list[str] fields:
+#   TrendSignal.sample_posts, ResearchBrief.{open_questions,style_tone_hints},
+#   WriterOutput.sources, XThreadAdaptation.{thread_posts,media_attachments,hashtags},
+#   CriticOutput.{rubric_failures,revise_suggestions}, SafetyOutput.moderation_models,
+#   RoutingDecision.re_invoke_nodes.
 
 # src/pred17ator/models/enums.py
 class PlatformEnum(StrEnum):
@@ -451,6 +462,13 @@ class VisualAsset(StrictModel):
     provider: str = Field(min_length=1)                 # e.g. "openrouter.image", "gemini.video", "llm.image_gen"
     cost_usd: float = Field(ge=0.0)
     attached_tweet_index: int | None = Field(ge=0, default=None)
+    # Round 4 optional render-spec metadata (defaults None for backward-compatible checkpoints)
+    resolution: str | None = None                       # e.g. "1K", "2K", "720p", "1080p"
+    aspect_ratio: str | None = None                     # e.g. "16:9", "4:5", "9:16"
+    fps: int | None = Field(ge=1, default=None)         # 24 | 30 | 60
+    has_audio: bool | None = None                       # True | False
+    output_format: str | None = None                    # "png" | "jpeg" | "webp" | "mp4"
+    seed: int | None = None
 
 class VisualOutput(VersionedModel):
     assets: list[VisualAsset] = Field(min_length=1)
@@ -579,9 +597,9 @@ class Tool(Protocol, Generic[In_, Out_]):
 
 | Tool Name(s) | Input Model | Output Model | Key Fields |
 |--------------|-------------|--------------|------------|
-| `x.search` | `XSearchInput` | `XSearchOutput` | `query` (1..512), `mode: "keyword"|"semantic"`, `max_results` (1..100), `hits: list[XSearchHit]` |
-| `openrouter.image`, `gemini.image`, `llm.image_gen` | `ImageGenInput` | `ImageGenOutput` | `prompt`, `reference_image_uris` (max 14), `aspect_ratio` (`1:1\|16:9\|9:16\|4:5\|3:4\|4:3`), `resolution="1K"`, `kind="image"` -> `asset: VisualAsset` |
-| `openrouter.video`, `gemini.video`, `ffmpeg.video` | `ImageGenInput` | `ImageGenOutput` | `kind="video"`, `duration_s` (3..15s, default 4s), `resolution` (`360p\|720p\|1080p\|4K`, default `720p`), `aspect_ratio` (`16:9\|9:16`), native audio always on (`generate_audio` omitted) |
+| `x.search` (`GrokXSearchClient` / `XSearchTool`) | `XSearchInput` | `XSearchOutput` | `query` (1..512), `mode: "keyword"\|"semantic"`, `max_results` (1..100), `hits: list[XSearchHit]`. Default backend (`PRED17_X_SEARCH_BACKEND="auto"`) uses **`GrokXSearchClient`** (`x-ai/grok-4.7` via `POST https://openrouter.ai/api/v1/responses` with server tool `openrouter:web_search` `engine="native"` + `x_search`, `reasoning={"effort":"low"}`, `max_output_tokens=2000`, `max_tool_calls=2`), parsing JSON + `url_citation` annotations into `XSearchHit`, enforcing pre-flight `check_budget()`, and recording authoritative `usage.cost` (with automatic 401/403 failover from X API v2 to Grok). |
+| `openrouter.image`, `gemini.image`, `llm.image_gen` | `ImageGenInput` | `ImageGenOutput` | `prompt`, `reference_image_uris` (max 14), `aspect_ratio` (all 14 Nano Banana 3 ratios: `1:1\|16:9\|9:16\|4:5\|3:4\|4:3\|3:2\|2:3\|21:9\|5:4\|1:4\|4:1\|1:8\|8:1`), `resolution` (`512\|1K\|2K\|4K\|8K`, default `"1K"`), `background` (`auto\|opaque\|transparent`), `output_format` (`png\|jpeg\|webp`, default `"png"`), `output_quality` (`50..100`, default `92`), `style_preset`, `negative_prompt`, `seed`, `kind="image"` -> `asset: VisualAsset` |
+| `openrouter.video`, `gemini.video`, `ffmpeg.video` | `VideoGenInput` \| `ImageGenInput` | `ImageGenOutput` | `kind="video"`, `resolution` (`360p\|480p\|720p\|1080p\|4K`, default `"720p"`), `aspect_ratio` (`16:9\|9:16\|1:1\|4:3\|3:4\|21:9`), `duration_s` (`3..30s`, default `4.0`), `generate_audio` (`bool`, default `True`; omitted on Omni always-on audio, forwarded on Veo 3.1), `audio_prompt`, `fps` (`24\|30\|60`, default `24` w/ optional ffmpeg resample), `camera_motion`, `negative_prompt`, `seed`, `person_generation` -> `asset: VisualAsset` |
 | `publisher.x` | `PublisherInput` | `PublisherOutputEnvelope` | `request: PublishRequest` -> `receipt: PublishReceipt` |
 | `safety.moderate` | `SafetyModerationInput` | `SafetyModerationOutput` | `text`, `images[]`, `target_platform="x"`, `language` -> `output: SafetyOutput` |
 | `clip.similarity` | `ClipSimilarityInput` | `ClipSimilarityOutput` | `candidate_uri`, `reference_uris` (1..10) -> `cosine_avg`, `cosine_per_ref`, `passed` (`>= 0.85`) |
@@ -620,9 +638,9 @@ class LLMResponse(StrictModel):
 
 `LLMGateway(config=None, *, cost_tracker=None, thread_id=None, provider="openrouter", model_override=None, thinking_level="max", api_key=None)` enforces:
 1. Dynamic thinking-level resolution via `resolve_effective_thinking_level()` (`"max"` → `"xhigh"` on `gemini-4-neon`/`gemini-4-hydrogen`, `"high"` on `gemini-4-carbon`/`gemini-4-argon`/`gemini-3*`, `"max"` via `extra_body.reasoning.effort` on OpenRouter models declaring `"max"`).
-2. Automatic `max_tokens >= 16384` and `timeout_s >= 180.0` floor bumping for `xhigh`/`max` (`>= 8192` / `>= 120.0s` for `high`).
+2. Automatic `max_tokens >= 32_768` and `timeout_s >= 240.0` floor bumping for `xhigh`/`max` (`>= 16_384` / `>= 120.0s` for `high`, capped at `65_536`), plus truncation recovery in `_call_with_structured_retry` (maps `"max_tokens"`/`"MAX_TOKENS"` → `"length"`, expands `max_tokens` up to `65_536`, steps down `reasoning_effort` one tier, allows up to 2 truncation retries, and emits a crisp `retry_notice`).
 3. Server-side `strip_thinking_tags()` prior to JSON extraction and Pydantic validation (`validate_structured_output()`).
-4. Pre-flight `$5.00` global budget check and authoritative cost recording in `cost_ledger.sqlite`.
+4. Pre-flight global + per-thread budget check (`CostTracker.check_budget()`) and authoritative cost recording in `cost_ledger.sqlite` (with durable `budget_settings` table for runtime `set_global_cap()` / `set_thread_cap()` / `get_thread_cap()`).
 
 #### 20.2 `ModelCatalogService` (`src/pred17ator/llm/catalog.py`)
 
@@ -645,7 +663,13 @@ class CatalogModelItem(_CatalogModel):
     supported_resolutions: list[str] = Field(default_factory=list)
     supported_aspect_ratios: list[str] = Field(default_factory=list)
     supported_durations: list[int] = Field(default_factory=list)
+    supported_backgrounds: list[str] = Field(default_factory=list)
+    supported_output_formats: list[str] = Field(default_factory=lambda: ["png", "jpeg", "webp"])
+    supported_fps: list[int] = Field(default_factory=lambda: [24])
     has_native_audio: bool = False
+    supports_audio_toggle: bool = False
+    supports_seed: bool = False
+    supports_negative_prompt: bool = False
     recommended: bool = False
 
 class ProviderModelCatalog(_CatalogModel):
@@ -668,17 +692,18 @@ All REST routes are mounted under `/api` (`src/pred17ator/web/routes.py`) with s
 
 | Method & Path | Request Schema / Query | Response Schema | Status / Error Codes |
 |---------------|------------------------|-----------------|----------------------|
-| `GET /api/health` | — | `HealthResponse` (`python`, `default_provider`, `default_thinking_level`, `models`, `providers`, `*_configured`) | `200` |
-| `GET /api/providers/models` | `?provider=openrouter\|gemini&refresh=false` | `ProviderModelsResponse` (live/cached/curated reasoning, image, video lists + defaults) | `200`, `422` |
-| `GET /api/budget` | — | `BudgetResponse` (`global_spend_usd`, `global_cap_usd=5.0`, `by_modality`, `by_model`, `calls[]`) | `200` |
+| `GET /api/health` | — | `HealthResponse` (`python`, `default_provider`, `default_thinking_level`, `models`, `providers`, `*_configured`, `x_search_backend`, `grok_x_search_model`) | `200` |
+| `GET /api/providers/models` | `?provider=openrouter\|gemini&refresh=false` | `ProviderModelsResponse` (live/cached/curated reasoning, image, video lists + capability metadata + defaults) | `200`, `422` |
+| `GET /api/budget` | — | `BudgetResponse` (`global_spend_usd`, `global_cap_usd`, `by_modality`, `by_model`, `calls[]`) | `200` |
+| `PATCH /api/budget/cap` | `BudgetCapUpdateRequest` (`global_cap_usd: float`, `gt=0.0, le=500.0`) | `BudgetResponse` (updates & durably persists global cap in `cost_ledger.sqlite` `budget_settings`) | `200`, `422` |
 | `GET /api/campaigns` | — | `CampaignListResponse` (`campaigns[]`, `global_spend_usd`, `global_cap_usd`) | `200` |
-| `POST /api/campaigns` | `CreateCampaignRequest` (`demand`, `mode`, `pause_for_topic`, `generate_images`, `generate_video`, `image_count`, `budget_cap_usd`, `provider`, `reasoning_model`, `image_model`, `video_model`, `thinking_level="max"`, `video_resolution="720p"`, `video_duration_s=4`) | `CreateCampaignResponse` (`thread_id`, `status`) | `201`, `402`, `422` |
-| `GET /api/campaigns/{thread_id}` | — | `CampaignDetail` (complete workspace snapshot incl. `last_completed_node`, `resumable`, `x_search_degraded`, `activity_log`, `live_thinking`) | `200`, `404` |
-| `POST /api/campaigns/{thread_id}/resume` | `ResumeCampaignRequest` (`budget_cap_usd?`, `provider?`, `reasoning_model?`, `image_model?`, `video_model?`, `thinking_level?`; `{}` keeps saved config) | `CampaignDetail` (resumes saved LangGraph checkpoint from exact `state.next`, restores waiting interrupt, or restarts cleanly if pre-node-1) | `200`, `402`, `404`, `409`, `422` |
+| `POST /api/campaigns` | `CreateCampaignRequest` (`demand`, `mode`, `pause_for_topic`, `generate_images`, `generate_video`, `image_count`, `image_resolution`, `image_aspect_ratio`, `image_background`, `image_output_format`, `image_output_quality`, `image_style_preset`, `image_negative_prompt`, `image_seed`, `budget_cap_usd`, `provider`, `reasoning_model`, `image_model`, `video_model`, `thinking_level="max"`, `video_resolution="720p"`, `video_aspect_ratio="16:9"`, `video_duration_s=4`, `video_generate_audio=True`, `video_audio_prompt`, `video_fps=24`, `video_camera_motion`, `video_negative_prompt`, `video_seed`) | `CreateCampaignResponse` (`thread_id`, `status`) | `201`, `402`, `422` |
+| `GET /api/campaigns/{thread_id}` | — | `CampaignDetail` (complete workspace snapshot incl. `last_completed_node`, `resumable`, `x_search_degraded`, `activity_log`, `live_thinking`, full `CampaignConfig`, `MediaAssetItem` render specs) | `200`, `404` |
+| `POST /api/campaigns/{thread_id}/resume` | `ResumeCampaignRequest` (`budget_cap_usd?`, `global_cap_usd?`, `provider?`, `reasoning_model?`, `image_model?`, `video_model?`, `thinking_level?`, optional `image_*` / `video_*` overrides; `{}` keeps saved config) | `CampaignDetail` (persists any cap override, resumes saved LangGraph checkpoint from exact `state.next`, restores waiting interrupt with `$0` cost, or restarts cleanly if pre-node-1) | `200`, `402`, `404`, `409`, `422` |
 | `POST /api/campaigns/{thread_id}/select-topic` | `SelectTopicRequest` (`index`, `custom_title?`, `custom_angle?`) | `CampaignDetail` | `200`, `404`, `409`, `422` |
 | `PATCH /api/campaigns/{thread_id}/thread` | `PatchThreadRequest` (`posts[]`, `attachments?`) | `CampaignDetail` | `200`, `404`, `422` |
 | `POST /api/campaigns/{thread_id}/polish` | `PolishRequest` (`instruction`, `tweet_index?`, `provider?`, `reasoning_model?`, `thinking_level?`) | `CampaignDetail` | `200`, `402`, `404`, `422` |
-| `POST /api/campaigns/{thread_id}/media/regenerate` | `RegenerateMediaRequest` (`asset_id?`, `kind`, `prompt`, `aspect_ratio`, `style?`, `attached_tweet_index?`, `provider?`, `model?`, `image_model?`, `video_model?`, `thinking_level?`, `resolution?`, `duration_s?`) | `RegenerateMediaResponse` (`asset`, `media[]`, `cost`) | `200`, `402`, `404`, `502` |
+| `POST /api/campaigns/{thread_id}/media/regenerate` | `RegenerateMediaRequest` (alias `MediaRegenerateRequest`: `asset_id?`, `kind`, `prompt`, `aspect_ratio`, `style?`, `attached_tweet_index?`, `provider?`, `model?`, `image_model?`, `video_model?`, `thinking_level?`, `resolution?`, `duration_s?`, plus short-form & prefixed `image_*`/`video_*` params: `background`, `output_format`, `output_quality`, `style_preset`, `negative_prompt`, `seed`, `generate_audio`, `audio_prompt`, `fps`, `camera_motion`, `person_generation`) | `RegenerateMediaResponse` (`asset`, `media[]`, `cost`) | `200`, `402`, `404`, `502` |
 | `POST /api/campaigns/{thread_id}/review` | `ReviewRequest` (`decision: approve\|revise\|reject`, `feedback?`, `edited_posts?`) | `CampaignDetail` | `200`, `403`, `404`, `409` |
 | `GET /api/campaigns/{thread_id}/approve` & `/reject` | `?key=...&token=...` (HMAC-SHA256) | `HmacDecisionResponse` | `200`, `403`, `404`, `409` |
 | `POST /api/campaigns/{thread_id}/publish` | `PublishCampaignRequest` (`dry_run: bool = True`) | `CampaignDetail` | `200`, `400`, `404`, `409`, `502` |
@@ -696,12 +721,17 @@ CampaignStatus = Literal[
 RESUMABLE_STATUSES: frozenset[str] = frozenset({"interrupted", "failed", "capped"})
 
 class ResumeCampaignRequest(APIModel):
-    budget_cap_usd: float | None = Field(default=None, gt=0.0, le=50.0)
-    provider: ProviderId | None = None
+    budget_cap_usd: float | None = Field(default=None, gt=0.0, le=500.0)
+    global_cap_usd: float | None = Field(default=None, gt=0.0, le=500.0)
+    provider: ProviderName | None = None
     reasoning_model: str | None = Field(default=None, max_length=200)
     image_model: str | None = Field(default=None, max_length=200)
     video_model: str | None = Field(default=None, max_length=200)
     thinking_level: ThinkingLevel | None = None
+    # Plus optional image_* and video_* parameter overrides
+
+class BudgetCapUpdateRequest(APIModel):
+    global_cap_usd: float = Field(gt=0.0, le=500.0)
 ```
 
 - **Startup Recovery:** On `CampaignManager.startup()`, any row persisted as `status == "running"` without an active task is recovered as `status = "interrupted"` (`error = "Interrupted by server restart — ready to resume from last checkpoint"`), backfilling `last_completed_node` from `pipeline_events` if absent and setting `resumable = status in RESUMABLE_STATUSES`.
@@ -716,7 +746,7 @@ class ResumeCampaignRequest(APIModel):
   - **Case B (Mid-Pipeline Checkpoint):** If `state.next` has pending nodes (e.g., `('writer',)` after `researcher`), applies optional config overrides via `aupdate_state` and resumes with `graph.astream(None, config)` — skipping already completed nodes.
   - **Case C (Pre-Node-1 Failure):** Restarts cleanly from saved `demand` and `config`.
   - Returns `200` gracefully for `awaiting_topic`/`awaiting_review`, `409` for `running`/`approved`/`published`, `402` if still over budget cap, and `404` if missing.
-- **Strict Msgpack Compatibility (`graph/checkpointer.py`):** Both `SqliteSaver` and `AsyncSqliteSaver` use `build_checkpoint_serializer()` (`JsonPlusSerializer(allowed_msgpack_modules=get_allowed_msgpack_modules())`) allowlisting all 52 public `pred17ator.models.*` Pydantic/Enum classes for zero-warning deserialization under `LANGGRAPH_STRICT_MSGPACK=true`.
+- **Strict Msgpack Compatibility (`graph/checkpointer.py`):** Both `SqliteSaver` and `AsyncSqliteSaver` use `build_checkpoint_serializer()` (`JsonPlusSerializer(allowed_msgpack_modules=get_allowed_msgpack_modules())`) allowlisting all **53** public `pred17ator.models.*` Pydantic/Enum classes for zero-warning deserialization under `LANGGRAPH_STRICT_MSGPACK=true`.
 
 #### 20b.2 Live Activity Bus & WebSocket Streaming Frames (`models/activity.py`, `web/schemas.py`)
 
@@ -873,4 +903,4 @@ curl -s http://127.0.0.1:8000/openapi.json | head -n 40
 - **`NextNode`:** 13-value `Literal` including `"topic_checkpoint"`.
 - **`ProviderModelCatalog`:** Live/cached/curated reasoning, image, and video catalog returned by `ModelCatalogService` and `GET /api/providers/models`.
 
-<!-- End of Document #7 — Interface & Contract Specifications v2.1 -->
+<!-- End of Document #7 — Interface & Contract Specifications v2.2 -->

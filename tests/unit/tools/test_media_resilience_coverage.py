@@ -334,7 +334,12 @@ class TestImageAdaptersCoverage:
         refs = [f"https://cdn.example/{i}.png" for i in range(20)]
         asset = await adapter.generate_image("hero", reference_image_uris=refs, thread_id="t-img")
         assert asset.mime_type == "image/png"
-        assert len(captured_bodies[0]["image_references"]) == 14
+        assert "image_references" not in captured_bodies[0]
+        assert len(captured_bodies[0]["input_references"]) == 14
+        assert captured_bodies[0]["input_references"][0] == {
+            "type": "image_url",
+            "image_url": {"url": "https://cdn.example/0.png"},
+        }
         assert tracker.checked == ["t-img"]
         assert len(tracker.recorded) == 1
 

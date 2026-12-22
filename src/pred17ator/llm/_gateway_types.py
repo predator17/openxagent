@@ -118,6 +118,7 @@ class LLMResponse(StrictModel):
 _FINISH_REASON_MAP: dict[str, str] = {
     "stop": "stop",
     "length": "length",
+    "max_tokens": "length",
     "tool_calls": "tool_calls",
     "content_filter": "content_filter",
 }
@@ -135,44 +136,77 @@ def map_finish_reason(
 # ---------------------------------------------------------------------------
 
 
+def _attach_validation_context(
+    err: LLMError,
+    *,
+    cost_usd: float,
+    finish_reason: str | None,
+    reasoning_tokens: int,
+    max_tokens: int,
+    empty_content: bool,
+) -> LLMError:
+    """Attach diagnostic token/truncation metadata onto a validation ``LLMError``."""
+    err.cost_usd = cost_usd  # type: ignore[attr-defined]
+    err.finish_reason = finish_reason  # type: ignore[attr-defined]
+    err.reasoning_tokens = reasoning_tokens  # type: ignore[attr-defined]
+    err.max_tokens = max_tokens  # type: ignore[attr-defined]
+    err.empty_content = empty_content  # type: ignore[attr-defined]
+    return err
+
+
 def validate_structured_output(
     content: str,
     schema: type[StrictModel],
     *,
     cost_usd: float = 0.0,
+    finish_reason: str | None = None,
+    reasoning_tokens: int = 0,
+    max_tokens: int = 0,
 ) -> dict[str, Any]:
     """Validate parsed JSON against a Pydantic model.
 
     Applies resilient JSON extraction (stripping ``<thinking>`` blocks,
     markdown fences, surrounding prose, and trailing commas) before strict
-    Pydantic validation. Attaches ``cost_usd`` to raised ``LLMError`` instances
-    so retry loops can account for wasted spend.
+    Pydantic validation. Attaches ``cost_usd``, ``finish_reason``,
+    ``reasoning_tokens``, ``max_tokens``, and ``empty_content`` to raised
+    ``LLMError`` instances so retry loops can detect token starvation and
+    account for wasted spend.
 
     Args:
         content: Raw JSON string from LLM response.
         schema: Pydantic StrictModel class for validation.
         cost_usd: Spend already incurred by this failed attempt.
+        finish_reason: Normalised provider finish reason for this attempt.
+        reasoning_tokens: Reasoning/thinking tokens consumed by this attempt.
+        max_tokens: Effective max_tokens budget sent for this attempt.
 
     Returns:
         Validated model as a dict.
 
     Raises:
         LLMError: On JSON parse or schema validation failure (with
-            ``err.cost_usd`` attached).
+            ``err.cost_usd`` and truncation metadata attached).
     """
+    empty_content = not content.strip()
     try:
         parsed = parse_llm_json(content)
     except json.JSONDecodeError as exc:
-        err = LLMError(
-            ErrorEnvelope(
-                code="llm.validation_failed",
-                message=f"Invalid JSON in structured output: {exc}",
-                severity="high",
-                retryable=True,
-                occurred_at=datetime.now(UTC),
-            )
+        err = _attach_validation_context(
+            LLMError(
+                ErrorEnvelope(
+                    code="llm.validation_failed",
+                    message=f"Invalid JSON in structured output: {exc}",
+                    severity="high",
+                    retryable=True,
+                    occurred_at=datetime.now(UTC),
+                )
+            ),
+            cost_usd=cost_usd,
+            finish_reason=finish_reason,
+            reasoning_tokens=reasoning_tokens,
+            max_tokens=max_tokens,
+            empty_content=empty_content,
         )
-        err.cost_usd = cost_usd  # type: ignore[attr-defined]
         raise err from exc
 
     try:
@@ -185,28 +219,40 @@ def validate_structured_output(
             err_type = str(item.get("type", ""))
             parts.append(f"{loc}: {err_msg} ({err_type})" if err_type else f"{loc}: {err_msg}")
         summary = "; ".join(parts) if parts else str(exc)
-        err = LLMError(
-            ErrorEnvelope(
-                code="llm.validation_failed",
-                message=f"Schema validation failed: {summary}",
-                severity="high",
-                retryable=True,
-                occurred_at=datetime.now(UTC),
-            )
+        err = _attach_validation_context(
+            LLMError(
+                ErrorEnvelope(
+                    code="llm.validation_failed",
+                    message=f"Schema validation failed: {summary}",
+                    severity="high",
+                    retryable=True,
+                    occurred_at=datetime.now(UTC),
+                )
+            ),
+            cost_usd=cost_usd,
+            finish_reason=finish_reason,
+            reasoning_tokens=reasoning_tokens,
+            max_tokens=max_tokens,
+            empty_content=empty_content,
         )
-        err.cost_usd = cost_usd  # type: ignore[attr-defined]
         raise err from exc
     except Exception as exc:
-        err = LLMError(
-            ErrorEnvelope(
-                code="llm.validation_failed",
-                message=f"Schema validation failed: {exc}",
-                severity="high",
-                retryable=True,
-                occurred_at=datetime.now(UTC),
-            )
+        err = _attach_validation_context(
+            LLMError(
+                ErrorEnvelope(
+                    code="llm.validation_failed",
+                    message=f"Schema validation failed: {exc}",
+                    severity="high",
+                    retryable=True,
+                    occurred_at=datetime.now(UTC),
+                )
+            ),
+            cost_usd=cost_usd,
+            finish_reason=finish_reason,
+            reasoning_tokens=reasoning_tokens,
+            max_tokens=max_tokens,
+            empty_content=empty_content,
         )
-        err.cost_usd = cost_usd  # type: ignore[attr-defined]
         raise err from exc
 
     return instance.model_dump()

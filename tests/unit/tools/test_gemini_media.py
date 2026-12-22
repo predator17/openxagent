@@ -12,7 +12,7 @@ from PIL import Image
 import pytest
 
 from pred17ator.models.errors import BudgetExceededError
-from pred17ator.models.tools import ImageGenInput
+from pred17ator.models.tools import ImageGenInput, VideoGenInput
 from pred17ator.observability.cost import CostTracker
 from pred17ator.tools.images.gemini_image import GeminiImageAdapter
 from pred17ator.tools.videos.gemini_video import GeminiVideoAdapter
@@ -135,6 +135,91 @@ class TestGeminiImageAdapter:
                 ImageGenInput(prompt="over cap"),
                 idempotency_key="camp-cap:gemini.image:0",
             )
+
+    @pytest.mark.asyncio
+    async def test_inline_references_conditional_background_and_webp_conversion(
+        self, tmp_path: Path
+    ) -> None:
+        png_bytes = _make_png(40, 24)
+        b64_img = base64.b64encode(png_bytes).decode("ascii")
+        ref_file = tmp_path / "brand_ref.png"
+        ref_file.write_bytes(png_bytes)
+        bodies: list[dict[str, object]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            bodies.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {"inlineData": {"mimeType": "image/png", "data": b64_img}}
+                                ]
+                            }
+                        }
+                    ]
+                },
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            nb3 = GeminiImageAdapter(
+                api_key="gem-key",  # pragma: allowlist secret
+                model="gemini-nano-banana-3",
+                output_dir=tmp_path / "images",
+                client=client,
+            )
+            env_nb3 = await nb3(
+                ImageGenInput(
+                    prompt="Luxury gold card",
+                    aspect_ratio="4:5",
+                    resolution="4K",
+                    background="transparent",
+                    output_format="webp",
+                    output_quality=88,
+                    style_preset="editorial",
+                    negative_prompt="clipart",
+                    seed=999,
+                    reference_image_uris=[f"file://{ref_file}"],
+                ),
+                idempotency_key="camp-gr:img:0",
+            )
+            nb21 = GeminiImageAdapter(
+                api_key="gem-key",  # pragma: allowlist secret
+                model="gemini-nano-banana-2.1",
+                output_dir=tmp_path / "images",
+                client=client,
+            )
+            env_nb21 = await nb21(
+                ImageGenInput(
+                    prompt="Simple card",
+                    background="transparent",
+                ),
+                idempotency_key="camp-gr:img:1",
+            )
+
+        assert env_nb3.ok and env_nb3.value is not None
+        assert env_nb3.value.asset.mime_type == "image/webp"
+        assert env_nb3.value.asset.output_format == "webp"
+        assert env_nb3.value.asset.resolution == "4K"
+        assert env_nb3.value.asset.aspect_ratio == "4:5"
+
+        parts = bodies[0]["contents"][0]["parts"]  # type: ignore[index]
+        assert len(parts) == 2
+        assert parts[0]["inlineData"]["mimeType"] == "image/png"
+        assert "editorial" in parts[1]["text"].lower()
+        assert "Avoid: clipart." in parts[1]["text"]
+        gen_cfg = bodies[0]["generationConfig"]
+        assert isinstance(gen_cfg, dict)
+        assert gen_cfg["imageConfig"]["background"] == "transparent"
+        assert "seed" not in gen_cfg
+
+        # NB 2.1 omits background cleanly
+        assert env_nb21.ok
+        gen_cfg_21 = bodies[1]["generationConfig"]
+        assert isinstance(gen_cfg_21, dict)
+        assert "background" not in gen_cfg_21["imageConfig"]
 
 
 class TestGeminiVideoAdapter:
@@ -292,6 +377,55 @@ class TestGeminiVideoAdapter:
         assert payloads[1]["background"] is False
         assert payloads[1]["store"] is False
         assert asset.provider == "gemini/gemini-omni-1.2-flash"
+
+    @pytest.mark.asyncio
+    async def test_video_gen_input_4k_lowercase_and_prompt_directions(self, tmp_path: Path) -> None:
+        fake_mp4 = b"\x00\x00\x00\x18ftypmp42" + b"\x05" * 40
+        b64_mp4 = base64.b64encode(fake_mp4).decode("ascii")
+        captured: dict[str, object] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured.update(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(
+                200,
+                json={
+                    "id": "int_4k",
+                    "status": "completed",
+                    "outputs": [{"type": "video", "mime_type": "video/mp4", "data": b64_mp4}],
+                },
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            adapter = GeminiVideoAdapter(
+                api_key="gem-v-key",  # pragma: allowlist secret
+                output_dir=tmp_path / "videos",
+                client=client,
+            )
+            env = await adapter(
+                VideoGenInput(
+                    prompt="4K watch macro",
+                    aspect_ratio="9:16",
+                    resolution="4K",
+                    duration_s=10.0,
+                    generate_audio=True,
+                    audio_prompt="Ticking precision chronometer",
+                    camera_motion="slow_pan",
+                    negative_prompt="dust",
+                ),
+                idempotency_key="camp-g4k:vid:0",
+            )
+
+        assert env.ok and env.value is not None
+        assert captured["response_format"]["resolution"] == "4k"  # type: ignore[index]
+        assert captured["response_format"]["duration"] == "10s"  # type: ignore[index]
+        prompt_sent = str(captured["input"][0]["text"])  # type: ignore[index]
+        assert "horizontal camera pan" in prompt_sent.lower()
+        assert "Audio direction: Ticking precision chronometer." in prompt_sent
+        assert "Avoid: dust." in prompt_sent
+        assert env.value.asset.resolution == "4K"
+        assert env.value.asset.aspect_ratio == "9:16"
+        assert env.value.asset.fps == 24
+        assert env.value.asset.has_audio is True
 
 
 class TestOpenRouterOmniVideoPayload:

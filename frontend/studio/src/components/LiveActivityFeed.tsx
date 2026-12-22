@@ -9,6 +9,7 @@ import {
   Clock,
   Coins,
   Image as ImageIcon,
+  Radio,
   RefreshCw,
   Search,
   Shield,
@@ -24,10 +25,11 @@ import {
   formatUsd,
   humanizeNode,
 } from '../api';
-import type { ActivityLogItem, CampaignDetail } from '../types';
+import type { ActivityLogItem, CampaignDetail, HealthResponse } from '../types';
 
 interface LiveActivityFeedProps {
   campaign: CampaignDetail;
+  health?: HealthResponse | null;
   liveThinking: string;
   activityLog: ActivityLogItem[];
   wsConnected: boolean;
@@ -96,6 +98,7 @@ function renderActivityIcon(item: ActivityLogItem) {
 
 export function LiveActivityFeed({
   campaign,
+  health = null,
   liveThinking,
   activityLog,
   wsConnected,
@@ -198,12 +201,8 @@ export function LiveActivityFeed({
     return { completedStageIndices: completed, activeStageIndex: activeIdx };
   }, [campaign]);
 
-  const xSearchDegraded = useMemo(
-    () =>
-      Boolean(campaign.x_search_degraded) ||
-      activityLog.some((item) => item.meta?.x_search_degraded === true),
-    [campaign.x_search_degraded, activityLog],
-  );
+  const xSearchDegraded = Boolean(campaign.x_search_degraded);
+  const grokLiveXActive = health?.x_search_backend === 'grok' && !xSearchDegraded;
 
   const visibleActivity = useMemo(
     () => activityLog.filter((item) => item.kind !== 'thinking_delta' && item.kind !== 'token_delta'),
@@ -285,8 +284,8 @@ export function LiveActivityFeed({
               </div>
             </div>
 
-            {/* Subtle Degraded X Search Notice */}
-            {xSearchDegraded && (
+            {/* Live X Search Status Indicator: Grok 4.7 Live X vs Degraded 401 Fallback */}
+            {xSearchDegraded ? (
               <div
                 data-testid="x-search-degraded-pill"
                 className="mt-3.5 inline-flex items-center gap-2 rounded-full border border-[#F59E0B]/35 bg-[#F59E0B]/10 px-3 py-1 text-[11.5px] font-medium text-[#F59E0B]"
@@ -294,7 +293,15 @@ export function LiveActivityFeed({
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>X live search offline (401) · using model-estimated signals</span>
               </div>
-            )}
+            ) : grokLiveXActive ? (
+              <div
+                data-testid="live-grok-x-search-badge"
+                className="mt-3.5 inline-flex items-center gap-2 rounded-full border border-[#D4AF37]/30 bg-[#D4AF37]/10 px-3 py-1 text-[11.5px] font-medium text-[#E8C96D]"
+              >
+                <Radio className="h-3.5 w-3.5 shrink-0 text-[#D4AF37]" aria-hidden="true" />
+                <span>Grok 4.7 Live X</span>
+              </div>
+            ) : null}
 
             {/* 8-Stage Pipeline Stepper */}
             <ol

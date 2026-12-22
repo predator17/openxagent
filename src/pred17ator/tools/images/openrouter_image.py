@@ -47,6 +47,7 @@ _HTTP_4XX_MIN = 400
 _HTTP_5XX_MIN = 500
 
 _RESOLUTION_ESTIMATE_USD: dict[str, float] = {
+    "512": 0.015,
     "0.5K": 0.015,
     "1K": 0.025,
     "2K": 0.050,
@@ -61,6 +62,106 @@ _MIME_TO_EXT: dict[str, str] = {
     "image/webp": "webp",
     "image/jpeg": "jpg",
 }
+
+_FORMAT_TO_MIME: dict[str, _ImageMime] = {
+    "png": "image/png",
+    "jpeg": "image/jpeg",
+    "jpg": "image/jpeg",
+    "webp": "image/webp",
+}
+
+_STYLE_PRESET_PROMPTS: dict[str, str] = {
+    "editorial": "clean high-contrast editorial magazine illustration",
+    "photoreal": "photorealistic photography, natural lighting, sharp lens detail",
+    "cinematic": "cinematic film still, dramatic lighting, anamorphic depth of field",
+    "minimalist": "minimalist modern graphic composition, clean negative space",
+    "3d_render": "studio 3D octane render, tactile materials, soft rim lighting",
+    "cyber_noir": "cyber noir obsidian aesthetic, moody chiaroscuro, brushed gold accents",
+}
+
+_BACKGROUND_SUPPORTED_TOKENS: tuple[str, ...] = (
+    "nano-banana-3",
+    "gpt-image-2",
+    "gpt-image-1",
+    "seedream-5-5",
+    "seedream-5.5",
+    "mai-image-2.7",
+)
+
+_NATIVE_SEED_TOKENS: tuple[str, ...] = (
+    "flux.2",
+    "seedream-4.5",
+    "seedream-5",
+    "qwen-image",
+    "krea",
+)
+
+_NATIVE_FORMAT_TOKENS: tuple[str, ...] = (
+    "gpt-image",
+    "flux.2",
+    "flux-3",
+    "seedream-5",
+    "muse-image",
+)
+
+
+def _model_supports_background(model: str) -> bool:
+    """Return True when *model* natively accepts the ``background`` parameter."""
+    lower = model.lower()
+    return any(tok in lower for tok in _BACKGROUND_SUPPORTED_TOKENS)
+
+
+def _model_supports_native_seed(model: str) -> bool:
+    """Return True when *model* natively accepts the ``seed`` parameter on OpenRouter."""
+    lower = model.lower()
+    return any(tok in lower for tok in _NATIVE_SEED_TOKENS)
+
+
+def _model_supports_native_output_format(model: str) -> bool:
+    """Return True when *model* natively accepts ``output_format`` on OpenRouter."""
+    lower = model.lower()
+    return any(tok in lower for tok in _NATIVE_FORMAT_TOKENS)
+
+
+def _compose_image_prompt(
+    prompt: str,
+    *,
+    style_preset: str | None = None,
+    negative_prompt: str | None = None,
+) -> str:
+    """Append optional style preset and negative prompt direction cleanly."""
+    parts = [prompt.strip()]
+    preset = (style_preset or "").strip()
+    if preset:
+        desc = _STYLE_PRESET_PROMPTS.get(preset.lower(), preset)
+        parts.append(f"Style: {desc}.")
+    neg = (negative_prompt or "").strip()
+    if neg:
+        parts.append(f"Avoid: {neg}.")
+    return " ".join(p for p in parts if p)
+
+
+def _format_input_references(reference_image_uris: list[str]) -> list[dict[str, Any]]:
+    """Build OpenRouter ``input_references`` image_url objects from URIs or local files."""
+    formatted: list[dict[str, Any]] = []
+    for raw_uri in list(reference_image_uris)[:_MAX_REFERENCE_IMAGES]:
+        cleaned = raw_uri.strip()
+        if not cleaned:
+            continue
+        url_val = cleaned
+        is_remote = cleaned.startswith(("http://", "https://", "data:"))
+        if cleaned.startswith("file://") or not is_remote:
+            local_path = Path(cleaned.removeprefix("file://"))
+            if local_path.is_file():
+                try:
+                    raw_bytes = local_path.read_bytes()
+                    ref_mime = _detect_image_mime(raw_bytes)
+                    b64 = base64.b64encode(raw_bytes).decode("ascii")
+                    url_val = f"data:{ref_mime};base64,{b64}"
+                except Exception:
+                    url_val = cleaned
+        formatted.append({"type": "image_url", "image_url": {"url": url_val}})
+    return formatted
 
 
 def _detect_image_mime(raw: bytes) -> _ImageMime:
@@ -79,8 +180,11 @@ def _inspect_and_save_image(
     raw: bytes,
     output_dir: Path,
     asset_id: str,
+    *,
+    output_format: str | None = None,
+    output_quality: int = 92,
 ) -> tuple[Path, _ImageMime, int, int]:
-    """Verify bytes via Pillow, inspect real dimensions, and persist to disk."""
+    """Verify bytes via Pillow, optionally transcode format, and persist to disk."""
     mime = _detect_image_mime(raw)
     with Image.open(io.BytesIO(raw)) as img:
         img.verify()
@@ -91,10 +195,37 @@ def _inspect_and_save_image(
         msg = f"Invalid decoded image dimensions: {width}x{height}"
         raise ValueError(msg)
 
+    target_mime: _ImageMime = mime
+    if output_format is not None:
+        mapped = _FORMAT_TO_MIME.get(output_format.strip().lower())
+        if mapped is not None:
+            target_mime = mapped
+
+    quality = max(50, min(100, int(output_quality)))
+    out_bytes = raw
+    if target_mime != mime:
+        buf = io.BytesIO()
+        with Image.open(io.BytesIO(raw)) as src:
+            if target_mime == "image/jpeg":
+                if src.mode in {"RGBA", "LA"} or (src.mode == "P" and "transparency" in src.info):
+                    rgba = src.convert("RGBA")
+                    bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                    bg.paste(rgba, mask=rgba.split()[3])
+                    rgb = bg
+                else:
+                    rgb = src.convert("RGB")
+                rgb.save(buf, format="JPEG", quality=quality, optimize=True)
+            elif target_mime == "image/webp":
+                src.save(buf, format="WEBP", quality=quality)
+            else:
+                src.save(buf, format="PNG")
+        out_bytes = buf.getvalue()
+        mime = target_mime
+
     output_dir.mkdir(parents=True, exist_ok=True)
     ext = _MIME_TO_EXT[mime]
     filepath = output_dir / f"{asset_id}.{ext}"
-    filepath.write_bytes(raw)
+    filepath.write_bytes(out_bytes)
     return filepath, mime, width, height
 
 
@@ -209,6 +340,12 @@ class OpenRouterImageAdapter:
         *,
         aspect_ratio: str = "16:9",
         resolution: str = "1K",
+        background: str | None = None,
+        output_format: str | None = None,
+        output_quality: int = 92,
+        style_preset: str | None = None,
+        negative_prompt: str | None = None,
+        seed: int | None = None,
         style_keywords: list[str] | None = None,
         reference_image_uris: list[str] | None = None,
         thread_id: str | None = None,
@@ -227,16 +364,28 @@ class OpenRouterImageAdapter:
         self._check_preflight_budget(tid, estimated_usd)
         api_key = self._resolve_api_key()
 
+        effective_prompt = _compose_image_prompt(
+            prompt,
+            style_preset=style_preset,
+            negative_prompt=negative_prompt,
+        )
         body: dict[str, Any] = {
             "model": self._model,
-            "prompt": prompt,
+            "prompt": effective_prompt,
             "resolution": resolution,
             "aspect_ratio": aspect_ratio,
-            "background": "opaque",
             "response_format": "b64_json",
         }
+        if background is not None and _model_supports_background(self._model):
+            body["background"] = background
+        if seed is not None and _model_supports_native_seed(self._model):
+            body["seed"] = seed
+        if output_format is not None and _model_supports_native_output_format(self._model):
+            body["output_format"] = output_format
         if reference_image_uris:
-            body["image_references"] = list(reference_image_uris)[:_MAX_REFERENCE_IMAGES]
+            refs = await asyncio.to_thread(_format_input_references, reference_image_uris)
+            if refs:
+                body["input_references"] = refs
 
         headers = {
             "Authorization": f"Bearer {api_key}",
@@ -290,11 +439,14 @@ class OpenRouterImageAdapter:
             raw_bytes,
             self._output_dir,
             str(asset_id),
+            output_format=output_format,
+            output_quality=output_quality,
         )
 
         # Record cost (may raise BudgetExceededError if this call crossed cap).
         self._record_cost(tid, cost_usd, latency_ms)
 
+        out_fmt = mime.split("/", 1)[-1]
         emit_activity(
             "tool_result",
             f"Generated image ({width}x{height})",
@@ -305,6 +457,7 @@ class OpenRouterImageAdapter:
                 "width_px": width,
                 "height_px": height,
                 "mime_type": mime,
+                "output_format": out_fmt,
                 "cost_usd": cost_usd,
                 "latency_ms": latency_ms,
             },
@@ -334,6 +487,10 @@ class OpenRouterImageAdapter:
             clip_similarity=1.0,
             provider=f"openrouter/{self._model}",
             cost_usd=cost_usd,
+            resolution=resolution,
+            aspect_ratio=aspect_ratio,
+            output_format=out_fmt,
+            seed=seed if (seed is not None and _model_supports_native_seed(self._model)) else None,
         )
 
     @staticmethod
@@ -388,6 +545,12 @@ class OpenRouterImageAdapter:
                 payload.prompt,
                 aspect_ratio=payload.aspect_ratio,
                 resolution=payload.resolution,
+                background=payload.background,
+                output_format=payload.output_format,
+                output_quality=payload.output_quality,
+                style_preset=payload.style_preset,
+                negative_prompt=payload.negative_prompt,
+                seed=payload.seed,
                 style_keywords=payload.style_keywords,
                 reference_image_uris=payload.reference_image_uris,
                 thread_id=tid,

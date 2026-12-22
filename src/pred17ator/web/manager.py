@@ -10,6 +10,7 @@ import hmac
 import importlib
 import inspect
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -38,6 +39,7 @@ from pred17ator.observability.cost import CostTracker
 from pred17ator.tools.notifications import generate_hmac_token, verify_hmac_token
 from pred17ator.web.schemas import (
     DEFAULT_BUDGET_CAP_USD,
+    DEFAULT_GROK_X_SEARCH_MODEL,
     DEFAULT_IMAGE_MODEL,
     DEFAULT_PROVIDER,
     DEFAULT_REASONING_MODEL,
@@ -95,6 +97,7 @@ from pred17ator.web.schemas import (
     StreamFrame,
     ThinkingLevel,
     TopicAlternativeItem,
+    XSearchBackendStatus,
     XThreadDetail,
     default_models_for_provider,
     utc_now_iso,
@@ -103,14 +106,39 @@ from pred17ator.web.schemas import (
 logger = structlog.get_logger(__name__)
 
 _DEFAULT_IMAGE_ESTIMATE_USD = 0.025
+_IMAGE_RESOLUTION_ESTIMATE_USD: dict[str, float] = {
+    "512": 0.015,
+    "0.5K": 0.015,
+    "1K": 0.025,
+    "2K": 0.050,
+    "4K": 0.080,
+    "8K": 0.160,
+}
 _DEFAULT_VIDEO_ESTIMATE_USD = 0.278
 _DEFAULT_POLISH_ESTIMATE_USD = 0.005
 _OMNI_PER_SECOND_USD: dict[str, float] = {
     "360p": 0.023172,
+    "480p": 0.040000,
     "720p": 0.069504,
     "1080p": 0.104256,
     "4K": 0.208512,
 }
+_NB3_ASPECT_RATIOS: list[str] = [
+    "16:9",
+    "1:1",
+    "9:16",
+    "4:5",
+    "3:4",
+    "4:3",
+    "3:2",
+    "2:3",
+    "21:9",
+    "5:4",
+    "1:4",
+    "4:1",
+    "1:8",
+    "8:1",
+]
 _COST_EPSILON = 1e-9
 _MIN_SAFETY_DESC_LEN = 5
 _TITLE_PREVIEW_LEN = 72
@@ -277,7 +305,7 @@ def _estimate_video_usd(resolution: str | None, duration_s: int | None) -> float
     res = resolution or DEFAULT_VIDEO_RESOLUTION
     dur = duration_s if duration_s is not None else DEFAULT_VIDEO_DURATION_S
     rate = _OMNI_PER_SECOND_USD.get(res, _OMNI_PER_SECOND_USD[DEFAULT_VIDEO_RESOLUTION])
-    return round(rate * max(3, min(15, dur)), 6)
+    return round(rate * max(3, min(30, dur)), 6)
 
 
 def _curated_fallback_catalog(provider: ProviderName) -> ProviderModelsResponse:
@@ -343,7 +371,11 @@ def _curated_fallback_catalog(provider: ProviderName) -> ProviderModelsResponse:
             description="Latest Google raster image generation model (1K-8K).",
             pricing_summary="~$0.025 / 1K image",
             supported_resolutions=["1K", "2K", "4K", "8K"],
-            supported_aspect_ratios=["16:9", "1:1", "9:16", "4:5", "3:4", "4:3"],
+            supported_aspect_ratios=list(_NB3_ASPECT_RATIOS),
+            supported_backgrounds=["auto", "opaque", "transparent"],
+            supported_output_formats=["png", "jpeg", "webp"],
+            supports_seed=False,
+            supports_negative_prompt=False,
             recommended=True,
         ),
     ]
@@ -358,7 +390,12 @@ def _curated_fallback_catalog(provider: ProviderName) -> ProviderModelsResponse:
             supported_resolutions=["360p", "720p", "1080p", "4K"],
             supported_aspect_ratios=["16:9", "9:16"],
             supported_durations=list(range(3, 16)),
+            supported_output_formats=["mp4"],
+            supported_fps=[24],
             has_native_audio=True,
+            supports_audio_toggle=False,
+            supports_seed=(provider == "openrouter"),
+            supports_negative_prompt=False,
             recommended=True,
         ),
     ]
@@ -404,6 +441,17 @@ def _coerce_catalog_item(
     in_cost_raw = data.get("input_cost_per_1m")
     out_cost_raw = data.get("output_cost_per_1m")
     max_eff_raw = data.get("max_effort")
+    raw_fps = data.get("supported_fps")
+    supported_fps = (
+        [int(f) for f in raw_fps if isinstance(f, int | float) and int(f) > 0]
+        if isinstance(raw_fps, list)
+        else [24]
+    )
+    if not supported_fps:
+        supported_fps = [24]
+    raw_formats = _as_str_list(data.get("supported_output_formats"))
+    if not raw_formats:
+        raw_formats = ["mp4"] if norm_modality == "video" else ["png", "jpeg", "webp"]
     return CatalogModelItem(
         id=str(data["id"]),
         name=str(data.get("name") or data["id"]),
@@ -422,7 +470,13 @@ def _coerce_catalog_item(
         supported_resolutions=_as_str_list(data.get("supported_resolutions")),
         supported_aspect_ratios=_as_str_list(data.get("supported_aspect_ratios")),
         supported_durations=durations,
+        supported_backgrounds=_as_str_list(data.get("supported_backgrounds")),
+        supported_output_formats=raw_formats,
+        supported_fps=supported_fps,
         has_native_audio=bool(data.get("has_native_audio", False)),
+        supports_audio_toggle=bool(data.get("supports_audio_toggle", False)),
+        supports_seed=bool(data.get("supports_seed", False)),
+        supports_negative_prompt=bool(data.get("supports_negative_prompt", False)),
         recommended=bool(data.get("recommended", False)),
     )
 
@@ -734,6 +788,9 @@ def _parse_media_assets(raw_visual: object) -> list[MediaAssetItem]:
         height_raw = adict.get("height_px")
         dur_raw = adict.get("duration_s")
         att_raw = adict.get("attached_tweet_index")
+        fps_raw = adict.get("fps")
+        has_audio_raw = adict.get("has_audio")
+        seed_raw = adict.get("seed")
         items.append(
             MediaAssetItem(
                 asset_id=str(adict.get("asset_id") or uuid4()),
@@ -748,9 +805,18 @@ def _parse_media_assets(raw_visual: object) -> list[MediaAssetItem]:
                 duration_s=_as_float(dur_raw) if dur_raw is not None else None,
                 prompt=str(adict.get("prompt", "")),
                 style=str(adict["style"]) if adict.get("style") is not None else None,
+                resolution=(
+                    str(adict["resolution"]) if adict.get("resolution") is not None else None
+                ),
                 aspect_ratio=(
                     str(adict["aspect_ratio"]) if adict.get("aspect_ratio") is not None else None
                 ),
+                fps=_as_int(fps_raw) if fps_raw is not None else None,
+                has_audio=bool(has_audio_raw) if has_audio_raw is not None else None,
+                output_format=(
+                    str(adict["output_format"]) if adict.get("output_format") is not None else None
+                ),
+                seed=_as_int(seed_raw) if seed_raw is not None else None,
                 provider=str(adict.get("provider", DEFAULT_IMAGE_MODEL)),
                 cost_usd=max(0.0, _as_float(adict.get("cost_usd"))),
                 attached_tweet_index=_as_int(att_raw) if att_raw is not None else None,
@@ -1093,8 +1159,13 @@ class CampaignManager:
             await self._db.execute(_CREATE_CAMPAIGNS_TABLE_SQL)
             await self._db.commit()
 
-            # Ensure cost tracker is initialised.
-            _ = self.cost_tracker
+            # Ensure cost tracker is initialised and sync any persisted global cap.
+            tracker = self.cost_tracker
+            get_global_cap = getattr(tracker, "get_global_cap", None)
+            if callable(get_global_cap):
+                hydrated_cap = _as_float(get_global_cap(), self._global_budget_cap_usd)
+                if hydrated_cap > 0.0:
+                    self._global_budget_cap_usd = hydrated_cap
 
             # Restore durable campaigns from SQLite.
             async with self._db.execute(
@@ -1436,6 +1507,39 @@ class CampaignManager:
             cap = self._global_budget_cap_usd
         return round(spend, 6), round(cap, 6)
 
+    def _set_tracker_global_cap(self, cap_usd: float) -> float:
+        """Persist and apply a new global budget cap on the shared CostTracker."""
+        new_cap = round(float(cap_usd), 6)
+        tracker = self.cost_tracker
+        set_fn = getattr(tracker, "set_global_cap", None)
+        if callable(set_fn):
+            new_cap = float(set_fn(new_cap))
+        elif hasattr(tracker, "_global_cap_usd"):
+            tracker._global_cap_usd = new_cap
+        self._global_budget_cap_usd = new_cap
+        return new_cap
+
+    def _set_tracker_thread_cap(self, thread_id: str, cap_usd: float) -> float:
+        """Persist and apply a per-campaign budget cap on the shared CostTracker."""
+        new_cap = round(float(cap_usd), 6)
+        tracker = self.cost_tracker
+        set_fn = getattr(tracker, "set_thread_cap", None)
+        if callable(set_fn):
+            return float(set_fn(thread_id, new_cap))
+        campaigns_map = getattr(tracker, "_campaigns", None)
+        if isinstance(campaigns_map, dict) and thread_id in campaigns_map:
+            campaigns_map[thread_id].cap_usd = new_cap
+        return new_cap
+
+    async def update_global_budget_cap(self, global_cap_usd: float) -> BudgetResponse:
+        """Update and persist the studio global budget cap in USD."""
+        await self._ensure_started()
+        if not math.isfinite(global_cap_usd) or global_cap_usd <= 0.0:
+            msg = f"global_cap_usd must be finite and positive, got {global_cap_usd!r}"
+            raise CampaignValidationError(msg)
+        self._set_tracker_global_cap(global_cap_usd)
+        return await self.get_budget()
+
     def set_catalog_service(self, service: ModelCatalogProtocol) -> None:
         """Inject or replace the ``ModelCatalogService`` (used by ``create_app`` DI)."""
         self._catalog_service = service
@@ -1510,6 +1614,11 @@ class CampaignManager:
         openrouter_ok, gemini_ok, x_ok = _unpack_env_status(self._env_status_fn())
         default_provider: ProviderName = DEFAULT_PROVIDER
         default_thinking: ThinkingLevel = DEFAULT_THINKING_LEVEL
+        configured_x_backend = "auto"
+        grok_x_model = DEFAULT_GROK_X_SEARCH_MODEL
+        x_bearer_ok = bool(
+            (os.getenv("PRED17_X_BEARER_TOKEN") or os.getenv("X_BEARER_TOKEN") or "").strip()
+        )
         with suppress(Exception):
             settings_mod = importlib.import_module("pred17ator.settings")
             settings = settings_mod.get_settings()
@@ -1519,6 +1628,24 @@ class CampaignManager:
             raw_think = str(getattr(settings, "thinking_level", DEFAULT_THINKING_LEVEL))
             if raw_think in THINKING_LEVELS:
                 default_thinking = raw_think
+            configured_x_backend = (
+                str(getattr(settings, "x_search_backend", "auto")).strip().lower() or "auto"
+            )
+            grok_x_model = (
+                str(getattr(settings, "grok_x_search_model", DEFAULT_GROK_X_SEARCH_MODEL)).strip()
+                or DEFAULT_GROK_X_SEARCH_MODEL
+            )
+            if str(getattr(settings, "x_bearer_token", "") or "").strip():
+                x_bearer_ok = True
+
+        active_x_backend: XSearchBackendStatus
+        if configured_x_backend == "grok":
+            active_x_backend = "grok" if openrouter_ok else "none"
+        elif configured_x_backend == "x_api":
+            active_x_backend = "x_api" if x_bearer_ok else "none"
+        else:
+            active_x_backend = "grok" if openrouter_ok else ("x_api" if x_bearer_ok else "none")
+
         return HealthResponse(
             status="ok",
             python=platform.python_version(),
@@ -1536,6 +1663,8 @@ class CampaignManager:
             openrouter_configured=openrouter_ok,
             gemini_configured=gemini_ok,
             x_configured=x_ok,
+            x_search_backend=active_x_backend,
+            grok_x_search_model=grok_x_model,
         )
 
     async def list_campaigns(self) -> CampaignListResponse:
@@ -1616,6 +1745,14 @@ class CampaignManager:
             generate_images=req.generate_images,
             generate_video=req.generate_video,
             image_count=req.image_count,
+            image_resolution=req.image_resolution,
+            image_aspect_ratio=req.image_aspect_ratio,
+            image_background=req.image_background,
+            image_output_format=req.image_output_format,
+            image_output_quality=req.image_output_quality,
+            image_style_preset=req.image_style_preset,
+            image_negative_prompt=req.image_negative_prompt,
+            image_seed=req.image_seed,
             budget_cap_usd=min(req.budget_cap_usd, self._global_budget_cap_usd),
             provider=req.provider,
             reasoning_model=reasoning_model,
@@ -1623,8 +1760,16 @@ class CampaignManager:
             video_model=video_model,
             thinking_level=req.thinking_level,
             video_resolution=req.video_resolution,
+            video_aspect_ratio=req.video_aspect_ratio,
             video_duration_s=req.video_duration_s,
+            video_generate_audio=req.video_generate_audio,
+            video_audio_prompt=req.video_audio_prompt,
+            video_fps=req.video_fps,
+            video_camera_motion=req.video_camera_motion,
+            video_negative_prompt=req.video_negative_prompt,
+            video_seed=req.video_seed,
         )
+        self._set_tracker_thread_cap(thread_id, config.budget_cap_usd)
         campaign = CampaignDetail(
             thread_id=thread_id,
             demand=req.demand.strip(),
@@ -1659,6 +1804,104 @@ class CampaignManager:
         self._thinking_node[thread_id] = "guard"
         self._spawn_pipeline_task(thread_id, initial_state)
         return CreateCampaignResponse(thread_id=thread_id, status=campaign.status)
+
+    @staticmethod
+    def _media_config_from_campaign(campaign: CampaignDetail) -> dict[str, object]:
+        """Extract all image and video generation parameters from ``campaign.config``."""
+        cfg = campaign.config
+        return {
+            "image_resolution": cfg.image_resolution,
+            "image_aspect_ratio": cfg.image_aspect_ratio,
+            "image_background": cfg.image_background,
+            "image_output_format": cfg.image_output_format,
+            "image_output_quality": cfg.image_output_quality,
+            "image_style_preset": cfg.image_style_preset,
+            "image_negative_prompt": cfg.image_negative_prompt,
+            "image_seed": cfg.image_seed,
+            "video_resolution": cfg.video_resolution,
+            "video_aspect_ratio": cfg.video_aspect_ratio,
+            "video_duration_s": cfg.video_duration_s,
+            "video_generate_audio": cfg.video_generate_audio,
+            "video_audio_prompt": cfg.video_audio_prompt,
+            "video_fps": cfg.video_fps,
+            "video_camera_motion": cfg.video_camera_motion,
+            "video_negative_prompt": cfg.video_negative_prompt,
+            "video_seed": cfg.video_seed,
+        }
+
+    @staticmethod
+    def _apply_resume_media_overrides(
+        campaign: CampaignDetail,
+        req: ResumeCampaignRequest,
+        overrides: dict[str, object],
+    ) -> bool:
+        """Apply optional image/video parameter overrides from ``ResumeCampaignRequest``."""
+        media_fields = (
+            "generate_images",
+            "generate_video",
+            "image_count",
+            "image_resolution",
+            "image_aspect_ratio",
+            "image_background",
+            "image_output_format",
+            "image_output_quality",
+            "image_style_preset",
+            "image_negative_prompt",
+            "image_seed",
+            "video_resolution",
+            "video_aspect_ratio",
+            "video_duration_s",
+            "video_generate_audio",
+            "video_audio_prompt",
+            "video_fps",
+            "video_camera_motion",
+            "video_negative_prompt",
+            "video_seed",
+        )
+        graph_state_keys = {"generate_images", "generate_video", "image_count"}
+        changed = False
+        for field_name in media_fields:
+            val = getattr(req, field_name)
+            if val is not None:
+                setattr(campaign.config, field_name, val)
+                changed = True
+                if field_name in graph_state_keys:
+                    overrides[field_name] = val
+        return changed
+
+    def _apply_resume_budget_overrides(
+        self,
+        campaign: CampaignDetail,
+        req: ResumeCampaignRequest,
+    ) -> bool:
+        """Apply and persist global & per-thread budget cap overrides before pre-flight."""
+        cap_changed = False
+        if req.global_cap_usd is not None:
+            self._set_tracker_global_cap(req.global_cap_usd)
+            cap_changed = True
+
+        if req.budget_cap_usd is not None:
+            new_cap = float(req.budget_cap_usd)
+            campaign.config.budget_cap_usd = new_cap
+            campaign.cost.cap_usd = new_cap
+            self._set_tracker_thread_cap(campaign.thread_id, new_cap)
+            cap_changed = True
+
+        # If global spend has hit/exceeded the global ceiling and the user raised
+        # budget_cap_usd (or passed global_cap_usd), auto-extend the global cap cleanly
+        # so resuming a campaign is never permanently locked behind historical spend.
+        if req.budget_cap_usd is not None or req.global_cap_usd is not None:
+            global_spend, global_cap = self._global_spend_and_cap()
+            if global_spend >= global_cap - _COST_EPSILON:
+                new_thread_cap = campaign.config.budget_cap_usd
+                needed_global = max(
+                    self._global_budget_cap_usd,
+                    global_cap,
+                    global_spend + max(new_thread_cap - campaign.cost.total_usd, 1.0),
+                )
+                self._set_tracker_global_cap(round(needed_global, 2))
+                cap_changed = True
+        return cap_changed
 
     def _apply_resume_overrides(
         self,
@@ -1711,13 +1954,11 @@ class CampaignManager:
             campaign.config.thinking_level = req.thinking_level
             overrides["thinking_level"] = req.thinking_level
 
-        if req.budget_cap_usd is not None:
-            new_cap = min(req.budget_cap_usd, self._global_budget_cap_usd)
-            campaign.config.budget_cap_usd = new_cap
-            campaign.cost.cap_usd = new_cap
+        media_changed = self._apply_resume_media_overrides(campaign, req, overrides)
+        cap_changed = self._apply_resume_budget_overrides(campaign, req)
 
-        if overrides:
-            # Force graph rebuild with updated provider/model/thinking gateway on same checkpointer.
+        if overrides or media_changed or cap_changed:
+            # Rebuild graph with updated provider/model/thinking/media/cap on same checkpointer.
             self._graphs.pop(campaign.thread_id, None)
         return overrides
 
@@ -1876,29 +2117,38 @@ class CampaignManager:
             raise CampaignConflictError(msg)
 
         prior_status = campaign.status
+        self._refresh_campaign_cost(campaign)
         state_overrides = self._apply_resume_overrides(campaign, resume_req)
 
-        self._refresh_campaign_cost(campaign)
-        try:
-            _check_tracker_budget(self.cost_tracker, thread_id, estimated_usd=0.0)
-        except BudgetExceededError as exc:
-            msg = f"Budget cap exceeded before resume: {exc}"
-            raise CampaignBudgetError(msg) from exc
-        if (
-            prior_status == "capped"
-            and campaign.cost.total_usd >= campaign.config.budget_cap_usd - _COST_EPSILON
-        ):
-            msg = (
-                f"Campaign budget cap (${campaign.config.budget_cap_usd:.2f}) reached "
-                f"(spent ${campaign.cost.total_usd:.4f}); raise budget_cap_usd to resume"
-            )
-            raise CampaignBudgetError(msg)
+        # Ensure any finishing prior pipeline task flushes its SQLite checkpoint cleanly.
+        prev_task = self._tasks.get(thread_id)
+        if prev_task is not None and not prev_task.done():
+            with suppress(asyncio.CancelledError, Exception):
+                await asyncio.wait_for(asyncio.shield(prev_task), timeout=2.0)
 
         graph = await self._get_or_create_graph(campaign)
         config: dict[str, object] = {"configurable": {"thread_id": thread_id}}
         snapshot: object | None = None
         with suppress(Exception):
             snapshot = await graph.aget_state(config)
+
+        # Case A (restoring a waiting topic/review interrupt) incurs $0.00 cost — skip pre-flight!
+        if not self._extract_snapshot_interrupts(snapshot):
+            self._refresh_campaign_cost(campaign)
+            try:
+                _check_tracker_budget(self.cost_tracker, thread_id, estimated_usd=0.0)
+            except BudgetExceededError as exc:
+                msg = f"Budget cap exceeded before resume: {exc}"
+                raise CampaignBudgetError(msg) from exc
+            if (
+                prior_status == "capped"
+                and campaign.cost.total_usd >= campaign.config.budget_cap_usd - _COST_EPSILON
+            ):
+                msg = (
+                    f"Campaign budget cap (${campaign.config.budget_cap_usd:.2f}) reached "
+                    f"(spent ${campaign.cost.total_usd:.4f}); raise budget_cap_usd to resume"
+                )
+                raise CampaignBudgetError(msg)
 
         return await self._resume_from_snapshot(campaign, graph, config, snapshot, state_overrides)
 
@@ -2096,14 +2346,21 @@ class CampaignManager:
         """Generate or regenerate a Nano Banana 3 image or Google Omni 1.2 Flash video asset."""
         await self._ensure_started()
         campaign = self._require_campaign(thread_id)
-        estimate = (
-            _estimate_video_usd(
-                req.resolution or campaign.config.video_resolution,
-                req.duration_s or campaign.config.video_duration_s,
+        if req.kind == "video":
+            vid_res = req.video_resolution or req.resolution or campaign.config.video_resolution
+            vid_dur = (
+                req.video_duration_s
+                if req.video_duration_s is not None
+                else (
+                    req.duration_s
+                    if req.duration_s is not None
+                    else campaign.config.video_duration_s
+                )
             )
-            if req.kind == "video"
-            else _DEFAULT_IMAGE_ESTIMATE_USD
-        )
+            estimate = _estimate_video_usd(vid_res, vid_dur)
+        else:
+            img_res = req.image_resolution or req.resolution or campaign.config.image_resolution
+            estimate = _IMAGE_RESOLUTION_ESTIMATE_USD.get(img_res, _DEFAULT_IMAGE_ESTIMATE_USD)
         try:
             _check_tracker_budget(self.cost_tracker, thread_id, estimated_usd=estimate)
         except BudgetExceededError as exc:
@@ -2168,6 +2425,47 @@ class CampaignManager:
         asset: MediaAssetItem,
     ) -> MediaAssetItem:
         """Replace an existing campaign media item by ``asset_id`` or append a new one."""
+        req_style = req.style or req.style_preset or req.image_style_preset or asset.style
+        req_ratio = (
+            (req.image_aspect_ratio if req.kind == "image" else req.video_aspect_ratio)
+            or (req.aspect_ratio if "aspect_ratio" in req.model_fields_set else None)
+            or asset.aspect_ratio
+            or req.aspect_ratio
+        )
+        req_res = (
+            (req.image_resolution if req.kind == "image" else req.video_resolution)
+            or req.resolution
+            or asset.resolution
+        )
+        req_fmt = req.image_output_format or req.output_format or asset.output_format
+        req_fps = req.video_fps or req.fps or asset.fps
+        req_audio = (
+            asset.has_audio
+            if asset.has_audio is not None
+            else (
+                req.video_generate_audio
+                if req.video_generate_audio is not None
+                else req.generate_audio
+            )
+        )
+        req_seed = (
+            asset.seed
+            if asset.seed is not None
+            else (
+                (req.image_seed if req.kind == "image" else req.video_seed)
+                if (req.image_seed if req.kind == "image" else req.video_seed) is not None
+                else req.seed
+            )
+        )
+        meta_updates: dict[str, object] = {
+            "style": req_style,
+            "aspect_ratio": req_ratio,
+            "resolution": req_res,
+            "output_format": req_fmt,
+            "fps": req_fps,
+            "has_audio": req_audio,
+            "seed": req_seed,
+        }
         if req.asset_id is not None:
             for idx, existing in enumerate(campaign.media):
                 if existing.asset_id == req.asset_id:
@@ -2180,8 +2478,7 @@ class CampaignManager:
                         update={
                             "asset_id": req.asset_id,
                             "attached_tweet_index": target_tweet,
-                            "style": req.style or asset.style,
-                            "aspect_ratio": req.aspect_ratio or asset.aspect_ratio,
+                            **meta_updates,
                         }
                     )
                     campaign.media[idx] = updated
@@ -2194,8 +2491,7 @@ class CampaignManager:
                     if req.attached_tweet_index is not None
                     else asset.attached_tweet_index
                 ),
-                "style": req.style or asset.style,
-                "aspect_ratio": req.aspect_ratio or asset.aspect_ratio,
+                **meta_updates,
             }
         )
         campaign.media.append(appended)
@@ -2640,15 +2936,19 @@ class CampaignManager:
                 graph = await self._get_or_create_graph(campaign)
                 config: dict[str, object] = {"configurable": {"thread_id": thread_id}}
                 interrupted = False
+                pending_interrupt_chunk: object | None = None
 
                 async for chunk in graph.astream(graph_input, config=config, stream_mode="updates"):
                     if "__interrupt__" in chunk:
-                        interrupted = self._handle_interrupt_chunk(campaign, chunk["__interrupt__"])
-                        await self._persist_campaign(campaign)
+                        pending_interrupt_chunk = chunk["__interrupt__"]
                         continue
 
                     for node_name, delta in chunk.items():
                         await self._process_node_chunk(campaign, str(node_name), delta)
+
+                # Expose waiting interrupt status only after astream() finishes flushing SQLite.
+                if pending_interrupt_chunk is not None:
+                    interrupted = self._handle_interrupt_chunk(campaign, pending_interrupt_chunk)
 
                 # Double-check LangGraph snapshot for interrupts if stream finished cleanly.
                 if not interrupted:
@@ -3077,7 +3377,7 @@ class CampaignManager:
         memory = ChromaStore()
         tools = ToolRegistry()
         with suppress(Exception):
-            tools.register(XSearchTool())
+            tools.register(self._build_x_search_tool(XSearchTool, campaign.thread_id))  # type: ignore[arg-type]
         self._register_media_tools(tools, campaign)
 
         cfg = get_config("models")
@@ -3148,9 +3448,36 @@ class CampaignManager:
             prompt_loader=prompt_loader,
             models_config=models_config,
             intr_mod=intr_mod,
+            media_config=self._media_config_from_campaign(campaign),
         )
         compiled = build_graph(**build_kwargs)  # type: ignore[arg-type]
         return cast("CompiledGraphProtocol", compiled)
+
+    def _build_x_search_tool(self, tool_cls: type[object], thread_id: str) -> object:
+        """Construct ``XSearchTool`` wired with Grok 4.7 settings and shared CostTracker."""
+        x_backend = "auto"
+        grok_model = DEFAULT_GROK_X_SEARCH_MODEL
+        with suppress(Exception):
+            settings_mod = importlib.import_module("pred17ator.settings")
+            settings = settings_mod.get_settings()
+            x_backend = str(getattr(settings, "x_search_backend", "auto") or "auto")
+            grok_model = (
+                str(getattr(settings, "grok_x_search_model", DEFAULT_GROK_X_SEARCH_MODEL) or "")
+                or DEFAULT_GROK_X_SEARCH_MODEL
+            )
+        params = inspect.signature(tool_cls.__init__).parameters
+        kwargs: dict[str, object] = {}
+        if "cost_tracker" in params:
+            kwargs["cost_tracker"] = self.cost_tracker
+        if "thread_id" in params:
+            kwargs["thread_id"] = thread_id
+        if "backend" in params:
+            kwargs["backend"] = x_backend
+        if "grok_model" in params:
+            kwargs["grok_model"] = grok_model
+        if "openrouter_api_key" in params:
+            kwargs["openrouter_api_key"] = _resolve_openrouter_key()
+        return tool_cls(**kwargs)
 
     def _build_supervisor(
         self,
@@ -3159,13 +3486,15 @@ class CampaignManager:
         models_config: object,
         campaign: CampaignDetail,
     ) -> object:
-        """Construct the Supervisor with shared CostTracker & thread_id when supported."""
+        """Construct the Supervisor with shared CostTracker, thread_id & campaign cap."""
         sup_kwargs: dict[str, object] = {"rule_engine": rule_engine, "gateway": None}
         sup_params = inspect.signature(supervisor_cls.__init__).parameters
         if "cost_tracker" in sup_params:
             sup_kwargs["cost_tracker"] = self.cost_tracker
         if "thread_id" in sup_params:
             sup_kwargs["thread_id"] = campaign.thread_id
+        if "cost_cap_usd" in sup_params:
+            sup_kwargs["cost_cap_usd"] = campaign.config.budget_cap_usd
         if "models_config" in sup_params:
             sup_kwargs["models_config"] = models_config
         return supervisor_cls(**sup_kwargs)
@@ -3182,6 +3511,7 @@ class CampaignManager:
         prompt_loader: object,
         models_config: object,
         intr_mod: object,
+        media_config: dict[str, object] | None = None,
     ) -> None:
         """Wire Wave-2 visual, safety, and topic_checkpoint nodes when accepted by build_graph."""
         from pred17ator.agents.safety import SafetyAgent  # noqa: PLC0415
@@ -3189,14 +3519,20 @@ class CampaignManager:
 
         build_params = inspect.signature(build_graph).parameters  # type: ignore[arg-type]
         if "visual_artist" in build_params:
-            build_kwargs["visual_artist"] = VisualArtist(
-                gateway=gateway,  # type: ignore[arg-type]
-                memory_store=memory,  # type: ignore[arg-type]
-                tool_registry=tools,  # type: ignore[arg-type]
-                prompt_loader=prompt_loader,  # type: ignore[arg-type]
-                injection_guard=guard,  # type: ignore[arg-type]
-                models_config=models_config,  # type: ignore[arg-type]
-            )
+            va_kwargs: dict[str, object] = {
+                "gateway": gateway,
+                "memory_store": memory,
+                "tool_registry": tools,
+                "prompt_loader": prompt_loader,
+                "injection_guard": guard,
+                "models_config": models_config,
+            }
+            if (
+                media_config is not None
+                and "media_config" in inspect.signature(VisualArtist.__init__).parameters
+            ):
+                va_kwargs["media_config"] = media_config
+            build_kwargs["visual_artist"] = VisualArtist(**va_kwargs)  # type: ignore[arg-type]
         if "safety" in build_params or "safety_agent" in build_params:
             safety_key = "safety" if "safety" in build_params else "safety_agent"
             build_kwargs[safety_key] = SafetyAgent(
@@ -3418,9 +3754,36 @@ class CampaignManager:
     ) -> MediaAssetItem:
         """Invoke ``OpenRouterImageAdapter`` or ``GeminiImageAdapter`` (Nano Banana 3)."""
         thread_id = campaign.thread_id
+        cfg = campaign.config
         provider = req.provider or campaign.provider
         _, def_image, _ = default_models_for_provider(provider)
         model_id = (req.model or req.image_model or "").strip() or campaign.image_model or def_image
+        aspect_ratio = (
+            req.image_aspect_ratio
+            or (req.aspect_ratio if "aspect_ratio" in req.model_fields_set else None)
+            or cfg.image_aspect_ratio
+        )
+        resolution = req.image_resolution or req.resolution or cfg.image_resolution
+        background = req.image_background or req.background or cfg.image_background
+        output_format = req.image_output_format or req.output_format or cfg.image_output_format
+        output_quality = (
+            req.image_output_quality
+            if req.image_output_quality is not None
+            else (
+                req.output_quality if req.output_quality is not None else cfg.image_output_quality
+            )
+        )
+        style_preset = (
+            req.image_style_preset or req.style_preset or req.style or cfg.image_style_preset
+        )
+        negative_prompt = (
+            req.image_negative_prompt or req.negative_prompt or cfg.image_negative_prompt
+        )
+        seed = (
+            req.image_seed
+            if req.image_seed is not None
+            else (req.seed if req.seed is not None else cfg.image_seed)
+        )
         mod_name, cls_name = (
             ("pred17ator.tools.images.gemini_image", "GeminiImageAdapter")
             if provider == "gemini"
@@ -3439,13 +3802,23 @@ class CampaignManager:
         with activity_scope(self._make_activity_callback(campaign), node="visual"):
             if callable(gen_fn):
                 gen_params = inspect.signature(gen_fn).parameters
-                gen_kwargs: dict[str, object] = {"prompt": prompt}
-                if "aspect_ratio" in gen_params:
-                    gen_kwargs["aspect_ratio"] = req.aspect_ratio
-                if "style_keywords" in gen_params and req.style:
-                    gen_kwargs["style_keywords"] = [req.style]
-                if "thread_id" in gen_params:
-                    gen_kwargs["thread_id"] = thread_id
+                optional_kwargs: tuple[tuple[str, object], ...] = (
+                    ("aspect_ratio", aspect_ratio),
+                    ("resolution", resolution),
+                    ("background", background),
+                    ("output_format", output_format),
+                    ("output_quality", output_quality),
+                    ("style_preset", style_preset if not req.style else None),
+                    ("negative_prompt", negative_prompt),
+                    ("seed", seed),
+                    ("thread_id", thread_id),
+                )
+                gen_kwargs: dict[str, object] = {
+                    "prompt": prompt,
+                    **{k: v for k, v in optional_kwargs if k in gen_params},
+                }
+                if "style_keywords" in gen_params and style_preset:
+                    gen_kwargs["style_keywords"] = [style_preset]
                 asset_obj = await cast("Awaitable[object]", gen_fn(**gen_kwargs))
             else:
                 from pred17ator.models.tools import ImageGenInput  # noqa: PLC0415
@@ -3454,8 +3827,15 @@ class CampaignManager:
                     {
                         "prompt": prompt,
                         "kind": "image",
-                        "aspect_ratio": req.aspect_ratio,
-                        "style_keywords": [req.style] if req.style else [],
+                        "aspect_ratio": aspect_ratio,
+                        "resolution": resolution,
+                        "background": background,
+                        "output_format": output_format,
+                        "output_quality": output_quality,
+                        "style_preset": style_preset if not req.style else None,
+                        "negative_prompt": negative_prompt,
+                        "seed": seed,
+                        "style_keywords": [style_preset] if style_preset else [],
                     }
                 )
                 call_adapter = cast("Callable[..., Awaitable[object]]", adapter)
@@ -3481,14 +3861,46 @@ class CampaignManager:
     ) -> MediaAssetItem:
         """Invoke ``OpenRouterVideoAdapter`` or ``GeminiVideoAdapter`` (Omni 1.2 Flash)."""
         thread_id = campaign.thread_id
+        cfg = campaign.config
         provider = req.provider or campaign.provider
         _, _, def_video = default_models_for_provider(provider)
         model_id = (req.model or req.video_model or "").strip() or campaign.video_model or def_video
-        resolution = req.resolution or campaign.config.video_resolution
+        resolution = req.video_resolution or req.resolution or cfg.video_resolution
+        aspect_ratio = (
+            req.video_aspect_ratio
+            or (req.aspect_ratio if "aspect_ratio" in req.model_fields_set else None)
+            or cfg.video_aspect_ratio
+        )
         duration_s = (
-            req.duration_s
-            if req.duration_s is not None
-            else (campaign.config.video_duration_s or DEFAULT_VIDEO_DURATION_S)
+            req.video_duration_s
+            if req.video_duration_s is not None
+            else (
+                req.duration_s
+                if req.duration_s is not None
+                else (cfg.video_duration_s or DEFAULT_VIDEO_DURATION_S)
+            )
+        )
+        generate_audio = (
+            req.video_generate_audio
+            if req.video_generate_audio is not None
+            else (
+                req.generate_audio if req.generate_audio is not None else cfg.video_generate_audio
+            )
+        )
+        audio_prompt = req.video_audio_prompt or req.audio_prompt or cfg.video_audio_prompt
+        fps = (
+            req.video_fps
+            if req.video_fps is not None
+            else (req.fps if req.fps is not None else cfg.video_fps)
+        )
+        camera_motion = req.video_camera_motion or req.camera_motion or cfg.video_camera_motion
+        negative_prompt = (
+            req.video_negative_prompt or req.negative_prompt or cfg.video_negative_prompt
+        )
+        seed = (
+            req.video_seed
+            if req.video_seed is not None
+            else (req.seed if req.seed is not None else cfg.video_seed)
         )
         mod_name, cls_name = (
             ("pred17ator.tools.videos.gemini_video", "GeminiVideoAdapter")
@@ -3508,18 +3920,22 @@ class CampaignManager:
         with activity_scope(self._make_activity_callback(campaign), node="visual"):
             if callable(gen_fn):
                 gen_params = inspect.signature(gen_fn).parameters
+                optional_kwargs: tuple[tuple[str, object], ...] = (
+                    ("duration_s", duration_s),
+                    ("resolution", resolution),
+                    ("aspect_ratio", aspect_ratio),
+                    ("generate_audio", generate_audio),
+                    ("audio_prompt", audio_prompt),
+                    ("fps", fps),
+                    ("camera_motion", camera_motion),
+                    ("negative_prompt", negative_prompt),
+                    ("seed", seed),
+                    ("person_generation", req.person_generation),
+                    ("thread_id", thread_id),
+                )
                 gen_kwargs: dict[str, object] = {
                     "prompt": prompt,
-                    **{
-                        k: v
-                        for k, v in (
-                            ("duration_s", duration_s),
-                            ("resolution", resolution),
-                            ("aspect_ratio", req.aspect_ratio),
-                            ("thread_id", thread_id),
-                        )
-                        if k in gen_params
-                    },
+                    **{k: v for k, v in optional_kwargs if k in gen_params},
                 }
                 if "style_keywords" in gen_params and req.style:
                     gen_kwargs["style_keywords"] = [req.style]
@@ -3531,9 +3947,16 @@ class CampaignManager:
                     {
                         "prompt": prompt,
                         "kind": "video",
-                        "aspect_ratio": req.aspect_ratio,
+                        "aspect_ratio": aspect_ratio,
                         "duration_s": float(duration_s),
                         "resolution": resolution,
+                        "generate_audio": generate_audio,
+                        "audio_prompt": audio_prompt,
+                        "fps": fps,
+                        "camera_motion": camera_motion,
+                        "negative_prompt": negative_prompt,
+                        "seed": seed,
+                        "person_generation": req.person_generation,
                         "style_keywords": [req.style] if req.style else [],
                     }
                 )

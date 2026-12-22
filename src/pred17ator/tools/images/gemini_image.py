@@ -35,7 +35,10 @@ from pred17ator.models.errors import (
 from pred17ator.models.tools import ImageGenInput, ImageGenOutput, ToolEnvelope
 from pred17ator.models.visual import VisualAsset
 from pred17ator.tools.images.openrouter_image import (
+    _MAX_REFERENCE_IMAGES,
     _RESOLUTION_ESTIMATE_USD,
+    _compose_image_prompt,
+    _detect_image_mime,
     _inspect_and_save_image,
 )
 
@@ -46,7 +49,7 @@ DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 _DEFAULT_OUTPUT_DIR = Path("drafts/images")
 _HTTP_4XX_MIN = 400
 _HTTP_5XX_MIN = 500
-_VALID_RESOLUTIONS = frozenset({"1K", "2K", "4K", "8K"})
+_VALID_RESOLUTIONS = frozenset({"512", "1K", "2K", "4K", "8K"})
 
 # Nano Banana 3 verified per-token pricing: $1.50/1M input, $30.00/1M image output.
 _NB3_INPUT_PER_TOKEN = 1.50 / 1_000_000.0
@@ -75,6 +78,46 @@ def _estimate_cost_from_usage(data: dict[str, Any], fallback_usd: float) -> floa
         est = prompt_toks * _NB3_INPUT_PER_TOKEN + cand_toks * _NB3_OUTPUT_PER_TOKEN
         return round(max(est, 0.0001), 6)
     return fallback_usd
+
+
+def _build_reference_inline_parts(reference_image_uris: list[str]) -> list[dict[str, Any]]:
+    """Load local reference images or data URIs as Gemini ``inlineData`` parts."""
+    parts: list[dict[str, Any]] = []
+    for raw_uri in list(reference_image_uris)[:_MAX_REFERENCE_IMAGES]:
+        cleaned = raw_uri.strip()
+        if not cleaned:
+            continue
+        if cleaned.startswith("data:") and "," in cleaned:
+            header, b64_payload = cleaned.split(",", 1)
+            mime = header.removeprefix("data:").split(";", 1)[0].strip() or "image/png"
+            if b64_payload.strip():
+                parts.append({"inlineData": {"mimeType": mime, "data": b64_payload.strip()}})
+            continue
+        if cleaned.startswith(("http://", "https://")):
+            continue
+        local_path = Path(cleaned.removeprefix("file://"))
+        if not local_path.is_file():
+            continue
+        try:
+            raw_bytes = local_path.read_bytes()
+            ref_mime = _detect_image_mime(raw_bytes)
+        except Exception as exc:
+            logger.debug("gemini_image_reference_skipped", uri=cleaned, error=str(exc))
+            continue
+        parts.append(
+            {
+                "inlineData": {
+                    "mimeType": ref_mime,
+                    "data": base64.b64encode(raw_bytes).decode("ascii"),
+                }
+            }
+        )
+    return parts
+
+
+def _gemini_supports_background(model: str) -> bool:
+    """Only Nano Banana 3 supports ``imageConfig.background`` on Direct Gemini API."""
+    return "nano-banana-3" in model.lower()
 
 
 def _extract_inline_image_bytes(resp_json: dict[str, Any]) -> bytes:
@@ -199,8 +242,14 @@ class GeminiImageAdapter:
         *,
         aspect_ratio: str = "16:9",
         resolution: str = "1K",
+        background: str | None = None,
+        output_format: str | None = None,
+        output_quality: int = 92,
+        style_preset: str | None = None,
+        negative_prompt: str | None = None,
+        seed: int | None = None,  # noqa: ARG002
         style_keywords: list[str] | None = None,
-        reference_image_uris: list[str] | None = None,  # noqa: ARG002
+        reference_image_uris: list[str] | None = None,
         thread_id: str | None = None,
     ) -> VisualAsset:
         """Generate a raster image via Direct Gemini API and persist to disk."""
@@ -212,21 +261,35 @@ class GeminiImageAdapter:
         self._check_preflight_budget(tid, estimated_usd)
         api_key = self._resolve_api_key()
 
+        effective_prompt = _compose_image_prompt(
+            prompt,
+            style_preset=style_preset,
+            negative_prompt=negative_prompt,
+        )
+        parts: list[dict[str, Any]] = []
+        if reference_image_uris:
+            ref_parts = await asyncio.to_thread(_build_reference_inline_parts, reference_image_uris)
+            parts.extend(ref_parts)
+        parts.append({"text": effective_prompt})
+
+        image_config: dict[str, Any] = {
+            "aspectRatio": aspect_ratio,
+            "imageSize": norm_res,
+        }
+        if background is not None and _gemini_supports_background(self._model):
+            image_config["background"] = background
+
         # Nano Banana 3 forbids temperature/topP/topK/seed/maxOutputTokens.
         body: dict[str, Any] = {
             "contents": [
                 {
                     "role": "user",
-                    "parts": [{"text": prompt}],
+                    "parts": parts,
                 }
             ],
             "generationConfig": {
                 "responseModalities": ["TEXT", "IMAGE"],
-                "imageConfig": {
-                    "aspectRatio": aspect_ratio,
-                    "imageSize": norm_res,
-                    "background": "opaque",
-                },
+                "imageConfig": image_config,
             },
         }
         headers = {
@@ -279,10 +342,13 @@ class GeminiImageAdapter:
             raw_bytes,
             self._output_dir,
             str(asset_id),
+            output_format=output_format,
+            output_quality=output_quality,
         )
 
         self._record_cost(tid, cost_usd, latency_ms)
 
+        out_fmt = mime.split("/", 1)[-1]
         emit_activity(
             "tool_result",
             f"Generated image ({width}x{height})",
@@ -293,6 +359,7 @@ class GeminiImageAdapter:
                 "width_px": width,
                 "height_px": height,
                 "mime_type": mime,
+                "output_format": out_fmt,
                 "cost_usd": cost_usd,
                 "latency_ms": latency_ms,
             },
@@ -322,6 +389,9 @@ class GeminiImageAdapter:
             clip_similarity=1.0,
             provider=f"gemini/{self._model}",
             cost_usd=cost_usd,
+            resolution=norm_res,
+            aspect_ratio=aspect_ratio,
+            output_format=out_fmt,
         )
 
     async def __call__(
@@ -338,6 +408,12 @@ class GeminiImageAdapter:
                 payload.prompt,
                 aspect_ratio=payload.aspect_ratio,
                 resolution=payload.resolution,
+                background=payload.background,
+                output_format=payload.output_format,
+                output_quality=payload.output_quality,
+                style_preset=payload.style_preset,
+                negative_prompt=payload.negative_prompt,
+                seed=payload.seed,
                 style_keywords=payload.style_keywords,
                 reference_image_uris=payload.reference_image_uris,
                 thread_id=tid,

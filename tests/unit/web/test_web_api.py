@@ -2226,14 +2226,15 @@ def test_universal_resume_case_c_restart_overrides_and_guards(tmp_path: Any) -> 
         _wait_for_status(client, tid, {"failed"})
 
         # Simulate per-campaign cap hit ($0.05 spent on $0.05 campaign cap, $5.00 global cap)
-        _record_tracker_call(
-            tracker,
-            thread_id=tid,
-            agent="writer",
-            cost_usd=0.05,
-            model=DEFAULT_REASONING_MODEL,
-            modality="text",
-        )
+        with pytest.raises(BudgetExceededError):
+            _record_tracker_call(
+                tracker,
+                thread_id=tid,
+                agent="writer",
+                cost_usd=0.05,
+                model=DEFAULT_REASONING_MODEL,
+                modality="text",
+            )
         mgr_c._campaigns[tid].status = "capped"
 
         # Resuming without raising budget_cap_usd is blocked (402)
@@ -2385,3 +2386,290 @@ def test_live_activity_thinking_ws_stream_and_persistence(tmp_path: Any) -> None
         assert restored["x_search_degraded"] is True
         assert len(restored["activity_log"]) >= 4
         assert restored["last_completed_node"] == "scout"
+
+
+# ---------------------------------------------------------------------------
+# 14. D10/D11 Global Cap Endpoint, Global-Cap Resume, Case A $0 Restore,
+#     Granular Media Parameter Forwarding & Grok 4.7 Health Status
+# ---------------------------------------------------------------------------
+
+
+def test_patch_budget_cap_persists_and_global_cap_resume_succeeds(tmp_path: Any) -> None:
+    """Verify PATCH /api/budget/cap, D10/D11 global-cap resume, and Case A $0 restore."""
+    db_cost = tmp_path / "d10_cost.sqlite"
+    db_camp = tmp_path / "d10_campaigns.sqlite"
+    db_cp = tmp_path / "d10_checkpoints.sqlite"
+    drafts_dir = tmp_path / "d10_drafts"
+    (drafts_dir / "images").mkdir(parents=True, exist_ok=True)
+    (drafts_dir / "videos").mkdir(parents=True, exist_ok=True)
+
+    tracker = CostTracker(
+        config=CostConfig(
+            per_run_cap_usd=5.0,
+            warn_pct=0.80,
+            expected_per_run_min_usd=0.05,
+            expected_per_run_max_usd=5.0,
+        ),
+        db_path=db_cost,
+        global_cap_usd=5.0,
+    )
+
+    def _d10_graph_factory(tid: str, cfg: CampaignConfig, cp: Any) -> Any:
+        if "Globally capped" not in tid and not cfg.pause_for_topic:
+            # 2-node mid-pipeline graph that blows past $5.00 global cap on node 2
+            async def step1(_s: _FakeGraphState) -> dict[str, Any]:
+                return {"topic_proposal": {"title": "Cap test", "angle": "Mid-run cap"}}
+
+            async def step2(_s: _FakeGraphState) -> dict[str, Any]:
+                if tracker.get_global_spend() < 5.0:
+                    _record_tracker_call(
+                        tracker,
+                        thread_id="historical_camp",
+                        agent="writer",
+                        cost_usd=5.26,
+                        model=DEFAULT_REASONING_MODEL,
+                        modality="text",
+                    )
+                return {
+                    "current_draft": {
+                        "draft_markdown": "Recovered after cap raise",
+                        "x_thread": {"thread_posts": ["Recovered after global cap raise! #AI"]},
+                    },
+                    "safety_report": {"passed": True, "risk_score": 0.01, "flags": []},
+                }
+
+            sg: Any = StateGraph(_FakeGraphState)
+            sg.add_node("scout", step1)
+            sg.add_node("writer", step2)
+            sg.set_entry_point("scout")
+            sg.add_edge("scout", "writer")
+            sg.add_edge("writer", END)
+            return sg.compile(checkpointer=cp)
+        return _build_fake_langgraph(
+            tid, cfg, cp, cost_tracker=tracker, drafts_dir_images=drafts_dir / "images"
+        )
+
+    mgr = CampaignManager(
+        campaigns_db_path=db_camp,
+        checkpoints_db_path=db_cp,
+        cost_ledger_db_path=db_cost,
+        drafts_dir=drafts_dir,
+        global_budget_cap_usd=5.0,
+        cost_tracker=tracker,
+        graph_factory=_d10_graph_factory,
+        env_status_fn=lambda: (True, True, False),
+    )
+
+    with TestClient(create_app(manager=mgr)) as client:
+        # 1. Health reports Grok 4.7 Live X search backend
+        health = client.get("/api/health").json()
+        assert health["x_search_backend"] == "grok"
+        assert health["grok_x_search_model"] == "x-ai/grok-4.7"
+
+        # 2. Launch a campaign that pauses at topic_checkpoint (Case A test)
+        tid_case_a = client.post(
+            "/api/campaigns",
+            json={"demand": "Case A interrupt under global cap", "pause_for_topic": True},
+        ).json()["thread_id"]
+        _wait_for_status(client, tid_case_a, {"awaiting_topic"})
+
+        # 3. Launch a second campaign that hits global cap mid-pipeline (Case B -> capped!)
+        tid_capped = client.post(
+            "/api/campaigns",
+            json={"demand": "Globally capped campaign", "pause_for_topic": False},
+        ).json()["thread_id"]
+        _wait_for_status(client, tid_capped, {"capped"})
+        mgr._campaigns[tid_case_a].status = "interrupted"
+
+        # Case A (waiting interrupt restore) costs $0 -> MUST succeed even when globally capped!
+        res_a = client.post(f"/api/campaigns/{tid_case_a}/resume", json={})
+        assert res_a.status_code == 200
+        assert res_a.json()["status"] == "awaiting_topic"
+
+        # Resuming mid-pipeline capped campaign WITHOUT raising cap still returns 402
+        assert client.post(f"/api/campaigns/{tid_capped}/resume", json={}).status_code == 402
+
+        # Raising budget_cap_usd auto-extends global cap and succeeds (200 OK!)
+        res_auto = client.post(
+            f"/api/campaigns/{tid_capped}/resume",
+            json={"budget_cap_usd": 8.0},
+        )
+        assert res_auto.status_code == 200
+        assert res_auto.json()["config"]["budget_cap_usd"] == 8.0
+        done_capped = _wait_for_status(client, tid_capped, {"awaiting_review"})
+        assert "Recovered after global cap raise" in done_capped["x_thread"]["posts"][0]
+
+        budget_after_auto = client.get("/api/budget").json()
+        assert budget_after_auto["global_cap_usd"] > budget_after_auto["global_spend_usd"]
+
+        # PATCH /api/budget/cap raises and persists cap cleanly
+        patch_resp = client.patch("/api/budget/cap", json={"global_cap_usd": 25.0})
+        assert patch_resp.status_code == 200
+        assert patch_resp.json()["global_cap_usd"] == 25.0
+
+        # Invalid cap rejected with 422
+        assert client.patch("/api/budget/cap", json={"global_cap_usd": 0.0}).status_code == 422
+        assert client.patch("/api/budget/cap", json={"global_cap_usd": 999.0}).status_code == 422
+
+    # Persisted $25.00 global cap survives full restart!
+    mgr_restarted = CampaignManager(
+        campaigns_db_path=db_camp,
+        checkpoints_db_path=db_cp,
+        cost_ledger_db_path=db_cost,
+        drafts_dir=drafts_dir,
+        global_budget_cap_usd=5.0,
+        env_status_fn=lambda: (True, True, False),
+    )
+    with TestClient(create_app(manager=mgr_restarted)) as client2:
+        assert client2.get("/api/budget").json()["global_cap_usd"] == 25.0
+
+
+def test_create_app_honors_settings_global_cost_cap_usd(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify create_app() wires Settings.global_cost_cap_usd instead of hard-locking $5.00."""
+    from pred17ator.settings import get_settings
+
+    monkeypatch.setenv("PRED17_GLOBAL_COST_CAP_USD", "18.5")
+    get_settings.cache_clear()
+    try:
+        app = create_app()
+        assert app.state.campaign_manager._global_budget_cap_usd == pytest.approx(18.5)
+    finally:
+        monkeypatch.delenv("PRED17_GLOBAL_COST_CAP_USD", raising=False)
+        get_settings.cache_clear()
+
+
+def test_granular_media_parameters_create_resume_and_regenerate(tmp_path: Any) -> None:
+    """Verify all granular image & video parameters persist and forward end-to-end."""
+    captured_reqs: list[RegenerateMediaRequest] = []
+    mgr = _make_manager(tmp_path / "media_params")
+    orig_img = mgr._image_generator
+    orig_vid = mgr._video_generator
+    assert orig_img is not None and orig_vid is not None
+
+    async def _rec_img(req: RegenerateMediaRequest, tid: str, ddir: Any) -> MediaAssetItem:
+        captured_reqs.append(req)
+        return await orig_img(req, tid, ddir)
+
+    async def _rec_vid(req: RegenerateMediaRequest, tid: str, ddir: Any) -> MediaAssetItem:
+        captured_reqs.append(req)
+        return await orig_vid(req, tid, ddir)
+
+    mgr._image_generator = _rec_img
+    mgr._video_generator = _rec_vid
+
+    with TestClient(create_app(manager=mgr)) as client:
+        create_resp = client.post(
+            "/api/campaigns",
+            json={
+                "demand": "Granular media parameter check",
+                "pause_for_topic": False,
+                "generate_images": True,
+                "generate_video": True,
+                "image_count": 3,
+                "image_resolution": "2K",
+                "image_aspect_ratio": "4:5",
+                "image_background": "transparent",
+                "image_output_format": "webp",
+                "image_output_quality": 85,
+                "image_style_preset": "cinematic",
+                "image_negative_prompt": "watermark",
+                "image_seed": 42,
+                "video_resolution": "1080p",
+                "video_aspect_ratio": "9:16",
+                "video_duration_s": 8,
+                "video_generate_audio": False,
+                "video_audio_prompt": "Synth pulse",
+                "video_fps": 30,
+                "video_camera_motion": "dolly_in",
+                "video_negative_prompt": "shaky",
+                "video_seed": 99,
+            },
+        )
+        assert create_resp.status_code == 201
+        tid = create_resp.json()["thread_id"]
+        detail = _wait_for_status(client, tid, {"awaiting_review"})
+        cfg = detail["config"]
+        expected_cfg = {
+            "image_count": 3,
+            "image_resolution": "2K",
+            "image_aspect_ratio": "4:5",
+            "image_background": "transparent",
+            "image_output_format": "webp",
+            "image_output_quality": 85,
+            "image_style_preset": "cinematic",
+            "image_negative_prompt": "watermark",
+            "image_seed": 42,
+            "video_resolution": "1080p",
+            "video_aspect_ratio": "9:16",
+            "video_duration_s": 8,
+            "video_generate_audio": False,
+            "video_audio_prompt": "Synth pulse",
+            "video_fps": 30,
+            "video_camera_motion": "dolly_in",
+            "video_negative_prompt": "shaky",
+            "video_seed": 99,
+        }
+        for key, expected_val in expected_cfg.items():
+            assert cfg[key] == expected_val
+
+        # Regenerate image with prefixed Studio contract fields (zero 422!)
+        r_img = client.post(
+            f"/api/campaigns/{tid}/media/regenerate",
+            json={
+                "kind": "image",
+                "prompt": "Obsidian gold hero",
+                "image_resolution": "4K",
+                "image_aspect_ratio": "21:9",
+                "image_background": "transparent",
+                "image_output_format": "webp",
+                "image_output_quality": 90,
+                "image_style_preset": "cyber_noir",
+                "image_negative_prompt": "text",
+            },
+        )
+        assert r_img.status_code == 200
+        assert captured_reqs[-1].image_resolution == "4K"
+        assert captured_reqs[-1].image_aspect_ratio == "21:9"
+        assert captured_reqs[-1].image_output_format == "webp"
+        assert r_img.json()["asset"]["resolution"] == "4K"
+        assert r_img.json()["asset"]["aspect_ratio"] == "21:9"
+        assert r_img.json()["asset"]["output_format"] == "webp"
+
+        # Regenerate video with prefixed Studio contract fields
+        r_vid = client.post(
+            f"/api/campaigns/{tid}/media/regenerate",
+            json={
+                "kind": "video",
+                "prompt": "Dynamic launch teaser",
+                "video_resolution": "1080p",
+                "video_aspect_ratio": "9:16",
+                "video_duration_s": 10,
+                "video_generate_audio": True,
+                "video_audio_prompt": "Ambient orchestral rise",
+                "video_fps": 60,
+                "video_camera_motion": "orbit",
+                "video_negative_prompt": "flicker",
+                "video_seed": 77,
+            },
+        )
+        assert r_vid.status_code == 200
+        assert captured_reqs[-1].video_fps == 60
+        assert captured_reqs[-1].video_camera_motion == "orbit"
+        assert captured_reqs[-1].video_audio_prompt == "Ambient orchestral rise"
+        assert r_vid.json()["asset"]["fps"] == 60
+        assert r_vid.json()["asset"]["has_audio"] is True
+
+        # Resume accepts media overrides cleanly
+        mgr._campaigns[tid].status = "failed"
+        res_override = client.post(
+            f"/api/campaigns/{tid}/resume",
+            json={
+                "image_resolution": "4K",
+                "video_duration_s": 12,
+                "video_fps": 60,
+            },
+        )
+        assert res_override.status_code == 200
+        assert res_override.json()["config"]["image_resolution"] == "4K"
+        assert res_override.json()["config"]["video_duration_s"] == 12
+        assert res_override.json()["config"]["video_fps"] == 60

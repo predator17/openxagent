@@ -16,6 +16,7 @@ All interactions go through genuine browser actions via :class:`HumanActor`:
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from io import BytesIO
@@ -154,8 +155,20 @@ class _FakeModelCatalogService:
                         provider="gemini",
                         modality="image",
                         pricing_summary="~$0.025 / 1K image",
-                        supported_resolutions=["1K", "2K", "4K"],
-                        supported_aspect_ratios=["16:9", "1:1", "9:16"],
+                        supported_resolutions=["1K", "2K", "4K", "8K"],
+                        supported_aspect_ratios=[
+                            "16:9",
+                            "1:1",
+                            "9:16",
+                            "4:5",
+                            "3:4",
+                            "4:3",
+                            "21:9",
+                        ],
+                        supported_backgrounds=["auto", "opaque", "transparent"],
+                        supported_output_formats=["png", "jpeg", "webp"],
+                        supports_seed=True,
+                        supports_negative_prompt=True,
                         recommended=True,
                     )
                 ],
@@ -168,8 +181,12 @@ class _FakeModelCatalogService:
                         pricing_summary="$0.070/s @ 720p (~$0.28 / 4s)",
                         supported_resolutions=["360p", "720p", "1080p", "4K"],
                         supported_aspect_ratios=["16:9", "9:16"],
-                        supported_durations=[3, 4, 6, 8],
+                        supported_durations=[3, 4, 6, 8, 10, 15],
+                        supported_fps=[24, 30, 60],
                         has_native_audio=True,
+                        supports_audio_toggle=False,
+                        supports_seed=True,
+                        supports_negative_prompt=True,
                         recommended=True,
                     )
                 ],
@@ -220,8 +237,20 @@ class _FakeModelCatalogService:
                     provider="openrouter",
                     modality="image",
                     pricing_summary="~$0.025 / 1K image",
-                    supported_resolutions=["1K", "2K", "4K"],
-                    supported_aspect_ratios=["16:9", "1:1", "9:16"],
+                    supported_resolutions=["1K", "2K", "4K", "8K"],
+                    supported_aspect_ratios=[
+                        "16:9",
+                        "1:1",
+                        "9:16",
+                        "4:5",
+                        "3:4",
+                        "4:3",
+                        "21:9",
+                    ],
+                    supported_backgrounds=["auto", "opaque", "transparent"],
+                    supported_output_formats=["png", "jpeg", "webp"],
+                    supports_seed=True,
+                    supports_negative_prompt=True,
                     recommended=True,
                 )
             ],
@@ -234,8 +263,12 @@ class _FakeModelCatalogService:
                     pricing_summary="$0.070/s @ 720p (~$0.28 / 4s)",
                     supported_resolutions=["360p", "720p", "1080p", "4K"],
                     supported_aspect_ratios=["16:9", "9:16"],
-                    supported_durations=[3, 4, 6, 8],
+                    supported_durations=[3, 4, 6, 8, 10, 15],
+                    supported_fps=[24, 30, 60],
                     has_native_audio=True,
+                    supports_audio_toggle=False,
+                    supports_seed=True,
+                    supports_negative_prompt=True,
                     recommended=True,
                 )
             ],
@@ -768,12 +801,109 @@ class _StudioServerHandle:
     manager: CampaignManager
     catalog: _FakeModelCatalogService
     executed_nodes: dict[str, list[str]]
+    regen_requests: list[RegenerateMediaRequest]
 
 
 def _find_free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
+
+
+def _build_fake_media_callbacks(
+    manager_ref: list[CampaignManager],
+    regen_requests: list[RegenerateMediaRequest],
+) -> tuple[Any, Any]:
+    """Build deterministic offline image and video regeneration callbacks."""
+
+    async def _fake_image_gen(
+        req: RegenerateMediaRequest,
+        thread_id: str,
+        target_drafts: Path,
+    ) -> MediaAssetItem:
+        regen_requests.append(req)
+        manager_ref[0].cost_tracker.record_call(
+            thread_id=thread_id,
+            agent="visual_artist",
+            cost_usd=0.025,
+            model="google/gemini-nano-banana-3",
+            modality="image",
+        )
+        images_dir = target_drafts / "images"
+        images_dir.mkdir(parents=True, exist_ok=True)
+        asset_id = req.asset_id or str(uuid4())
+        fmt = req.image_output_format or req.output_format or "png"
+        ext = "jpg" if fmt == "jpeg" else fmt
+        mime_map = {"png": "image/png", "jpeg": "image/jpeg", "webp": "image/webp"}
+        filename = f"{asset_id}_regen.{ext}"
+        (images_dir / filename).write_bytes(_make_png_bytes((16, 185, 129)))
+        return MediaAssetItem(
+            asset_id=asset_id,
+            kind="image",
+            url=f"/api/media/images/{filename}",
+            filename=filename,
+            mime_type=mime_map.get(fmt, "image/png"),
+            width_px=640,
+            height_px=360,
+            prompt=req.prompt,
+            style=req.style,
+            resolution=req.image_resolution or req.resolution or "1K",
+            aspect_ratio=req.image_aspect_ratio or req.aspect_ratio,
+            output_format=fmt,
+            seed=req.image_seed if req.image_seed is not None else req.seed,
+            provider="openrouter/google/gemini-nano-banana-3",
+            cost_usd=0.025,
+            attached_tweet_index=req.attached_tweet_index,
+        )
+
+    async def _fake_video_gen(
+        req: RegenerateMediaRequest,
+        thread_id: str,
+        target_drafts: Path,
+    ) -> MediaAssetItem:
+        regen_requests.append(req)
+        dur = float(req.video_duration_s or req.duration_s or 4)
+        res = req.video_resolution or req.resolution or "720p"
+        fps = req.video_fps or req.fps or 24
+        has_audio = (
+            req.video_generate_audio
+            if req.video_generate_audio is not None
+            else (req.generate_audio if req.generate_audio is not None else True)
+        )
+        manager_ref[0].cost_tracker.record_call(
+            thread_id=thread_id,
+            agent="visual_artist",
+            cost_usd=0.28,
+            model="google/gemini-omni-1.2-flash",
+            modality="video",
+        )
+        videos_dir = target_drafts / "videos"
+        videos_dir.mkdir(parents=True, exist_ok=True)
+        asset_id = req.asset_id or str(uuid4())
+        filename = f"{asset_id}_omni.mp4"
+        (videos_dir / filename).write_bytes(_make_valid_mp4_bytes())
+        return MediaAssetItem(
+            asset_id=asset_id,
+            kind="video",
+            url=f"/api/media/videos/{filename}",
+            filename=filename,
+            mime_type="video/mp4",
+            width_px=1280,
+            height_px=720,
+            duration_s=dur,
+            prompt=req.prompt,
+            style=req.style,
+            resolution=res,
+            aspect_ratio=req.video_aspect_ratio or req.aspect_ratio,
+            fps=fps,
+            has_audio=has_audio,
+            seed=req.video_seed if req.video_seed is not None else req.seed,
+            provider="openrouter/google/gemini-omni-1.2-flash",
+            cost_usd=0.28,
+            attached_tweet_index=req.attached_tweet_index,
+        )
+
+    return _fake_image_gen, _fake_video_gen
 
 
 def _start_studio_server(
@@ -786,6 +916,7 @@ def _start_studio_server(
     drafts_dir.mkdir(parents=True, exist_ok=True)
     catalog = _FakeModelCatalogService()
     executed_nodes: dict[str, list[str]] = {}
+    regen_requests: list[RegenerateMediaRequest] = []
     resume_map = dict(resume_next_by_thread or {})
 
     manager_ref: list[CampaignManager] = []
@@ -824,73 +955,7 @@ def _start_studio_server(
             updated[0] = f"HookPolished[{instruction}]: {updated[0]}"[:270]
         return updated
 
-    async def _fake_image_gen(
-        req: RegenerateMediaRequest,
-        thread_id: str,
-        target_drafts: Path,
-    ) -> MediaAssetItem:
-        manager_ref[0].cost_tracker.record_call(
-            thread_id=thread_id,
-            agent="visual_artist",
-            cost_usd=0.025,
-            model="google/gemini-nano-banana-3",
-            modality="image",
-        )
-        images_dir = target_drafts / "images"
-        images_dir.mkdir(parents=True, exist_ok=True)
-        asset_id = req.asset_id or str(uuid4())
-        filename = f"{asset_id}_regen.png"
-        (images_dir / filename).write_bytes(_make_png_bytes((16, 185, 129)))
-        return MediaAssetItem(
-            asset_id=asset_id,
-            kind="image",
-            url=f"/api/media/images/{filename}",
-            filename=filename,
-            mime_type="image/png",
-            width_px=640,
-            height_px=360,
-            prompt=req.prompt,
-            style=req.style,
-            aspect_ratio=req.aspect_ratio,
-            provider="openrouter/google/gemini-nano-banana-3",
-            cost_usd=0.025,
-            attached_tweet_index=req.attached_tweet_index,
-        )
-
-    async def _fake_video_gen(
-        req: RegenerateMediaRequest,
-        thread_id: str,
-        target_drafts: Path,
-    ) -> MediaAssetItem:
-        dur = float(req.duration_s or 4)
-        manager_ref[0].cost_tracker.record_call(
-            thread_id=thread_id,
-            agent="visual_artist",
-            cost_usd=0.28,
-            model="google/gemini-omni-1.2-flash",
-            modality="video",
-        )
-        videos_dir = target_drafts / "videos"
-        videos_dir.mkdir(parents=True, exist_ok=True)
-        asset_id = req.asset_id or str(uuid4())
-        filename = f"{asset_id}_omni.mp4"
-        (videos_dir / filename).write_bytes(_make_valid_mp4_bytes())
-        return MediaAssetItem(
-            asset_id=asset_id,
-            kind="video",
-            url=f"/api/media/videos/{filename}",
-            filename=filename,
-            mime_type="video/mp4",
-            width_px=1280,
-            height_px=720,
-            duration_s=dur,
-            prompt=req.prompt,
-            style=req.style,
-            aspect_ratio=req.aspect_ratio,
-            provider="openrouter/google/gemini-omni-1.2-flash",
-            cost_usd=0.28,
-            attached_tweet_index=req.attached_tweet_index,
-        )
+    _fake_image_gen, _fake_video_gen = _build_fake_media_callbacks(manager_ref, regen_requests)
 
     async def _fake_x_publish(
         campaign: CampaignDetail,
@@ -937,7 +1002,13 @@ def _start_studio_server(
     assert server.started, "Uvicorn human E2E server failed to start within 10s"
 
     return (
-        _StudioServerHandle(f"http://127.0.0.1:{port}", manager, catalog, executed_nodes),
+        _StudioServerHandle(
+            f"http://127.0.0.1:{port}",
+            manager,
+            catalog,
+            executed_nodes,
+            regen_requests,
+        ),
         server,
         thread,
     )
@@ -1095,6 +1166,153 @@ def _seed_interrupted_campaign(resume_root: Path, thread_id: str) -> None:
     seed_thread.start()
     seed_thread.join(timeout=10.0)
     assert not seed_err, f"Failed seeding interrupted campaign: {seed_err[0]}"
+
+
+def _seed_global_capped_campaign(cap_root: Path, thread_id: str) -> None:
+    """Seed a globally capped studio ledger ($5.26 >= $5.00) and a capped campaign."""
+    now = utc_now_iso()
+
+    async def _seed_row() -> None:
+        seeder = CampaignManager(
+            campaigns_db_path=cap_root / "campaigns.sqlite",
+            checkpoints_db_path=cap_root / "checkpoints.sqlite",
+            cost_ledger_db_path=cap_root / "cost_ledger.sqlite",
+            drafts_dir=cap_root / "drafts",
+            global_budget_cap_usd=5.0,
+        )
+        await seeder.startup()
+        seeder.cost_tracker.record_call(
+            thread_id="camp_prior_spend",
+            agent="writer",
+            cost_usd=4.84,
+            model="google/gemini-4-neon",
+            modality="text",
+        )
+        with suppress(BudgetExceededError):
+            seeder.cost_tracker.record_call(
+                thread_id=thread_id,
+                agent="researcher",
+                cost_usd=0.42,
+                model="google/gemini-4-neon",
+                modality="text",
+            )
+        seeded = CampaignDetail(
+            thread_id=thread_id,
+            demand="Global cap recovery test campaign",
+            mode="thread",
+            status="capped",
+            active_node="writer",
+            last_completed_node="researcher",
+            selected_topic=TopicAlternativeItem(
+                index=0,
+                title="Global Cap Checkpoint Recovery on X",
+                angle="Raise the studio cap inline and continue right from writer.",
+                virality_score=0.91,
+                mood_alignment=0.84,
+            ),
+            created_at=now,
+            updated_at=now,
+            cost=CampaignCostDetail(total_usd=0.42, cap_usd=5.0, call_count=1),
+            error="Global $5.00 budget cap reached ($5.26 / $5.00). Raise cap to resume.",
+        )
+        await seeder._persist_campaign(seeded)
+        await seeder.shutdown()
+
+    seed_err: list[BaseException] = []
+
+    def _run_seed_in_thread() -> None:
+        try:
+            asyncio.run(_seed_row())
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            seed_err.append(exc)
+
+    seed_thread = threading.Thread(target=_run_seed_in_thread)
+    seed_thread.start()
+    seed_thread.join(timeout=10.0)
+    assert not seed_err, f"Failed seeding globally capped campaign: {seed_err[0]}"
+
+
+def _configure_launcher_media_params(page: Any, actor: HumanActor, expect: Any) -> None:
+    """Expand Media Parameters in ZenLauncher and select custom image & video settings."""
+    actor.hover_and_click(page.get_by_test_id("new-x-post-btn"))
+    expect(page.get_by_test_id("media-params-summary")).to_be_visible()
+    actor.hover_and_click(page.get_by_test_id("media-params-toggle"))
+    expect(page.get_by_test_id("media-params-panel")).to_be_visible()
+
+    actor.hover_and_click(page.get_by_test_id("image-resolution-2K"))
+    page.get_by_test_id("image-ratio-select").select_option("4:5")
+    actor.hover_and_click(page.get_by_test_id("image-format-webp"))
+    expect(page.get_by_test_id("image-quality-slider")).to_be_visible()
+    actor.hover_and_click(page.get_by_test_id("image-background-transparent"))
+    actor.hover_and_click(page.get_by_test_id("image-style-cinematic"))
+    actor.clear_and_type(page.get_by_test_id("image-negative-prompt"), "blurry text watermark")
+
+    actor.hover_and_click(page.get_by_test_id("toggle-video"))
+    actor.hover_and_click(page.get_by_test_id("launcher-video-resolution-1080p"))
+    actor.hover_and_click(page.get_by_test_id("video-ratio-9:16"))
+    actor.hover_and_click(page.get_by_test_id("launcher-video-duration-8"))
+
+    audio_toggle = page.get_by_test_id("video-audio-toggle")
+    actor.hover_and_click(audio_toggle)
+    expect(audio_toggle).to_have_attribute("aria-checked", "false")
+    expect(audio_toggle).to_contain_text("Muted")
+    actor.hover_and_click(audio_toggle)
+    expect(audio_toggle).to_have_attribute("aria-checked", "true")
+    expect(audio_toggle).to_contain_text("With Sound")
+
+    actor.clear_and_type(page.get_by_test_id("video-audio-prompt"), "Synth pulse")
+    actor.hover_and_click(page.get_by_test_id("video-fps-30"))
+    page.get_by_test_id("video-camera-motion-select").select_option("dolly_in")
+
+    summary = page.get_by_test_id("media-params-summary")
+    for token in ("2K", "4:5", "WEBP", "1080p", "8s", "30fps"):
+        expect(summary).to_contain_text(token)
+
+
+def _assert_storyboard_media_param_regen(
+    page: Any,
+    actor: HumanActor,
+    expect: Any,
+    regen_requests: list[RegenerateMediaRequest],
+) -> None:
+    """Tweak per-asset image & video parameters in Storyboard and verify regen payloads."""
+    actor.hover_and_click(page.get_by_test_id("tab-storyboard"))
+    expect(page.get_by_test_id("storyboard-canvas")).to_be_visible()
+    expect(page.get_by_test_id("storyboard-asset-specs")).to_be_visible()
+
+    actor.hover_and_click(page.get_by_test_id("storyboard-params-toggle"))
+    expect(page.get_by_test_id("storyboard-params-panel")).to_be_visible()
+
+    actor.hover_and_click(page.get_by_test_id("storyboard-image-resolution-4K"))
+    actor.hover_and_click(page.get_by_test_id("storyboard-image-format-jpeg"))
+    actor.clear_and_type(page.get_by_test_id("storyboard-negative-prompt"), "no watermark")
+    actor.hover_and_click(page.get_by_test_id("storyboard-regenerate-btn"))
+    expect(page.get_by_text("Nano Banana 3 image ready")).to_be_visible(timeout=6_000)
+
+    last_img_req = regen_requests[-1]
+    assert last_img_req.kind == "image"
+    assert last_img_req.image_resolution == "4K"
+    assert last_img_req.image_output_format == "jpeg"
+    assert last_img_req.image_negative_prompt == "no watermark"
+    expect(page.get_by_test_id("storyboard-asset-specs")).to_contain_text("4K")
+    expect(page.get_by_test_id("storyboard-asset-specs")).to_contain_text("JPEG")
+
+    actor.hover_and_click(page.get_by_test_id("storyboard-add-video-btn"))
+    actor.hover_and_click(page.get_by_test_id("storyboard-video-audio-toggle"))
+    actor.hover_and_click(page.get_by_test_id("storyboard-video-fps-60"))
+    actor.clear_and_type(page.get_by_test_id("storyboard-video-audio-prompt"), "Ambient drone")
+    page.get_by_test_id("storyboard-video-camera-motion").select_option("orbit")
+    actor.hover_and_click(page.get_by_test_id("storyboard-regenerate-btn"))
+    expect(page.get_by_text("Google Omni 1.2 Flash video ready")).to_be_visible(timeout=6_000)
+
+    last_vid_req = regen_requests[-1]
+    assert last_vid_req.kind == "video"
+    assert last_vid_req.video_generate_audio is False
+    assert last_vid_req.video_fps == 60
+    assert last_vid_req.video_audio_prompt == "Ambient drone"
+    assert last_vid_req.video_camera_motion == "orbit"
+    expect(page.get_by_test_id("storyboard-asset-specs")).to_contain_text("60fps")
+    expect(page.get_by_test_id("storyboard-asset-specs")).to_contain_text("Muted")
 
 
 def _launch_to_composer(
@@ -1823,6 +2041,141 @@ class TestHybridXStudioHumanE2E:
             assert "writer" in ran_nodes
             assert "scout" not in ran_nodes
             assert "researcher" not in ran_nodes
+
+            actor.assert_clean_session()
+            ctx.close()
+        finally:
+            srv.should_exit = True
+            thread.join(timeout=5.0)
+
+    def test_15_human_media_parameters_launcher_and_storyboard(
+        self,
+        human_studio_server: _StudioServerHandle,
+        human_page: tuple[Any, HumanActor],
+    ) -> None:
+        """Configure custom image/video parameters in Launcher & tweak in Storyboard."""
+        from playwright.sync_api import expect
+
+        page, actor = human_page
+        page.goto(human_studio_server.base_url, wait_until="networkidle")
+
+        expect(page.get_by_test_id("grok-x-search-badge")).to_be_visible()
+        expect(page.get_by_test_id("grok-x-search-badge")).to_contain_text("Grok 4.7 Live X")
+
+        _configure_launcher_media_params(page, actor, expect)
+
+        actor.hover_and_click(page.get_by_test_id("toggle-3-angles"))
+        actor.clear_and_type(
+            page.get_by_test_id("demand-input"),
+            "Granular image and video studio parameter E2E verification",
+        )
+        actor.hover_and_click(page.get_by_test_id("launch-create-btn"))
+        expect(page.get_by_test_id("x-thread-composer")).to_be_visible(timeout=12_000)
+
+        thread_id = page.url.split("campaign=")[-1]
+        detail_resp = page.request.get(f"{human_studio_server.base_url}/api/campaigns/{thread_id}")
+        assert detail_resp.status == 200
+        cfg = detail_resp.json()["config"]
+        expected_cfg = {
+            "image_resolution": "2K",
+            "image_aspect_ratio": "4:5",
+            "image_output_format": "webp",
+            "image_background": "transparent",
+            "image_style_preset": "cinematic",
+            "image_negative_prompt": "blurry text watermark",
+            "generate_video": True,
+            "video_resolution": "1080p",
+            "video_aspect_ratio": "9:16",
+            "video_duration_s": 8,
+            "video_generate_audio": True,
+            "video_audio_prompt": "Synth pulse",
+            "video_fps": 30,
+            "video_camera_motion": "dolly_in",
+        }
+        for key, expected_val in expected_cfg.items():
+            assert cfg[key] == expected_val, f"Mismatch for {key}: {cfg[key]!r} != {expected_val!r}"
+
+        _assert_storyboard_media_param_regen(
+            page, actor, expect, human_studio_server.regen_requests
+        )
+
+    def test_16_human_global_cap_resume_and_budget_drawer(
+        self,
+        tmp_path: Path,
+        playwright_browser: Any,
+    ) -> None:
+        """Globally capped campaign auto-opens Global Cap input, resumes 200 OK, & Budget Drawer."""
+        from playwright.sync_api import expect
+
+        cap_root = tmp_path / "global_cap_e2e"
+        capped_tid = "camp_globalcap01"
+        _seed_global_capped_campaign(cap_root, capped_tid)
+
+        handle, srv, thread = _start_studio_server(
+            cap_root,
+            env_status=(True, True, False),
+            resume_next_by_thread={capped_tid: "writer"},
+        )
+        try:
+            ctx = playwright_browser.new_context(viewport={"width": 1440, "height": 900})
+            page = ctx.new_page()
+            _stub_external_fonts(page)
+            actor = HumanActor(page)
+
+            page.goto(handle.base_url, wait_until="networkidle")
+
+            # Click capped campaign -> ResumeBanner auto-opens Global Cap input with both spends
+            row = page.get_by_test_id(f"sidebar-campaign-{capped_tid}")
+            expect(row).to_be_visible(timeout=8_000)
+            actor.hover_and_click(row)
+
+            banner = page.get_by_test_id("resume-banner")
+            expect(banner).to_be_visible(timeout=8_000)
+            expect(page.get_by_test_id("resume-cap-breakdown")).to_contain_text(
+                "Global: $5.26 / $5.00"
+            )
+
+            global_cap_input = page.get_by_test_id("resume-global-cap-input")
+            expect(global_cap_input).to_be_visible()
+            prefilled_val = float(global_cap_input.input_value())
+            assert prefilled_val > 5.26
+
+            # Raise Global Cap to $15.00 and click Resume -> 200 OK (no 402!) -> completes live
+            actor.clear_and_type(global_cap_input, "15.00")
+            with page.expect_response(
+                lambda resp: (
+                    f"/api/campaigns/{capped_tid}/resume" in resp.url
+                    and resp.request.method == "POST"
+                )
+            ) as resume_resp_info:
+                actor.hover_and_click(page.get_by_test_id("resume-campaign-btn"))
+
+            assert resume_resp_info.value.status == 200
+
+            expect(page.get_by_test_id("x-thread-composer")).to_be_visible(timeout=12_000)
+            expect(page.get_by_test_id("tweet-textarea-0")).to_contain_text(
+                "Resumed seamlessly from the researcher checkpoint"
+            )
+            expect(page.get_by_test_id("budget-pill")).to_contain_text("$15.00", timeout=6_000)
+
+            # Open Budget Drawer and raise Global Cap via PATCH /api/budget/cap to $25.00
+            actor.hover_and_click(page.get_by_test_id("budget-pill"))
+            expect(page.get_by_test_id("budget-drawer")).to_be_visible()
+            drawer_cap_input = page.get_by_test_id("budget-global-cap-input")
+            expect(drawer_cap_input).to_have_value("15.00")
+
+            actor.clear_and_type(drawer_cap_input, "25.00")
+            with page.expect_response(
+                lambda resp: "/api/budget/cap" in resp.url and resp.request.method == "PATCH"
+            ) as patch_resp_info:
+                actor.hover_and_click(page.get_by_test_id("budget-global-cap-save"))
+
+            assert patch_resp_info.value.status == 200
+            expect(page.get_by_test_id("budget-pill")).to_contain_text("$25.00", timeout=6_000)
+
+            # Persists across full page reload
+            page.reload(wait_until="networkidle")
+            expect(page.get_by_test_id("budget-pill")).to_contain_text("$25.00", timeout=6_000)
 
             actor.assert_clean_session()
             ctx.close()

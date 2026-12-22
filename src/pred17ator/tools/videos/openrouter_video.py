@@ -20,10 +20,13 @@ References:
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 from datetime import UTC, datetime
 import math
 import os
 from pathlib import Path
+import shutil
+import subprocess  # nosec B404
 import time
 from typing import Any, ClassVar
 from uuid import uuid4
@@ -38,7 +41,7 @@ from pred17ator.models.errors import (
     CredentialsMissingError,
     ErrorEnvelope,
 )
-from pred17ator.models.tools import ImageGenInput, ImageGenOutput, ToolEnvelope
+from pred17ator.models.tools import ImageGenInput, ImageGenOutput, ToolEnvelope, VideoGenInput
 from pred17ator.models.visual import VisualAsset
 
 logger = structlog.get_logger(__name__)
@@ -49,14 +52,17 @@ DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 _DEFAULT_OUTPUT_DIR = Path("drafts/videos")
 _DEFAULT_DURATION_S = 4
 _DEFAULT_RESOLUTION = "720p"
+_DEFAULT_FPS = 24
 _HTTP_4XX_MIN = 400
 _HTTP_5XX_MIN = 500
 _MIN_MP4_BYTES = 16
-_SUPPORTED_RESOLUTIONS = frozenset({"360p", "720p", "1080p", "4K"})
+_SUPPORTED_RESOLUTIONS = frozenset({"360p", "480p", "720p", "1080p", "4K"})
+_EXTENDED_ASPECT_RATIOS = frozenset({"16:9", "9:16", "1:1", "4:3", "3:4", "21:9"})
 
 # Verified Google Gemini Omni 1.2 Flash per-second USD pricing (native audio included).
 OMNI_PER_SECOND_USD: dict[str, float] = {
     "360p": 0.023172,
+    "480p": 0.040000,
     "720p": 0.069504,
     "1080p": 0.104256,
     "4K": 0.208512,
@@ -68,22 +74,153 @@ _VEO_PER_SECOND_USD: dict[tuple[str, bool], float] = {
     ("720p", True): 0.05,
     ("1080p", False): 0.05,
     ("1080p", True): 0.08,
+    ("4K", False): 0.12,
+    ("4K", True): 0.18,
 }
 
 _RESOLUTION_DIMS: dict[tuple[str, str], tuple[int, int]] = {
     ("360p", "16:9"): (640, 360),
     ("360p", "9:16"): (360, 640),
+    ("360p", "1:1"): (480, 480),
+    ("360p", "4:3"): (480, 360),
+    ("360p", "3:4"): (360, 480),
+    ("360p", "21:9"): (840, 360),
+    ("480p", "16:9"): (854, 480),
+    ("480p", "9:16"): (480, 854),
+    ("480p", "1:1"): (480, 480),
+    ("480p", "4:3"): (640, 480),
+    ("480p", "3:4"): (480, 640),
+    ("480p", "21:9"): (1120, 480),
     ("720p", "16:9"): (1280, 720),
     ("720p", "9:16"): (720, 1280),
+    ("720p", "1:1"): (720, 720),
+    ("720p", "4:3"): (960, 720),
+    ("720p", "3:4"): (720, 960),
+    ("720p", "21:9"): (1680, 720),
     ("1080p", "16:9"): (1920, 1080),
     ("1080p", "9:16"): (1080, 1920),
+    ("1080p", "1:1"): (1080, 1080),
+    ("1080p", "4:3"): (1440, 1080),
+    ("1080p", "3:4"): (1080, 1440),
+    ("1080p", "21:9"): (2520, 1080),
     ("4K", "16:9"): (3840, 2160),
     ("4K", "9:16"): (2160, 3840),
+    ("4K", "1:1"): (2160, 2160),
+    ("4K", "4:3"): (2880, 2160),
+    ("4K", "3:4"): (2160, 2880),
+    ("4K", "21:9"): (5040, 2160),
 }
+
+_CAMERA_MOTION_PROMPTS: dict[str, str] = {
+    "static": "Locked-off tripod static camera shot.",
+    "slow_pan": "Smooth slow horizontal camera pan across the scene.",
+    "dolly_in": "Cinematic slow dolly-in camera movement toward the subject.",
+    "tracking": "Fluid tracking camera following the main subject.",
+    "orbit": "Smooth orbital camera arc around the subject.",
+    "handheld": "Subtle natural handheld documentary camera movement.",
+}
+
+_AUDIO_TOGGLE_MODEL_TOKENS: tuple[str, ...] = (
+    "veo-3.1",
+    "veo-3",
+    "seedance",
+    "happywan",
+    "grok-imagine-video",
+)
 
 
 def _is_omni_model(model: str) -> bool:
     return "gemini-omni" in model.lower()
+
+
+def _is_veo_model(model: str) -> bool:
+    lower = model.lower()
+    return "veo-3.1" in lower or "veo-3" in lower
+
+
+def _supports_audio_toggle(model: str) -> bool:
+    """Return True when *model* natively accepts boolean ``generate_audio``."""
+    if _is_omni_model(model):
+        return False
+    lower = model.lower()
+    return any(tok in lower for tok in _AUDIO_TOGGLE_MODEL_TOKENS)
+
+
+def _compose_video_prompt(
+    prompt: str,
+    *,
+    camera_motion: str | None = None,
+    audio_prompt: str | None = None,
+    negative_prompt: str | None = None,
+    suppress_audio_via_prompt: bool = False,
+    inject_negative_prompt: bool = True,
+) -> str:
+    """Append camera motion, audio direction, and negative prompt cues cleanly."""
+    parts = [prompt.strip()]
+    cam = (camera_motion or "").strip()
+    if cam:
+        parts.append(_CAMERA_MOTION_PROMPTS.get(cam.lower(), f"Camera motion: {cam}."))
+    if suppress_audio_via_prompt:
+        parts.append("Silent ambient atmosphere with no speech or music.")
+    else:
+        aud = (audio_prompt or "").strip()
+        if aud:
+            parts.append(f"Audio direction: {aud}.")
+    neg = (negative_prompt or "").strip()
+    if inject_negative_prompt and neg:
+        parts.append(f"Avoid: {neg}.")
+    return " ".join(p for p in parts if p)
+
+
+def _resample_video_fps(filepath: Path, target_fps: int) -> int:
+    """Optionally resample MP4 framerate with ``ffmpeg``; keeps original intact on failure."""
+    if target_fps <= 0 or target_fps == _DEFAULT_FPS:
+        return _DEFAULT_FPS
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        logger.debug("video_fps_resample_skipped_no_ffmpeg", target_fps=target_fps)
+        return _DEFAULT_FPS
+    tmp_path = filepath.with_name(f"{filepath.stem}_fps{target_fps}.mp4")
+    cmd = [
+        ffmpeg_bin,
+        "-y",
+        "-loglevel",
+        "error",
+        "-i",
+        str(filepath),
+        "-filter:v",
+        f"fps={target_fps}",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "copy",
+        str(tmp_path),
+    ]
+    try:
+        res = subprocess.run(  # noqa: S603  # nosec B603
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        if res.returncode == 0 and tmp_path.is_file() and tmp_path.stat().st_size >= _MIN_MP4_BYTES:
+            tmp_path.replace(filepath)
+            return target_fps
+        logger.debug(
+            "video_fps_resample_failed_keeping_original",
+            target_fps=target_fps,
+            returncode=res.returncode,
+        )
+    except Exception as exc:
+        logger.debug("video_fps_resample_error", target_fps=target_fps, error=str(exc))
+    finally:
+        with suppress(OSError):
+            if tmp_path.exists():
+                tmp_path.unlink()
+    return _DEFAULT_FPS
 
 
 def _normalize_resolution(resolution: str) -> str:
@@ -269,31 +406,79 @@ class OpenRouterVideoAdapter:
         resolution: str,
         aspect_ratio: str,
         generate_audio: bool | None,
-    ) -> tuple[dict[str, Any], int, str, bool]:
+        audio_prompt: str | None = None,
+        camera_motion: str | None = None,
+        negative_prompt: str | None = None,
+        seed: int | None = None,
+        person_generation: str | None = None,
+    ) -> tuple[dict[str, Any], int, str, str, bool]:
         """Normalise parameters and construct the OpenRouter ``/videos`` JSON body."""
         is_omni = _is_omni_model(model)
+        is_veo = _is_veo_model(model)
+        can_toggle_audio = _supports_audio_toggle(model)
         norm_res = _normalize_resolution(resolution)
-        norm_aspect = aspect_ratio if aspect_ratio in {"16:9", "9:16"} else "16:9"
+        if is_omni or is_veo:
+            norm_aspect = aspect_ratio if aspect_ratio in {"16:9", "9:16"} else "16:9"
+        else:
+            norm_aspect = aspect_ratio if aspect_ratio in _EXTENDED_ASPECT_RATIOS else "16:9"
+
         if is_omni:
             max_dur = 10 if "1.1" in model else 15
             dur_int = max(3, min(max_dur, int(duration_s)))
+            if norm_res not in {"360p", "720p", "1080p", "4K"}:
+                norm_res = _DEFAULT_RESOLUTION
             audio = True
-        else:
-            norm_res = norm_res if norm_res in {"720p", "1080p"} else _DEFAULT_RESOLUTION
+        elif is_veo:
+            allowed_veo_res = (
+                {"720p", "1080p"} if "lite" in model.lower() else {"720p", "1080p", "4K"}
+            )
+            norm_res = norm_res if norm_res in allowed_veo_res else _DEFAULT_RESOLUTION
             dur_int = 4 if duration_s <= 4 else (6 if duration_s <= 6 else 8)  # noqa: PLR2004
             audio = bool(generate_audio) if generate_audio is not None else False
+        else:
+            dur_int = max(3, min(30, int(duration_s)))
+            audio = bool(generate_audio) if generate_audio is not None else False
+
+        effective_prompt = _compose_video_prompt(
+            prompt,
+            camera_motion=camera_motion,
+            audio_prompt=audio_prompt,
+            negative_prompt=negative_prompt,
+            suppress_audio_via_prompt=(is_omni and generate_audio is False),
+            inject_negative_prompt=(not is_veo),
+        )
 
         body: dict[str, Any] = {
             "model": model,
-            "prompt": prompt,
+            "prompt": effective_prompt,
             "duration": dur_int,
             "resolution": norm_res,
             "aspect_ratio": norm_aspect,
         }
-        # Omni models always emit native audio and do NOT accept generate_audio toggle.
-        if not is_omni:
+        # Only send generate_audio when model declares toggle support; omit on Omni.
+        if can_toggle_audio:
             body["generate_audio"] = audio
-        return body, dur_int, norm_res, audio
+        if seed is not None:
+            body["seed"] = seed
+
+        if is_veo:
+            vertex_params: dict[str, Any] = {}
+            neg_clean = (negative_prompt or "").strip()
+            if neg_clean:
+                vertex_params["negativePrompt"] = neg_clean
+            person_clean = (person_generation or "").strip()
+            if person_clean:
+                vertex_params["personGeneration"] = person_clean
+            if vertex_params:
+                body["provider"] = {
+                    "options": {
+                        "google-vertex": {
+                            "parameters": vertex_params,
+                        }
+                    }
+                }
+
+        return body, dur_int, norm_res, norm_aspect, audio
 
     async def _submit_and_download(
         self,
@@ -307,13 +492,19 @@ class OpenRouterVideoAdapter:
         resolution: str,
         norm_aspect: str,
         effective_audio_pref: bool | None,
+        audio_prompt: str | None,
+        camera_motion: str | None,
+        negative_prompt: str | None,
+        seed: int | None,
+        person_generation: str | None,
         dur_int: int,
         norm_res: str,
+        audio: bool,
         estimated_usd: float,
         headers: dict[str, str],
         api_key: str,
         started_at: float,
-    ) -> tuple[dict[str, Any], bytes, str, int, str, float]:
+    ) -> tuple[dict[str, Any], bytes, str, int, str, str, bool, float]:
         """Submit video job (with Veo fallback), poll until done, and download MP4 bytes."""
         submit_resp = await client.post(
             f"{self._base_url}/videos",
@@ -335,13 +526,18 @@ class OpenRouterVideoAdapter:
                 fallback_model=self._fallback_model,
             )
             active_model = self._fallback_model
-            body, dur_int, norm_res, audio = self._build_request_body(
+            body, dur_int, norm_res, norm_aspect, audio = self._build_request_body(
                 active_model,
                 prompt,
                 duration_s=duration_s,
                 resolution=resolution,
                 aspect_ratio=norm_aspect,
                 generate_audio=effective_audio_pref,
+                audio_prompt=audio_prompt,
+                camera_motion=camera_motion,
+                negative_prompt=negative_prompt,
+                seed=seed,
+                person_generation=person_generation,
             )
             estimated_usd = _estimate_video_cost_usd(
                 dur_int,
@@ -378,7 +574,16 @@ class OpenRouterVideoAdapter:
         )
         dl_resp = await client.get(download_url, headers=dl_headers)
         dl_resp.raise_for_status()
-        return job, dl_resp.content, active_model, dur_int, norm_res, estimated_usd
+        return (
+            job,
+            dl_resp.content,
+            active_model,
+            dur_int,
+            norm_res,
+            norm_aspect,
+            audio,
+            estimated_usd,
+        )
 
     async def generate_video(
         self,
@@ -388,6 +593,12 @@ class OpenRouterVideoAdapter:
         resolution: str = _DEFAULT_RESOLUTION,
         aspect_ratio: str = "16:9",
         generate_audio: bool | None = None,
+        audio_prompt: str | None = None,
+        fps: int = _DEFAULT_FPS,
+        camera_motion: str | None = None,
+        negative_prompt: str | None = None,
+        seed: int | None = None,
+        person_generation: str | None = None,
         style_keywords: list[str] | None = None,
         thread_id: str | None = None,
     ) -> VisualAsset:
@@ -400,16 +611,20 @@ class OpenRouterVideoAdapter:
             RuntimeError: If the provider reports job failure.
         """
         tid = thread_id or self._thread_id or "default"
-        norm_aspect = aspect_ratio if aspect_ratio in {"16:9", "9:16"} else "16:9"
         active_model = self._model
         effective_audio_pref = self._generate_audio if generate_audio is None else generate_audio
-        body, dur_int, norm_res, audio = self._build_request_body(
+        body, dur_int, norm_res, norm_aspect, audio = self._build_request_body(
             active_model,
             prompt,
             duration_s=duration_s,
             resolution=resolution,
-            aspect_ratio=norm_aspect,
+            aspect_ratio=aspect_ratio,
             generate_audio=effective_audio_pref,
+            audio_prompt=audio_prompt,
+            camera_motion=camera_motion,
+            negative_prompt=negative_prompt,
+            seed=seed,
+            person_generation=person_generation,
         )
         estimated_usd = _estimate_video_cost_usd(
             dur_int,
@@ -451,6 +666,8 @@ class OpenRouterVideoAdapter:
                 active_model,
                 dur_int,
                 norm_res,
+                norm_aspect,
+                audio,
                 estimated_usd,
             ) = await self._submit_and_download(
                 client,
@@ -462,8 +679,14 @@ class OpenRouterVideoAdapter:
                 resolution=resolution,
                 norm_aspect=norm_aspect,
                 effective_audio_pref=effective_audio_pref,
+                audio_prompt=audio_prompt,
+                camera_motion=camera_motion,
+                negative_prompt=negative_prompt,
+                seed=seed,
+                person_generation=person_generation,
                 dur_int=dur_int,
                 norm_res=norm_res,
+                audio=audio,
                 estimated_usd=estimated_usd,
                 headers=headers,
                 api_key=api_key,
@@ -491,6 +714,11 @@ class OpenRouterVideoAdapter:
 
         asset_id = uuid4()
         filepath = await asyncio.to_thread(_save_mp4, mp4_bytes, self._output_dir, str(asset_id))
+        actual_fps = (
+            await asyncio.to_thread(_resample_video_fps, filepath, fps)
+            if fps != _DEFAULT_FPS
+            else _DEFAULT_FPS
+        )
 
         # Record cost (raises BudgetExceededError if this job pushed spend over cap).
         self._record_cost(tid, cost_usd, latency_ms, model=active_model)
@@ -508,6 +736,9 @@ class OpenRouterVideoAdapter:
                 "height_px": height,
                 "duration_s": float(dur_int),
                 "resolution": norm_res,
+                "aspect_ratio": norm_aspect,
+                "fps": actual_fps,
+                "has_audio": audio,
                 "cost_usd": cost_usd,
                 "latency_ms": latency_ms,
             },
@@ -519,6 +750,8 @@ class OpenRouterVideoAdapter:
             file=str(filepath),
             duration_s=dur_int,
             resolution=norm_res,
+            fps=actual_fps,
+            has_audio=audio,
             cost_usd=cost_usd,
             latency_ms=latency_ms,
         )
@@ -537,6 +770,12 @@ class OpenRouterVideoAdapter:
             clip_similarity=1.0,
             provider=f"openrouter/{active_model}",
             cost_usd=cost_usd,
+            resolution=norm_res,
+            aspect_ratio=norm_aspect,
+            fps=actual_fps,
+            has_audio=audio,
+            output_format="mp4",
+            seed=seed,
         )
 
     async def _poll_until_done(
@@ -594,7 +833,7 @@ class OpenRouterVideoAdapter:
 
     async def __call__(
         self,
-        payload: ImageGenInput,
+        payload: ImageGenInput | VideoGenInput,
         *,
         idempotency_key: str,
     ) -> ToolEnvelope[ImageGenOutput]:
@@ -613,6 +852,13 @@ class OpenRouterVideoAdapter:
                 duration_s=dur,
                 resolution=res,
                 aspect_ratio=payload.aspect_ratio,
+                generate_audio=payload.generate_audio,
+                audio_prompt=payload.audio_prompt,
+                fps=payload.fps,
+                camera_motion=payload.camera_motion,
+                negative_prompt=payload.negative_prompt,
+                seed=payload.seed,
+                person_generation=payload.person_generation,
                 style_keywords=payload.style_keywords,
                 thread_id=tid,
             )

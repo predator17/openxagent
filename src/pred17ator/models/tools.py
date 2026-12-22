@@ -159,6 +159,28 @@ class XSearchOutput(StrictModel):
 
 # --- §19.2 Image & Video Generation (Nano Banana 3 / Gemini Omni 1.2 Flash) ---
 
+ImageAspectRatio = Literal[
+    "1:1",
+    "16:9",
+    "9:16",
+    "4:5",
+    "3:4",
+    "4:3",
+    "3:2",
+    "2:3",
+    "21:9",
+    "5:4",
+    "1:4",
+    "4:1",
+    "1:8",
+    "8:1",
+]
+ImageBackground = Literal["auto", "opaque", "transparent"]
+ImageOutputFormat = Literal["png", "jpeg", "webp"]
+VideoAspectRatio = Literal["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"]
+VideoResolution = Literal["360p", "480p", "720p", "1080p", "4K"]
+VideoFps = Literal[24, 30, 60]
+
 
 class ImageGenInput(StrictModel):
     """Input for image/video generation adapters (cold-start compatible)."""
@@ -166,10 +188,40 @@ class ImageGenInput(StrictModel):
     prompt: str
     reference_image_uris: list[str] = Field(default_factory=list, max_length=14)
     style_keywords: list[str] = Field(default_factory=list)
-    aspect_ratio: Literal["1:1", "16:9", "9:16", "4:5", "3:4", "4:3"] = "16:9"
+    aspect_ratio: ImageAspectRatio = "16:9"
     kind: Literal["image", "video"] = "image"
     duration_s: float | None = Field(ge=1.0, le=30.0, default=None)
     resolution: str = "1K"
+    background: ImageBackground | None = None
+    output_format: ImageOutputFormat = "png"
+    output_quality: int = Field(default=92, ge=50, le=100)
+    style_preset: str | None = None
+    negative_prompt: str | None = None
+    seed: int | None = None
+    generate_audio: bool | None = None
+    audio_prompt: str | None = None
+    fps: VideoFps = 24
+    camera_motion: str | None = None
+    person_generation: str | None = None
+
+
+class VideoGenInput(StrictModel):
+    """Dedicated typed input for video generation adapters."""
+
+    prompt: str
+    reference_image_uris: list[str] = Field(default_factory=list, max_length=14)
+    style_keywords: list[str] = Field(default_factory=list)
+    kind: Literal["video"] = "video"
+    aspect_ratio: VideoAspectRatio = "16:9"
+    resolution: VideoResolution = "720p"
+    duration_s: float = Field(default=4.0, ge=3.0, le=30.0)
+    generate_audio: bool = True
+    audio_prompt: str | None = None
+    fps: VideoFps = 24
+    camera_motion: str | None = None
+    negative_prompt: str | None = None
+    seed: int | None = None
+    person_generation: str | None = None
 
 
 class ImageGenOutput(StrictModel):

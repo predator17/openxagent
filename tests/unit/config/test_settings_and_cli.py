@@ -50,6 +50,8 @@ class TestApplicationSettings:
             "PRED17_VIDEO_MODEL",
             "PRED17_VISUAL_PROVIDER",
             "PRED17_VIDEO_PROVIDER",
+            "PRED17_GROK_X_SEARCH_MODEL",
+            "PRED17_X_SEARCH_BACKEND",
         ):
             monkeypatch.delenv(var, raising=False)
         s = Settings(_env_file=None)
@@ -58,9 +60,18 @@ class TestApplicationSettings:
         assert s.reasoning_model == "google/gemini-4-neon"
         assert s.image_model == "google/gemini-nano-banana-3"
         assert s.video_model == "google/gemini-omni-1.2-flash"
+        assert s.grok_x_search_model == "x-ai/grok-4.7"
+        assert s.x_search_backend == "auto"
         assert s.cost_cap_usd == 5.0
         assert s.global_cost_cap_usd == 5.0
         assert not hasattr(s, "publisher_drafts_dir")
+
+    def test_grok_x_search_env_overrides(self, monkeypatch: Any) -> None:
+        monkeypatch.setenv("PRED17_GROK_X_SEARCH_MODEL", "x-ai/grok-4.7-beta")
+        monkeypatch.setenv("PRED17_X_SEARCH_BACKEND", "grok")
+        s = Settings(_env_file=None)
+        assert s.grok_x_search_model == "x-ai/grok-4.7-beta"
+        assert s.x_search_backend == "grok"
 
     def test_secrets_excluded_from_repr(self) -> None:
         s = Settings(

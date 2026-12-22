@@ -13,7 +13,7 @@ from typing import Literal
 from pydantic import Field, model_validator
 
 from pred17ator.models.base import (
-    ModelId,
+    CoercedStrList,
     SafetyAction,
     Severity,
     StrictModel,
@@ -59,7 +59,7 @@ class SafetyOutput(VersionedModel):
     flags: list[SafetyFlag] = Field(default_factory=list)
     recommended_action: SafetyAction
     risk_threshold: float = Field(ge=0.0, le=1.0, default=0.7)
-    moderation_models: list[ModelId] = Field(default_factory=list)
+    moderation_models: CoercedStrList = Field(default_factory=list)
     trace: TraceMetadata = Field(default_factory=TraceMetadata.unset)
 
     @model_validator(mode="after")

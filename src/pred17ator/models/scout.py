@@ -9,6 +9,7 @@ from pydantic import Field
 
 from pred17ator.models.base import (
     Citation,
+    CoercedStrList,
     Platform,
     StrictModel,
     TraceMetadata,
@@ -26,7 +27,7 @@ class TrendSignal(StrictModel):
     platform: _ExtendedPlatform = "x"
     virality_score: float = Field(ge=0.0, le=1.0)
     sentiment_score: float = Field(ge=-1.0, le=1.0)
-    sample_posts: list[str] = Field(default_factory=list, max_length=10)
+    sample_posts: CoercedStrList = Field(default_factory=list, max_length=10)
     captured_at: UTCDatetime = Field(default_factory=lambda: datetime.now(UTC))
 
 

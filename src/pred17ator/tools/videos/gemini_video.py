@@ -29,12 +29,15 @@ from pred17ator.models.errors import (
     CredentialsMissingError,
     ErrorEnvelope,
 )
-from pred17ator.models.tools import ImageGenInput, ImageGenOutput, ToolEnvelope
+from pred17ator.models.tools import ImageGenInput, ImageGenOutput, ToolEnvelope, VideoGenInput
 from pred17ator.models.visual import VisualAsset
 from pred17ator.tools.videos.openrouter_video import (
+    _DEFAULT_FPS,
     _RESOLUTION_DIMS,
     OMNI_PER_SECOND_USD,
+    _compose_video_prompt,
     _normalize_resolution,
+    _resample_video_fps,
     _save_mp4,
 )
 
@@ -283,13 +286,21 @@ class GeminiVideoAdapter:
         duration_s: int = _DEFAULT_DURATION_S,
         resolution: str = _DEFAULT_RESOLUTION,
         aspect_ratio: str = "16:9",
-        generate_audio: bool | None = None,  # noqa: ARG002
+        generate_audio: bool | None = None,
+        audio_prompt: str | None = None,
+        fps: int = _DEFAULT_FPS,
+        camera_motion: str | None = None,
+        negative_prompt: str | None = None,
+        seed: int | None = None,  # noqa: ARG002
+        person_generation: str | None = None,  # noqa: ARG002
         style_keywords: list[str] | None = None,
         thread_id: str | None = None,
     ) -> VisualAsset:
         """Submit, poll, download, and persist an MP4 clip via Gemini Interactions API."""
         tid = thread_id or self._thread_id or "default"
         norm_res = _normalize_resolution(resolution)
+        if norm_res not in {"360p", "720p", "1080p", "4K"}:
+            norm_res = _DEFAULT_RESOLUTION
         norm_aspect = aspect_ratio if aspect_ratio in {"16:9", "9:16"} else "16:9"
         max_dur = 10 if "1.1" in self._model else 15
         dur_int = max(3, min(max_dur, int(duration_s)))
@@ -300,6 +311,14 @@ class GeminiVideoAdapter:
         self._check_preflight_budget(tid, estimated_usd)
         api_key = self._resolve_api_key()
 
+        effective_prompt = _compose_video_prompt(
+            prompt,
+            camera_motion=camera_motion,
+            audio_prompt=audio_prompt,
+            negative_prompt=negative_prompt,
+            suppress_audio_via_prompt=(generate_audio is False),
+            inject_negative_prompt=True,
+        )
         headers = {
             "x-goog-api-key": api_key,
             "Content-Type": "application/json",
@@ -308,7 +327,7 @@ class GeminiVideoAdapter:
         body: dict[str, Any] = {
             "model": self._model,
             "background": True,
-            "input": [{"type": "text", "text": prompt}],
+            "input": [{"type": "text", "text": effective_prompt}],
             "response_format": {
                 "type": "video",
                 "aspect_ratio": norm_aspect,
@@ -367,6 +386,11 @@ class GeminiVideoAdapter:
         latency_ms = int((time.monotonic() - t0) * 1000)
         asset_id = uuid4()
         filepath = await asyncio.to_thread(_save_mp4, mp4_bytes, self._output_dir, str(asset_id))
+        actual_fps = (
+            await asyncio.to_thread(_resample_video_fps, filepath, fps)
+            if fps != _DEFAULT_FPS
+            else _DEFAULT_FPS
+        )
 
         self._record_cost(tid, estimated_usd, latency_ms)
 
@@ -383,6 +407,9 @@ class GeminiVideoAdapter:
                 "height_px": height,
                 "duration_s": float(dur_int),
                 "resolution": norm_res,
+                "aspect_ratio": norm_aspect,
+                "fps": actual_fps,
+                "has_audio": True,
                 "cost_usd": estimated_usd,
                 "latency_ms": latency_ms,
             },
@@ -394,6 +421,7 @@ class GeminiVideoAdapter:
             file=str(filepath),
             duration_s=dur_int,
             resolution=norm_res,
+            fps=actual_fps,
             cost_usd=estimated_usd,
             latency_ms=latency_ms,
         )
@@ -412,6 +440,11 @@ class GeminiVideoAdapter:
             clip_similarity=1.0,
             provider=f"gemini/{self._model}",
             cost_usd=estimated_usd,
+            resolution=norm_res,
+            aspect_ratio=norm_aspect,
+            fps=actual_fps,
+            has_audio=True,
+            output_format="mp4",
         )
 
     async def _poll_until_done(
@@ -469,7 +502,7 @@ class GeminiVideoAdapter:
 
     async def __call__(
         self,
-        payload: ImageGenInput,
+        payload: ImageGenInput | VideoGenInput,
         *,
         idempotency_key: str,
     ) -> ToolEnvelope[ImageGenOutput]:
@@ -485,6 +518,13 @@ class GeminiVideoAdapter:
                 duration_s=dur,
                 resolution=res,
                 aspect_ratio=payload.aspect_ratio,
+                generate_audio=payload.generate_audio,
+                audio_prompt=payload.audio_prompt,
+                fps=payload.fps,
+                camera_motion=payload.camera_motion,
+                negative_prompt=payload.negative_prompt,
+                seed=payload.seed,
+                person_generation=payload.person_generation,
                 style_keywords=payload.style_keywords,
                 thread_id=tid,
             )

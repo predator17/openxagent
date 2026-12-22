@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ChevronDown,
@@ -18,6 +18,7 @@ import {
   THINKING_LEVEL_OPTIONS,
 } from '../api';
 import type {
+  BudgetResponse,
   CampaignDetail,
   ProviderName,
   ResumeCampaignRequest,
@@ -28,6 +29,7 @@ import type {
 interface ResumeBannerProps {
   campaign: CampaignDetail;
   modelPrefs: StudioModelPreferences;
+  budget: BudgetResponse | null;
   resuming: boolean;
   compact?: boolean;
   onResume: (payload: ResumeCampaignRequest) => Promise<void>;
@@ -36,32 +38,86 @@ interface ResumeBannerProps {
 export function ResumeBanner({
   campaign,
   modelPrefs,
+  budget,
   resuming,
   compact = false,
   onResume,
 }: ResumeBannerProps) {
-  const initialCap = campaign.cost?.cap_usd ?? campaign.config?.budget_cap_usd ?? 5.0;
+  const spendUsd = campaign.cost?.total_usd ?? 0;
+  const capUsd = campaign.cost?.cap_usd ?? campaign.config?.budget_cap_usd ?? 5.0;
+  const globalSpendUsd = budget?.global_spend_usd ?? 0;
+  const globalCapUsd = budget?.global_cap_usd ?? 5.0;
+
+  const isInterrupted = campaign.status === 'interrupted';
+  const isCapped = campaign.status === 'capped';
+  const isGlobalCapped = Boolean(budget && globalSpendUsd >= globalCapUsd - 1e-6);
+  const isCapBlocked = isCapped || isGlobalCapped;
+
   const initialProvider: ProviderName = campaign.provider ?? modelPrefs.provider;
   const initialThinking: ThinkingLevel =
     campaign.thinking_level ?? campaign.config?.thinking_level ?? modelPrefs.thinking_level;
 
-  const [tweaksOpen, setTweaksOpen] = useState(false);
+  const suggestedGlobalCap = isCapBlocked
+    ? Math.min(500, Math.max(globalCapUsd, Math.ceil(globalSpendUsd + 5)))
+    : Number(globalCapUsd.toFixed(2)) || 5.0;
+  const suggestedCampaignCap =
+    isCapped && spendUsd >= capUsd - 1e-6
+      ? Math.min(500, Math.max(capUsd, Math.ceil(spendUsd + 5)))
+      : Number(capUsd.toFixed(2)) || 5.0;
+
+  const [tweaksOpen, setTweaksOpen] = useState(isCapBlocked);
   const [tweaked, setTweaked] = useState(false);
-  const [budgetCap, setBudgetCap] = useState<number>(Number(initialCap.toFixed(2)) || 5.0);
+  const [userEditedGlobalCap, setUserEditedGlobalCap] = useState(false);
+  const [userEditedBudgetCap, setUserEditedBudgetCap] = useState(false);
+  const [budgetCapStr, setBudgetCapStr] = useState<string>(() => suggestedCampaignCap.toFixed(2));
+  const [globalCapStr, setGlobalCapStr] = useState<string>(() => suggestedGlobalCap.toFixed(2));
   const [provider, setProvider] = useState<ProviderName>(initialProvider);
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>(initialThinking);
 
-  const isInterrupted = campaign.status === 'interrupted';
-  const isCapped = campaign.status === 'capped';
+  const parsedBudgetCap = Number.parseFloat(budgetCapStr);
+  const budgetCap = Number.isFinite(parsedBudgetCap)
+    ? Math.min(500, Math.max(0.1, parsedBudgetCap))
+    : suggestedCampaignCap;
+  const parsedGlobalCap = Number.parseFloat(globalCapStr);
+  const globalCap = Number.isFinite(parsedGlobalCap)
+    ? Math.min(500, Math.max(0.5, parsedGlobalCap))
+    : suggestedGlobalCap;
 
-  const statusBadge = isInterrupted
+  // Sync suggested caps & auto-open controls when budget loads or campaign changes
+  useEffect(() => {
+    setUserEditedGlobalCap(false);
+    setUserEditedBudgetCap(false);
+    setTweaked(false);
+  }, [campaign.thread_id]);
+
+  useEffect(() => {
+    if (isCapBlocked) {
+      setTweaksOpen(true);
+    }
+    if (!userEditedGlobalCap) {
+      setGlobalCapStr(suggestedGlobalCap.toFixed(2));
+    }
+    if (!userEditedBudgetCap) {
+      setBudgetCapStr(suggestedCampaignCap.toFixed(2));
+    }
+  }, [
+    isCapBlocked,
+    suggestedGlobalCap,
+    suggestedCampaignCap,
+    userEditedGlobalCap,
+    userEditedBudgetCap,
+  ]);
+
+  const statusBadge = isCapBlocked
     ? {
-        label: 'Interrupted · Resumable',
+        label: isGlobalCapped
+          ? 'Global Budget Cap Reached · Resumable'
+          : 'Budget Cap Reached · Resumable',
         cls: 'border-[#F59E0B]/35 bg-[#F59E0B]/12 text-[#F59E0B]',
       }
-    : isCapped
+    : isInterrupted
       ? {
-          label: 'Budget Cap Reached · Resumable',
+          label: 'Interrupted · Resumable',
           cls: 'border-[#F59E0B]/35 bg-[#F59E0B]/12 text-[#F59E0B]',
         }
       : {
@@ -69,28 +125,32 @@ export function ResumeBanner({
           cls: 'border-[#FB7185]/35 bg-[#FB7185]/12 text-[#FB7185]',
         };
 
-  const spendUsd = campaign.cost?.total_usd ?? 0;
-  const capUsd = campaign.cost?.cap_usd ?? campaign.config?.budget_cap_usd ?? 5.0;
   const lastStage = campaign.last_completed_node;
   const shortModel = formatShortModelName(
     campaign.reasoning_model ?? campaign.config?.reasoning_model ?? modelPrefs.reasoning_model,
   );
   const reasonText =
     campaign.error ||
-    (isInterrupted
-      ? 'Interrupted before completion — ready to resume seamlessly from the last saved checkpoint.'
+    (isGlobalCapped
+      ? `Studio global budget cap reached (${formatUsd(globalSpendUsd, 2)} / ${formatUsd(globalCapUsd, 2)}). Raise the Global Cap below and resume cleanly from your saved checkpoint.`
       : isCapped
         ? 'Budget cap reached. Raise the budget cap below to resume from the last checkpoint.'
-        : 'Generation paused on an error — ready to resume from the last saved checkpoint.');
+        : isInterrupted
+          ? 'Interrupted before completion — ready to resume seamlessly from the last saved checkpoint.'
+          : 'Generation paused on an error — ready to resume from the last saved checkpoint.');
 
   const handleResumeClick = async () => {
-    const payload: ResumeCampaignRequest = tweaked
-      ? {
-          budget_cap_usd: budgetCap,
-          provider,
-          thinking_level: thinkingLevel,
-        }
-      : {};
+    const payload: ResumeCampaignRequest = {};
+    if (isCapBlocked || userEditedBudgetCap || tweaked) {
+      payload.budget_cap_usd = budgetCap;
+    }
+    if (isCapBlocked || userEditedGlobalCap) {
+      payload.global_cap_usd = globalCap;
+    }
+    if (tweaked) {
+      payload.provider = provider;
+      payload.thinking_level = thinkingLevel;
+    }
     await onResume(payload);
   };
 
@@ -145,18 +205,34 @@ export function ResumeBanner({
         <div
           role="alert"
           className={`mt-4 rounded-xl border px-3.5 py-2.5 text-[12.5px] leading-relaxed ${
-            isInterrupted
-              ? 'border-[#F59E0B]/30 bg-[#F59E0B]/10 text-[#F6F4EF]'
+            isCapBlocked || isInterrupted
+              ? 'border-[#F59E0B]/35 bg-[#F59E0B]/10 text-[#F6F4EF]'
               : 'border-[#FB7185]/30 bg-[#FB7185]/10 text-[#FDA4AF]'
           }`}
         >
-          {reasonText}
+          <p>{reasonText}</p>
+          {isCapBlocked && (
+            <p
+              data-testid="resume-cap-breakdown"
+              className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11.5px] text-[#E8C96D] tabular-nums"
+            >
+              <span>
+                Campaign: {formatUsd(spendUsd, 4)} / {formatUsd(capUsd, 2)}
+              </span>
+              <span aria-hidden="true" className="text-[#6E6A61]">
+                ·
+              </span>
+              <span>
+                Global: {formatUsd(globalSpendUsd, 2)} / {formatUsd(globalCapUsd, 2)}
+              </span>
+            </p>
+          )}
         </div>
 
         {/* Checkpoint Telemetry Tiles */}
         <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
           <div className="rounded-xl border border-[var(--border-subtle)] bg-[#0F0F13] px-3.5 py-2.5">
-            <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#6E6A61] uppercase tracking-wider">
+            <div className="flex items-center gap-1.5 text-[11px] font-medium tracking-wider text-[#6E6A61] uppercase">
               <History className="h-3 w-3 text-[#E8C96D]" aria-hidden="true" />
               <span>Last Completed Stage</span>
             </div>
@@ -172,7 +248,7 @@ export function ResumeBanner({
           </div>
 
           <div className="rounded-xl border border-[var(--border-subtle)] bg-[#0F0F13] px-3.5 py-2.5">
-            <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#6E6A61] uppercase tracking-wider">
+            <div className="flex items-center gap-1.5 text-[11px] font-medium tracking-wider text-[#6E6A61] uppercase">
               <Coins className="h-3 w-3 text-[#E8C96D]" aria-hidden="true" />
               <span>Spend So Far</span>
             </div>
@@ -180,17 +256,17 @@ export function ResumeBanner({
               {formatUsd(spendUsd, 4)}{' '}
               <span className="font-normal text-[#A39E93]">/ {formatUsd(capUsd, 2)}</span>
             </p>
-            <p className="mt-0.5 text-[11px] text-[#6E6A61]">Prior work preserved</p>
+            <p className="mt-0.5 font-mono text-[11px] text-[#A39E93] tabular-nums">
+              Global: {formatUsd(globalSpendUsd, 2)} / {formatUsd(globalCapUsd, 2)}
+            </p>
           </div>
 
           <div className="rounded-xl border border-[var(--border-subtle)] bg-[#0F0F13] px-3.5 py-2.5">
-            <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#6E6A61] uppercase tracking-wider">
+            <div className="flex items-center gap-1.5 text-[11px] font-medium tracking-wider text-[#6E6A61] uppercase">
               <Cpu className="h-3 w-3 text-[#E8C96D]" aria-hidden="true" />
               <span>Saved Model Stack</span>
             </div>
-            <p className="mt-1 truncate text-[13px] font-semibold text-[#F6F4EF]">
-              {shortModel}
-            </p>
+            <p className="mt-1 truncate text-[13px] font-semibold text-[#F6F4EF]">{shortModel}</p>
             <p className="mt-0.5 text-[11px] text-[#A39E93]">
               {provider === 'gemini' ? 'Gemini API' : 'OpenRouter'} ·{' '}
               {formatThinkingLabel(thinkingLevel, true)} thinking
@@ -198,7 +274,7 @@ export function ResumeBanner({
           </div>
         </div>
 
-        {/* Optional Inline Budget Cap & Model Tweaks */}
+        {/* Inline Budget Cap (Campaign + Global) & Model Tweaks */}
         <div className="mt-4 border-t border-[var(--border-subtle)] pt-3">
           <button
             type="button"
@@ -208,7 +284,7 @@ export function ResumeBanner({
             className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#A39E93] transition-colors hover:text-[#E8C96D]"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Adjust budget cap or model settings before resuming</span>
+            <span>Adjust budget caps or model settings before resuming</span>
             {tweaksOpen ? (
               <ChevronUp className="h-3.5 w-3.5" />
             ) : (
@@ -219,22 +295,39 @@ export function ResumeBanner({
           {tweaksOpen && (
             <div className="mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-[var(--border-subtle)] bg-[#0F0F13] p-3 text-[12px]">
               <label className="inline-flex items-center gap-1.5 text-[#A39E93]">
-                <span>Budget Cap ($)</span>
+                <span>Campaign Cap ($)</span>
                 <input
                   type="number"
                   min={0.1}
-                  max={50}
+                  max={500}
                   step={0.01}
-                  value={budgetCap}
+                  value={budgetCapStr}
                   data-testid="resume-budget-cap-input"
                   onChange={(e) => {
-                    const parsed = Number.parseFloat(e.target.value);
-                    if (Number.isFinite(parsed)) {
-                      setBudgetCap(Math.min(50, Math.max(0.1, parsed)));
-                      setTweaked(true);
-                    }
+                    setBudgetCapStr(e.target.value);
+                    setUserEditedBudgetCap(true);
+                    setTweaked(true);
                   }}
+                  onBlur={() => setBudgetCapStr(budgetCap.toFixed(2))}
                   className="w-20 rounded-lg border border-[var(--border-strong)] bg-[#15151B] px-2 py-1 text-right font-mono text-[#F6F4EF] tabular-nums focus:border-[#D4AF37]/60 focus:outline-none"
+                />
+              </label>
+
+              <label className="inline-flex items-center gap-1.5 text-[#E8C96D]">
+                <span>Global Cap ($)</span>
+                <input
+                  type="number"
+                  min={0.5}
+                  max={500}
+                  step={0.5}
+                  value={globalCapStr}
+                  data-testid="resume-global-cap-input"
+                  onChange={(e) => {
+                    setGlobalCapStr(e.target.value);
+                    setUserEditedGlobalCap(true);
+                  }}
+                  onBlur={() => setGlobalCapStr(globalCap.toFixed(2))}
+                  className="w-24 rounded-lg border border-[#D4AF37]/45 bg-[#15151B] px-2 py-1 text-right font-mono text-[#F6F4EF] tabular-nums focus:border-[#D4AF37] focus:outline-none"
                 />
               </label>
 
@@ -284,8 +377,8 @@ export function ResumeBanner({
   }
 
   return (
-    <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-4 py-10 sm:px-8">
-      <div className="w-full max-w-[760px] space-y-4">
+    <div className="flex flex-1 flex-col items-center overflow-y-auto px-4 py-10 sm:px-8">
+      <div className="my-auto w-full max-w-[760px] space-y-4">
         {card}
 
         {campaign.x_search_degraded && (

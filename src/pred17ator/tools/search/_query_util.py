@@ -30,6 +30,7 @@ _STOP_WORDS: frozenset[str] = frozenset(
         "another",
         "any",
         "are",
+        "arent",
         "around",
         "as",
         "at",
@@ -43,10 +44,15 @@ _STOP_WORDS: frozenset[str] = frozenset(
         "but",
         "by",
         "can",
+        "cant",
         "could",
+        "couldnt",
         "did",
+        "didnt",
         "do",
         "does",
+        "doesnt",
+        "dont",
         "down",
         "during",
         "each",
@@ -55,18 +61,30 @@ _STOP_WORDS: frozenset[str] = frozenset(
         "for",
         "from",
         "had",
+        "hadnt",
         "has",
+        "hasnt",
         "have",
+        "havent",
+        "he",
         "here",
+        "heres",
+        "hes",
         "how",
         "i",
+        "id",
         "if",
+        "ill",
+        "im",
         "in",
         "into",
         "is",
+        "isnt",
         "it",
         "its",
+        "ive",
         "just",
+        "lets",
         "like",
         "many",
         "may",
@@ -94,19 +112,26 @@ _STOP_WORDS: frozenset[str] = frozenset(
         "per",
         "same",
         "shall",
+        "she",
+        "shes",
         "should",
+        "shouldnt",
         "so",
         "some",
         "such",
         "than",
         "that",
+        "thats",
         "the",
         "their",
         "them",
         "then",
         "there",
+        "theres",
         "these",
         "they",
+        "theyre",
+        "theyve",
         "this",
         "those",
         "through",
@@ -121,21 +146,32 @@ _STOP_WORDS: frozenset[str] = frozenset(
         "via",
         "vs",
         "was",
+        "wasnt",
         "we",
         "were",
+        "werent",
+        "weve",
         "what",
+        "whats",
         "when",
         "where",
         "which",
         "while",
         "who",
+        "whos",
         "why",
         "will",
         "with",
         "without",
+        "wont",
         "would",
+        "wouldnt",
         "you",
+        "youd",
+        "youll",
         "your",
+        "youre",
+        "youve",
     }
 )
 
@@ -177,8 +213,16 @@ def sanitise_x_query(raw: str) -> str:
 
     # Normalise dashes and quotes.
     text = text.replace("\u2014", " ").replace("\u2013", " ")
-    text = text.replace("'", " ")
     text = text.replace("\u201c", " ").replace("\u201d", " ")
+    # Normalise curly apostrophes before possessive/contraction handling.
+    text = text.replace("\u2018", "'").replace("\u2019", "'").replace("\u02bc", "'")
+    # Strip singular & plural possessives (e.g. NVIDIA's -> NVIDIA, gamers' -> gamers).
+    text = re.sub(r"(?i)\b(\w+)'s\b", r"\1", text)
+    text = re.sub(r"(?i)\b(\w+s)'(?!\w)", r"\1", text)
+    # Collapse intra-word contractions (e.g. Isn't -> Isnt, can't -> cant).
+    text = re.sub(r"(?<=\w)'(?=\w)", "", text)
+    # Strip any remaining standalone apostrophes.
+    text = text.replace("'", " ")
 
     # Keep only word chars + spaces (strip remaining special punctuation).
     text = re.sub(r"[^\w\s]", " ", text)
@@ -211,6 +255,8 @@ def compact_x_query(raw: str, max_words: int = _DEFAULT_COMPACT_MAX_WORDS) -> st
     for token in tokens:
         lower = token.lower()
         if lower in _STOP_WORDS or lower in seen:
+            continue
+        if len(lower) == 1 and lower.isalpha() and lower != "x":
             continue
         seen.add(lower)
         keywords.append(token)

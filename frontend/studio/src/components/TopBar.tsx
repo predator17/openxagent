@@ -4,6 +4,7 @@ import {
   LayoutGrid,
   PanelLeft,
   PenLine,
+  Radio,
   SlidersHorizontal,
   Sparkles,
 } from 'lucide-react';
@@ -179,8 +180,19 @@ export function TopBar({
         )}
       </div>
 
-      {/* Right: Model/Provider Pill · Quiet Pipeline Pill · Quiet Budget Pill (Dark-Only) */}
+      {/* Right: Grok Live X Badge · Model/Provider Pill · Quiet Pipeline Pill · Quiet Budget Pill */}
       <div className="flex items-center gap-2">
+        {health?.x_search_backend === 'grok' && (
+          <span
+            data-testid="grok-x-search-badge"
+            title={`Live X search powered by ${health.grok_x_search_model || 'x-ai/grok-4.7'}`}
+            className="hidden items-center gap-1.5 rounded-full border border-[#D4AF37]/30 bg-[#D4AF37]/10 px-2.5 py-1 text-[11.5px] font-medium text-[#E8C96D] lg:inline-flex"
+          >
+            <Radio className="h-3 w-3 text-[#D4AF37]" aria-hidden="true" />
+            <span>Grok 4.7 Live X</span>
+          </span>
+        )}
+
         <button
           type="button"
           onClick={onOpenModelSettings}

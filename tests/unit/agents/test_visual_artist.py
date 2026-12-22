@@ -259,6 +259,63 @@ class TestVisualArtistColdStartAndOpenRouter:
         with pytest.raises(BudgetExceededError):
             await artist(_state(image_count=1))
 
+    @pytest.mark.asyncio
+    async def test_visual_artist_forwards_all_media_config_params(self) -> None:
+        img_tool = _mock_tool(_image_asset())
+        vid_tool = _mock_tool(_video_asset())
+        media_cfg = {
+            "image_resolution": "2K",
+            "image_aspect_ratio": "4:5",
+            "image_background": "transparent",
+            "image_output_format": "webp",
+            "image_output_quality": 82,
+            "image_style_preset": "cinematic",
+            "image_negative_prompt": "watermark, text",
+            "image_seed": 42,
+            "video_resolution": "1080p",
+            "video_aspect_ratio": "9:16",
+            "video_duration_s": 8,
+            "video_generate_audio": False,
+            "video_audio_prompt": "Minimalist synth pulse",
+            "video_fps": 30,
+            "video_camera_motion": "dolly_in",
+            "video_negative_prompt": "shaky blur",
+            "video_seed": 99,
+        }
+        artist = VisualArtist(
+            gateway=_mock_gateway(prompts=["img prompt"], video_prompt="8s cinematic reel"),
+            memory_store=_mock_memory([]),
+            tool_registry=_mock_registry(
+                {"openrouter.image": img_tool, "openrouter.video": vid_tool}
+            ),
+            prompt_loader=_mock_loader(),
+            injection_guard=InjectionGuard(),
+            media_config=media_cfg,
+        )
+        result = await artist(_state(generate_images=True, generate_video=True, image_count=1))
+        assert result["visual_assets"] is not None
+
+        img_in = img_tool.call_args[0][0]
+        assert img_in.resolution == "2K"
+        assert img_in.aspect_ratio == "4:5"
+        assert img_in.background == "transparent"
+        assert img_in.output_format == "webp"
+        assert img_in.output_quality == 82
+        assert img_in.style_preset == "cinematic"
+        assert img_in.negative_prompt == "watermark, text"
+        assert img_in.seed == 42
+
+        vid_in = vid_tool.call_args[0][0]
+        assert vid_in.resolution == "1080p"
+        assert vid_in.aspect_ratio == "9:16"
+        assert vid_in.duration_s == 8.0
+        assert vid_in.generate_audio is False
+        assert vid_in.audio_prompt == "Minimalist synth pulse"
+        assert vid_in.fps == 30
+        assert vid_in.camera_motion == "dolly_in"
+        assert vid_in.negative_prompt == "shaky blur"
+        assert vid_in.seed == 99
+
 
 class TestFaceGuardAndNoDraft:
     @pytest.mark.asyncio

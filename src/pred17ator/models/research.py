@@ -8,6 +8,7 @@ from pydantic import Field
 
 from pred17ator.models.base import (
     Citation,
+    CoercedStrList,
     StrictModel,
     TraceMetadata,
     VersionedModel,
@@ -28,6 +29,6 @@ class ResearchBrief(VersionedModel):
     topic_id: UUID = Field(default_factory=uuid4)
     summary: str = Field(max_length=4_000)
     key_facts: list[ResearchClaim] = Field(min_length=3)
-    open_questions: list[str] = Field(default_factory=list)
-    style_tone_hints: list[str] = Field(default_factory=list)
+    open_questions: CoercedStrList = Field(default_factory=list)
+    style_tone_hints: CoercedStrList = Field(default_factory=list)
     trace: TraceMetadata = Field(default_factory=TraceMetadata.unset)
