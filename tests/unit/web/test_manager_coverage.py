@@ -39,6 +39,7 @@ from pred17ator.models.errors import (
     ErrorEnvelope,
 )
 from pred17ator.models.publisher import PublishReceipt
+from pred17ator.models.safety import SafetyOutput
 from pred17ator.models.tools import ImageGenOutput, PublisherOutputEnvelope, ToolEnvelope
 from pred17ator.models.visual import VisualAsset
 from pred17ator.observability.cost import CostTracker
@@ -975,3 +976,154 @@ class TestRoutesAndAppEdgeCases:
                 assert "activity_log" in snap["data"]
                 assert "live_thinking" in snap["data"]
             assert "ws-camp" not in manager._subscribers
+
+
+class TestOnDemandSafetyCoverage:
+    """Cover default SafetyAgent path, global budget cap 402, fail-closed, and edit re-eval."""
+
+    @pytest.mark.asyncio
+    async def test_default_on_demand_safety_uses_low_thinking_and_respects_global_cap(
+        self, tmp_path: Path
+    ) -> None:
+        manager = _make_manager(tmp_path, global_budget_cap_usd=5.0)
+        await manager.startup()
+        try:
+            camp = _seed_campaign(
+                manager,
+                thread_id="t-default-safe",
+                status="capped",
+                posts=["Clean X post about Python 3.14."],
+            )
+            camp.safety = None
+            camp.error = "Per-campaign cap hit"
+
+            gateway_calls: list[dict[str, object]] = []
+            fake_gateway = SimpleNamespace(cost_tracker=manager.cost_tracker)
+
+            def _capture_gateway(**kwargs: object) -> Any:
+                gateway_calls.append(dict(kwargs))
+                return fake_gateway
+
+            class _FakeSafetyAgent:
+                def __init__(self, **_kwargs: object) -> None:
+                    pass
+
+                async def __call__(self, state: dict[str, Any]) -> dict[str, Any]:
+                    assert state["current_draft"].x_thread.thread_posts == [
+                        "Clean X post about Python 3.14."
+                    ]
+                    return {
+                        "safety_report": SafetyOutput(
+                            passed=True,
+                            risk_score=0.02,
+                            flags=[],
+                            recommended_action="approve",
+                            trace=TraceMetadata(
+                                run_id=uuid4(),
+                                node_name="safety",
+                                iteration=0,
+                                cost=CostBreakdown(llm_usd=0.005, total_usd=0.005),
+                                latency_ms=12,
+                            ),
+                        )
+                    }
+
+            with (
+                patch.object(manager, "_build_llm_gateway", side_effect=_capture_gateway),
+                patch("pred17ator.agents.safety.SafetyAgent", _FakeSafetyAgent),
+            ):
+                approved = await manager.submit_review(
+                    "t-default-safe", ReviewRequest(decision="approve")
+                )
+
+            assert approved.status == "approved"
+            assert approved.human_approved is True
+            assert approved.safety is not None and approved.safety.passed is True
+            assert gateway_calls[0]["thinking_level"] == "low"
+
+            # Global budget exhausted -> on-demand safety BudgetExceededError maps to 402
+            camp_budget = _seed_campaign(
+                manager,
+                thread_id="t-global-cap",
+                status="capped",
+                posts=["Another tweet"],
+            )
+            camp_budget.safety = None
+            with pytest.raises(BudgetExceededError):
+                manager.cost_tracker.record_call("other-thread", "writer", 5.5)
+
+            class _BudgetFailSafetyAgent:
+                def __init__(self, **_kwargs: object) -> None:
+                    pass
+
+                async def __call__(self, _state: dict[str, Any]) -> dict[str, Any]:
+                    raise _budget_err()
+
+            with (
+                patch.object(manager, "_build_llm_gateway", return_value=fake_gateway),
+                patch("pred17ator.agents.safety.SafetyAgent", _BudgetFailSafetyAgent),
+                pytest.raises(CampaignBudgetError, match="safety verification"),
+            ):
+                await manager.submit_review("t-global-cap", ReviewRequest(decision="approve"))
+            assert manager._global_budget_cap_usd == 5.0
+        finally:
+            await manager.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_unparseable_safety_fails_closed_and_edited_posts_reevaluate(
+        self, tmp_path: Path
+    ) -> None:
+        async def _bad_payload(_campaign: CampaignDetail) -> Any:
+            return {"not_a_safety_object": True}
+
+        manager = _make_manager(tmp_path / "bad", safety_evaluator=_bad_payload)
+        await manager.startup()
+        try:
+            camp = _seed_campaign(
+                manager,
+                thread_id="t-unparseable",
+                status="capped",
+                posts=["Draft text"],
+            )
+            camp.safety = None
+            with pytest.raises(CampaignConflictError, match="failed safety checks"):
+                await manager.submit_review("t-unparseable", ReviewRequest(decision="approve"))
+            updated = await manager.get_campaign("t-unparseable")
+            assert updated.human_approved is False
+            assert updated.safety is not None
+            assert updated.safety.passed is False
+            assert updated.safety.recommended_action == "block"
+        finally:
+            await manager.shutdown()
+
+        # Previously failed safety re-evaluates and succeeds once edited draft passes
+        async def _clean_if_fixed(campaign: CampaignDetail) -> SafetyDetail:
+            assert campaign.x_thread is not None
+            ok = "BAD" not in campaign.x_thread.posts[0]
+            return SafetyDetail(
+                passed=ok,
+                risk_score=0.05 if ok else 0.9,
+                recommended_action="approve" if ok else "block",
+                flags=[],
+            )
+
+        manager2 = _make_manager(tmp_path / "reeval", safety_evaluator=_clean_if_fixed)
+        await manager2.startup()
+        try:
+            camp2 = _seed_campaign(
+                manager2,
+                thread_id="t-reeval",
+                status="capped",
+                posts=["BAD tweet"],
+                safety_passed=False,
+            )
+            res = await manager2.submit_review(
+                "t-reeval",
+                ReviewRequest(decision="approve", edited_posts=["Clean fixed tweet"]),
+            )
+            assert res.status == "approved"
+            assert res.human_approved is True
+            assert res.safety is not None and res.safety.passed is True
+            assert camp2.x_thread is not None and camp2.x_thread.posts == ["Clean fixed tweet"]
+        finally:
+            await manager2.shutdown()

@@ -1,18 +1,22 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   ExternalLink,
   Loader2,
+  RotateCcw,
   Send,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  UserCheck,
   X,
+  XCircle,
 } from 'lucide-react';
-import type { CampaignDetail } from '../types';
+import type { CampaignDetail, ReviewDecision } from '../types';
 
 const POLISH_PILLS = [
   'Sharpen hook',
@@ -30,6 +34,8 @@ interface CompanionRailProps {
   onPolish: (instruction: string, tweetIndex: number | null) => Promise<void>;
   dryRun: boolean;
   onToggleDryRun: (v: boolean) => void;
+  reviewing: boolean;
+  onSubmitReview: (decision: ReviewDecision, feedback?: string) => Promise<void>;
   publishing: boolean;
   onPublishClick: () => void;
 }
@@ -47,11 +53,22 @@ export function CompanionRail({
   onPolish,
   dryRun,
   onToggleDryRun,
+  reviewing,
+  onSubmitReview,
   publishing,
   onPublishClick,
 }: CompanionRailProps) {
   const [rubricOpen, setRubricOpen] = useState(false);
   const [instruction, setInstruction] = useState('');
+  const [revisionOpen, setRevisionOpen] = useState(false);
+  const [revisionFeedback, setRevisionFeedback] = useState('');
+  const [pendingDecision, setPendingDecision] = useState<ReviewDecision | null>(null);
+
+  useEffect(() => {
+    setRevisionOpen(false);
+    setRevisionFeedback('');
+    setPendingDecision(null);
+  }, [campaign.thread_id]);
 
   const critic = campaign.critic;
   const safety = campaign.safety;
@@ -76,12 +93,51 @@ export function CompanionRail({
 
   const overLimitCount = posts.filter((p) => p.length > 280).length;
   const safetyBlocked = safety?.recommended_action === 'block';
+  const safetyPassed = Boolean(safety?.passed);
+  const isHumanApproved = Boolean(campaign.human_approved);
+  const isReadyToPublish = Boolean(isHumanApproved && safetyPassed);
+  const canAutoApproveOnPublish = Boolean(
+    campaign.status === 'awaiting_review' && safetyPassed,
+  );
   const canPublish =
     posts.length > 0 &&
     overLimitCount === 0 &&
     !safetyBlocked &&
     !publishing &&
+    !reviewing &&
+    campaign.status !== 'running' &&
+    (isReadyToPublish || canAutoApproveOnPublish);
+  const showHumanReviewCard =
+    posts.length > 0 &&
+    campaign.status !== 'running' &&
+    campaign.status !== 'awaiting_topic';
+  const showPublishGateHint =
+    !canPublish &&
+    !publishing &&
+    !reviewing &&
+    posts.length > 0 &&
+    !safetyBlocked &&
+    overLimitCount === 0 &&
     campaign.status !== 'running';
+
+  const handleReviewAction = async (decision: ReviewDecision, feedback?: string) => {
+    if (reviewing || publishing) return;
+    setPendingDecision(decision);
+    try {
+      await onSubmitReview(decision, feedback);
+      if (decision === 'revise') {
+        setRevisionOpen(false);
+        setRevisionFeedback('');
+      }
+    } finally {
+      setPendingDecision(null);
+    }
+  };
+
+  const handleRevisionSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await handleReviewAction('revise', revisionFeedback.trim() || undefined);
+  };
 
   const handlePolishSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -336,6 +392,199 @@ export function CompanionRail({
             </div>
           </form>
         </section>
+
+        {/* 3. Explicit Human Review & Approval Card (right above Publish to X) */}
+        {showHumanReviewCard && (
+          <section
+            data-testid="human-review-card"
+            className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-card)] p-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5 text-[13px] font-semibold text-[var(--text-primary)]">
+                <UserCheck className="h-3.5 w-3.5 shrink-0 text-[#D4AF37]" aria-hidden="true" />
+                <span className="truncate">Human Review &amp; Approval</span>
+              </div>
+
+              {safetyBlocked ? (
+                <span className="shrink-0 rounded-full border border-[#FB7185]/35 bg-[#FB7185]/12 px-2 py-0.5 text-[10.5px] font-semibold text-[#FB7185]">
+                  Blocked
+                </span>
+              ) : isHumanApproved ? (
+                <span className="shrink-0 rounded-full border border-[#34D399]/35 bg-[#34D399]/12 px-2 py-0.5 text-[10.5px] font-semibold text-[#34D399]">
+                  Approved
+                </span>
+              ) : (
+                <span className="shrink-0 rounded-full border border-[#D4AF37]/35 bg-[#D4AF37]/12 px-2 py-0.5 text-[10.5px] font-semibold text-[#E8C96D]">
+                  Approval Required
+                </span>
+              )}
+            </div>
+
+            {/* 2-Gate Readiness Row */}
+            <div data-testid="publish-gates" className="mt-3 grid grid-cols-2 gap-1.5">
+              {/* Gate 1: Safety */}
+              <div
+                className={`rounded-xl border px-2 py-1.5 ${
+                  safetyPassed
+                    ? 'border-[#34D399]/30 bg-[#34D399]/8'
+                    : safetyBlocked
+                      ? 'border-[#FB7185]/30 bg-[#FB7185]/10'
+                      : 'border-[#F59E0B]/30 bg-[#F59E0B]/8'
+                }`}
+              >
+                <div
+                  className={`flex items-center gap-1 text-[11px] font-semibold ${
+                    safetyPassed
+                      ? 'text-[#34D399]'
+                      : safetyBlocked
+                        ? 'text-[#FB7185]'
+                        : 'text-[#F59E0B]'
+                  }`}
+                >
+                  {safetyPassed ? (
+                    <ShieldCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  ) : safetyBlocked ? (
+                    <ShieldAlert className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  )}
+                  <span>
+                    {safetyPassed
+                      ? 'Safety: Passed'
+                      : safetyBlocked
+                        ? 'Safety: Blocked'
+                        : 'Safety: Pending'}
+                  </span>
+                </div>
+                {!safetyPassed && !safetyBlocked && (
+                  <p className="mt-0.5 text-[10px] leading-tight text-[var(--text-secondary)]">
+                    Runs automatically on Approve
+                  </p>
+                )}
+              </div>
+
+              {/* Gate 2: Human Approval */}
+              <div
+                className={`flex items-center rounded-xl border px-2 py-1.5 ${
+                  isHumanApproved
+                    ? 'border-[#34D399]/30 bg-[#34D399]/8'
+                    : 'border-[#D4AF37]/30 bg-[#D4AF37]/8'
+                }`}
+              >
+                {isHumanApproved ? (
+                  <span
+                    data-testid="human-approved-badge"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#34D399]"
+                  >
+                    <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>Approved ✓</span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#E8C96D]">
+                    <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>Needs Approval</span>
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Approve + Optional Revise/Reject Controls */}
+            {!isHumanApproved && !safetyBlocked && (
+              <div className="mt-3 space-y-2">
+                <button
+                  type="button"
+                  data-testid="approve-draft-btn"
+                  disabled={reviewing || publishing || overLimitCount > 0}
+                  onClick={() => void handleReviewAction('approve')}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-[#34D399]/45 bg-[#34D399]/14 px-3.5 py-2 text-[12.5px] font-semibold text-[#34D399] transition-all duration-150 hover:border-[#34D399]/75 hover:bg-[#34D399]/22 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  {reviewing && pendingDecision !== 'revise' && pendingDecision !== 'reject' ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <span>Verifying safety &amp; approving…</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>
+                        {safetyPassed ? 'Approve Draft' : 'Run Safety & Approve Draft'}
+                      </span>
+                    </>
+                  )}
+                </button>
+
+                {campaign.status === 'awaiting_review' && (
+                  <>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="request-revision-btn"
+                        disabled={reviewing || publishing}
+                        aria-expanded={revisionOpen}
+                        onClick={() => setRevisionOpen((v) => !v)}
+                        className={`inline-flex items-center justify-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11.5px] font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-45 ${
+                          revisionOpen
+                            ? 'border-[#D4AF37]/50 bg-[#D4AF37]/14 text-[#E8C96D]'
+                            : 'border-[var(--border-strong)] bg-[var(--surface-panel)] text-[var(--text-secondary)] hover:border-[#D4AF37]/40 hover:text-[#E8C96D]'
+                        }`}
+                      >
+                        <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                        <span>Request Revision</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="reject-draft-btn"
+                        disabled={reviewing || publishing}
+                        onClick={() => void handleReviewAction('reject')}
+                        className="inline-flex items-center justify-center gap-1 rounded-xl border border-[#FB7185]/30 bg-transparent px-2.5 py-1.5 text-[11.5px] font-medium text-[#FB7185] transition-colors duration-150 hover:border-[#FB7185]/55 hover:bg-[#FB7185]/10 disabled:cursor-not-allowed disabled:opacity-45"
+                      >
+                        {reviewing && pendingDecision === 'reject' ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <XCircle className="h-3 w-3" aria-hidden="true" />
+                        )}
+                        <span>Reject</span>
+                      </button>
+                    </div>
+
+                    {revisionOpen && (
+                      <form
+                        onSubmit={(e) => void handleRevisionSubmit(e)}
+                        className="space-y-2 rounded-xl border border-[#D4AF37]/25 bg-[var(--surface-panel)] p-2.5"
+                      >
+                        <input
+                          type="text"
+                          value={revisionFeedback}
+                          onChange={(e) => setRevisionFeedback(e.target.value)}
+                          data-testid="revision-feedback-input"
+                          placeholder="Feedback for Editor (e.g. sharper hook)…"
+                          disabled={reviewing}
+                          className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[#D4AF37]/55 focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          data-testid="revision-submit-btn"
+                          disabled={reviewing || publishing}
+                          className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#D4AF37]/40 bg-[#D4AF37]/15 px-3 py-1.5 text-[12px] font-semibold text-[#E8C96D] transition-colors hover:bg-[#D4AF37]/25 disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          {reviewing && pendingDecision === 'revise' ? (
+                            <>
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              <span>Sending…</span>
+                            </>
+                          ) : (
+                            <span>Send to Editor</span>
+                          )}
+                        </button>
+                      </form>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+          </section>
+        )}
       </div>
 
       {/* 3. Publish to X Card (Pinned at bottom) */}
@@ -345,6 +594,16 @@ export function CompanionRail({
           <p className="mb-2.5 text-[12px] text-[#FB7185]">
             {overLimitCount} tweet{overLimitCount > 1 ? 's exceed' : ' exceeds'} the 280-character X
             limit.
+          </p>
+        )}
+
+        {/* Honest Publish Gate Hint */}
+        {showPublishGateHint && (
+          <p
+            data-testid="publish-gate-hint"
+            className="mb-2.5 rounded-xl border border-[#F59E0B]/30 bg-[#F59E0B]/10 px-2.5 py-2 text-[11.5px] leading-snug text-[#E8C96D]"
+          >
+            Approve draft above (runs safety check) or resume pipeline to unlock publishing to X.
           </p>
         )}
 

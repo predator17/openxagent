@@ -1,5 +1,5 @@
-<!-- Doc version: 2.2 · Last updated: 2026-12-22 · Status: Production-synced (Round 4 · Grok 4.7 Live X Search · Granular Image/Video Schemas · PATCH /api/budget/cap · CoercedStrList) · Owner: Lead Engineer / Architect · Source of truth: src/pred17ator/models/*.py + src/pred17ator/graph/{state,checkpointer}.py + src/pred17ator/llm/{_gateway_types,catalog,gateway}.py + src/pred17ator/tools/search/grok_x_search.py + src/pred17ator/web/{routes,schemas,manager}.py -->
-<!-- v2.2 changelog: Added CoercedStrList (models/base.py across 11 LLM-output list[str] fields), GrokXSearchClient (x-ai/grok-4.7 POST /api/v1/responses + openrouter:web_search x_search), expanded ImageGenInput + dedicated VideoGenInput + VisualAsset/MediaAssetItem metadata fields, expanded CatalogModelItem/CampaignConfig/CreateCampaignRequest/ResumeCampaignRequest/RegenerateMediaRequest/HealthResponse schemas, added PATCH /api/budget/cap (BudgetCapUpdateRequest) and persistent CostTracker budget_settings caps, and updated strict-msgpack allowlist count to 53 domain models. -->
+<!-- Doc version: 2.3 · Last updated: 2026-12-22 · Status: Production-synced (Round 5 · On-Demand Safety Verification & Human Review Approval for Paused/Capped Drafts) · Owner: Lead Engineer / Architect · Source of truth: src/pred17ator/models/*.py + src/pred17ator/graph/{state,checkpointer}.py + src/pred17ator/llm/{_gateway_types,catalog,gateway}.py + src/pred17ator/tools/search/grok_x_search.py + src/pred17ator/web/{routes,schemas,manager}.py -->
+<!-- v2.3 changelog: Documented Round 5 POST /api/campaigns/{thread_id}/review fail-closed on-demand safety verification & human approval support for capped/interrupted/failed drafts with existing x_thread.posts (SafetyAgent low-thinking pass, $0.15 per-thread allowance when under global cap, injectable safety_evaluator, and 402/409 gating). -->
 
 # Interface & Contract Specifications — `pred17ator`
 
@@ -704,7 +704,7 @@ All REST routes are mounted under `/api` (`src/pred17ator/web/routes.py`) with s
 | `PATCH /api/campaigns/{thread_id}/thread` | `PatchThreadRequest` (`posts[]`, `attachments?`) | `CampaignDetail` | `200`, `404`, `422` |
 | `POST /api/campaigns/{thread_id}/polish` | `PolishRequest` (`instruction`, `tweet_index?`, `provider?`, `reasoning_model?`, `thinking_level?`) | `CampaignDetail` | `200`, `402`, `404`, `422` |
 | `POST /api/campaigns/{thread_id}/media/regenerate` | `RegenerateMediaRequest` (alias `MediaRegenerateRequest`: `asset_id?`, `kind`, `prompt`, `aspect_ratio`, `style?`, `attached_tweet_index?`, `provider?`, `model?`, `image_model?`, `video_model?`, `thinking_level?`, `resolution?`, `duration_s?`, plus short-form & prefixed `image_*`/`video_*` params: `background`, `output_format`, `output_quality`, `style_preset`, `negative_prompt`, `seed`, `generate_audio`, `audio_prompt`, `fps`, `camera_motion`, `person_generation`) | `RegenerateMediaResponse` (`asset`, `media[]`, `cost`) | `200`, `402`, `404`, `502` |
-| `POST /api/campaigns/{thread_id}/review` | `ReviewRequest` (`decision: approve\|revise\|reject`, `feedback?`, `edited_posts?`) | `CampaignDetail` | `200`, `403`, `404`, `409` |
+| `POST /api/campaigns/{thread_id}/review` | `ReviewRequest` (`decision: approve\|revise\|reject`, `feedback?`, `edited_posts?`) | `CampaignDetail` (supports `awaiting_review`, plus on-demand safety verification & `approve`/`reject` on `capped`/`interrupted`/`failed` drafts with existing tweets) | `200`, `402`, `403`, `404`, `409` |
 | `GET /api/campaigns/{thread_id}/approve` & `/reject` | `?key=...&token=...` (HMAC-SHA256) | `HmacDecisionResponse` | `200`, `403`, `404`, `409` |
 | `POST /api/campaigns/{thread_id}/publish` | `PublishCampaignRequest` (`dry_run: bool = True`) | `CampaignDetail` | `200`, `400`, `404`, `409`, `502` |
 | `DELETE /api/campaigns/{thread_id}` | — | `DeleteCampaignResponse` (`deleted=True`, `thread_id`) | `200`, `404` |
@@ -746,6 +746,10 @@ class BudgetCapUpdateRequest(APIModel):
   - **Case B (Mid-Pipeline Checkpoint):** If `state.next` has pending nodes (e.g., `('writer',)` after `researcher`), applies optional config overrides via `aupdate_state` and resumes with `graph.astream(None, config)` — skipping already completed nodes.
   - **Case C (Pre-Node-1 Failure):** Restarts cleanly from saved `demand` and `config`.
   - Returns `200` gracefully for `awaiting_topic`/`awaiting_review`, `409` for `running`/`approved`/`published`, `402` if still over budget cap, and `404` if missing.
+- **Human Review & On-Demand Safety Verification (`POST /api/campaigns/{thread_id}/review`):**
+  - `decision="revise"` applies exclusively to `awaiting_review` campaigns (resumes the LangGraph `human_review` interrupt into `editor`).
+  - `decision="approve"` and `decision="reject"` support `awaiting_review`, `approved`, and resumable paused states (`capped`, `interrupted`, `failed`) whenever generated `x_thread.posts` exist (`409` if no posts exist or status is not reviewable).
+  - On `approve`, if `campaign.safety` is `None` (or previously failed and `edited_posts` changed the thread), `CampaignManager` runs fail-closed on-demand safety verification via `SafetyAgent` (`thinking_level="low"`, granting up to a `$0.15` per-thread allowance when under the global studio cap; supports injectable `safety_evaluator` for offline tests), persists `SafetyDetail`, and raises `402` on global budget cap or `409` if blocked/unparseable. Passing verification marks `human_approved=True` and `status="approved"` (resuming the HMAC-signed `human_review` interrupt when `awaiting_review`), satisfying both publish gates (`POST /api/campaigns/{thread_id}/publish`).
 - **Strict Msgpack Compatibility (`graph/checkpointer.py`):** Both `SqliteSaver` and `AsyncSqliteSaver` use `build_checkpoint_serializer()` (`JsonPlusSerializer(allowed_msgpack_modules=get_allowed_msgpack_modules())`) allowlisting all **53** public `pred17ator.models.*` Pydantic/Enum classes for zero-warning deserialization under `LANGGRAPH_STRICT_MSGPACK=true`.
 
 #### 20b.2 Live Activity Bus & WebSocket Streaming Frames (`models/activity.py`, `web/schemas.py`)
@@ -903,4 +907,4 @@ curl -s http://127.0.0.1:8000/openapi.json | head -n 40
 - **`NextNode`:** 13-value `Literal` including `"topic_checkpoint"`.
 - **`ProviderModelCatalog`:** Live/cached/curated reasoning, image, and video catalog returned by `ModelCatalogService` and `GET /api/providers/models`.
 
-<!-- End of Document #7 — Interface & Contract Specifications v2.2 -->
+<!-- End of Document #7 — Interface & Contract Specifications v2.3 -->

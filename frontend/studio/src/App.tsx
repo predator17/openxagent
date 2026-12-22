@@ -39,6 +39,7 @@ import type {
   ProviderModelsResponse,
   ProviderName,
   ResumeCampaignRequest,
+  ReviewDecision,
   StreamEventMessage,
   StudioMediaPreferences,
   StudioModelPreferences,
@@ -214,6 +215,7 @@ export default function App() {
   const [storyboardRegenerating, setStoryboardRegenerating] = useState(false);
 
   const [dryRun, setDryRun] = useState(true);
+  const [reviewing, setReviewing] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [publishModalOpen, setPublishModalOpen] = useState(false);
 
@@ -1111,6 +1113,65 @@ export default function App() {
     [activeThreadId, activeCampaign, flushThreadSave],
   );
 
+  const handleSubmitReview = useCallback(
+    async (decision: ReviewDecision, feedback?: string) => {
+      if (!activeThreadId || !activeCampaign) return;
+      setReviewing(true);
+      try {
+        if (dirtyRef.current) {
+          await flushThreadSave(activeThreadId, latestPostsRef.current);
+        }
+
+        const trimmedFeedback = feedback?.trim();
+        const updated = await api.submitReview(activeThreadId, {
+          decision,
+          ...(trimmedFeedback ? { feedback: trimmedFeedback } : {}),
+          ...(latestPostsRef.current.length > 0
+            ? { edited_posts: latestPostsRef.current }
+            : {}),
+        });
+        setActiveCampaign(updated);
+        syncLocalPostsFromCampaign(updated, true);
+        void refreshCampaignList();
+        void refreshBudget();
+
+        if (decision === 'approve') {
+          pushToast('success', 'Draft approved — ready to publish to X');
+        } else if (decision === 'revise') {
+          setLiveThinking('');
+          setLiveActivityLog(updated.activity_log ?? []);
+          setLiveCostUsd(updated.cost?.total_usd ?? 0);
+          setRunStartedAtMs(Date.now());
+          setShowAnglePicker(false);
+          setWorkspaceMode('composer');
+          pushToast('info', 'Revision requested — Editor refining draft');
+        } else {
+          pushToast('info', 'Draft rejected');
+        }
+      } catch (err) {
+        const msg = err instanceof ApiError ? err.message : 'Review submission failed';
+        pushToast('error', msg);
+        if (err instanceof ApiError) {
+          void loadCampaign(activeThreadId, false);
+          void refreshCampaignList();
+          void refreshBudget();
+        }
+      } finally {
+        setReviewing(false);
+      }
+    },
+    [
+      activeThreadId,
+      activeCampaign,
+      flushThreadSave,
+      loadCampaign,
+      pushToast,
+      refreshBudget,
+      refreshCampaignList,
+      syncLocalPostsFromCampaign,
+    ],
+  );
+
   const executePublish = useCallback(
     async (isDryRun: boolean) => {
       if (!activeThreadId || !activeCampaign) return;
@@ -1297,6 +1358,8 @@ export default function App() {
               regenerating={storyboardRegenerating}
               dryRun={dryRun}
               onToggleDryRun={setDryRun}
+              reviewing={reviewing}
+              onSubmitReview={handleSubmitReview}
               publishing={publishing}
               onUpdatePost={handleUpdatePost}
               onAttachAssetToTweet={handleAttachAssetToTweet}
@@ -1340,6 +1403,8 @@ export default function App() {
                 onPolish={handlePolish}
                 dryRun={dryRun}
                 onToggleDryRun={setDryRun}
+                reviewing={reviewing}
+                onSubmitReview={handleSubmitReview}
                 publishing={publishing}
                 onPublishClick={handlePublishClick}
               />

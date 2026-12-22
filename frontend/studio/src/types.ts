@@ -11,6 +11,7 @@ export type CampaignStatus =
 export type WorkspaceMode = 'composer' | 'storyboard';
 export type DrawerKind = null | 'pipeline' | 'budget';
 export type PostMode = 'thread' | 'single';
+export type ReviewDecision = 'approve' | 'revise' | 'reject';
 export type ProviderName = 'openrouter' | 'gemini';
 export type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export type ImageResolution = '512' | '1K' | '2K' | '4K' | '8K';

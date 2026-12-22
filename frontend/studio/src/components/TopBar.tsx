@@ -81,8 +81,10 @@ export function TopBar({
       ? 'Pick angle'
       : activeCampaign?.status === 'awaiting_review'
         ? 'Ready to post'
-        : activeCampaign?.status === 'published'
-          ? 'Published'
+        : activeCampaign?.status === 'approved'
+          ? 'Approved'
+          : activeCampaign?.status === 'published'
+            ? 'Published'
           : activeCampaign?.status === 'interrupted'
             ? 'Interrupted'
             : activeCampaign?.status === 'failed'
@@ -240,7 +242,8 @@ export function TopBar({
                         activeCampaign?.status === 'awaiting_topic' ||
                         activeCampaign?.status === 'awaiting_review'
                       ? 'bg-[#F59E0B]'
-                      : activeCampaign?.status === 'published'
+                      : activeCampaign?.status === 'approved' ||
+                          activeCampaign?.status === 'published'
                         ? 'bg-[#34D399]'
                         : 'bg-[#6E6A61]'
               }`}

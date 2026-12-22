@@ -47,7 +47,9 @@ from pred17ator.web.schemas import (
     ProviderModelsResponse,
     PublishReceiptItem,
     RegenerateMediaRequest,
+    SafetyDetail,
     TopicAlternativeItem,
+    XThreadDetail,
     utc_now_iso,
 )
 
@@ -911,6 +913,7 @@ def _start_studio_server(
     *,
     env_status: tuple[bool, bool, bool] = (True, True, False),
     resume_next_by_thread: dict[str, str] | None = None,
+    safety_evaluator: Any = None,
 ) -> tuple[_StudioServerHandle, uvicorn.Server, threading.Thread]:
     drafts_dir = tmp_path / "drafts"
     drafts_dir.mkdir(parents=True, exist_ok=True)
@@ -986,6 +989,7 @@ def _start_studio_server(
         image_generator=_fake_image_gen,
         video_generator=_fake_video_gen,
         x_publish_fn=_fake_x_publish,
+        safety_evaluator=safety_evaluator,
         env_status_fn=lambda: env_status,
     )
     manager_ref.append(manager)
@@ -1230,6 +1234,210 @@ def _seed_global_capped_campaign(cap_root: Path, thread_id: str) -> None:
     seed_thread.start()
     seed_thread.join(timeout=10.0)
     assert not seed_err, f"Failed seeding globally capped campaign: {seed_err[0]}"
+
+
+def _seed_capped_draft_campaign(cap_root: Path, thread_id: str) -> None:
+    """Seed a capped campaign that already has a generated X thread but safety=None."""
+    now = utc_now_iso()
+
+    async def _seed_row() -> None:
+        seeder = CampaignManager(
+            campaigns_db_path=cap_root / "campaigns.sqlite",
+            checkpoints_db_path=cap_root / "checkpoints.sqlite",
+            cost_ledger_db_path=cap_root / "cost_ledger.sqlite",
+            drafts_dir=cap_root / "drafts",
+            global_budget_cap_usd=5.0,
+        )
+        await seeder.startup()
+        seeder.cost_tracker.record_call(
+            thread_id=thread_id,
+            agent="writer",
+            cost_usd=4.55,
+            model="google/gemini-4-neon",
+            modality="text",
+        )
+        posts = [
+            "Obsidian & Brushed Gold keeps creators focused on writing crisp X threads.",
+            "Every draft passes on-demand safety verification before human approval unlocks X.",
+            "Zero surprise 409 errors — clear publish gates from draft to dry-run.",
+        ]
+        seeded = CampaignDetail(
+            thread_id=thread_id,
+            demand="Capped draft waiting for on-demand safety and human approval",
+            mode="thread",
+            status="capped",
+            active_node="editor",
+            last_completed_node="writer",
+            human_approved=False,
+            selected_topic=TopicAlternativeItem(
+                index=0,
+                title="Honest Publish Gates for X Creators",
+                angle="Run safety automatically on Approve so capped drafts ship cleanly.",
+                virality_score=0.92,
+                mood_alignment=0.86,
+            ),
+            x_thread=XThreadDetail(posts=posts, hashtags=["#BuildInPublic", "#AI"]),
+            draft_markdown="\n\n".join(posts),
+            safety=None,
+            created_at=now,
+            updated_at=now,
+            cost=CampaignCostDetail(total_usd=4.55, cap_usd=5.0, call_count=1),
+            error="Campaign budget cap paused before editor & safety completed.",
+        )
+        await seeder._persist_campaign(seeded)
+        await seeder.shutdown()
+
+    seed_err: list[BaseException] = []
+
+    def _run_seed_in_thread() -> None:
+        try:
+            asyncio.run(_seed_row())
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            seed_err.append(exc)
+
+    seed_thread = threading.Thread(target=_run_seed_in_thread)
+    seed_thread.start()
+    seed_thread.join(timeout=10.0)
+    assert not seed_err, f"Failed seeding capped draft campaign: {seed_err[0]}"
+
+
+def _verify_awaiting_review_approval_flow(
+    page: Any,
+    actor: HumanActor,
+    expect: Any,
+    base_url: str,
+) -> None:
+    """Verify explicit Human Review & Approval card on an awaiting_review campaign."""
+    _launch_to_composer(
+        page,
+        actor,
+        expect,
+        base_url,
+        "Explicit human approval widget verification on awaiting_review",
+    )
+
+    review_card = page.get_by_test_id("human-review-card")
+    expect(review_card).to_be_visible()
+    expect(review_card).to_contain_text("Human Review & Approval")
+    expect(review_card).to_contain_text("Approval Required")
+
+    gates = page.get_by_test_id("publish-gates")
+    expect(gates).to_contain_text("Safety: Passed")
+    expect(gates).to_contain_text("Needs Approval")
+
+    approve_btn = page.get_by_test_id("approve-draft-btn")
+    revise_btn = page.get_by_test_id("request-revision-btn")
+    reject_btn = page.get_by_test_id("reject-draft-btn")
+    expect(approve_btn).to_be_visible()
+    expect(approve_btn).to_contain_text("Approve Draft")
+    expect(revise_btn).to_be_visible()
+    expect(reject_btn).to_be_visible()
+
+    # Toggle inline revision feedback box open and closed
+    actor.hover_and_click(revise_btn)
+    expect(page.get_by_test_id("revision-feedback-input")).to_be_visible()
+    expect(page.get_by_test_id("revision-submit-btn")).to_be_visible()
+    actor.hover_and_click(revise_btn)
+    expect(page.get_by_test_id("revision-feedback-input")).to_be_hidden()
+
+    # Explicitly approve draft -> human-approved-badge appears -> Dry-Run publish succeeds
+    with page.expect_response(
+        lambda resp: "/review" in resp.url and resp.request.method == "POST"
+    ) as review_resp_info:
+        actor.hover_and_click(approve_btn)
+    assert review_resp_info.value.status == 200
+
+    expect(page.get_by_test_id("human-approved-badge")).to_be_visible(timeout=6_000)
+    expect(approve_btn).to_have_count(0)
+
+    with page.expect_response(
+        lambda resp: "/publish" in resp.url and resp.request.method == "POST"
+    ) as pub_resp_info:
+        actor.hover_and_click(page.get_by_test_id("publish-x-btn"))
+    assert pub_resp_info.value.status == 200
+    expect(page.get_by_test_id("publish-receipt")).to_contain_text(
+        "Dry-Run verified", timeout=6_000
+    )
+
+
+def _verify_capped_draft_approval_flow(
+    page: Any,
+    actor: HumanActor,
+    expect: Any,
+    *,
+    base_url: str,
+    capped_tid: str,
+    safety_calls: list[str],
+) -> None:
+    """Verify honest gating on capped draft with safety=None -> Run Safety & Approve -> Dry-Run."""
+    conflict_409s: list[str] = []
+    page.on(
+        "response",
+        lambda resp: (
+            conflict_409s.append(f"{resp.status} {resp.url}") if resp.status == 409 else None
+        ),
+    )
+
+    page.goto(base_url, wait_until="networkidle")
+    row = page.get_by_test_id(f"sidebar-campaign-{capped_tid}")
+    expect(row).to_be_visible(timeout=8_000)
+    actor.hover_and_click(row)
+
+    expect(page.get_by_test_id("x-thread-composer")).to_be_visible(timeout=8_000)
+    expect(page.get_by_test_id("human-review-card")).to_be_visible()
+
+    gates = page.get_by_test_id("publish-gates")
+    expect(gates).to_contain_text("Safety: Pending")
+    expect(gates).to_contain_text("Runs automatically on Approve")
+    expect(gates).to_contain_text("Needs Approval")
+
+    approve_btn = page.get_by_test_id("approve-draft-btn")
+    expect(approve_btn).to_be_visible()
+    expect(approve_btn).to_contain_text("Run Safety & Approve Draft")
+
+    # Publish CTA is honestly disabled with amber-gold hint (zero 409 errors!)
+    publish_btn = page.get_by_test_id("publish-x-btn")
+    expect(publish_btn).to_be_disabled()
+    expect(page.get_by_test_id("publish-gate-hint")).to_contain_text(
+        "Approve draft above (runs safety check)"
+    )
+
+    # Storyboard view mirrors the same honest gating & compact approve button
+    actor.hover_and_click(page.get_by_test_id("tab-storyboard"))
+    expect(page.get_by_test_id("storyboard-approval-bar")).to_be_visible()
+    expect(page.get_by_test_id("storyboard-approve-btn")).to_contain_text(
+        "Run Safety & Approve Draft"
+    )
+    expect(page.get_by_test_id("storyboard-publish-btn")).to_be_disabled()
+    actor.hover_and_click(page.get_by_test_id("tab-composer"))
+
+    # Click Run Safety & Approve Draft -> on-demand safety runs + unlocks publish CTA
+    with page.expect_response(
+        lambda resp: (
+            f"/api/campaigns/{capped_tid}/review" in resp.url and resp.request.method == "POST"
+        )
+    ) as approve_resp_info:
+        actor.hover_and_click(approve_btn)
+    assert approve_resp_info.value.status == 200
+    assert safety_calls == [capped_tid]
+
+    expect(page.get_by_test_id("human-approved-badge")).to_be_visible(timeout=6_000)
+    expect(gates).to_contain_text("Safety: Passed")
+    expect(page.get_by_test_id("publish-gate-hint")).to_have_count(0)
+    expect(publish_btn).to_be_enabled()
+
+    # Click Verify X Dry-Run -> 200 OK & publish-receipt rendered cleanly
+    with page.expect_response(
+        lambda resp: (
+            f"/api/campaigns/{capped_tid}/publish" in resp.url and resp.request.method == "POST"
+        )
+    ) as pub_resp_info:
+        actor.hover_and_click(publish_btn)
+    assert pub_resp_info.value.status == 200
+    expect(page.get_by_test_id("publish-receipt")).to_contain_text(
+        "Dry-Run verified", timeout=6_000
+    )
+    assert conflict_409s == [], f"Unexpected 409 Conflict responses: {conflict_409s}"
 
 
 def _configure_launcher_media_params(page: Any, actor: HumanActor, expect: Any) -> None:
@@ -2178,6 +2386,58 @@ class TestHybridXStudioHumanE2E:
             expect(page.get_by_test_id("budget-pill")).to_contain_text("$25.00", timeout=6_000)
 
             actor.assert_clean_session()
+            ctx.close()
+        finally:
+            srv.should_exit = True
+            thread.join(timeout=5.0)
+
+    def test_17_human_review_approval_widget_and_capped_approve(
+        self,
+        human_studio_server: _StudioServerHandle,
+        human_page: tuple[Any, HumanActor],
+        tmp_path: Path,
+        playwright_browser: Any,
+    ) -> None:
+        """Verify Human Review & Approval widget on awaiting_review & capped safety=None drafts."""
+        from playwright.sync_api import expect
+
+        page, actor = human_page
+        _verify_awaiting_review_approval_flow(page, actor, expect, human_studio_server.base_url)
+
+        cap_draft_root = tmp_path / "capped_draft_approve_e2e"
+        capped_tid = "camp_cappeddraft01"
+        _seed_capped_draft_campaign(cap_draft_root, capped_tid)
+
+        safety_calls: list[str] = []
+
+        async def _offline_safety_eval(campaign: CampaignDetail) -> SafetyDetail:
+            safety_calls.append(campaign.thread_id)
+            return SafetyDetail(
+                passed=True,
+                risk_score=0.04,
+                recommended_action="approve",
+                flags=[],
+            )
+
+        handle, srv, thread = _start_studio_server(
+            cap_draft_root,
+            env_status=(True, True, False),
+            safety_evaluator=_offline_safety_eval,
+        )
+        try:
+            ctx = playwright_browser.new_context(viewport={"width": 1440, "height": 900})
+            cap_page = ctx.new_page()
+            _stub_external_fonts(cap_page)
+            cap_actor = HumanActor(cap_page)
+            _verify_capped_draft_approval_flow(
+                cap_page,
+                cap_actor,
+                expect,
+                base_url=handle.base_url,
+                capped_tid=capped_tid,
+                safety_calls=safety_calls,
+            )
+            cap_actor.assert_clean_session()
             ctx.close()
         finally:
             srv.should_exit = True

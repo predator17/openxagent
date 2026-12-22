@@ -1,13 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   Film,
   Image as ImageIcon,
   Loader2,
   Plus,
   RefreshCw,
   Send,
+  ShieldAlert,
+  ShieldCheck,
   Sliders,
   Sparkles,
   Volume2,
@@ -35,6 +39,7 @@ import type {
   MediaAsset,
   MediaRegenerateRequest,
   ProviderModelsResponse,
+  ReviewDecision,
   StudioMediaPreferences,
   StudioModelPreferences,
   VideoFps,
@@ -106,6 +111,8 @@ interface StoryboardCanvasProps {
   regenerating: boolean;
   dryRun: boolean;
   onToggleDryRun: (v: boolean) => void;
+  reviewing: boolean;
+  onSubmitReview: (decision: ReviewDecision, feedback?: string) => Promise<void>;
   publishing: boolean;
   onUpdatePost: (index: number, value: string) => void;
   onAttachAssetToTweet: (assetId: string, tweetIndex: number) => void;
@@ -124,6 +131,8 @@ export function StoryboardCanvas({
   regenerating,
   dryRun,
   onToggleDryRun,
+  reviewing,
+  onSubmitReview,
   publishing,
   onUpdatePost,
   onAttachAssetToTweet,
@@ -355,7 +364,34 @@ export function StoryboardCanvas({
   };
 
   const overLimit = posts.some((p) => p.length > 280);
-  const safetyBlocked = campaign.safety?.recommended_action === 'block';
+  const safety = campaign.safety;
+  const safetyBlocked = safety?.recommended_action === 'block';
+  const safetyPassed = Boolean(safety?.passed);
+  const isHumanApproved = Boolean(campaign.human_approved);
+  const isReadyToPublish = Boolean(isHumanApproved && safetyPassed);
+  const canAutoApproveOnPublish = Boolean(
+    campaign.status === 'awaiting_review' && safetyPassed,
+  );
+  const canPublish =
+    posts.length > 0 &&
+    !overLimit &&
+    !safetyBlocked &&
+    !publishing &&
+    !reviewing &&
+    campaign.status !== 'running' &&
+    (isReadyToPublish || canAutoApproveOnPublish);
+  const showApprovalBar =
+    posts.length > 0 &&
+    campaign.status !== 'running' &&
+    campaign.status !== 'awaiting_topic';
+  const showPublishGateHint =
+    !canPublish &&
+    !publishing &&
+    !reviewing &&
+    posts.length > 0 &&
+    !safetyBlocked &&
+    !overLimit &&
+    campaign.status !== 'running';
   const videoEstimateUsd = estimateOmniVideoUsd(durationS, resolution);
   const videoModelLabel = modelPrefs.video_model.includes('omni-1.2-flash')
     ? 'Google Omni 1.2 Flash'
@@ -1065,6 +1101,92 @@ export function StoryboardCanvas({
           })}
         </div>
 
+        {/* Compact Human Approval Bar (right above Quick Publish Footer) */}
+        {showApprovalBar && (
+          <div
+            data-testid="storyboard-approval-bar"
+            className="border-t border-[var(--border-subtle)] bg-[var(--surface-card)] px-5 py-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                    safetyPassed
+                      ? 'border-[#34D399]/30 bg-[#34D399]/10 text-[#34D399]'
+                      : safetyBlocked
+                        ? 'border-[#FB7185]/30 bg-[#FB7185]/12 text-[#FB7185]'
+                        : 'border-[#F59E0B]/30 bg-[#F59E0B]/10 text-[#F59E0B]'
+                  }`}
+                >
+                  {safetyPassed ? (
+                    <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                  ) : safetyBlocked ? (
+                    <ShieldAlert className="h-3 w-3" aria-hidden="true" />
+                  ) : (
+                    <Clock className="h-3 w-3" aria-hidden="true" />
+                  )}
+                  <span>
+                    {safetyPassed
+                      ? 'Safety: Passed'
+                      : safetyBlocked
+                        ? 'Safety: Blocked'
+                        : 'Safety: Pending'}
+                  </span>
+                </span>
+
+                {isHumanApproved ? (
+                  <span
+                    data-testid="storyboard-approved-badge"
+                    className="inline-flex items-center gap-1 rounded-full border border-[#34D399]/30 bg-[#34D399]/10 px-2 py-0.5 text-[11px] font-semibold text-[#34D399]"
+                  >
+                    <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                    <span>Human Approved ✓</span>
+                  </span>
+                ) : safetyBlocked ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-[#FB7185]/30 bg-[#FB7185]/12 px-2 py-0.5 text-[11px] font-semibold text-[#FB7185]">
+                    Blocked
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-[#D4AF37]/30 bg-[#D4AF37]/10 px-2 py-0.5 text-[11px] font-semibold text-[#E8C96D]">
+                    Needs Approval
+                  </span>
+                )}
+              </div>
+
+              {!isHumanApproved && !safetyBlocked && (
+                <button
+                  type="button"
+                  data-testid="storyboard-approve-btn"
+                  disabled={reviewing || publishing || overLimit}
+                  onClick={() => void onSubmitReview('approve')}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#34D399]/45 bg-[#34D399]/14 px-3 py-1 text-[12px] font-semibold text-[#34D399] transition-colors hover:border-[#34D399]/75 hover:bg-[#34D399]/22 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  {reviewing ? (
+                    <>
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      <span>Verifying safety &amp; approving…</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                      <span>
+                        {safetyPassed ? 'Approve Draft' : 'Run Safety & Approve Draft'}
+                      </span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+
+            {showPublishGateHint && (
+              <p className="mt-1.5 text-[11px] text-[#E8C96D]">
+                Approve draft above (runs safety check) or resume pipeline to unlock publishing to
+                X.
+              </p>
+            )}
+          </div>
+        )}
+
         {/* Quick Publish Footer */}
         <div className="flex items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-[var(--surface-panel)] px-5 py-3">
           <label className="inline-flex cursor-pointer items-center gap-2 text-[12.5px] text-[var(--text-secondary)]">
@@ -1079,7 +1201,7 @@ export function StoryboardCanvas({
 
           <button
             type="button"
-            disabled={publishing || overLimit || safetyBlocked || posts.length === 0}
+            disabled={!canPublish}
             onClick={onPublishClick}
             data-testid="storyboard-publish-btn"
             className="inline-flex items-center gap-1.5 rounded-full bg-[#D4AF37] px-4 py-2 text-[13px] font-semibold text-[#09090B] transition-colors hover:bg-[#E5C458] disabled:cursor-not-allowed disabled:opacity-45"

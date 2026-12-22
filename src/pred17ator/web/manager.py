@@ -23,6 +23,7 @@ from langgraph.types import Command
 import structlog
 
 if TYPE_CHECKING:
+    from pred17ator.graph.state import GraphState
     from pred17ator.llm.gateway import LLMGateway
 
 from pred17ator.config.models import CostConfig
@@ -140,7 +141,11 @@ _NB3_ASPECT_RATIOS: list[str] = [
     "8:1",
 ]
 _COST_EPSILON = 1e-9
+_ON_DEMAND_SAFETY_ALLOWANCE_USD = 0.15
 _MIN_SAFETY_DESC_LEN = 5
+_REVIEWABLE_STATUSES: frozenset[str] = (
+    frozenset({"awaiting_review", "approved"}) | RESUMABLE_STATUSES
+)
 _TITLE_PREVIEW_LEN = 72
 _MAX_STORED_EVENTS = 500
 _MAX_ACTIVITY_LOG_ITEMS = 150
@@ -243,6 +248,7 @@ GraphFactory = Callable[
 PolishFn = Callable[[list[str], str, int | None, str], Awaitable[list[str]]]
 MediaGeneratorFn = Callable[[RegenerateMediaRequest, str, Path], Awaitable[MediaAssetItem]]
 XPublishFn = Callable[[CampaignDetail, bool, str], Awaitable[PublishReceiptItem]]
+SafetyEvaluatorFn = Callable[[CampaignDetail], Awaitable[SafetyDetail | SafetyOutput]]
 EnvStatusFn = Callable[[], tuple[bool, bool] | tuple[bool, bool, bool]]
 
 
@@ -994,6 +1000,35 @@ def _build_safety_output_for_publish(safety: SafetyDetail) -> SafetyOutput:
     return SafetyOutput.model_validate(kwargs)
 
 
+def _safety_allows_publish(safety: SafetyDetail | None) -> bool:
+    """Return True only when safety passed and did not recommend blocking."""
+    return safety is not None and safety.passed and safety.recommended_action != "block"
+
+
+def _safety_explicitly_failed(safety: SafetyDetail | None) -> bool:
+    """Return True when a safety verdict exists and failed or recommended blocking."""
+    return safety is not None and (not safety.passed or safety.recommended_action == "block")
+
+
+def _fail_closed_safety_detail(description: str) -> SafetyDetail:
+    """Build a fail-closed blocked ``SafetyDetail`` for unparseable safety payloads."""
+    return SafetyDetail(
+        passed=False,
+        risk_score=1.0,
+        recommended_action="block",
+        flags=[
+            SafetyFlagItem(
+                category="policy_risk",
+                severity="high",
+                description=description,
+                source_text_snippet="",
+                rule_id="safety_fail_closed",
+                confidence=1.0,
+            )
+        ],
+    )
+
+
 def _build_visual_output_for_publish(
     media: list[MediaAssetItem],
     drafts_dir: Path,
@@ -1048,7 +1083,8 @@ class CampaignManager:
     """Orchestrates async LangGraph campaigns, SQLite persistence, cost tracking, and SSE/WS.
 
     All external backends (LangGraph factory, polish LLM, image/video adapters, X publisher,
-    HMAC signer/verifier, CostTracker) are injectable for deterministic offline testing.
+    on-demand safety evaluator, HMAC signer/verifier, CostTracker) are injectable for
+    deterministic offline testing.
     """
 
     def __init__(
@@ -1065,6 +1101,7 @@ class CampaignManager:
         image_generator: MediaGeneratorFn | None = None,
         video_generator: MediaGeneratorFn | None = None,
         x_publish_fn: XPublishFn | None = None,
+        safety_evaluator: SafetyEvaluatorFn | None = None,
         hmac_generator: Callable[[str], str] | None = None,
         hmac_verifier: Callable[[str, str | None], bool] | None = None,
         env_status_fn: EnvStatusFn | None = None,
@@ -1086,6 +1123,7 @@ class CampaignManager:
         self._image_generator = image_generator
         self._video_generator = video_generator
         self._x_publish_fn = x_publish_fn
+        self._safety_evaluator = safety_evaluator
         self._generate_hmac = hmac_generator or generate_hmac_token
         self._verify_hmac = hmac_verifier or verify_hmac_token
         self._env_status_fn = env_status_fn or _default_env_status
@@ -2497,16 +2535,136 @@ class CampaignManager:
         campaign.media.append(appended)
         return appended
 
-    async def submit_review(
+    def _ensure_on_demand_safety_allowance(self, campaign: CampaignDetail) -> None:
+        """Grant a small per-thread allowance for on-demand safety when under global cap."""
+        self._refresh_campaign_cost(campaign)
+        global_spend, global_cap = self._global_spend_and_cap()
+        if global_spend >= global_cap - _COST_EPSILON:
+            return
+        tracker_budget = self.cost_tracker.get_budget(campaign.thread_id)
+        current_cap = (
+            tracker_budget.cap_usd if tracker_budget is not None else campaign.config.budget_cap_usd
+        )
+        needed_cap = round(campaign.cost.total_usd + _ON_DEMAND_SAFETY_ALLOWANCE_USD, 6)
+        if current_cap < needed_cap - _COST_EPSILON:
+            new_cap = self._set_tracker_thread_cap(campaign.thread_id, needed_cap)
+            campaign.config.budget_cap_usd = max(campaign.config.budget_cap_usd, new_cap)
+            campaign.cost.cap_usd = campaign.config.budget_cap_usd
+
+    async def _default_on_demand_safety(self, campaign: CampaignDetail) -> SafetyDetail:
+        """Execute real ``SafetyAgent`` with a low-thinking gateway for pre-publish checks."""
+        from pred17ator.agents.safety import SafetyAgent  # noqa: PLC0415
+        from pred17ator.config.loader import get_config  # noqa: PLC0415
+        from pred17ator.config.models import ModelsConfig  # noqa: PLC0415
+        from pred17ator.llm.prompts import PromptLoader  # noqa: PLC0415
+        from pred17ator.safety.injection_guard import InjectionGuard  # noqa: PLC0415
+
+        gateway = self._build_llm_gateway(
+            thread_id=campaign.thread_id,
+            provider=campaign.provider,
+            model_override=campaign.reasoning_model,
+            thinking_level="low",
+        )
+        prompt_loader = PromptLoader(
+            root=_REPO_ROOT / "prompts" / "v1.0",
+            lockfile=_REPO_ROOT / "config" / "prompts.lock.yaml",
+        )
+        guard = InjectionGuard()
+        cfg = get_config("models")
+        models_config = cfg if isinstance(cfg, ModelsConfig) else None
+        agent = SafetyAgent(
+            gateway=gateway,
+            prompt_loader=prompt_loader,
+            injection_guard=guard,
+            models_config=models_config,
+        )
+        writer_output = _build_writer_output_for_publish(campaign)
+        state = cast(
+            "GraphState",
+            {
+                "thread_id": campaign.thread_id,
+                "current_draft": writer_output,
+                "iteration_count": {"safety": 0},
+            },
+        )
+        result = await agent(state)
+        parsed = _parse_safety(result.get("safety_report"))
+        return parsed or _fail_closed_safety_detail(
+            "SafetyAgent returned an unparseable report; failing closed."
+        )
+
+    async def _run_on_demand_safety(self, campaign: CampaignDetail) -> SafetyDetail:
+        """Run fail-closed on-demand safety evaluation wrapped in ``activity_scope``."""
+        self._ensure_on_demand_safety_allowance(campaign)
+        with activity_scope(self._make_activity_callback(campaign), node="safety"):
+            if self._safety_evaluator is not None:
+                raw = await self._safety_evaluator(campaign)
+                if isinstance(raw, SafetyDetail):
+                    return raw
+                parsed = _parse_safety(raw)
+                return parsed or _fail_closed_safety_detail(
+                    "Safety evaluator returned an unparseable result; failing closed."
+                )
+            return await self._default_on_demand_safety(campaign)
+
+    async def _ensure_safety_passed_for_approval(
         self,
-        thread_id: str,
+        campaign: CampaignDetail,
+        *,
+        posts_changed: bool,
+    ) -> None:
+        """Ensure the campaign passed safety (running on-demand safety when required)."""
+        needs_on_demand = campaign.safety is None or (
+            not _safety_allows_publish(campaign.safety)
+            and (posts_changed or self._safety_evaluator is not None)
+        )
+        if needs_on_demand:
+            try:
+                campaign.safety = await self._run_on_demand_safety(campaign)
+            except BudgetExceededError as exc:
+                self._refresh_campaign_cost(campaign)
+                await self._persist_campaign(campaign)
+                msg = f"Budget cap exceeded before safety verification: {exc}"
+                raise CampaignBudgetError(msg) from exc
+
+            campaign.last_completed_node = "safety"
+            if self._refresh_campaign_cost(campaign):
+                self._emit_cost_tick(campaign)
+            self._emit_event(
+                campaign,
+                "state_update",
+                node="safety",
+                message=(
+                    "On-demand safety check passed"
+                    if _safety_allows_publish(campaign.safety)
+                    else "On-demand safety check blocked draft"
+                ),
+                data={
+                    "passed": campaign.safety.passed,
+                    "risk_score": campaign.safety.risk_score,
+                    "recommended_action": campaign.safety.recommended_action,
+                },
+            )
+            await self._persist_campaign(campaign)
+
+        if not _safety_allows_publish(campaign.safety):
+            campaign.human_approved = False
+            await self._persist_campaign(campaign)
+            msg = "Draft failed safety checks and cannot be approved for publishing"
+            raise CampaignConflictError(msg)
+
+    async def _submit_revise_review(
+        self,
+        campaign: CampaignDetail,
         req: ReviewRequest,
     ) -> CampaignDetail:
-        """Process approve/revise/reject review decision with server-signed HMAC resume."""
-        await self._ensure_started()
-        campaign = self._require_campaign(thread_id)
-        if campaign.status not in {"awaiting_review", "approved"}:
-            msg = f"Campaign '{thread_id}' is not awaiting review (status={campaign.status})"
+        """Resume an active ``awaiting_review`` checkpoint with a revision request."""
+        thread_id = campaign.thread_id
+        if campaign.status != "awaiting_review":
+            msg = (
+                f"Campaign '{thread_id}' is not awaiting review for revision "
+                f"(status={campaign.status})"
+            )
             raise CampaignConflictError(msg)
 
         if req.edited_posts is not None:
@@ -2519,35 +2677,67 @@ class CampaignManager:
             else f"{thread_id}:human:{len(campaign.draft_history)}"
         )
         hmac_token = self._generate_hmac(idempotency_key)
+        feedback_text = req.feedback or "Please revise the draft based on review."
+        decision_obj = _build_human_decision(
+            approved=False,
+            hmac_token=hmac_token,
+            feedback_text=feedback_text,
+            sentiment="revise",
+            edited_posts=req.edited_posts,
+        )
+        campaign.human_approved = False
+        campaign.status = "running"
+        campaign.resumable = False
+        campaign.interrupt = None
+        campaign.active_node = "editor"
+        campaign.live_thinking = ""
+        self._thinking_node[thread_id] = "editor"
+        self._emit_event(
+            campaign,
+            "state_update",
+            node="human",
+            message="Revision requested",
+            data={"decision": "revise", "feedback": feedback_text},
+        )
+        await self._persist_campaign(campaign)
+        self._spawn_pipeline_task(thread_id, Command(resume=decision_obj))
+        return campaign.model_copy(deep=True)
 
-        if req.decision == "revise":
-            feedback_text = req.feedback or "Please revise the draft based on review."
-            decision_obj = _build_human_decision(
-                approved=False,
-                hmac_token=hmac_token,
-                feedback_text=feedback_text,
-                sentiment="revise",
-                edited_posts=req.edited_posts,
-            )
-            campaign.human_approved = False
-            campaign.status = "running"
-            campaign.resumable = False
-            campaign.interrupt = None
-            campaign.active_node = "editor"
-            campaign.live_thinking = ""
-            self._thinking_node[thread_id] = "editor"
-            self._emit_event(
-                campaign,
-                "state_update",
-                node="human",
-                message="Revision requested",
-                data={"decision": "revise", "feedback": feedback_text},
-            )
-            await self._persist_campaign(campaign)
-            self._spawn_pipeline_task(thread_id, Command(resume=decision_obj))
-            return campaign.model_copy(deep=True)
+    async def _submit_approve_review(
+        self,
+        campaign: CampaignDetail,
+        req: ReviewRequest,
+    ) -> CampaignDetail:
+        """Verify safety on demand (when missing/failed) and approve the X draft."""
+        thread_id = campaign.thread_id
+        if campaign.status not in _REVIEWABLE_STATUSES:
+            msg = f"Campaign '{thread_id}' is not awaiting review (status={campaign.status})"
+            raise CampaignConflictError(msg)
+        if campaign.x_thread is None or not campaign.x_thread.posts:
+            msg = f"Campaign '{thread_id}' has no generated X draft posts to approve"
+            raise CampaignConflictError(msg)
 
-        if req.decision == "approve":
+        posts_changed = req.edited_posts is not None and list(req.edited_posts) != list(
+            campaign.x_thread.posts
+        )
+        if req.edited_posts is not None:
+            await self.patch_thread(thread_id, PatchThreadRequest(posts=req.edited_posts))
+            campaign = self._require_campaign(thread_id)
+
+        await self._ensure_safety_passed_for_approval(campaign, posts_changed=posts_changed)
+
+        idempotency_key = (
+            campaign.interrupt.idempotency_key
+            if campaign.interrupt is not None
+            else f"{thread_id}:human:{len(campaign.draft_history)}"
+        )
+        hmac_token = self._generate_hmac(idempotency_key)
+        has_human_interrupt = (
+            campaign.status == "awaiting_review"
+            and campaign.interrupt is not None
+            and campaign.interrupt.kind == "human_review"
+        )
+        if has_human_interrupt:
             decision_obj = _build_human_decision(
                 approved=True,
                 hmac_token=hmac_token,
@@ -2563,21 +2753,102 @@ class CampaignManager:
             )
             return campaign.model_copy(deep=True)
 
-        # Handle explicit reject decision.
-        reject_text = req.feedback or "Rejected by reviewer"
-        decision_obj = _build_human_decision(
-            approved=False,
-            hmac_token=hmac_token,
-            feedback_text=reject_text,
-            sentiment="reject",
-        )
-        await self._resume_human_terminal(
+        campaign.human_approved = True
+        campaign.status = "approved"
+        campaign.resumable = False
+        campaign.error = None
+        campaign.interrupt = None
+        campaign.active_node = None
+        campaign.last_completed_node = "human"
+        self._emit_event(
             campaign,
-            decision_obj,
-            approved=False,
-            note=reject_text,
+            "state_update",
+            node="human",
+            message="Approved by reviewer (safety verified)",
+            data={"decision": "approve", "human_approved": True, "status": "approved"},
         )
+        self._record_activity(
+            campaign,
+            "activity",
+            "Draft approved by reviewer (safety verified)",
+            node="human",
+            meta={"decision": "approve", "human_approved": True, "status": "approved"},
+        )
+        await self._persist_campaign(campaign)
         return campaign.model_copy(deep=True)
+
+    async def _submit_reject_review(
+        self,
+        campaign: CampaignDetail,
+        req: ReviewRequest,
+    ) -> CampaignDetail:
+        """Reject a draft from ``awaiting_review``, ``approved``, or paused states."""
+        thread_id = campaign.thread_id
+        if campaign.status not in _REVIEWABLE_STATUSES:
+            msg = f"Campaign '{thread_id}' is not awaiting review (status={campaign.status})"
+            raise CampaignConflictError(msg)
+
+        if req.edited_posts is not None:
+            await self.patch_thread(thread_id, PatchThreadRequest(posts=req.edited_posts))
+            campaign = self._require_campaign(thread_id)
+
+        idempotency_key = (
+            campaign.interrupt.idempotency_key
+            if campaign.interrupt is not None
+            else f"{thread_id}:human:{len(campaign.draft_history)}"
+        )
+        hmac_token = self._generate_hmac(idempotency_key)
+        reject_text = req.feedback or "Rejected by reviewer"
+        has_human_interrupt = (
+            campaign.status == "awaiting_review"
+            and campaign.interrupt is not None
+            and campaign.interrupt.kind == "human_review"
+        )
+        if has_human_interrupt:
+            decision_obj = _build_human_decision(
+                approved=False,
+                hmac_token=hmac_token,
+                feedback_text=reject_text,
+                sentiment="reject",
+            )
+            await self._resume_human_terminal(
+                campaign,
+                decision_obj,
+                approved=False,
+                note=reject_text,
+            )
+            return campaign.model_copy(deep=True)
+
+        campaign.human_approved = False
+        campaign.status = "failed"
+        campaign.resumable = True
+        campaign.active_node = None
+        campaign.interrupt = None
+        campaign.last_completed_node = "human"
+        campaign.error = reject_text
+        self._emit_event(
+            campaign,
+            "state_update",
+            node="human",
+            message=reject_text,
+            data={"decision": "reject", "human_approved": False, "status": "failed"},
+        )
+        await self._persist_campaign(campaign)
+        return campaign.model_copy(deep=True)
+
+    async def submit_review(
+        self,
+        thread_id: str,
+        req: ReviewRequest,
+    ) -> CampaignDetail:
+        """Process approve/revise/reject review decision with safety gate & HMAC signing."""
+        await self._ensure_started()
+        campaign = self._require_campaign(thread_id)
+        if req.decision == "revise":
+            return await self._submit_revise_review(campaign, req)
+        if req.decision == "approve":
+            return await self._submit_approve_review(campaign, req)
+        return await self._submit_reject_review(campaign, req)
 
     async def handle_hmac_decision(
         self,
@@ -2649,13 +2920,18 @@ class CampaignManager:
         await self._ensure_started()
         campaign = self._require_campaign(thread_id)
 
-        # Gate 1: Human approval required (BR-01).
+        # Gate 1: Explicit safety failure blocks publishing immediately.
+        if _safety_explicitly_failed(campaign.safety):
+            msg = "Campaign failed or has not passed safety checks; publishing blocked"
+            raise CampaignConflictError(msg)
+
+        # Gate 2: Human approval required (BR-01).
         if not campaign.human_approved:
             msg = "Campaign must be human-approved before publishing to X"
             raise CampaignConflictError(msg)
 
-        # Gate 2: Safety pass required.
-        if campaign.safety is None or not campaign.safety.passed:
+        # Gate 3: Safety pass required (fail-closed when safety has never run).
+        if not _safety_allows_publish(campaign.safety):
             msg = "Campaign failed or has not passed safety checks; publishing blocked"
             raise CampaignConflictError(msg)
 

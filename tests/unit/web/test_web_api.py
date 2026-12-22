@@ -23,7 +23,9 @@ import pytest
 
 from pred17ator.config.models import CostConfig
 from pred17ator.models.activity import emit_activity
+from pred17ator.models.base import CostBreakdown, TraceMetadata
 from pred17ator.models.errors import BudgetExceededError
+from pred17ator.models.safety import SafetyOutput
 from pred17ator.observability.cost import CostTracker
 from pred17ator.tools.notifications import generate_hmac_token, verify_hmac_token
 from pred17ator.web.app import create_app
@@ -33,10 +35,15 @@ from pred17ator.web.schemas import (
     DEFAULT_REASONING_MODEL,
     DEFAULT_VIDEO_MODEL,
     CampaignConfig,
+    CampaignDetail,
     CampaignStatus,
     MediaAssetItem,
     PublishReceiptItem,
     RegenerateMediaRequest,
+    SafetyDetail,
+    SafetyFlagItem,
+    XThreadDetail,
+    utc_now_iso,
 )
 
 # ---------------------------------------------------------------------------
@@ -389,6 +396,8 @@ def _make_manager(
     x_live_creds_missing: bool = False,
     gemini_configured: bool = True,
     catalog_service: Any = None,
+    safety_evaluator: Any = None,
+    hmac_generator: Any = None,
 ) -> CampaignManager:
     """Create a fully isolated offline CampaignManager with real SQLite + real LangGraph."""
     drafts_dir = tmp_path / "drafts"
@@ -536,6 +545,8 @@ def _make_manager(
         image_generator=fake_image_gen,
         video_generator=fake_video_gen,
         x_publish_fn=fake_x_publish,
+        safety_evaluator=safety_evaluator,
+        hmac_generator=hmac_generator,
         env_status_fn=lambda: (True, gemini_configured, not x_live_creds_missing),
         catalog_service=catalog_service,
     )
@@ -2673,3 +2684,373 @@ def test_granular_media_parameters_create_resume_and_regenerate(tmp_path: Any) -
         assert res_override.json()["config"]["image_resolution"] == "4K"
         assert res_override.json()["config"]["video_duration_s"] == 12
         assert res_override.json()["config"]["video_fps"] == 60
+
+
+# ---------------------------------------------------------------------------
+# 16. Paused / Capped Draft Approval with On-Demand Safety Gate
+# ---------------------------------------------------------------------------
+
+
+def _seed_paused_campaign(
+    manager: CampaignManager,
+    *,
+    thread_id: str,
+    status: CampaignStatus = "capped",
+    posts: list[str] | None = None,
+    safety: SafetyDetail | None = None,
+    budget_cap_usd: float = 0.50,
+    error: str | None = "Campaign budget cap ($0.50) reached",
+) -> CampaignDetail:
+    now = utc_now_iso()
+    detail = CampaignDetail(
+        thread_id=thread_id,
+        demand="Capped draft review & publish recovery test",
+        mode="thread",
+        status=status,
+        active_node=None,
+        last_completed_node="writer" if posts else "researcher",
+        human_approved=False,
+        config=CampaignConfig(budget_cap_usd=budget_cap_usd),
+        x_thread=XThreadDetail(posts=posts) if posts is not None else None,
+        safety=safety,
+        error=error,
+        created_at=now,
+        updated_at=now,
+    )
+    manager._campaigns[thread_id] = detail
+    return detail
+
+
+def test_capped_campaign_approve_runs_on_demand_safety_and_unlocks_publish(
+    tmp_path: Any,
+) -> None:
+    """Approving a capped/interrupted/failed draft with safety=None runs safety & unlocks X."""
+    safety_calls: list[str] = []
+    hmac_keys: list[str] = []
+    mgr_holder: list[CampaignManager] = []
+
+    async def fake_safety(campaign: CampaignDetail) -> SafetyDetail:
+        safety_calls.append(campaign.thread_id)
+        # Verify per-campaign cap allowance bump lets safety record real cost under global cap!
+        _record_tracker_call(
+            mgr_holder[0].cost_tracker,
+            thread_id=campaign.thread_id,
+            agent="safety",
+            cost_usd=0.008,
+            model=DEFAULT_REASONING_MODEL,
+            modality="text",
+        )
+        return SafetyDetail(
+            passed=True,
+            risk_score=0.04,
+            recommended_action="approve",
+            flags=[],
+        )
+
+    def tracking_hmac(key: str) -> str:
+        hmac_keys.append(key)
+        return generate_hmac_token(key)
+
+    mgr = _make_manager(
+        tmp_path,
+        global_cap_usd=5.0,
+        safety_evaluator=fake_safety,
+        hmac_generator=tracking_hmac,
+    )
+    mgr_holder.append(mgr)
+
+    with TestClient(create_app(manager=mgr)) as client:
+        # 1. Capped campaign (spent $0.52 against $0.50 thread cap, global $0.52 < $5.00)
+        tid = "camp_capped_draft1"
+        mgr._set_tracker_thread_cap(tid, 0.50)
+        with pytest.raises(BudgetExceededError):
+            _record_tracker_call(
+                mgr.cost_tracker,
+                thread_id=tid,
+                agent="editor",
+                cost_usd=0.52,
+                model=DEFAULT_REASONING_MODEL,
+                modality="text",
+            )
+        _seed_paused_campaign(
+            mgr,
+            thread_id=tid,
+            status="capped",
+            posts=["1/ Ship fast with safety gates intact #AI", "2/ Verified on X."],
+            safety=None,
+            budget_cap_usd=0.50,
+            error="Campaign budget exceeded: $0.52 >= $0.50",
+        )
+
+        # Publishing BEFORE approval is still blocked (409)
+        pre_pub = client.post(f"/api/campaigns/{tid}/publish", json={"dry_run": True})
+        assert pre_pub.status_code == 409
+        assert "human-approved" in pre_pub.json()["detail"].lower()
+
+        # Approve capped draft -> triggers on-demand safety, signs HMAC, clears error
+        approve_resp = client.post(
+            f"/api/campaigns/{tid}/review",
+            json={
+                "decision": "approve",
+                "edited_posts": [
+                    "1/ Edited hook ready for X #AI",
+                    "2/ Safety verified before launch.",
+                ],
+            },
+        )
+        assert approve_resp.status_code == 200
+        body = approve_resp.json()
+        assert safety_calls == [tid]
+        assert len(hmac_keys) == 1
+        assert body["status"] == "approved"
+        assert body["human_approved"] is True
+        assert body["resumable"] is False
+        assert body["error"] is None
+        assert body["interrupt"] is None
+        assert body["active_node"] is None
+        assert body["last_completed_node"] == "human"
+        assert body["safety"] is not None
+        assert body["safety"]["passed"] is True
+        assert body["safety"]["recommended_action"] == "approve"
+        assert body["x_thread"]["posts"][0] == "1/ Edited hook ready for X #AI"
+        assert body["cost"]["total_usd"] >= 0.528
+        human_events = [
+            e
+            for e in body["pipeline_events"]
+            if e["type"] == "state_update" and e["node"] == "human"
+        ]
+        assert any(
+            e["message"] == "Approved by reviewer (safety verified)"
+            and e["data"] == {"decision": "approve", "human_approved": True, "status": "approved"}
+            for e in human_events
+        )
+
+        # Persisted state matches and immediately unlocks Dry-Run publish (200 OK!)
+        fetched = client.get(f"/api/campaigns/{tid}").json()
+        assert fetched["status"] == "approved"
+        assert fetched["human_approved"] is True
+
+        dry_pub = client.post(f"/api/campaigns/{tid}/publish", json={"dry_run": True})
+        assert dry_pub.status_code == 200
+        assert dry_pub.json()["publish_receipt"]["status"] == "dry_run_ok"
+
+
+def test_interrupted_and_failed_drafts_approve_via_safety_output(tmp_path: Any) -> None:
+    """Interrupted & failed campaigns with drafts approve cleanly via SafetyOutput hook."""
+
+    async def fake_safety_output(_campaign: CampaignDetail) -> SafetyOutput:
+        return SafetyOutput(
+            passed=True,
+            risk_score=0.03,
+            flags=[],
+            recommended_action="approve",
+            moderation_models=[DEFAULT_REASONING_MODEL],
+            trace=TraceMetadata(
+                run_id=uuid4(),
+                node_name="safety",
+                iteration=0,
+                cost=CostBreakdown(llm_usd=0.006, total_usd=0.006),
+                latency_ms=35,
+            ),
+        )
+
+    mgr = _make_manager(tmp_path, safety_evaluator=fake_safety_output)
+    with TestClient(create_app(manager=mgr)) as client:
+        _seed_paused_campaign(
+            mgr,
+            thread_id="camp_interrupted_out",
+            status="interrupted",
+            posts=["Interrupted thread ready after restart."],
+            safety=None,
+            error="Interrupted by server restart",
+        )
+        int_resp = client.post(
+            "/api/campaigns/camp_interrupted_out/review",
+            json={"decision": "approve"},
+        )
+        assert int_resp.status_code == 200
+        assert int_resp.json()["status"] == "approved"
+        assert int_resp.json()["human_approved"] is True
+        assert int_resp.json()["safety"]["passed"] is True
+
+        _seed_paused_campaign(
+            mgr,
+            thread_id="camp_failed_draft",
+            status="failed",
+            posts=["Draft written before downstream visual error."],
+            safety=None,
+            error="Transient upstream error",
+        )
+        fail_resp = client.post(
+            "/api/campaigns/camp_failed_draft/review",
+            json={"decision": "approve"},
+        )
+        assert fail_resp.status_code == 200
+        assert fail_resp.json()["status"] == "approved"
+        assert fail_resp.json()["error"] is None
+
+
+def test_capped_campaign_approve_blocked_by_on_demand_safety(tmp_path: Any) -> None:
+    """Failed on-demand safety returns 409, persists safety report, and keeps unapproved."""
+
+    async def blocking_safety(campaign: CampaignDetail) -> SafetyDetail:
+        if campaign.thread_id == "camp_block_action":
+            return SafetyDetail(
+                passed=True,
+                risk_score=0.82,
+                recommended_action="block",
+                flags=[],
+            )
+        return SafetyDetail(
+            passed=False,
+            risk_score=0.91,
+            recommended_action="block",
+            flags=[
+                SafetyFlagItem(
+                    category="pii_leak",
+                    severity="high",
+                    description="Detected credential or personal email in tweet.",
+                    source_text_snippet="secret@example.com",
+                    rule_id="pii_regex_scan",
+                    confidence=1.0,
+                )
+            ],
+        )
+
+    mgr = _make_manager(tmp_path, safety_evaluator=blocking_safety)
+    with TestClient(create_app(manager=mgr)) as client:
+        tid = "camp_unsafe_capped"
+        _seed_paused_campaign(
+            mgr,
+            thread_id=tid,
+            status="capped",
+            posts=["Contact me at secret@example.com for API keys."],
+            safety=None,
+        )
+
+        resp = client.post(f"/api/campaigns/{tid}/review", json={"decision": "approve"})
+        assert resp.status_code == 409
+        assert "failed safety checks" in resp.json()["detail"].lower()
+
+        persisted = client.get(f"/api/campaigns/{tid}").json()
+        assert persisted["human_approved"] is False
+        assert persisted["status"] == "capped"
+        assert persisted["safety"] is not None
+        assert persisted["safety"]["passed"] is False
+        assert persisted["safety"]["recommended_action"] == "block"
+        assert len(persisted["safety"]["flags"]) == 1
+        assert persisted["safety"]["flags"][0]["category"] == "pii_leak"
+
+        # Publish remains strictly blocked on safety (409)
+        pub = client.post(f"/api/campaigns/{tid}/publish", json={"dry_run": True})
+        assert pub.status_code == 409
+        assert "safety" in pub.json()["detail"].lower()
+
+        # Also block when recommended_action == "block" even if passed flag were True
+        _seed_paused_campaign(
+            mgr,
+            thread_id="camp_block_action",
+            status="capped",
+            posts=["Borderline draft."],
+            safety=None,
+        )
+        block_resp = client.post(
+            "/api/campaigns/camp_block_action/review",
+            json={"decision": "approve"},
+        )
+        assert block_resp.status_code == 409
+        assert client.get("/api/campaigns/camp_block_action").json()["human_approved"] is False
+
+
+def test_capped_campaign_approve_without_tweets_and_status_guards(tmp_path: Any) -> None:
+    """Approving a capped draft without tweets or in non-reviewable states returns 409."""
+    called = False
+
+    async def should_not_run(_campaign: CampaignDetail) -> SafetyDetail:
+        nonlocal called
+        called = True
+        return SafetyDetail(passed=True, risk_score=0.0, recommended_action="approve", flags=[])
+
+    mgr = _make_manager(tmp_path, safety_evaluator=should_not_run)
+    with TestClient(create_app(manager=mgr)) as client:
+        # Capped with x_thread=None -> 409
+        _seed_paused_campaign(mgr, thread_id="camp_no_thread", status="capped", posts=None)
+        r_none = client.post("/api/campaigns/camp_no_thread/review", json={"decision": "approve"})
+        assert r_none.status_code == 409
+
+        # Capped with empty posts -> 409
+        _seed_paused_campaign(mgr, thread_id="camp_empty_posts", status="capped", posts=[])
+        r_empty = client.post(
+            "/api/campaigns/camp_empty_posts/review",
+            json={"decision": "approve"},
+        )
+        assert r_empty.status_code == 409
+
+        # Non-reviewable statuses (running, awaiting_topic, published) -> 409 even with posts
+        for bad_status in ("running", "awaiting_topic", "published"):
+            tid = f"camp_bad_{bad_status}"
+            _seed_paused_campaign(mgr, thread_id=tid, status=bad_status, posts=["Has tweet"])
+            r_bad = client.post(f"/api/campaigns/{tid}/review", json={"decision": "approve"})
+            assert r_bad.status_code == 409
+
+        # Revise on approved or capped (no active human_review interrupt) -> 409
+        _seed_paused_campaign(
+            mgr,
+            thread_id="camp_approved_revise",
+            status="approved",
+            posts=["Already approved"],
+            safety=SafetyDetail(passed=True, risk_score=0.01, recommended_action="approve"),
+        )
+        assert (
+            client.post(
+                "/api/campaigns/camp_approved_revise/review",
+                json={"decision": "revise", "feedback": "Tighten hook"},
+            ).status_code
+            == 409
+        )
+        assert (
+            client.post(
+                "/api/campaigns/camp_no_thread/review",
+                json={"decision": "revise", "feedback": "Tighten hook"},
+            ).status_code
+            == 409
+        )
+        assert called is False
+
+
+def test_capped_campaign_reject_marks_rejected_cleanly(tmp_path: Any) -> None:
+    """Rejecting a capped/paused campaign transitions it cleanly to failed & resumable."""
+    called = False
+
+    async def should_not_run(_campaign: CampaignDetail) -> SafetyDetail:
+        nonlocal called
+        called = True
+        return SafetyDetail(passed=True, risk_score=0.0, recommended_action="approve", flags=[])
+
+    mgr = _make_manager(tmp_path, safety_evaluator=should_not_run)
+    with TestClient(create_app(manager=mgr)) as client:
+        tid = "camp_capped_reject"
+        _seed_paused_campaign(
+            mgr,
+            thread_id=tid,
+            status="capped",
+            posts=["Draft to reject"],
+            safety=None,
+        )
+
+        resp = client.post(
+            f"/api/campaigns/{tid}/review",
+            json={"decision": "reject", "feedback": "Angle is off-brand"},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["status"] == "failed"
+        assert body["human_approved"] is False
+        assert body["resumable"] is True
+        assert body["error"] == "Angle is off-brand"
+        assert body["last_completed_node"] == "human"
+        assert called is False
+
+        persisted = client.get(f"/api/campaigns/{tid}").json()
+        assert persisted["status"] == "failed"
+        assert persisted["error"] == "Angle is off-brand"
