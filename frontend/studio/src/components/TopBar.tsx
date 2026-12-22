@@ -1,10 +1,13 @@
 import {
   Activity,
+  CheckCircle2,
   DollarSign,
   LayoutGrid,
+  Loader2,
   PanelLeft,
   PenLine,
   Radio,
+  Send,
   SlidersHorizontal,
   Sparkles,
 } from 'lucide-react';
@@ -15,10 +18,16 @@ import type {
   HealthResponse,
   StudioModelPreferences,
   WorkspaceMode,
+  XConnectionStatus,
 } from '../types';
 
 interface TopBarProps {
   activeCampaign: CampaignDetail | null;
+  postsCount: number;
+  xStatus: XConnectionStatus | null;
+  canPublish: boolean;
+  publishing: boolean;
+  onOpenLivePublish: () => void;
   health: HealthResponse | null;
   modelPrefs: StudioModelPreferences;
   onOpenModelSettings: () => void;
@@ -36,6 +45,11 @@ interface TopBarProps {
 
 export function TopBar({
   activeCampaign,
+  postsCount,
+  xStatus,
+  canPublish,
+  publishing,
+  onOpenLivePublish,
   health,
   modelPrefs,
   onOpenModelSettings,
@@ -51,7 +65,19 @@ export function TopBar({
   globalCapUsd,
 }: TopBarProps) {
   const isRunning = activeCampaign?.status === 'running';
+  const showPublishControl =
+    Boolean(activeCampaign) &&
+    postsCount > 0 &&
+    activeCampaign?.status !== 'running' &&
+    activeCampaign?.status !== 'awaiting_topic';
+  const publishedUrl =
+    activeCampaign?.status === 'published' && activeCampaign.publish_receipt?.url
+      ? activeCampaign.publish_receipt.url
+      : null;
+  const xHandle =
+    xStatus?.connected && xStatus.username ? `@${xStatus.username.replace(/^@/, '')}` : null;
   const hasDraftOrMedia =
+    postsCount > 0 ||
     Boolean(activeCampaign?.x_thread?.posts?.length) ||
     Boolean(activeCampaign?.media?.length) ||
     activeCampaign?.status === 'awaiting_review' ||
@@ -182,8 +208,8 @@ export function TopBar({
         )}
       </div>
 
-      {/* Right: Grok Live X Badge · Model/Provider Pill · Quiet Pipeline Pill · Quiet Budget Pill */}
-      <div className="flex items-center gap-2">
+      {/* Right: Grok Live X Badge · Model/Provider Pill · Pipeline · Budget · Publish to X CTA */}
+      <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
         {health?.x_search_backend === 'grok' && (
           <span
             data-testid="grok-x-search-badge"
@@ -212,7 +238,7 @@ export function TopBar({
             className="hidden h-3 w-3 text-[#D4AF37]/80 sm:inline"
             aria-hidden="true"
           />
-          <span className="max-w-[175px] truncate">
+          <span className="max-w-[115px] truncate lg:max-w-[155px] xl:max-w-[175px]">
             {providerLabel} · {shortModel} · {shortThink}
           </span>
         </button>
@@ -222,7 +248,7 @@ export function TopBar({
           onClick={() => onToggleDrawer('pipeline')}
           data-testid="pipeline-pill"
           aria-expanded={openDrawer === 'pipeline'}
-          className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[12px] font-medium transition-colors duration-150 ${
+          className={`inline-flex items-center gap-2 rounded-full border px-2.5 py-1 text-[12px] font-medium transition-colors duration-150 lg:px-3 ${
             openDrawer === 'pipeline'
               ? 'border-[#D4AF37]/45 bg-[#D4AF37]/12 text-[#E8C96D]'
               : 'border-[var(--border-subtle)] bg-[var(--surface-card)]/80 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
@@ -250,7 +276,7 @@ export function TopBar({
             />
           </span>
           <Activity className="hidden h-3 w-3 sm:inline" aria-hidden="true" />
-          <span className="hidden max-w-[120px] truncate md:inline">{pipelineLabel}</span>
+          <span className="hidden max-w-[120px] truncate lg:inline">{pipelineLabel}</span>
         </button>
 
         <button
@@ -270,6 +296,48 @@ export function TopBar({
             {formatUsd(globalSpendUsd)} / {formatUsd(globalCapUsd)}
           </span>
         </button>
+
+        {showPublishControl &&
+          (publishedUrl ? (
+            <a
+              href={publishedUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="topbar-published-link"
+              title={xHandle ? `View published post on ${xHandle}` : 'View published post on X'}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#34D399]/40 bg-[#34D399]/14 px-3 py-1 text-[12px] font-semibold whitespace-nowrap text-[#34D399] transition-colors duration-150 hover:border-[#34D399]/70 hover:bg-[#34D399]/22"
+            >
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Published on X ↗</span>
+            </a>
+          ) : (
+            <button
+              type="button"
+              disabled={!canPublish || publishing}
+              onClick={onOpenLivePublish}
+              data-testid="topbar-publish-x-btn"
+              title={
+                !canPublish
+                  ? 'Approve draft and satisfy safety & 280-char checks to publish'
+                  : xHandle
+                    ? `Publish live to ${xHandle}`
+                    : 'Publish live to X'
+              }
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#D4AF37] px-3 py-1 text-[12px] font-semibold whitespace-nowrap text-[#09090B] shadow-[0_0_14px_rgba(212,175,55,0.22)] transition-all duration-150 hover:bg-[#E5C458] disabled:cursor-not-allowed disabled:opacity-45 disabled:shadow-none"
+            >
+              {publishing ? (
+                <>
+                  <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />
+                  <span>Posting…</span>
+                </>
+              ) : (
+                <>
+                  <Send className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>Publish to X</span>
+                </>
+              )}
+            </button>
+          ))}
       </div>
     </header>
   );

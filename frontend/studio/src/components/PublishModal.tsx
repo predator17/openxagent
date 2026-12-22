@@ -6,6 +6,8 @@ interface PublishModalProps {
   open: boolean;
   posts: string[];
   mediaCount: number;
+  imageCount?: number;
+  videoCount?: number;
   publishing: boolean;
   xStatus: XConnectionStatus | null;
   onOpenXConnect: () => void;
@@ -17,6 +19,8 @@ export function PublishModal({
   open,
   posts,
   mediaCount,
+  imageCount = 0,
+  videoCount = 0,
   publishing,
   xStatus,
   onOpenXConnect,
@@ -40,6 +44,19 @@ export function PublishModal({
 
   const previewText = posts[0] || '';
   const connectedHandle = xStatus?.username ? `@${xStatus.username.replace(/^@/, '')}` : null;
+  const summaryParts: string[] = [
+    `${posts.length} ${posts.length === 1 ? 'tweet' : 'tweets'}`,
+  ];
+  if (imageCount > 0) {
+    summaryParts.push(`${imageCount} ${imageCount === 1 ? 'image' : 'images'}`);
+  }
+  if (videoCount > 0) {
+    summaryParts.push(`${videoCount} ${videoCount === 1 ? 'video' : 'videos'}`);
+  }
+  if (imageCount === 0 && videoCount === 0 && mediaCount > 0) {
+    summaryParts.push(`${mediaCount} ${mediaCount === 1 ? 'visual' : 'visuals'}`);
+  }
+  const hasMixedMedia = videoCount > 0 && imageCount > 0;
 
   return (
     <div
@@ -86,6 +103,30 @@ export function PublishModal({
           >
             <X className="h-4 w-4" />
           </button>
+        </div>
+
+        {/* Rich Live Publish Media & Thread Summary */}
+        <div
+          data-testid="publish-modal-media-summary"
+          className="mt-3.5 rounded-xl border border-[#D4AF37]/25 bg-[var(--surface-panel)]/90 px-3.5 py-2.5"
+        >
+          <div className="flex items-center justify-between gap-2 text-[12px] font-medium text-[#E8C96D] tabular-nums">
+            <span>{summaryParts.join(' · ')}</span>
+            {connectedHandle && (
+              <span className="truncate font-mono text-[11px] text-[#34D399]">
+                {connectedHandle}
+              </span>
+            )}
+          </div>
+          {hasMixedMedia && (
+            <p
+              data-testid="publish-modal-mixed-media-note"
+              className="mt-1 text-[11px] leading-snug text-[var(--text-secondary)]"
+            >
+              Video attaches to Tweet #1; images distribute cleanly to remaining tweets per X API
+              rules.
+            </p>
+          )}
         </div>
 
         {/* Non-blocking amber-gold note when live X credentials are not yet configured */}

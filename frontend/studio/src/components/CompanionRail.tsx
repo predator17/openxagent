@@ -42,6 +42,7 @@ interface CompanionRailProps {
   onSubmitReview: (decision: ReviewDecision, feedback?: string) => Promise<void>;
   publishing: boolean;
   onPublishClick: () => void;
+  onOpenLivePublish: () => void;
   xStatus: XConnectionStatus | null;
   onOpenXConnect: () => void;
   onNotify?: (kind: ToastNotice['kind'], message: string) => void;
@@ -64,6 +65,7 @@ export function CompanionRail({
   onSubmitReview,
   publishing,
   onPublishClick,
+  onOpenLivePublish,
   xStatus,
   onOpenXConnect,
   onNotify,
@@ -182,13 +184,45 @@ export function CompanionRail({
 
   const xHandle = xStatus?.username ? `@${xStatus.username.replace(/^@/, '')}` : null;
   const xIntentHref = `https://x.com/intent/post?text=${encodeURIComponent(posts[0] || '')}`;
+  const isPublished =
+    campaign.status === 'published' ||
+    (receipt?.status === 'published' && !receipt.dry_run);
+  const widgetStatusBadge = isPublished
+    ? {
+        label: 'Published',
+        cls: 'border-[#34D399]/35 bg-[#34D399]/12 text-[#34D399]',
+      }
+    : safetyBlocked
+      ? {
+          label: 'Blocked',
+          cls: 'border-[#FB7185]/35 bg-[#FB7185]/12 text-[#FB7185]',
+        }
+      : dryRun
+        ? {
+            label: 'Dry-Run Mode',
+            cls: 'border-[#F59E0B]/35 bg-[#F59E0B]/12 text-[#F59E0B]',
+          }
+        : xStatus?.connected && canPublish
+          ? {
+              label: 'Live Ready',
+              cls: 'border-[#34D399]/35 bg-[#34D399]/12 text-[#34D399]',
+            }
+          : xStatus?.connected
+            ? {
+                label: 'Approval Needed',
+                cls: 'border-[#D4AF37]/35 bg-[#D4AF37]/12 text-[#E8C96D]',
+              }
+            : {
+                label: 'Live Mode',
+                cls: 'border-[#D4AF37]/35 bg-[#D4AF37]/12 text-[#E8C96D]',
+              };
 
   return (
     <aside
       aria-label="Quality and publish tools"
-      className="flex w-full shrink-0 flex-col justify-between border-t border-[var(--border-subtle)] bg-[var(--surface-panel)] lg:w-[320px] lg:border-t-0 lg:border-l"
+      className="flex w-full shrink-0 flex-col justify-between border-t border-[var(--border-subtle)] bg-[var(--surface-panel)] lg:h-full lg:w-[320px] lg:overflow-hidden lg:border-t-0 lg:border-l"
     >
-      <div className="flex-1 space-y-4 overflow-y-auto p-4">
+      <div className="space-y-4 p-4 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
         {/* 1. Single Circular Quality Score Ring + Safety Pill */}
         <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-card)] p-4">
           <div className="flex items-center gap-3.5">
@@ -623,10 +657,32 @@ export function CompanionRail({
         )}
       </div>
 
-      {/* 3. Publish to X Card (Pinned at bottom) */}
-      <div className="border-t border-[var(--border-subtle)] bg-[var(--surface-panel)] p-4">
+      {/* 4. Dedicated Publish to X Widget (Pinned at bottom on desktop, unclipped on < lg) */}
+      <section
+        data-testid="publish-x-widget"
+        aria-label="Publish to X"
+        className="border-t border-[#D4AF37]/25 bg-[linear-gradient(180deg,rgba(212,175,55,0.06)_0%,rgba(14,14,19,0.98)_32%)] p-3.5 sm:p-4"
+      >
+        <div className="mb-2.5 flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5 text-[13px] font-semibold text-[var(--text-primary)]">
+            <span
+              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-[#D4AF37]/40 bg-[#15151B] text-[11px] font-bold text-[#E8C96D]"
+              aria-hidden="true"
+            >
+              𝕏
+            </span>
+            <span className="truncate">Publish to X</span>
+          </div>
+          <span
+            data-testid="publish-x-widget-status"
+            className={`shrink-0 rounded-full border px-2 py-0.5 text-[10.5px] font-semibold ${widgetStatusBadge.cls}`}
+          >
+            {widgetStatusBadge.label}
+          </span>
+        </div>
+
         {/* Compact X Account Readiness Bar */}
-        <div data-testid="x-account-bar" className="mb-3">
+        <div data-testid="x-account-bar" className="mb-2.5">
           {xStatus?.connected ? (
             <button
               type="button"
@@ -676,8 +732,8 @@ export function CompanionRail({
           </p>
         )}
 
-        {/* Dry-Run Toggle (Default ON) */}
-        <div className="mb-3 flex items-center justify-between">
+        {/* Dry-Run Toggle */}
+        <div className="mb-2.5 flex items-center justify-between">
           <div>
             <span className="text-[12.5px] font-medium text-[var(--text-primary)]">
               Dry-Run Check
@@ -705,7 +761,7 @@ export function CompanionRail({
           </button>
         </div>
 
-        {/* Single Brushed-Gold Primary Publish CTA (Never Auto-Focused) */}
+        {/* Primary Brushed-Gold Publish CTA (Never Auto-Focused) */}
         <button
           type="button"
           disabled={!canPublish}
@@ -731,6 +787,22 @@ export function CompanionRail({
             </>
           )}
         </button>
+
+        {/* Direct Live Publish CTA — always visible when Dry-Run Check is ON so live posting is never hidden */}
+        {dryRun && canPublish && (
+          <button
+            type="button"
+            disabled={publishing}
+            onClick={onOpenLivePublish}
+            data-testid="publish-live-direct-btn"
+            className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-full border border-[#D4AF37]/55 bg-[#D4AF37]/12 px-4 py-2 text-[12.5px] font-semibold text-[#E8C96D] transition-all duration-150 hover:border-[#D4AF37]/85 hover:bg-[#D4AF37]/22 disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <Send className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="truncate">
+              {xHandle ? `Publish Live to ${xHandle}` : 'Publish Live to X'}
+            </span>
+          </button>
+        )}
 
         {/* Zero-API Manual X Composer Row ($0 API Fallback) */}
         {posts.length > 0 && (
@@ -798,6 +870,23 @@ export function CompanionRail({
                       : `Status: ${receipt.status}`}
               </span>
             </div>
+            {(receipt.status === 'dry_run_ok' || receipt.dry_run) && !isPublished && (
+              <div
+                data-testid="dry-run-go-live-prompt"
+                className="mt-1.5 flex items-center justify-between gap-2 border-t border-[#34D399]/20 pt-1.5 text-[11px] text-[#E8C96D]"
+              >
+                <span>Ready to go live — click Publish Live to X</span>
+                {canPublish && (
+                  <button
+                    type="button"
+                    onClick={onOpenLivePublish}
+                    className="shrink-0 font-semibold text-[#D4AF37] underline underline-offset-2 hover:text-[#E5C458]"
+                  >
+                    Go Live
+                  </button>
+                )}
+              </div>
+            )}
             {receipt.error && <p className="mt-1 text-[11.5px] opacity-90">{receipt.error}</p>}
             {receipt.url && !receipt.dry_run && (
               <a
@@ -833,7 +922,7 @@ export function CompanionRail({
             )}
           </div>
         )}
-      </div>
+      </section>
     </aside>
   );
 }

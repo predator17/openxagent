@@ -6,9 +6,10 @@ Supports two explicit modes on ``PublishRequest.dry_run``:
   and returns an honest ``PublishReceipt(status="dry_run_ok")``.
 - ``dry_run=False``: enforces durable ``SideEffectLedger`` idempotency
   (BR-11/AT-105), posts the thread via injected ``post_fn`` or native async
-  ``httpx.AsyncClient`` against X API v2 (``/2/media/upload`` for images and
-  chunked ``INIT``/``APPEND``/``FINALIZE``/``STATUS`` videos, plus
-  ``POST /2/tweets`` for thread chaining), and raises
+  ``httpx.AsyncClient`` against X API v2 (``POST /2/media/upload`` for images,
+  chunked REST ``/2/media/upload/initialize``, ``/{media_id}/append``,
+  ``/{media_id}/finalize``, and ``GET /2/media/upload?command=STATUS`` for
+  videos, plus ``POST /2/tweets`` for thread chaining), and raises
   ``CredentialsMissingError`` if User-Context write credentials are absent
   (NEVER fabricates ``"published"`` and NEVER falls back to App-Only bearer).
 
@@ -25,7 +26,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 import time
 from typing import TYPE_CHECKING, Any, ClassVar
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 from uuid import uuid4
 
 import structlog
@@ -62,6 +63,7 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 X_MEDIA_UPLOAD_URL = f"{X_API_BASE_URL}/2/media/upload"
+X_MEDIA_INIT_URL = f"{X_MEDIA_UPLOAD_URL}/initialize"
 X_TWEETS_URL = f"{X_API_BASE_URL}/2/tweets"
 
 _X_MAX_CHARS = 280
@@ -316,6 +318,18 @@ def _raise_for_x_status(resp: httpx.Response, *, context: str) -> None:
         error_code=error_code,
         retryable=retryable,
     )
+
+
+def build_media_append_url(media_id: str) -> str:
+    """Build the X API v2 chunked media APPEND URL for *media_id*."""
+    encoded_id = quote(media_id.strip(), safe="")
+    return f"{X_MEDIA_UPLOAD_URL}/{encoded_id}/append"
+
+
+def build_media_finalize_url(media_id: str) -> str:
+    """Build the X API v2 chunked media FINALIZE URL for *media_id*."""
+    encoded_id = quote(media_id.strip(), safe="")
+    return f"{X_MEDIA_UPLOAD_URL}/{encoded_id}/finalize"
 
 
 def _build_tweet_url(tweet_id: str, username: str | None) -> str:
@@ -677,7 +691,7 @@ class XPublisher:
         chunk_bytes: int | None = None,
         poll_timeout_s: float | None = None,
     ) -> str:
-        """Upload a video via X API v2 chunked ``INIT``/``APPEND``/``FINALIZE``/``STATUS``."""
+        """Upload a video via X API v2 chunked REST initialize/append/finalize + STATUS."""
         effective_chunk = chunk_bytes if chunk_bytes is not None else _VIDEO_CHUNK_BYTES
         chunks, total_bytes = await asyncio.to_thread(_read_file_chunks, path, effective_chunk)
         if total_bytes <= 0:
@@ -696,23 +710,26 @@ class XPublisher:
             },
         )
 
-        # 1. INIT
-        init_data = {
-            "command": "INIT",
-            "total_bytes": str(total_bytes),
+        # 1. INITIALIZE (JSON body excluded from OAuth 1.0a signature per RFC 5849 §3.4.1.3.1)
+        init_payload: dict[str, Any] = {
+            "total_bytes": total_bytes,
             "media_type": mime_type,
             "media_category": "tweet_video",
         }
-        init_headers = auth.auth_headers("POST", X_MEDIA_UPLOAD_URL, body_params=init_data)
-        init_resp = await client.post(X_MEDIA_UPLOAD_URL, data=init_data, headers=init_headers)
+        init_headers = {
+            **auth.auth_headers("POST", X_MEDIA_INIT_URL),
+            "Content-Type": "application/json",
+        }
+        init_resp = await client.post(X_MEDIA_INIT_URL, json=init_payload, headers=init_headers)
         _raise_for_x_status(init_resp, context=f"X video INIT ({path.name})")
-        init_json = init_resp.json()
+        init_json = init_resp.json() if init_resp.content else {}
         media_id = _extract_media_id(init_json if isinstance(init_json, dict) else {})
         if not media_id:
             msg = f"X API video INIT returned no media_id for '{path.name}'"
             raise RuntimeError(msg)
 
         # 2. APPEND (< 4 MB binary chunks; multipart body excluded from OAuth 1.0a signature)
+        append_url = build_media_append_url(media_id)
         for seg_idx, chunk in enumerate(chunks):
             emit_activity(
                 "tool_progress",
@@ -720,14 +737,10 @@ class XPublisher:
                 detail=path.name,
                 meta={"media_id": media_id, "segment_index": seg_idx, "total_chunks": len(chunks)},
             )
-            append_headers = auth.auth_headers("POST", X_MEDIA_UPLOAD_URL)
+            append_headers = auth.auth_headers("POST", append_url)
             append_resp = await client.post(
-                X_MEDIA_UPLOAD_URL,
-                data={
-                    "command": "APPEND",
-                    "media_id": media_id,
-                    "segment_index": str(seg_idx),
-                },
+                append_url,
+                data={"segment_index": str(seg_idx)},
                 files={"media": (path.name, chunk, mime_type)},
                 headers=append_headers,
             )
@@ -736,10 +749,10 @@ class XPublisher:
                 context=f"X video APPEND segment {seg_idx} ({path.name})",
             )
 
-        # 3. FINALIZE
-        fin_data = {"command": "FINALIZE", "media_id": media_id}
-        fin_headers = auth.auth_headers("POST", X_MEDIA_UPLOAD_URL, body_params=fin_data)
-        fin_resp = await client.post(X_MEDIA_UPLOAD_URL, data=fin_data, headers=fin_headers)
+        # 3. FINALIZE (auth headers only; no request body needed)
+        finalize_url = build_media_finalize_url(media_id)
+        fin_headers = auth.auth_headers("POST", finalize_url)
+        fin_resp = await client.post(finalize_url, headers=fin_headers)
         _raise_for_x_status(fin_resp, context=f"X video FINALIZE ({path.name})")
         fin_json = fin_resp.json() if fin_resp.content else {}
         processing_info = _extract_processing_info(fin_json if isinstance(fin_json, dict) else {})

@@ -223,6 +223,7 @@ export default function App() {
   const [storyboardRegenerating, setStoryboardRegenerating] = useState(false);
 
   const [dryRun, setDryRun] = useState(true);
+  const userToggledDryRunRef = useRef(false);
   const [reviewing, setReviewing] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [publishModalOpen, setPublishModalOpen] = useState(false);
@@ -597,6 +598,17 @@ export default function App() {
       void refreshXStatus();
     }
   }, [xConnectModalOpen, refreshXStatus]);
+
+  // Smart live default: when X account is connected and the user has not explicitly
+  // toggled Dry-Run, switch straight to live posting so Publish to X is immediately ready.
+  useEffect(() => {
+    if (userToggledDryRunRef.current) return;
+    if (xStatus?.connected === true) {
+      setDryRun(false);
+    } else if (xStatus?.connected === false) {
+      setDryRun(true);
+    }
+  }, [xStatus?.connected]);
 
   // Ensure catalog is loaded whenever ModelSettingsModal opens
   useEffect(() => {
@@ -1362,6 +1374,51 @@ export default function App() {
     [activeThreadId, activeCampaign, flushThreadSave, pushToast, refreshCampaignList],
   );
 
+  const canPublish = useMemo(() => {
+    if (!activeCampaign) return false;
+    const overLimit = posts.some((p) => p.length > 280);
+    const safetyBlocked = activeCampaign.safety?.recommended_action === 'block';
+    const safetyPassed = Boolean(activeCampaign.safety?.passed);
+    const isHumanApproved = Boolean(activeCampaign.human_approved);
+    const isReadyToPublish = isHumanApproved && safetyPassed;
+    const canAutoApproveOnPublish =
+      activeCampaign.status === 'awaiting_review' && safetyPassed;
+    return (
+      posts.length > 0 &&
+      !overLimit &&
+      !safetyBlocked &&
+      !publishing &&
+      !reviewing &&
+      activeCampaign.status !== 'running' &&
+      activeCampaign.status !== 'awaiting_topic' &&
+      (isReadyToPublish || canAutoApproveOnPublish)
+    );
+  }, [activeCampaign, posts, publishing, reviewing]);
+
+  const { imageCount, videoCount } = useMemo(() => {
+    const assets = activeCampaign?.media ?? [];
+    let images = 0;
+    let videos = 0;
+    for (const asset of assets) {
+      if (asset.kind === 'video') {
+        videos += 1;
+      } else {
+        images += 1;
+      }
+    }
+    return { imageCount: images, videoCount: videos };
+  }, [activeCampaign?.media]);
+
+  const handleToggleDryRun = useCallback((next: boolean) => {
+    userToggledDryRunRef.current = true;
+    setDryRun(next);
+  }, []);
+
+  const handleOpenLivePublishModal = useCallback(() => {
+    if (!canPublish) return;
+    setPublishModalOpen(true);
+  }, [canPublish]);
+
   const handlePublishClick = useCallback(() => {
     if (dryRun) {
       void executePublish(true);
@@ -1415,6 +1472,11 @@ export default function App() {
       {/* Minimal Obsidian & Gold Top Utility Bar (52px, Dark-Only) */}
       <TopBar
         activeCampaign={activeCampaign}
+        postsCount={posts.length}
+        xStatus={xStatus}
+        canPublish={canPublish}
+        publishing={publishing}
+        onOpenLivePublish={handleOpenLivePublishModal}
         health={health}
         modelPrefs={modelPrefs}
         onOpenModelSettings={() => setModelSettingsOpen(true)}
@@ -1510,20 +1572,23 @@ export default function App() {
               onSelectAsset={setSelectedAssetId}
               regenerating={storyboardRegenerating}
               dryRun={dryRun}
-              onToggleDryRun={setDryRun}
+              onToggleDryRun={handleToggleDryRun}
               reviewing={reviewing}
               onSubmitReview={handleSubmitReview}
               publishing={publishing}
+              xStatus={xStatus}
               onUpdatePost={handleUpdatePost}
               onAttachAssetToTweet={handleAttachAssetToTweet}
               onRegenerateMedia={handleStoryboardRegenerate}
               onPublishClick={handlePublishClick}
+              onOpenLivePublish={handleOpenLivePublishModal}
             />
           ) : (
-            <div className="flex min-w-0 flex-1 flex-col overflow-hidden lg:flex-row">
+            <div className="flex min-w-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
               <XThreadComposer
                 campaign={activeCampaign}
                 posts={posts}
+                xStatus={xStatus}
                 saveState={saveState}
                 regeneratingAssetId={regeneratingAssetId}
                 resumeBanner={
@@ -1555,11 +1620,12 @@ export default function App() {
                 polishing={polishing}
                 onPolish={handlePolish}
                 dryRun={dryRun}
-                onToggleDryRun={setDryRun}
+                onToggleDryRun={handleToggleDryRun}
                 reviewing={reviewing}
                 onSubmitReview={handleSubmitReview}
                 publishing={publishing}
                 onPublishClick={handlePublishClick}
+                onOpenLivePublish={handleOpenLivePublishModal}
                 xStatus={xStatus}
                 onOpenXConnect={() => setXConnectModalOpen(true)}
                 onNotify={pushToast}
@@ -1605,6 +1671,8 @@ export default function App() {
         open={publishModalOpen}
         posts={posts}
         mediaCount={activeCampaign?.media?.length ?? 0}
+        imageCount={imageCount}
+        videoCount={videoCount}
         publishing={publishing}
         xStatus={xStatus}
         onOpenXConnect={() => {

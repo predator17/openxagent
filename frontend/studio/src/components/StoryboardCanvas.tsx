@@ -45,6 +45,7 @@ import type {
   StudioModelPreferences,
   VideoFps,
   VideoResolution,
+  XConnectionStatus,
 } from '../types';
 import { AutoTextarea, CharRing } from './XThreadComposer';
 
@@ -115,10 +116,12 @@ interface StoryboardCanvasProps {
   reviewing: boolean;
   onSubmitReview: (decision: ReviewDecision, feedback?: string) => Promise<void>;
   publishing: boolean;
+  xStatus: XConnectionStatus | null;
   onUpdatePost: (index: number, value: string) => void;
   onAttachAssetToTweet: (assetId: string, tweetIndex: number) => void;
   onRegenerateMedia: (payload: MediaRegenerateRequest) => Promise<void>;
   onPublishClick: () => void;
+  onOpenLivePublish: () => void;
 }
 
 export function StoryboardCanvas({
@@ -135,10 +138,12 @@ export function StoryboardCanvas({
   reviewing,
   onSubmitReview,
   publishing,
+  xStatus,
   onUpdatePost,
   onAttachAssetToTweet,
   onRegenerateMedia,
   onPublishClick,
+  onOpenLivePublish,
 }: StoryboardCanvasProps) {
   const media = campaign.media ?? [];
   const activeAsset: MediaAsset | null =
@@ -421,14 +426,16 @@ export function StoryboardCanvas({
 
   const supportsAudioToggle = Boolean(selectedVideoModel?.supports_audio_toggle);
   const showImageQualitySlider = imageOutputFormat === 'jpeg' || imageOutputFormat === 'webp';
+  const xHandle =
+    xStatus?.connected && xStatus.username ? `@${xStatus.username.replace(/^@/, '')}` : null;
 
   return (
     <div
-      className="flex flex-1 flex-col overflow-hidden lg:flex-row"
+      className="flex flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden"
       data-testid="storyboard-canvas"
     >
       {/* Left 55%: Large Visual Hero Canvas & Creative Controls */}
-      <section className="flex flex-1 flex-col overflow-y-auto border-b border-[var(--border-subtle)] p-4 sm:p-6 lg:w-[55%] lg:flex-none lg:border-r lg:border-b-0">
+      <section className="flex shrink-0 flex-col border-b border-[var(--border-subtle)] p-4 sm:p-6 lg:w-[55%] lg:flex-none lg:overflow-y-auto lg:border-r lg:border-b-0">
         {/* Hero Media Stage */}
         <div className="relative flex min-h-[300px] items-center justify-center overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[#050507] sm:min-h-[360px]">
           {regenerating ? (
@@ -1068,7 +1075,7 @@ export function StoryboardCanvas({
       </section>
 
       {/* Right 45%: Synced Compact X Thread Stack + Quick Publish Footer */}
-      <section className="flex flex-1 flex-col overflow-hidden bg-[var(--surface-canvas)] lg:w-[45%]">
+      <section className="flex shrink-0 flex-col bg-[var(--surface-canvas)] lg:min-h-0 lg:w-[45%] lg:flex-1 lg:overflow-hidden">
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3">
           <h2 className="text-[13px] font-semibold text-[var(--text-primary)]">
             Synced X Thread ({posts.length})
@@ -1076,7 +1083,7 @@ export function StoryboardCanvas({
           <span className="text-[11.5px] text-[var(--text-muted)]">Edits auto-save live</span>
         </div>
 
-        <div className="flex-1 space-y-2.5 overflow-y-auto p-4 sm:p-5">
+        <div className="space-y-2.5 p-4 sm:p-5 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
           {posts.map((postText, idx) => {
             const isLinked = !creatingNew && (activeAsset?.attached_tweet_index ?? 0) === idx;
             const attachedCount = media.filter((m) => (m.attached_tweet_index ?? 0) === idx).length;
@@ -1207,31 +1214,63 @@ export function StoryboardCanvas({
         )}
 
         {/* Quick Publish Footer */}
-        <div className="flex items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-[var(--surface-panel)] px-5 py-3">
-          <label className="inline-flex cursor-pointer items-center gap-2 text-[12.5px] text-[var(--text-secondary)]">
-            <input
-              type="checkbox"
-              checked={dryRun}
-              onChange={(e) => onToggleDryRun(e.target.checked)}
-              className="h-3.5 w-3.5 accent-[#D4AF37]"
-            />
-            <span>Dry-Run Check</span>
-          </label>
-
-          <button
-            type="button"
-            disabled={!canPublish}
-            onClick={onPublishClick}
-            data-testid="storyboard-publish-btn"
-            className="inline-flex items-center gap-1.5 rounded-full bg-[#D4AF37] px-4 py-2 text-[13px] font-semibold text-[#09090B] transition-colors hover:bg-[#E5C458] disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            {publishing ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Send className="h-3.5 w-3.5" />
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--border-subtle)] bg-[var(--surface-panel)] px-5 py-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {xHandle && (
+              <span
+                data-testid="storyboard-x-handle"
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#34D399]/30 bg-[#34D399]/10 px-2.5 py-0.5 text-[11px] font-medium text-[#34D399]"
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-[#34D399]" aria-hidden="true" />
+                <span>{xHandle}</span>
+              </span>
             )}
-            <span>{dryRun ? 'Verify X Dry-Run' : 'Post Thread to X'}</span>
-          </button>
+            <label className="inline-flex cursor-pointer items-center gap-2 text-[12.5px] text-[var(--text-secondary)]">
+              <input
+                type="checkbox"
+                checked={dryRun}
+                onChange={(e) => onToggleDryRun(e.target.checked)}
+                className="h-3.5 w-3.5 accent-[#D4AF37]"
+              />
+              <span>Dry-Run Check</span>
+            </label>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {dryRun && canPublish && (
+              <button
+                type="button"
+                disabled={publishing}
+                onClick={onOpenLivePublish}
+                data-testid="storyboard-publish-live-btn"
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#D4AF37]/55 bg-[#D4AF37]/12 px-3.5 py-2 text-[12.5px] font-semibold text-[#E8C96D] transition-colors hover:border-[#D4AF37]/85 hover:bg-[#D4AF37]/22 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Publish Live</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={!canPublish}
+              onClick={onPublishClick}
+              data-testid="storyboard-publish-btn"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#D4AF37] px-4 py-2 text-[13px] font-semibold text-[#09090B] transition-colors hover:bg-[#E5C458] disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              {publishing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Send className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {dryRun
+                  ? 'Verify X Dry-Run'
+                  : posts.length > 1
+                    ? 'Post Thread to X'
+                    : 'Post to X'}
+              </span>
+            </button>
+          </div>
         </div>
       </section>
     </div>

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -19,12 +20,15 @@ from pred17ator.models.tools import PublisherInput
 from pred17ator.models.visual import VisualAsset, VisualOutput
 from pred17ator.models.writer import WriterOutput, XThreadAdaptation
 from pred17ator.tools.publishing.x import (
+    X_MEDIA_INIT_URL,
     X_MEDIA_UPLOAD_URL,
     X_TWEETS_URL,
     XPublisher,
     _assign_media_to_tweets,
+    build_media_append_url,
+    build_media_finalize_url,
 )
-from pred17ator.tools.publishing.x_oauth import XTokenStore
+from pred17ator.tools.publishing.x_oauth import XTokenStore, build_oauth1_header
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -173,63 +177,140 @@ class TestSmartTweetMediaAssignment:
         assert len(assigned[0]) == 4
         assert len(assigned[1]) == 1
 
+    def test_tweet_zero_video_and_image_plus_images_on_tweets_one_and_two(self) -> None:
+        v0 = _vid_asset("hook.mp4", idx=0)
+        i0 = _img_asset("hero.png", idx=0)
+        i1 = _img_asset("slide1.png", idx=1)
+        i2 = _img_asset("slide2.png", idx=2)
+
+        for ordered_assets in ([v0, i0, i1, i2], [i0, v0, i1, i2]):
+            for num_tweets in (3, 4):
+                assigned = _assign_media_to_tweets(ordered_assets, num_tweets=num_tweets)
+                assert sum(len(group) for group in assigned.values()) == 4
+                assert assigned == {0: [v0], 1: [i0, i1], 2: [i2]}
+                assert all(len({asset.kind for asset in group}) == 1 for group in assigned.values())
+
+    def test_media_upload_rest_url_helpers(self) -> None:
+        assert X_MEDIA_INIT_URL == "https://api.x.com/2/media/upload/initialize"
+        assert (
+            build_media_append_url("vid-777") == "https://api.x.com/2/media/upload/vid-777/append"
+        )
+        assert (
+            build_media_finalize_url("vid-777")
+            == "https://api.x.com/2/media/upload/vid-777/finalize"
+        )
+
+
+def _assert_valid_oauth1_header(
+    request: httpx.Request,
+    *,
+    api_key: str,
+    api_secret: str,
+    access_token: str,
+    access_token_secret: str,
+) -> None:
+    """Verify RFC 5849 OAuth 1.0a signature excludes JSON/multipart bodies."""
+    auth_header = request.headers.get("Authorization", "")
+    assert auth_header.startswith("OAuth ")
+    nonce_match = re.search(r'oauth_nonce="([^"]+)"', auth_header)
+    ts_match = re.search(r'oauth_timestamp="([^"]+)"', auth_header)
+    assert nonce_match is not None and ts_match is not None
+    expected = build_oauth1_header(
+        request.method,
+        str(request.url),
+        api_key,
+        api_secret,
+        access_token,
+        access_token_secret,
+        nonce=nonce_match.group(1),
+        timestamp=ts_match.group(1),
+    )
+    assert auth_header == expected
+
 
 def _build_video_and_image_mock_handler(
     media_ops: list[str],
     tweet_bodies: list[dict[str, Any]],
 ) -> Any:
-    """Build an httpx.MockTransport handler simulating chunked video, image, and tweets."""
+    """Build an httpx.MockTransport handler simulating v2 REST chunked video, image, and tweets."""
     status_polls = 0
+    append_segments: list[int] = []
+    append_url = build_media_append_url("vid-777")
+    finalize_url = build_media_finalize_url("vid-777")
 
     def _handler(request: httpx.Request) -> httpx.Response:
         nonlocal status_polls
         assert request.headers.get("Authorization") == "Bearer oa2-user-tok"
 
         url_str = str(request.url)
-        if url_str.startswith(X_MEDIA_UPLOAD_URL):
-            if request.method == "GET":
-                assert request.url.params.get("command") == "STATUS"
-                assert request.url.params.get("media_id") == "vid-777"
-                status_polls += 1
-                media_ops.append(f"STATUS:{status_polls}")
-                state = "in_progress" if status_polls == 1 else "succeeded"
-                return httpx.Response(
-                    200,
-                    json={
-                        "data": {
-                            "id": "vid-777",
-                            "processing_info": {
-                                "state": state,
-                                "check_after_secs": 1,
-                                "progress_percent": 50 if state == "in_progress" else 100,
-                            },
-                        }
-                    },
-                )
+        if url_str == X_MEDIA_INIT_URL and request.method == "POST":
+            assert "application/json" in request.headers.get("content-type", "")
+            init_body = json.loads(request.content.decode("utf-8"))
+            assert init_body == {
+                "total_bytes": 25,
+                "media_type": "video/mp4",
+                "media_category": "tweet_video",
+            }
+            assert type(init_body["total_bytes"]) is int
+            media_ops.append("INIT")
+            return httpx.Response(200, json={"data": {"id": "vid-777"}})
+
+        if url_str == append_url and request.method == "POST":
+            assert "multipart/form-data" in request.headers.get("content-type", "")
             body_bytes = request.content
-            if b"command=INIT" in body_bytes:
-                assert b"media_category=tweet_video" in body_bytes
-                assert b"total_bytes=25" in body_bytes
-                media_ops.append("INIT")
-                return httpx.Response(200, json={"data": {"id": "vid-777"}})
-            if b'name="command"\r\n\r\nAPPEND' in body_bytes:
-                media_ops.append("APPEND")
-                return httpx.Response(204)
-            if b"command=FINALIZE" in body_bytes:
-                media_ops.append("FINALIZE")
-                return httpx.Response(
-                    200,
-                    json={
-                        "data": {
-                            "id": "vid-777",
-                            "processing_info": {"state": "pending", "check_after_secs": 1},
-                        }
-                    },
-                )
-            if b"tweet_image" in body_bytes:
-                media_ops.append("IMAGE")
-                return httpx.Response(200, json={"data": {"id": "img-888"}})
-            raise AssertionError(f"Unexpected media upload request: {body_bytes!r}")
+            assert b'name="segment_index"' in body_bytes
+            assert b'name="media"' in body_bytes
+            assert b'name="command"' not in body_bytes
+            assert b'name="media_id"' not in body_bytes
+            seg_idx = len(append_segments)
+            assert f'name="segment_index"\r\n\r\n{seg_idx}'.encode() in body_bytes
+            append_segments.append(seg_idx)
+            media_ops.append("APPEND")
+            return (
+                httpx.Response(200, json={"data": {"expires_at": 1900000000}})
+                if seg_idx == 0
+                else httpx.Response(204)
+            )
+
+        if url_str == finalize_url and request.method == "POST":
+            assert request.content == b""
+            media_ops.append("FINALIZE")
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "id": "vid-777",
+                        "processing_info": {"state": "pending", "check_after_secs": 1},
+                    }
+                },
+            )
+
+        if request.method == "GET" and url_str.startswith(f"{X_MEDIA_UPLOAD_URL}?"):
+            assert request.url.params.get("command") == "STATUS"
+            assert request.url.params.get("media_id") == "vid-777"
+            status_polls += 1
+            media_ops.append(f"STATUS:{status_polls}")
+            state = "in_progress" if status_polls == 1 else "succeeded"
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "id": "vid-777",
+                        "processing_info": {
+                            "state": state,
+                            "check_after_secs": 1,
+                            "progress_percent": 50 if state == "in_progress" else 100,
+                        },
+                    }
+                },
+            )
+
+        if request.method == "POST" and url_str == X_MEDIA_UPLOAD_URL:
+            body_bytes = request.content
+            assert b"tweet_image" in body_bytes
+            assert b'name="media"' in body_bytes
+            media_ops.append("IMAGE")
+            return httpx.Response(200, json={"data": {"id": "img-888", "media_key": "3_888"}})
 
         if url_str == X_TWEETS_URL:
             payload = json.loads(request.content.decode("utf-8"))
@@ -237,7 +318,88 @@ def _build_video_and_image_mock_handler(
             tid = f"900{len(tweet_bodies)}"
             return httpx.Response(201, json={"data": {"id": tid, "text": payload["text"]}})
 
-        raise AssertionError(f"Unexpected URL: {url_str}")
+        raise AssertionError(f"Unexpected request: {request.method} {url_str}")
+
+    return _handler
+
+
+def _build_oauth1_four_asset_handler(
+    media_ops: list[str],
+    tweet_bodies: list[dict[str, Any]],
+) -> Any:
+    """Build an OAuth 1.0a verifying handler for chunked video + 3 images + 3 tweets."""
+    img_counter = 0
+    append_url = build_media_append_url("vid-oa1")
+    finalize_url = build_media_finalize_url("vid-oa1")
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal img_counter
+        _assert_valid_oauth1_header(
+            request,
+            api_key="k",
+            api_secret="s",  # noqa: S106
+            access_token="t",  # noqa: S106
+            access_token_secret="ts",  # noqa: S106  # pragma: allowlist secret
+        )
+        url_str = str(request.url)
+        if request.method == "POST" and url_str == X_MEDIA_INIT_URL:
+            assert "application/json" in request.headers.get("content-type", "")
+            payload = json.loads(request.content.decode("utf-8"))
+            assert payload == {
+                "total_bytes": 18,
+                "media_type": "video/mp4",
+                "media_category": "tweet_video",
+            }
+            assert type(payload["total_bytes"]) is int
+            media_ops.append("INIT")
+            return httpx.Response(200, json={"data": {"id": "vid-oa1"}})
+
+        if request.method == "POST" and url_str == append_url:
+            assert "multipart/form-data" in request.headers.get("content-type", "")
+            assert b'name="segment_index"' in request.content
+            assert b'name="media"' in request.content
+            assert b'name="command"' not in request.content
+            media_ops.append("APPEND")
+            return httpx.Response(200, json={"data": {"expires_at": 1900000000}})
+
+        if request.method == "POST" and url_str == finalize_url:
+            assert request.content == b""
+            media_ops.append("FINALIZE")
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "id": "vid-oa1",
+                        "processing_info": {"state": "pending", "check_after_secs": 1},
+                    }
+                },
+            )
+
+        if request.method == "GET" and url_str.startswith(f"{X_MEDIA_UPLOAD_URL}?"):
+            assert request.url.params.get("command") == "STATUS"
+            assert request.url.params.get("media_id") == "vid-oa1"
+            media_ops.append("STATUS")
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "id": "vid-oa1",
+                        "processing_info": {"state": "succeeded", "progress_percent": 100},
+                    }
+                },
+            )
+
+        if request.method == "POST" and url_str == X_MEDIA_UPLOAD_URL:
+            img_counter += 1
+            media_ops.append(f"IMAGE:{img_counter}")
+            return httpx.Response(200, json={"data": {"id": f"img-{img_counter}"}})
+
+        if request.method == "POST" and url_str == X_TWEETS_URL:
+            body = json.loads(request.content.decode("utf-8"))
+            tweet_bodies.append(body)
+            return httpx.Response(201, json={"data": {"id": f"700{len(tweet_bodies)}"}})
+
+        raise AssertionError(f"Unexpected request: {request.method} {url_str}")
 
     return _handler
 
@@ -402,7 +564,10 @@ class TestXPublisherV2Live:
         vid.write_bytes(b"mp4bytes")
 
         def _handler(request: httpx.Request) -> httpx.Response:
-            if request.method == "GET":
+            url_str = str(request.url)
+            if request.method == "GET" and url_str.startswith(f"{X_MEDIA_UPLOAD_URL}?"):
+                assert request.url.params.get("command") == "STATUS"
+                assert request.url.params.get("media_id") == "v1"
                 return httpx.Response(
                     200,
                     json={
@@ -415,19 +580,25 @@ class TestXPublisherV2Live:
                         }
                     },
                 )
-            if b"command=INIT" in request.content:
+            if request.method == "POST" and url_str == X_MEDIA_INIT_URL:
+                init_body = json.loads(request.content.decode("utf-8"))
+                assert init_body["total_bytes"] == 8
+                assert init_body["media_category"] == "tweet_video"
                 return httpx.Response(200, json={"data": {"id": "v1"}})
-            if b"APPEND" in request.content:
-                return httpx.Response(204)
-            return httpx.Response(
-                200,
-                json={
-                    "data": {
-                        "id": "v1",
-                        "processing_info": {"state": "pending", "check_after_secs": 1},
-                    }
-                },
-            )
+            if request.method == "POST" and url_str == build_media_append_url("v1"):
+                assert b'name="segment_index"\r\n\r\n0' in request.content
+                return httpx.Response(200, json={"data": {"expires_at": 1900000000}})
+            if request.method == "POST" and url_str == build_media_finalize_url("v1"):
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": {
+                            "id": "v1",
+                            "processing_info": {"state": "pending", "check_after_secs": 1},
+                        }
+                    },
+                )
+            raise AssertionError(f"Unexpected request: {request.method} {url_str}")
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
             pub = XPublisher(oauth2_access_token="tok", http_client=client)  # noqa: S106
@@ -443,3 +614,69 @@ class TestXPublisherV2Live:
         assert env.ok is False
         assert env.error is not None
         assert "Unsupported codec" in env.error.message
+
+    @pytest.mark.asyncio
+    async def test_oauth1_chunked_video_and_four_asset_thread_rfc5849_signing(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr("pred17ator.tools.publishing.x._VIDEO_CHUNK_BYTES", 8)
+        monkeypatch.setattr("pred17ator.tools.publishing.x.asyncio.sleep", AsyncMock())
+
+        vid_file = tmp_path / "launch.mp4"
+        vid_file.write_bytes(b"abcdefgh12345678xy")  # 18 bytes -> 3 chunks
+        img0 = tmp_path / "hero0.png"
+        img1 = tmp_path / "card1.png"
+        img2 = tmp_path / "card2.png"
+        for img in (img0, img1, img2):
+            img.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
+
+        visuals = _make_visuals(
+            [
+                _vid_asset(f"file://{vid_file}", idx=0),
+                _img_asset(f"file://{img0}", idx=0),
+                _img_asset(f"file://{img1}", idx=1),
+                _img_asset(f"file://{img2}", idx=2),
+            ]
+        )
+
+        media_ops: list[str] = []
+        tweet_bodies: list[dict[str, Any]] = []
+        handler = _build_oauth1_four_asset_handler(media_ops, tweet_bodies)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            pub = XPublisher(
+                api_key="k",
+                api_secret="s",  # noqa: S106
+                access_token="t",  # noqa: S106
+                access_token_secret="ts",  # noqa: S106  # pragma: allowlist secret
+                http_client=client,
+            )
+            env = await pub(
+                _make_payload(
+                    posts=["Tweet 1/3", "Tweet 2/3", "Tweet 3/3"],
+                    visuals=visuals,
+                    dry_run=False,
+                    key="x:oa1:vid4",
+                ),
+                idempotency_key="x:oa1:vid4",
+            )
+
+        assert env.ok is True and env.value is not None
+        assert env.value.receipt.status == "published"
+        assert media_ops == [
+            "INIT",
+            "APPEND",
+            "APPEND",
+            "APPEND",
+            "FINALIZE",
+            "STATUS",
+            "IMAGE:1",
+            "IMAGE:2",
+            "IMAGE:3",
+        ]
+        assert len(tweet_bodies) == 3
+        assert tweet_bodies[0]["media"] == {"media_ids": ["vid-oa1"]}
+        assert tweet_bodies[1]["media"] == {"media_ids": ["img-1", "img-2"]}
+        assert tweet_bodies[2]["media"] == {"media_ids": ["img-3"]}

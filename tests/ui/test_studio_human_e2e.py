@@ -46,6 +46,7 @@ from pred17ator.web.schemas import (
     CampaignDetail,
     CatalogDefaultsInfo,
     CatalogModelItem,
+    CriticDetail,
     MediaAssetItem,
     ProviderModelsResponse,
     PublishReceiptItem,
@@ -2090,6 +2091,198 @@ def _verify_connected_oauth2_verify_and_disconnect(
         close_thread.join(timeout=5.0)
 
 
+def _seed_approved_mixed_media_campaign(root: Path, thread_id: str) -> None:
+    """Seed an approved 3-tweet campaign with 2 PNG images and 1 MP4 video."""
+    now = utc_now_iso()
+    images_dir = root / "drafts" / "images"
+    videos_dir = root / "drafts" / "videos"
+    images_dir.mkdir(parents=True, exist_ok=True)
+    videos_dir.mkdir(parents=True, exist_ok=True)
+    (images_dir / f"{thread_id}_img1.png").write_bytes(_make_png_bytes((212, 175, 55)))
+    (images_dir / f"{thread_id}_img2.png").write_bytes(_make_png_bytes((52, 211, 153)))
+    (videos_dir / f"{thread_id}_vid1.mp4").write_bytes(_make_valid_mp4_bytes())
+
+    posts = [
+        "1/ Shipped a dedicated Obsidian & Brushed Gold Publish to X widget in pred17ator.",
+        "2/ Connected X accounts auto-arm Live Ready mode — zero hunting behind Dry-Run toggles.",
+        "3/ One click in TopBar or Companion Rail opens live confirmation with full media summary.",
+    ]
+    media = [
+        MediaAssetItem(
+            asset_id=f"{thread_id}_vid1",
+            kind="video",
+            url=f"/api/media/videos/{thread_id}_vid1.mp4",
+            filename=f"{thread_id}_vid1.mp4",
+            mime_type="video/mp4",
+            width_px=1280,
+            height_px=720,
+            duration_s=4.0,
+            resolution="720p",
+            aspect_ratio="16:9",
+            fps=24,
+            has_audio=True,
+            prompt="Obsidian gold hero video",
+            provider="openrouter/google/gemini-omni-1.2-flash",
+            cost_usd=0.28,
+            attached_tweet_index=0,
+        ),
+        MediaAssetItem(
+            asset_id=f"{thread_id}_img1",
+            kind="image",
+            url=f"/api/media/images/{thread_id}_img1.png",
+            filename=f"{thread_id}_img1.png",
+            mime_type="image/png",
+            width_px=640,
+            height_px=360,
+            resolution="1K",
+            aspect_ratio="16:9",
+            output_format="png",
+            prompt="Gold graphic 1",
+            provider="openrouter/google/gemini-nano-banana-3",
+            cost_usd=0.025,
+            attached_tweet_index=1,
+        ),
+        MediaAssetItem(
+            asset_id=f"{thread_id}_img2",
+            kind="image",
+            url=f"/api/media/images/{thread_id}_img2.png",
+            filename=f"{thread_id}_img2.png",
+            mime_type="image/png",
+            width_px=640,
+            height_px=360,
+            resolution="1K",
+            aspect_ratio="16:9",
+            output_format="png",
+            prompt="Emerald graphic 2",
+            provider="openrouter/google/gemini-nano-banana-3",
+            cost_usd=0.025,
+            attached_tweet_index=2,
+        ),
+    ]
+
+    async def _seed_row() -> None:
+        seeder = CampaignManager(
+            campaigns_db_path=root / "campaigns.sqlite",
+            checkpoints_db_path=root / "checkpoints.sqlite",
+            cost_ledger_db_path=root / "cost_ledger.sqlite",
+            drafts_dir=root / "drafts",
+            global_budget_cap_usd=5.0,
+        )
+        await seeder.startup()
+        seeded = CampaignDetail(
+            thread_id=thread_id,
+            demand="Obsidian & Brushed Gold Publish to X widget showcase",
+            mode="thread",
+            status="approved",
+            human_approved=True,
+            selected_topic=TopicAlternativeItem(
+                index=0,
+                title="Obsidian & Gold Publish to X Widget",
+                angle="Always-visible live X publishing with deliberate confirmation.",
+                virality_score=0.94,
+                mood_alignment=0.91,
+            ),
+            x_thread=XThreadDetail(posts=posts, hashtags=["#BuildInPublic"]),
+            draft_markdown="\n\n".join(posts),
+            media=media,
+            critic=CriticDetail(
+                iteration=1,
+                overall_score=94.0,
+                weighted_average=94.0,
+                quality_band="green",
+                delta_vs_previous=4.0,
+            ),
+            safety=SafetyDetail(
+                passed=True,
+                risk_score=0.02,
+                recommended_action="approve",
+                flags=[],
+            ),
+            created_at=now,
+            updated_at=now,
+            cost=CampaignCostDetail(total_usd=0.33, cap_usd=5.0, call_count=3),
+        )
+        await seeder._persist_campaign(seeded)
+        await seeder.shutdown()
+
+    seed_err: list[BaseException] = []
+
+    def _run_seed() -> None:
+        try:
+            asyncio.run(_seed_row())
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            seed_err.append(exc)
+
+    seed_thread = threading.Thread(target=_run_seed)
+    seed_thread.start()
+    seed_thread.join(timeout=10.0)
+    assert not seed_err, f"Failed seeding approved campaign: {seed_err[0]}"
+
+
+def _verify_connected_publish_widget_flow(
+    page: Any,
+    actor: HumanActor,
+    expect: Any,
+    *,
+    base_url: str,
+    thread_id: str,
+) -> None:
+    """Verify connected smart-live default, @handle sync, Storyboard CTA, & TopBar publish."""
+    page.goto(f"{base_url}/?campaign={thread_id}", wait_until="networkidle")
+    expect(page.get_by_test_id("x-thread-composer")).to_be_visible(timeout=8_000)
+
+    # Tweet cards reflect the connected @oauth2_creator handle instead of hardcoded @pred17ator
+    expect(page.get_by_test_id("tweet-handle-0")).to_have_text("@oauth2_creator", timeout=6_000)
+    expect(page.get_by_test_id("tweet-handle-1")).to_have_text("@oauth2_creator")
+
+    # Smart live default: dry-run-toggle auto-switches OFF -> publish-x-btn says Post Thread to X
+    dry_toggle = page.get_by_test_id("dry-run-toggle")
+    expect(dry_toggle).to_have_attribute("aria-checked", "false", timeout=6_000)
+    expect(page.get_by_test_id("publish-x-widget")).to_be_visible()
+    expect(page.get_by_test_id("publish-x-widget-status")).to_have_text("Live Ready")
+    expect(page.get_by_test_id("publish-x-btn")).to_contain_text("Post Thread to X")
+
+    # Storyboard displays @oauth2_creator handle and compact Publish Live button when Dry-Run ON
+    actor.hover_and_click(page.get_by_test_id("tab-storyboard"))
+    expect(page.get_by_test_id("storyboard-x-handle")).to_contain_text("@oauth2_creator")
+    expect(page.get_by_test_id("storyboard-publish-btn")).to_contain_text("Post Thread to X")
+    actor.hover_and_click(page.get_by_test_id("tab-composer"))
+
+    # TopBar Publish to X pill opens PublishModal directly with rich mixed-media summary
+    topbar_btn = page.get_by_test_id("topbar-publish-x-btn")
+    expect(topbar_btn).to_be_visible()
+    expect(topbar_btn).to_be_enabled()
+    expect(topbar_btn).to_contain_text("Publish to X")
+    actor.hover_and_click(topbar_btn)
+
+    modal = page.get_by_test_id("publish-confirm-modal")
+    expect(modal).to_be_visible()
+    expect(page.get_by_test_id("cancel-live-publish-btn")).to_be_focused()
+    summary = page.get_by_test_id("publish-modal-media-summary")
+    expect(summary).to_contain_text("3 tweets · 2 images · 1 video")
+    expect(summary).to_contain_text("@oauth2_creator")
+    expect(page.get_by_test_id("publish-modal-mixed-media-note")).to_contain_text(
+        "Video attaches to Tweet #1; images distribute cleanly to remaining tweets per X API rules."
+    )
+
+    # Confirm live publish -> TopBar transitions cleanly to Emerald Published on X link
+    with page.expect_response(
+        lambda resp: (
+            f"/api/campaigns/{thread_id}/publish" in resp.url and resp.request.method == "POST"
+        )
+    ) as pub_resp:
+        actor.hover_and_click(page.get_by_test_id("confirm-live-publish-btn"))
+    assert pub_resp.value.status == 200
+
+    published_link = page.get_by_test_id("topbar-published-link")
+    expect(published_link).to_be_visible(timeout=6_000)
+    expect(published_link).to_contain_text("Published on X")
+    expect(published_link).to_have_attribute("target", "_blank")
+    expect(topbar_btn).to_have_count(0)
+    expect(page.get_by_test_id("publish-x-widget-status")).to_have_text("Published")
+    expect(page.get_by_test_id("publish-receipt")).to_contain_text("Published live to X")
+
+
 # ---------------------------------------------------------------------------
 # 12 Genuine Human-Mimicking Playwright GUI E2E Scenarios
 # ---------------------------------------------------------------------------
@@ -3016,3 +3209,191 @@ class TestHybridXStudioHumanE2E:
             tmp_path, playwright_browser, monkeypatch, expect
         )
         _verify_connected_oauth2_verify_and_disconnect(tmp_path, playwright_browser, expect)
+
+    def test_19_connected_publish_x_widget_smart_live_default_and_topbar_cta(
+        self,
+        tmp_path: Path,
+        playwright_browser: Any,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Connected OAuth2 account auto-arms live mode, updates handles, & publishes via TopBar."""
+        from playwright.sync_api import expect
+
+        _clear_x_env_vars(monkeypatch)
+        conn_root = tmp_path / "publish_widget_connected"
+        conn_root.mkdir(parents=True, exist_ok=True)
+        thread_id = "camp_livewidget01"
+        _seed_approved_mixed_media_campaign(conn_root, thread_id)
+
+        token_store = XTokenStore(conn_root / "x_tokens.sqlite")
+        token_store.save(
+            XOAuth2TokenRecord(
+                access_token=f"e2e-oauth2-access-{uuid4().hex}",
+                refresh_token=f"e2e-oauth2-refresh-{uuid4().hex}",
+                expires_at=time.time() + 3600.0,
+                scope="tweet.read tweet.write users.read media.write offline.access",
+                user_id="4242",
+                username="oauth2_creator",
+                name="OAuth2 Creator",
+            )
+        )
+
+        def _x_handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/2/users/me":
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": {
+                            "id": "4242",
+                            "username": "oauth2_creator",
+                            "name": "OAuth2 Creator",
+                        }
+                    },
+                )
+            return httpx.Response(404, json={"detail": "Not found"})
+
+        x_client = httpx.AsyncClient(transport=httpx.MockTransport(_x_handler))
+        handle, srv, thread = _start_studio_server(
+            conn_root,
+            env_status=(True, True, True),
+            x_http_client=x_client,
+        )
+        try:
+            ctx = playwright_browser.new_context(viewport={"width": 1440, "height": 900})
+            page = ctx.new_page()
+            _stub_external_fonts(page)
+            actor = HumanActor(page)
+
+            _verify_connected_publish_widget_flow(
+                page,
+                actor,
+                expect,
+                base_url=handle.base_url,
+                thread_id=thread_id,
+            )
+
+            actor.assert_clean_session()
+            ctx.close()
+        finally:
+            srv.should_exit = True
+            thread.join(timeout=5.0)
+            close_thread = threading.Thread(target=lambda: asyncio.run(x_client.aclose()))
+            close_thread.start()
+            close_thread.join(timeout=5.0)
+
+    def test_20_disconnected_dry_run_exposes_direct_live_publish_and_topbar_cta(
+        self,
+        human_studio_server: _StudioServerHandle,
+        human_page: tuple[Any, HumanActor],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Disconnected Dry-Run mode still exposes Publish Live to X & TopBar Publish to X."""
+        from playwright.sync_api import expect
+
+        _clear_x_env_vars(monkeypatch)
+        page, actor = human_page
+        _launch_to_composer(
+            page,
+            actor,
+            expect,
+            human_studio_server.base_url,
+            "Disconnected direct live publish buttons E2E",
+        )
+
+        # Dry-Run starts ON when disconnected, yet direct Live CTAs remain unmistakably visible
+        expect(page.get_by_test_id("dry-run-toggle")).to_have_attribute("aria-checked", "true")
+        expect(page.get_by_test_id("publish-x-widget-status")).to_have_text("Dry-Run Mode")
+        expect(page.get_by_test_id("publish-x-btn")).to_contain_text("Verify X Dry-Run")
+
+        direct_live_btn = page.get_by_test_id("publish-live-direct-btn")
+        topbar_btn = page.get_by_test_id("topbar-publish-x-btn")
+        expect(direct_live_btn).to_be_visible()
+        expect(direct_live_btn).to_contain_text("Publish Live to X")
+        expect(topbar_btn).to_be_visible()
+        expect(topbar_btn).to_contain_text("Publish to X")
+
+        # Dry-Run verification shows inline go-live prompt inside receipt
+        actor.hover_and_click(page.get_by_test_id("publish-x-btn"))
+        expect(page.get_by_test_id("publish-receipt")).to_contain_text(
+            "Dry-Run verified", timeout=6_000
+        )
+        expect(page.get_by_test_id("dry-run-go-live-prompt")).to_contain_text(
+            "Ready to go live — click Publish Live to X"
+        )
+
+        # Storyboard mirrors compact Publish Live button while Dry-Run is ON
+        actor.hover_and_click(page.get_by_test_id("tab-storyboard"))
+        expect(page.get_by_test_id("storyboard-publish-live-btn")).to_be_visible()
+        actor.hover_and_click(page.get_by_test_id("tab-composer"))
+
+        # Clicking Publish Live to X or TopBar Publish to X opens PublishModal directly!
+        actor.hover_and_click(direct_live_btn)
+        expect(page.get_by_test_id("publish-confirm-modal")).to_be_visible()
+        expect(page.get_by_test_id("cancel-live-publish-btn")).to_be_focused()
+        page.keyboard.press("Escape")
+        expect(page.get_by_test_id("publish-confirm-modal")).to_be_hidden()
+
+        actor.hover_and_click(topbar_btn)
+        expect(page.get_by_test_id("publish-confirm-modal")).to_be_visible()
+        actor.hover_and_click(page.get_by_test_id("confirm-live-publish-btn"))
+        expect(page.get_by_test_id("topbar-published-link")).to_contain_text(
+            "Published on X", timeout=6_000
+        )
+
+    def test_21_narrow_viewport_900x800_publish_widget_and_topbar_unclipped(
+        self,
+        human_studio_server: _StudioServerHandle,
+        human_page: tuple[Any, HumanActor],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """At 900x800 (< lg), TopBar Publish CTA and Publish to X widget scroll unclipped."""
+        from playwright.sync_api import expect
+
+        _clear_x_env_vars(monkeypatch)
+        page, actor = human_page
+        page.set_viewport_size({"width": 900, "height": 800})
+        _launch_to_composer(
+            page,
+            actor,
+            expect,
+            human_studio_server.base_url,
+            "Narrow 900x800 unclipped publish widget check",
+        )
+
+        # TopBar Publish to X pill is visible inside the 900px viewport with zero horizontal clip
+        topbar_btn = page.get_by_test_id("topbar-publish-x-btn")
+        expect(topbar_btn).to_be_visible()
+        topbar_box = topbar_btn.bounding_box()
+        assert topbar_box is not None
+        assert topbar_box["x"] >= 0
+        assert topbar_box["x"] + topbar_box["width"] <= 900
+        assert topbar_box["y"] >= 0
+        assert topbar_box["y"] + topbar_box["height"] <= 60
+
+        overflow_px = page.evaluate(
+            "() => document.documentElement.scrollWidth - window.innerWidth"
+        )
+        assert overflow_px <= 2, f"Unexpected horizontal overflow at 900px: {overflow_px}px"
+
+        # Publish to X widget and its buttons scroll cleanly into view without clipping
+        widget = page.get_by_test_id("publish-x-widget")
+        direct_live_btn = page.get_by_test_id("publish-live-direct-btn")
+        direct_live_btn.scroll_into_view_if_needed()
+        expect(widget).to_be_visible()
+        expect(direct_live_btn).to_be_visible()
+        btn_box = direct_live_btn.bounding_box()
+        assert btn_box is not None
+        assert btn_box["height"] > 24
+        assert btn_box["y"] >= 0
+        assert btn_box["y"] + btn_box["height"] <= 800
+
+        # Both direct widget CTA and TopBar CTA open PublishModal cleanly on 900x800
+        actor.hover_and_click(direct_live_btn)
+        expect(page.get_by_test_id("publish-confirm-modal")).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(page.get_by_test_id("publish-confirm-modal")).to_be_hidden()
+
+        actor.hover_and_click(topbar_btn)
+        expect(page.get_by_test_id("publish-confirm-modal")).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(page.get_by_test_id("publish-confirm-modal")).to_be_hidden()

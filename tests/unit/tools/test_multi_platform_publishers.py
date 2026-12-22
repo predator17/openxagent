@@ -11,6 +11,8 @@ Covers:
 
 from __future__ import annotations
 
+import json
+import re
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -29,6 +31,14 @@ from pred17ator.models.tools import PublisherInput
 from pred17ator.models.visual import VisualAsset, VisualOutput
 from pred17ator.models.writer import WriterOutput, XThreadAdaptation
 from pred17ator.tools.publishing import XPublisher
+from pred17ator.tools.publishing.x import (
+    X_MEDIA_INIT_URL,
+    X_MEDIA_UPLOAD_URL,
+    X_TWEETS_URL,
+    build_media_append_url,
+    build_media_finalize_url,
+)
+from pred17ator.tools.publishing.x_oauth import build_oauth1_header
 
 
 def _writer_output(posts: list[str] | None = None) -> WriterOutput:
@@ -64,6 +74,99 @@ def _make_input(
         dry_run=dry_run,
     )
     return PublisherInput(request=req)
+
+
+def _build_chunked_video_rest_handler(
+    auth_mode: str,
+    seen_steps: list[str],
+    tweet_calls: list[dict[str, Any]],
+) -> Any:
+    """Build mock X API v2 transport verifying REST chunked video + auth headers."""
+    append_url = build_media_append_url("vid_501")
+    finalize_url = build_media_finalize_url("vid_501")
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        auth_h = request.headers.get("Authorization", "")
+        if auth_mode == "oauth2":
+            assert auth_h == "Bearer oa2-tok-501"
+        else:
+            assert auth_h.startswith("OAuth ")
+            nonce_m = re.search(r'oauth_nonce="([^"]+)"', auth_h)
+            ts_m = re.search(r'oauth_timestamp="([^"]+)"', auth_h)
+            assert nonce_m is not None and ts_m is not None
+            expected_h = build_oauth1_header(
+                request.method,
+                str(request.url),
+                "k",
+                "s",
+                "t",
+                "ts",
+                nonce=nonce_m.group(1),
+                timestamp=ts_m.group(1),
+            )
+            assert auth_h == expected_h
+
+        url_str = str(request.url)
+        if request.method == "POST" and url_str == X_MEDIA_INIT_URL:
+            assert "application/json" in request.headers.get("content-type", "")
+            body = json.loads(request.content.decode("utf-8"))
+            assert body == {
+                "total_bytes": 16,
+                "media_type": "video/mp4",
+                "media_category": "tweet_video",
+            }
+            assert type(body["total_bytes"]) is int
+            seen_steps.append("INIT")
+            return httpx.Response(200, json={"data": {"id": "vid_501"}})
+
+        if request.method == "POST" and url_str == append_url:
+            assert "multipart/form-data" in request.headers.get("content-type", "")
+            assert b'name="segment_index"' in request.content
+            assert b'name="media"' in request.content
+            assert b'name="command"' not in request.content
+            seen_steps.append("APPEND")
+            return httpx.Response(200, json={"data": {"expires_at": 1900000000}})
+
+        if request.method == "POST" and url_str == finalize_url:
+            assert request.content == b""
+            seen_steps.append("FINALIZE")
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "id": "vid_501",
+                        "processing_info": {"state": "pending", "check_after_secs": 1},
+                    }
+                },
+            )
+
+        if request.method == "GET" and url_str.startswith(f"{X_MEDIA_UPLOAD_URL}?"):
+            assert request.url.params.get("command") == "STATUS"
+            assert request.url.params.get("media_id") == "vid_501"
+            seen_steps.append("STATUS")
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "id": "vid_501",
+                        "processing_info": {"state": "succeeded", "progress_percent": 100},
+                    }
+                },
+            )
+
+        if request.method == "POST" and url_str == X_MEDIA_UPLOAD_URL:
+            assert b"tweet_image" in request.content
+            seen_steps.append("IMAGE")
+            return httpx.Response(200, json={"data": {"id": "img_502"}})
+
+        if request.method == "POST" and url_str == X_TWEETS_URL:
+            payload = json.loads(request.content.decode("utf-8"))
+            tweet_calls.append(payload)
+            return httpx.Response(201, json={"data": {"id": f"200{len(tweet_calls)}"}})
+
+        raise AssertionError(f"Unexpected request: {request.method} {url_str}")
+
+    return _handler
 
 
 @pytest.fixture(autouse=True)
@@ -216,8 +319,6 @@ class TestXPublisherLive:
             ),
         )
 
-        import json
-
         media_uploads = 0
         tweet_calls: list[dict[str, Any]] = []
 
@@ -263,3 +364,91 @@ class TestXPublisherLive:
         assert len(tweet_calls) == 2
         assert tweet_calls[0]["media"] == {"media_ids": ["media_999"]}
         assert tweet_calls[1]["reply"] == {"in_reply_to_tweet_id": "1001"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("auth_mode", ["oauth2", "oauth1"])
+    async def test_x_api_v2_chunked_video_rest_endpoints_oauth2_and_oauth1(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        auth_mode: str,
+    ) -> None:
+        monkeypatch.setattr("pred17ator.tools.publishing.x._VIDEO_CHUNK_BYTES", 10)
+        monkeypatch.setattr("pred17ator.tools.publishing.x.asyncio.sleep", AsyncMock())
+
+        vid_file = tmp_path / "teaser.mp4"
+        vid_file.write_bytes(b"0123456789abcdef")  # 16 bytes -> 2 chunks
+        img_file = tmp_path / "still.png"
+        img_file.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
+
+        visuals = VisualOutput(
+            assets=[
+                VisualAsset(
+                    asset_id=uuid4(),
+                    kind="video",
+                    uri=f"file://{vid_file}",
+                    mime_type="video/mp4",
+                    duration_s=4.0,
+                    prompt="Teaser clip",
+                    provider="openrouter/google/gemini-omni-1.2-flash",
+                    cost_usd=0.28,
+                    attached_tweet_index=0,
+                ),
+                VisualAsset(
+                    asset_id=uuid4(),
+                    kind="image",
+                    uri=f"file://{img_file}",
+                    mime_type="image/png",
+                    width_px=1024,
+                    height_px=576,
+                    prompt="Follow-up visual",
+                    provider="openrouter/google/gemini-nano-banana-3",
+                    cost_usd=0.025,
+                    attached_tweet_index=1,
+                ),
+            ],
+            avg_clip_similarity=1.0,
+            style_consistency_passed=True,
+            trace=TraceMetadata(
+                run_id=uuid4(),
+                node_name="visual_artist",
+                iteration=0,
+                cost=CostBreakdown(llm_usd=0.0, media_usd=0.305, total_usd=0.305),
+                latency_ms=10,
+            ),
+        )
+
+        seen_steps: list[str] = []
+        tweet_calls: list[dict[str, Any]] = []
+        handler = _build_chunked_video_rest_handler(auth_mode, seen_steps, tweet_calls)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            if auth_mode == "oauth2":
+                pub = XPublisher(
+                    oauth2_access_token="oa2-tok-501",  # noqa: S106
+                    http_client=client,
+                )
+            else:
+                pub = XPublisher(
+                    api_key="k",
+                    api_secret="s",  # noqa: S106
+                    access_token="t",  # noqa: S106
+                    access_token_secret="ts",  # noqa: S106  # pragma: allowlist secret
+                    http_client=client,
+                )
+            env = await pub(
+                _make_input(
+                    dry_run=False,
+                    posts=["Video launch tweet 1/2", "Image follow-up 2/2"],
+                    visuals=visuals,
+                    idempotency_key=f"x:v2vid:{auth_mode}",
+                ),
+                idempotency_key=f"x:v2vid:{auth_mode}",
+            )
+
+        assert env.ok is True and env.value is not None
+        assert env.value.receipt.status == "published"
+        assert seen_steps == ["INIT", "APPEND", "APPEND", "FINALIZE", "STATUS", "IMAGE"]
+        assert tweet_calls[0]["media"] == {"media_ids": ["vid_501"]}
+        assert tweet_calls[1]["media"] == {"media_ids": ["img_502"]}
+        assert tweet_calls[1]["reply"] == {"in_reply_to_tweet_id": "2001"}

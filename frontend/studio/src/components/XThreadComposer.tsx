@@ -17,7 +17,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
-import type { CampaignDetail, MediaAsset } from '../types';
+import type { CampaignDetail, MediaAsset, XConnectionStatus } from '../types';
 
 const X_LIMIT = 280;
 
@@ -126,6 +126,7 @@ export function AutoTextarea({
 interface XThreadComposerProps {
   campaign: CampaignDetail;
   posts: string[];
+  xStatus: XConnectionStatus | null;
   saveState: 'saved' | 'saving' | 'dirty';
   regeneratingAssetId: string | null;
   resumeBanner?: ReactNode;
@@ -151,6 +152,7 @@ function mediaForTweet(media: MediaAsset[], tweetIndex: number, totalTweets: num
 export function XThreadComposer({
   campaign,
   posts,
+  xStatus,
   saveState,
   regeneratingAssetId,
   resumeBanner,
@@ -164,9 +166,13 @@ export function XThreadComposer({
 }: XThreadComposerProps) {
   const media = campaign.media ?? [];
   const hasContent = posts.length > 0;
+  const displayHandle = xStatus?.username
+    ? `@${xStatus.username.replace(/^@/, '')}`
+    : '@pred17ator';
+  const displayName = xStatus?.name?.trim() || 'You';
 
   return (
-    <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
+    <div className="shrink-0 px-4 py-6 sm:px-8 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
       <div className="mx-auto max-w-[640px]">
         {/* Optional Resume from Checkpoint Banner when campaign has existing draft */}
         {resumeBanner}
@@ -188,9 +194,17 @@ export function XThreadComposer({
             <h1 className="truncate text-[16px] font-semibold tracking-tight text-[var(--text-primary)]">
               {campaign.selected_topic?.title || campaign.demand}
             </h1>
-            <p className="mt-0.5 text-[12px] text-[var(--text-muted)] tabular-nums">
-              {posts.length === 1 ? 'Single X post' : `${posts.length}-post X thread`}
-              {media.length > 0 ? ` · ${media.length} visual${media.length > 1 ? 's' : ''}` : ''}
+            <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[12px] text-[var(--text-muted)] tabular-nums">
+              <span>
+                {posts.length === 1 ? 'Single X post' : `${posts.length}-post X thread`}
+                {media.length > 0 ? ` · ${media.length} visual${media.length > 1 ? 's' : ''}` : ''}
+              </span>
+              {xStatus?.connected && xStatus.username && (
+                <span className="inline-flex items-center gap-1 text-[#34D399]">
+                  <span aria-hidden="true">·</span>
+                  <span>Live as {displayHandle}</span>
+                </span>
+              )}
             </p>
           </div>
 
@@ -266,8 +280,15 @@ export function XThreadComposer({
                     {/* Handle + Index + Quiet Hover Actions */}
                     <div className="mb-1 flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 text-[13.5px]">
-                        <span className="font-semibold text-[var(--text-primary)]">You</span>
-                        <span className="text-[var(--text-muted)]">@pred17ator</span>
+                        <span className="font-semibold text-[var(--text-primary)]">
+                          {displayName}
+                        </span>
+                        <span
+                          data-testid={`tweet-handle-${idx}`}
+                          className="text-[var(--text-muted)]"
+                        >
+                          {displayHandle}
+                        </span>
                         {posts.length > 1 && (
                           <span className="rounded-full bg-[var(--surface-elevated)] px-1.5 py-0.2 text-[11px] font-medium text-[var(--text-muted)] tabular-nums">
                             {idx + 1}/{posts.length}
