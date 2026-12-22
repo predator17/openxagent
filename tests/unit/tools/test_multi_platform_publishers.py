@@ -127,9 +127,14 @@ class TestXPublisherLive:
 
     @pytest.mark.asyncio
     async def test_live_without_credentials_raises_credentials_missing(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
+        monkeypatch.setenv("PRED17_X_TOKEN_STORE_PATH", str(tmp_path / "empty_x_tokens.sqlite"))
         for var in (
+            "PRED17_X_OAUTH2_ACCESS_TOKEN",
+            "X_OAUTH2_ACCESS_TOKEN",
+            "PRED17_X_OAUTH2_REFRESH_TOKEN",
+            "X_OAUTH2_REFRESH_TOKEN",
             "PRED17_X_API_KEY",
             "PRED17_X_API_SECRET",
             "PRED17_X_ACCESS_TOKEN",
