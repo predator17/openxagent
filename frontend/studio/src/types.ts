@@ -487,6 +487,14 @@ export interface StreamEventMessage {
   timestamp?: string;
 }
 
+export type XOAuthHost = 'x.com' | 'twitter.com';
+
+export interface XOAuthStartOptions {
+  redirect_uri?: string;
+  include_media_scope?: boolean;
+  auth_host?: XOAuthHost;
+}
+
 export interface XConnectionStatus {
   connected: boolean;
   auth_mode: 'oauth2' | 'oauth1' | 'none';
@@ -497,6 +505,8 @@ export interface XConnectionStatus {
   oauth1_configured: boolean;
   callback_url: string;
   missing_env_vars: string[];
+  proxy_active?: boolean;
+  callback_presets?: string[];
 }
 
 export interface XVerifyResponse {
@@ -511,6 +521,8 @@ export interface XVerifyResponse {
 export interface XOAuthStartResponse {
   authorize_url: string;
   state: string;
+  redirect_uri?: string;
+  scopes?: string;
 }
 
 export interface XDisconnectResponse {

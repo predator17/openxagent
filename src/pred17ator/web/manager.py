@@ -43,8 +43,12 @@ from pred17ator.models.writer import WriterOutput, XThreadAdaptation
 from pred17ator.observability.cost import CostTracker
 from pred17ator.tools.notifications import generate_hmac_token, verify_hmac_token
 from pred17ator.tools.publishing.x_oauth import (
+    DEFAULT_X_OAUTH2_SCOPES,
+    DEFAULT_X_OAUTH2_SCOPES_NO_MEDIA,
     XOAuth2TokenRecord,
+    XOAuthConfigurationError as XOAuthConfigurationError,  # noqa: PLC0414
     XTokenStore,
+    _resolve_http_proxy,
     build_authorize_url,
     exchange_code_for_tokens,
     generate_pkce_pair,
@@ -53,6 +57,7 @@ from pred17ator.tools.publishing.x_oauth import (
     missing_oauth1_env_vars,
     resolve_x_oauth2_redirect_uri,
     resolve_x_token_store_path,
+    validate_loopback_redirect_uri,
     verify_x_credentials,
 )
 from pred17ator.web.schemas import (
@@ -115,6 +120,7 @@ from pred17ator.web.schemas import (
     StreamFrame,
     ThinkingLevel,
     TopicAlternativeItem,
+    XAuthHost,
     XAuthMode,
     XConnectionStatusResponse,
     XOAuthDisconnectResponse,
@@ -175,6 +181,11 @@ _MAX_LIVE_THINKING_CHARS = 24_000
 _WS_QUEUE_MAXSIZE = 512
 _X_OAUTH_STATE_TTL_S = 600.0
 _X_OAUTH_MAX_PENDING = 64
+_DEFAULT_X_CALLBACK_PRESETS: tuple[str, ...] = (
+    "http://lvh.me:8000/api/x/oauth/callback",
+    "http://127.0.0.1:8000/api/x/oauth/callback",
+    "http://localhost:8000/api/x/oauth/callback",
+)
 _INTERRUPTED_RESTART_MSG = "Interrupted by server restart — ready to resume from last checkpoint"
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _CREATE_CAMPAIGNS_TABLE_SQL = """
@@ -229,10 +240,6 @@ class PublishExecutionError(Exception):
         self.code = code
 
 
-class XOAuthConfigurationError(Exception):
-    """Raised when X OAuth 2.0 PKCE is unconfigured or receives an invalid state."""
-
-
 # ---------------------------------------------------------------------------
 # Protocols for clean offline dependency injection
 # ---------------------------------------------------------------------------
@@ -283,6 +290,16 @@ EnvStatusFn = Callable[[], tuple[bool, bool] | tuple[bool, bool, bool]]
 # ---------------------------------------------------------------------------
 # Helper utilities
 # ---------------------------------------------------------------------------
+
+
+def _build_x_callback_presets(configured_callback_url: str) -> list[str]:
+    """Return deduplicated OAuth callback presets starting with *configured_callback_url*."""
+    presets: list[str] = []
+    for candidate in (configured_callback_url, *_DEFAULT_X_CALLBACK_PRESETS):
+        cleaned = candidate.strip()
+        if cleaned and cleaned not in presets:
+            presets.append(cleaned)
+    return presets
 
 
 def _resolve_openrouter_key() -> str | None:
@@ -1801,6 +1818,9 @@ class CampaignManager:
             missing_vars.append("PRED17_X_OAUTH2_CLIENT_ID")
         missing_vars.extend(missing_oauth1)
 
+        proxy_active = _resolve_http_proxy() is not None
+        callback_presets = _build_x_callback_presets(callback_url)
+
         return XConnectionStatusResponse(
             connected=connected,
             auth_mode=auth_mode,
@@ -1811,6 +1831,8 @@ class CampaignManager:
             oauth1_configured=oauth1_configured,
             callback_url=callback_url,
             missing_env_vars=missing_vars,
+            proxy_active=proxy_active,
+            callback_presets=callback_presets,
         )
 
     async def verify_x_connection(self) -> XVerifyResponse:
@@ -1831,7 +1853,13 @@ class CampaignManager:
             error=res.error,
         )
 
-    async def start_x_oauth(self) -> XOAuthStartResponse:
+    async def start_x_oauth(
+        self,
+        *,
+        redirect_uri: str | None = None,
+        include_media_scope: bool = True,
+        auth_host: XAuthHost = "x.com",
+    ) -> XOAuthStartResponse:
         """Start an X OAuth 2.0 PKCE browser authorization flow."""
         await self._ensure_started()
         client_id, _ = get_oauth2_client_credentials()
@@ -1842,6 +1870,16 @@ class CampaignManager:
             )
             raise XOAuthConfigurationError(msg)
 
+        configured_redirect = resolve_x_oauth2_redirect_uri()
+        resolved_redirect = (
+            validate_loopback_redirect_uri(redirect_uri, allowed_configured=configured_redirect)
+            if redirect_uri is not None and redirect_uri.strip()
+            else configured_redirect
+        )
+        scopes = (
+            DEFAULT_X_OAUTH2_SCOPES if include_media_scope else DEFAULT_X_OAUTH2_SCOPES_NO_MEDIA
+        )
+
         self._prune_pending_x_oauth()
         if len(self._x_pending_oauth) >= _X_OAUTH_MAX_PENDING:
             oldest = next(iter(self._x_pending_oauth))
@@ -1849,15 +1887,28 @@ class CampaignManager:
 
         code_verifier, code_challenge = generate_pkce_pair()
         state = secrets.token_urlsafe(24)
-        redirect_uri = resolve_x_oauth2_redirect_uri()
-        self._x_pending_oauth[state] = (code_verifier, redirect_uri, time.monotonic())
+        self._x_pending_oauth[state] = (code_verifier, resolved_redirect, time.monotonic())
         authorize_url = build_authorize_url(
             client_id=client_id,
-            redirect_uri=redirect_uri,
+            redirect_uri=resolved_redirect,
             state=state,
             code_challenge=code_challenge,
+            scopes=scopes,
+            auth_host=auth_host,
         )
-        return XOAuthStartResponse(authorize_url=authorize_url, state=state)
+        logger.info(
+            "x_oauth_start",
+            redirect_uri=resolved_redirect,
+            include_media_scope=include_media_scope,
+            auth_host=auth_host,
+            proxy_active=_resolve_http_proxy() is not None,
+        )
+        return XOAuthStartResponse(
+            authorize_url=authorize_url,
+            state=state,
+            redirect_uri=resolved_redirect,
+            scopes=scopes,
+        )
 
     async def complete_x_oauth_callback(
         self,
@@ -1871,22 +1922,29 @@ class CampaignManager:
         pending = self._x_pending_oauth.pop(state, None)
         if pending is None:
             msg = "Invalid or expired OAuth state parameter. Please click 'Connect with X' again."
+            logger.warning("x_oauth_callback_failed", error=msg)
             raise XOAuthConfigurationError(msg)
 
         code_verifier, redirect_uri, _ = pending
         client_id, client_secret = get_oauth2_client_credentials()
         if not client_id:
             msg = "PRED17_X_OAUTH2_CLIENT_ID is not configured."
+            logger.warning("x_oauth_callback_failed", error=msg)
             raise XOAuthConfigurationError(msg)
 
-        record = await exchange_code_for_tokens(
-            code=code,
-            code_verifier=code_verifier,
-            redirect_uri=redirect_uri,
-            client_id=client_id,
-            client_secret=client_secret,
-            http_client=self._x_http_client,
-        )
+        try:
+            record = await exchange_code_for_tokens(
+                code=code,
+                code_verifier=code_verifier,
+                redirect_uri=redirect_uri,
+                client_id=client_id,
+                client_secret=client_secret,
+                http_client=self._x_http_client,
+            )
+        except Exception as exc:
+            logger.warning("x_oauth_callback_failed", error=str(exc))
+            raise
+
         verified = await verify_x_credentials(
             oauth2_access_token=record.access_token,
             http_client=self._x_http_client,
@@ -1904,6 +1962,7 @@ class CampaignManager:
         saved = self._x_token_store.save(enriched)
         if verified.ok:
             self._x_verified_profile = ("oauth2", saved.user_id, saved.username, saved.name)
+        logger.info("x_oauth_connected", username=saved.username, scope=saved.scope)
         return saved
 
     async def disconnect_x(self) -> XOAuthDisconnectResponse:

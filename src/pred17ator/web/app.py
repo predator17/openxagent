@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import unquote
 
+from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
@@ -23,6 +24,8 @@ _DEFAULT_CORS_ORIGINS = [
     "http://127.0.0.1:5173",
     "http://localhost:8000",
     "http://127.0.0.1:8000",
+    "http://lvh.me:8000",
+    "http://localtest.me:8000",
 ]
 _PLACEHOLDER_HTML = """<!doctype html>
 <html lang="en">
@@ -86,6 +89,7 @@ def create_app(
         if catalog_service is not None:
             campaign_manager.set_catalog_service(catalog_service)
     else:
+        load_dotenv(override=False)
         settings = get_settings()
         campaign_manager = CampaignManager(
             catalog_service=catalog_service,

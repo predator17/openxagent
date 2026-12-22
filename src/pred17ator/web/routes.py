@@ -6,7 +6,7 @@ from http import HTTPStatus
 import mimetypes
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlparse
 
 from fastapi import (
     APIRouter,
@@ -19,7 +19,9 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from fastapi.responses import RedirectResponse, StreamingResponse
+import structlog
 
+from pred17ator.tools.publishing.x_oauth import XOAuthError
 from pred17ator.web.manager import (
     CampaignBudgetError,
     CampaignConflictError,
@@ -52,7 +54,9 @@ from pred17ator.web.schemas import (
     ResumeCampaignRequest,
     ReviewRequest,
     SelectTopicRequest,
+    XAuthHost,
     XConnectionStatusResponse,
+    XOAuthCompleteRequest,
     XOAuthDisconnectResponse,
     XOAuthStartResponse,
     XVerifyResponse,
@@ -61,6 +65,8 @@ from pred17ator.web.schemas import (
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+
+logger = structlog.get_logger(__name__)
 
 api_router = APIRouter(prefix="/api", tags=["pred17ator-studio"])
 
@@ -126,7 +132,33 @@ def _raise_http(exc: Exception) -> None:
         ) from exc
     if isinstance(exc, XOAuthConfigurationError):
         raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=str(exc)) from exc
+    if isinstance(exc, XOAuthError):
+        raise HTTPException(status_code=HTTPStatus.BAD_GATEWAY, detail=str(exc)) from exc
     raise exc
+
+
+def _extract_oauth_callback_params(
+    body: XOAuthCompleteRequest,
+) -> tuple[str | None, str | None, str | None, str | None]:
+    """Extract ``(code, state, error, error_description)`` from request body or callback URL."""
+    code = (body.code or "").strip() or None
+    state = (body.state or "").strip() or None
+    error: str | None = None
+    error_description: str | None = None
+
+    raw_url = (body.callback_url or "").strip()
+    if raw_url:
+        parsed = urlparse(raw_url)
+        query_str = parsed.query
+        if not query_str and "?" not in raw_url and "://" not in raw_url and "=" in raw_url:
+            query_str = raw_url
+        params = parse_qs(query_str, keep_blank_values=False)
+        code = code or (params.get("code", [""])[0].strip() or None)
+        state = state or (params.get("state", [""])[0].strip() or None)
+        error = params.get("error", [""])[0].strip() or None
+        error_description = params.get("error_description", [""])[0].strip() or None
+
+    return code, state, error, error_description
 
 
 # ---------------------------------------------------------------------------
@@ -158,10 +190,28 @@ async def x_verify_credentials(manager: ManagerDep) -> XVerifyResponse:
 
 
 @api_router.get("/x/oauth/start", response_model=XOAuthStartResponse)
-async def x_oauth_start(manager: ManagerDep) -> XOAuthStartResponse:
+async def x_oauth_start(
+    manager: ManagerDep,
+    redirect_uri: Annotated[
+        str | None,
+        Query(description="Optional loopback callback URI override"),
+    ] = None,
+    include_media_scope: Annotated[
+        bool,
+        Query(description="Include media.write OAuth 2.0 scope (default true)"),
+    ] = True,
+    auth_host: Annotated[
+        XAuthHost,
+        Query(description="X browser authorization host ('x.com' or 'twitter.com')"),
+    ] = "x.com",
+) -> XOAuthStartResponse:
     """Generate a PKCE S256 challenge and return the X OAuth 2.0 browser authorize URL."""
     try:
-        return await manager.start_x_oauth()
+        return await manager.start_x_oauth(
+            redirect_uri=redirect_uri,
+            include_media_scope=include_media_scope,
+            auth_host=auth_host,
+        )
     except Exception as exc:
         _raise_http(exc)
         raise
@@ -176,15 +226,19 @@ async def x_oauth_callback(
     error_description: str | None = None,
 ) -> RedirectResponse:
     """Handle X OAuth 2.0 PKCE browser callback, persist tokens, and redirect to Studio."""
+    logger.info("x_oauth_callback_received", has_code=bool(code), has_error=bool(error))
     if error:
         reason = error_description or error
+        logger.warning("x_oauth_callback_failed", error=reason)
         return RedirectResponse(
             url=f"/?x_error={quote(reason, safe='')}",
             status_code=HTTPStatus.FOUND,
         )
     if not code or not state:
+        reason = "Missing OAuth code or state parameter"
+        logger.warning("x_oauth_callback_failed", error=reason)
         return RedirectResponse(
-            url=f"/?x_error={quote('Missing OAuth code or state parameter', safe='')}",
+            url=f"/?x_error={quote(reason, safe='')}",
             status_code=HTTPStatus.FOUND,
         )
     try:
@@ -195,6 +249,33 @@ async def x_oauth_callback(
             status_code=HTTPStatus.FOUND,
         )
     return RedirectResponse(url="/?x_connected=1", status_code=HTTPStatus.FOUND)
+
+
+@api_router.post("/x/oauth/complete", response_model=XConnectionStatusResponse)
+async def x_oauth_complete(
+    body: XOAuthCompleteRequest,
+    manager: ManagerDep,
+) -> XConnectionStatusResponse:
+    """Complete X OAuth 2.0 PKCE exchange from a pasted callback URL or ``code`` + ``state``."""
+    code, state, error, error_description = _extract_oauth_callback_params(body)
+    logger.info("x_oauth_callback_received", has_code=bool(code), has_error=bool(error))
+    if error:
+        reason = error_description or error
+        logger.warning("x_oauth_callback_failed", error=reason)
+        raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=reason)
+    if not code or not state:
+        reason = (
+            "Missing OAuth code or state parameter. "
+            "Paste the full redirected callback URL containing both code and state."
+        )
+        logger.warning("x_oauth_callback_failed", error=reason)
+        raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=reason)
+    try:
+        await manager.complete_x_oauth_callback(code=code, state=state)
+    except Exception as exc:
+        _raise_http(exc)
+        raise
+    return await manager.get_x_status()
 
 
 @api_router.post("/x/disconnect", response_model=XOAuthDisconnectResponse)

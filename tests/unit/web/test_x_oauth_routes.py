@@ -13,8 +13,14 @@ import pytest
 from pred17ator.config.models import CostConfig
 from pred17ator.observability.cost import CostTracker
 from pred17ator.tools.publishing.x import X_TWEETS_URL
-from pred17ator.tools.publishing.x_oauth import X_TOKEN_URL, X_USERS_ME_URL, XTokenStore
-from pred17ator.web.app import create_app
+from pred17ator.tools.publishing.x_oauth import (
+    DEFAULT_X_OAUTH2_SCOPES,
+    DEFAULT_X_OAUTH2_SCOPES_NO_MEDIA,
+    X_TOKEN_URL,
+    X_USERS_ME_URL,
+    XTokenStore,
+)
+from pred17ator.web.app import _DEFAULT_CORS_ORIGINS, create_app
 from pred17ator.web.manager import CampaignManager
 from pred17ator.web.schemas import (
     CampaignDetail,
@@ -51,6 +57,14 @@ _X_ENV_VARS = (
     "X_OAUTH2_REDIRECT_URI",
     "PRED17_X_TOKEN_STORE_PATH",
     "PRED17_BASE_URL",
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "https_proxy",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
 )
 
 
@@ -316,3 +330,257 @@ class TestXOAuthWebEndpoints:
                 assert any("Published 2 tweet(s) to X" in t for t in titles)
             finally:
                 await mgr.shutdown()
+
+    def test_status_proxy_active_and_deduplicated_callback_presets(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        mgr = _make_manager(tmp_path)
+        app = create_app(manager=mgr)
+
+        with TestClient(app) as client:
+            status_no_proxy = client.get("/api/x/status").json()
+            assert status_no_proxy["proxy_active"] is False
+            presets = status_no_proxy["callback_presets"]
+            assert presets[0] == status_no_proxy["callback_url"]
+            assert len(presets) == len(set(presets))
+            for expected in (
+                "http://lvh.me:8000/api/x/oauth/callback",
+                "http://127.0.0.1:8000/api/x/oauth/callback",
+                "http://localhost:8000/api/x/oauth/callback",
+            ):
+                assert expected in presets
+
+            monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:7890")
+            monkeypatch.setenv(
+                "PRED17_X_OAUTH2_REDIRECT_URI",
+                "https://studio.example.com/api/x/oauth/callback",
+            )
+            status_proxy = client.get("/api/x/status").json()
+            assert status_proxy["proxy_active"] is True
+            assert status_proxy["callback_presets"] == [
+                "https://studio.example.com/api/x/oauth/callback",
+                "http://lvh.me:8000/api/x/oauth/callback",
+                "http://127.0.0.1:8000/api/x/oauth/callback",
+                "http://localhost:8000/api/x/oauth/callback",
+            ]
+
+    def test_oauth_start_flexible_params_and_open_redirect_blocked(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("PRED17_X_OAUTH2_CLIENT_ID", "studio-cid-flex")
+        mgr = _make_manager(tmp_path)
+        app = create_app(manager=mgr)
+
+        with TestClient(app) as client:
+            # Default start populates redirect_uri and full scopes including media.write
+            default_resp = client.get("/api/x/oauth/start")
+            assert default_resp.status_code == 200
+            default_data = default_resp.json()
+            assert default_data["redirect_uri"].endswith("/api/x/oauth/callback")
+            assert default_data["scopes"] == DEFAULT_X_OAUTH2_SCOPES
+            assert urlparse(default_data["authorize_url"]).netloc == "x.com"
+
+            # Custom loopback redirect_uri, include_media_scope=false, auth_host=twitter.com
+            custom_resp = client.get(
+                "/api/x/oauth/start",
+                params={
+                    "redirect_uri": "http://lvh.me:8000/api/x/oauth/callback",
+                    "include_media_scope": "false",
+                    "auth_host": "twitter.com",
+                },
+            )
+            assert custom_resp.status_code == 200
+            custom_data = custom_resp.json()
+            assert custom_data["redirect_uri"] == "http://lvh.me:8000/api/x/oauth/callback"
+            assert custom_data["scopes"] == DEFAULT_X_OAUTH2_SCOPES_NO_MEDIA
+            parsed = urlparse(custom_data["authorize_url"])
+            assert parsed.netloc == "twitter.com"
+            qs = parse_qs(parsed.query)
+            assert qs["redirect_uri"] == ["http://lvh.me:8000/api/x/oauth/callback"]
+            assert qs["scope"] == [DEFAULT_X_OAUTH2_SCOPES_NO_MEDIA]
+
+            # Open redirect rejected with 400
+            evil_resp = client.get(
+                "/api/x/oauth/start",
+                params={"redirect_uri": "https://evil.example.com/api/x/oauth/callback"},
+            )
+            assert evil_resp.status_code == 400
+
+            # Unknown auth_host rejected with 422
+            bad_host = client.get("/api/x/oauth/start", params={"auth_host": "evil.com"})
+            assert bad_host.status_code == 422
+
+    def test_manual_oauth_complete_via_callback_url_and_direct_code_state(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("PRED17_X_OAUTH2_CLIENT_ID", "studio-cid-manual")
+        monkeypatch.setenv("PRED17_X_OAUTH2_CLIENT_SECRET", "studio-csec-manual")
+
+        seen_token_bodies: list[str] = []
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            if str(request.url) == X_TOKEN_URL:
+                seen_token_bodies.append(request.content.decode("utf-8"))
+            return _mock_oauth2_x_handler(request)
+
+        x_client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+        mgr = _make_manager(tmp_path, x_http_client=x_client)
+        app = create_app(manager=mgr)
+
+        with TestClient(app) as client:
+            # 1. Start with lvh.me override, complete via pasted callback_url
+            start1 = client.get(
+                "/api/x/oauth/start",
+                params={"redirect_uri": "http://lvh.me:8000/api/x/oauth/callback"},
+            ).json()
+            state1 = start1["state"]
+            cb_url = (
+                f"http://lvh.me:8000/api/x/oauth/callback?state={state1}&code=manual-auth-code-1"
+            )
+            done1 = client.post("/api/x/oauth/complete", json={"callback_url": cb_url})
+            assert done1.status_code == 200
+            body1 = done1.json()
+            assert body1["connected"] is True
+            assert body1["auth_mode"] == "oauth2"
+            assert body1["username"] == "pred17_studio"
+            assert body1["user_id"] == "424242"
+            assert "lvh.me" in seen_token_bodies[0]
+            assert "code=manual-auth-code-1" in seen_token_bodies[0]
+
+            # 2. Direct code + state payload also works
+            start2 = client.get("/api/x/oauth/start").json()
+            done2 = client.post(
+                "/api/x/oauth/complete",
+                json={"code": "direct-code-2", "state": start2["state"]},
+            )
+            assert done2.status_code == 200
+            assert done2.json()["connected"] is True
+
+            # 3. Error query param in pasted callback_url -> 400
+            err_cb = client.post(
+                "/api/x/oauth/complete",
+                json={
+                    "callback_url": (
+                        "http://lvh.me:8000/api/x/oauth/callback"
+                        "?error=access_denied&error_description=User+cancelled"
+                    )
+                },
+            )
+            assert err_cb.status_code == 400
+            assert "User cancelled" in err_cb.json()["detail"]
+
+            # 4. Missing code/state -> 400
+            missing = client.post(
+                "/api/x/oauth/complete",
+                json={"callback_url": "http://lvh.me:8000/api/x/oauth/callback"},
+            )
+            assert missing.status_code == 400
+
+            # 5. Replayed / unknown state -> 400
+            replayed = client.post(
+                "/api/x/oauth/complete",
+                json={"code": "manual-auth-code-1", "state": state1},
+            )
+            assert replayed.status_code == 400
+
+    def test_manual_oauth_complete_upstream_token_error_returns_502(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("PRED17_X_OAUTH2_CLIENT_ID", "studio-cid-err")
+
+        def _err_handler(_req: httpx.Request) -> httpx.Response:
+            return httpx.Response(400, json={"error_description": "Invalid authorization code"})
+
+        x_client = httpx.AsyncClient(transport=httpx.MockTransport(_err_handler))
+        mgr = _make_manager(tmp_path, x_http_client=x_client)
+        app = create_app(manager=mgr)
+
+        with TestClient(app) as client:
+            state = client.get("/api/x/oauth/start").json()["state"]
+            resp = client.post(
+                "/api/x/oauth/complete",
+                json={"code": "bad-code", "state": state},
+            )
+            assert resp.status_code == 502
+            assert "Invalid authorization code" in resp.json()["detail"]
+
+    def test_create_app_loads_dotenv_and_allows_loopback_cors_origins(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        assert "http://lvh.me:8000" in _DEFAULT_CORS_ORIGINS
+        assert "http://localtest.me:8000" in _DEFAULT_CORS_ORIGINS
+
+        dotenv_calls: list[dict[str, Any]] = []
+
+        def _fake_load_dotenv(*, override: bool = False) -> bool:
+            dotenv_calls.append({"override": override})
+            return True
+
+        monkeypatch.setattr("pred17ator.web.app.load_dotenv", _fake_load_dotenv)
+        default_app = create_app()
+        assert default_app.state.campaign_manager is not None
+        assert dotenv_calls == [{"override": False}]
+
+        isolated_app = create_app(manager=_make_manager(tmp_path))
+        with TestClient(isolated_app) as client:
+            for origin in ("http://lvh.me:8000", "http://localtest.me:8000"):
+                preflight = client.options(
+                    "/api/x/status",
+                    headers={
+                        "Origin": origin,
+                        "Access-Control-Request-Method": "GET",
+                    },
+                )
+                assert preflight.status_code == 200
+                assert preflight.headers.get("access-control-allow-origin") == origin
+
+    def test_structured_oauth_logs_redact_secrets(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import structlog.testing
+
+        monkeypatch.setenv("PRED17_X_OAUTH2_CLIENT_ID", "secret-client-id-xyz")
+        monkeypatch.setenv("PRED17_X_OAUTH2_CLIENT_SECRET", "secret-client-sec-xyz")
+        x_client = httpx.AsyncClient(transport=httpx.MockTransport(_mock_oauth2_x_handler))
+        mgr = _make_manager(tmp_path, x_http_client=x_client)
+        app = create_app(manager=mgr)
+
+        with structlog.testing.capture_logs() as logs, TestClient(app) as client:
+            start_data = client.get(
+                "/api/x/oauth/start",
+                params={"redirect_uri": "http://lvh.me:8000/api/x/oauth/callback"},
+            ).json()
+            state = start_data["state"]
+            verifier = mgr._x_pending_oauth[state][0]
+            done = client.post(
+                "/api/x/oauth/complete",
+                json={"code": "super-secret-auth-code", "state": state},
+            )
+            assert done.status_code == 200
+
+        events = [entry.get("event") for entry in logs]
+        assert "x_oauth_start" in events
+        assert "x_oauth_callback_received" in events
+        assert "x_oauth_connected" in events
+        rendered_logs = json.dumps(logs)
+        for forbidden in (
+            "secret-client-id-xyz",
+            "secret-client-sec-xyz",
+            verifier,
+            "super-secret-auth-code",
+            "live-user-token-abc",
+            "live-refresh-xyz",
+        ):
+            assert forbidden not in rendered_logs

@@ -1,10 +1,13 @@
-import { useEffect, useState } from 'react';
+import { type FormEvent, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  ChevronDown,
   Copy,
   ExternalLink,
+  Globe,
+  HelpCircle,
   KeyRound,
   Link2,
   Loader2,
@@ -13,7 +16,13 @@ import {
   X,
 } from 'lucide-react';
 import { ApiError, copyTextToClipboard } from '../api';
-import type { XConnectionStatus, XOAuthStartResponse, XVerifyResponse } from '../types';
+import type {
+  XConnectionStatus,
+  XOAuthHost,
+  XOAuthStartOptions,
+  XOAuthStartResponse,
+  XVerifyResponse,
+} from '../types';
 
 type XAuthTab = 'oauth2' | 'oauth1';
 
@@ -34,12 +43,19 @@ const OAUTH1_ENV_VARS = [
 
 const DEFAULT_CALLBACK_URL = 'http://127.0.0.1:8000/api/x/oauth/callback';
 
+const DEFAULT_CALLBACK_PRESETS = [
+  'http://localhost:8000/api/x/oauth/callback',
+  'http://lvh.me:8000/api/x/oauth/callback',
+  'http://127.0.0.1:8000/api/x/oauth/callback',
+] as const;
+
 interface XConnectModalProps {
   open: boolean;
   xStatus: XConnectionStatus | null;
   onClose: () => void;
   onVerify: () => Promise<XVerifyResponse>;
-  onStartOAuth: () => Promise<XOAuthStartResponse>;
+  onStartOAuth: (options?: XOAuthStartOptions) => Promise<XOAuthStartResponse>;
+  onCompleteOAuthCallback: (callbackUrl: string) => Promise<XConnectionStatus>;
   onDisconnect: () => Promise<void>;
 }
 
@@ -55,15 +71,47 @@ function formatAuthModeLabel(mode: XConnectionStatus['auth_mode'] | undefined): 
   return 'X API';
 }
 
+function formatCallbackPreset(url: string): { label: string; slug: string; recommended: boolean } {
+  try {
+    const parsed = new URL(url);
+    const hostPort = parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
+    if (parsed.hostname === 'lvh.me') {
+      return {
+        label: `${hostPort} (Recommended if X blocks localhost)`,
+        slug: 'lvh-me',
+        recommended: true,
+      };
+    }
+    if (parsed.hostname === 'localhost') {
+      return { label: hostPort, slug: 'localhost', recommended: false };
+    }
+    if (parsed.hostname === '127.0.0.1') {
+      return { label: hostPort, slug: '127-0-0-1', recommended: false };
+    }
+    const slug = parsed.hostname.replace(/[^a-z0-9]+/gi, '-').toLowerCase() || 'custom';
+    return { label: hostPort, slug, recommended: false };
+  } catch {
+    return { label: url, slug: 'custom', recommended: false };
+  }
+}
+
 export function XConnectModal({
   open,
   xStatus,
   onClose,
   onVerify,
   onStartOAuth,
+  onCompleteOAuthCallback,
   onDisconnect,
 }: XConnectModalProps) {
   const [activeTab, setActiveTab] = useState<XAuthTab>('oauth2');
+  const [selectedCallbackUrl, setSelectedCallbackUrl] = useState<string>(DEFAULT_CALLBACK_URL);
+  const [userPickedCallback, setUserPickedCallback] = useState(false);
+  const [includeMediaScope, setIncludeMediaScope] = useState(true);
+  const [authHost, setAuthHost] = useState<XOAuthHost>('x.com');
+  const [troubleshootOpen, setTroubleshootOpen] = useState(false);
+  const [manualCallbackUrl, setManualCallbackUrl] = useState('');
+  const [completingCallback, setCompletingCallback] = useState(false);
   const [copiedCallback, setCopiedCallback] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [verifyResult, setVerifyResult] = useState<XVerifyResponse | null>(null);
@@ -74,25 +122,64 @@ export function XConnectModal({
   useEffect(() => {
     if (!open) return;
     setActiveTab(xStatus?.auth_mode === 'oauth1' && xStatus.connected ? 'oauth1' : 'oauth2');
+    setSelectedCallbackUrl(xStatus?.callback_url?.trim() || DEFAULT_CALLBACK_URL);
+    setUserPickedCallback(false);
+    setIncludeMediaScope(true);
+    setAuthHost('x.com');
+    setTroubleshootOpen(false);
+    setManualCallbackUrl('');
+    setCompletingCallback(false);
+    setStartingOAuth(false);
     setVerifyResult(null);
     setActionError(null);
     setCopiedCallback(false);
   }, [open]);
 
   useEffect(() => {
+    if (!open || userPickedCallback) return;
+    const nextCallback = xStatus?.callback_url?.trim();
+    if (nextCallback) {
+      setSelectedCallbackUrl(nextCallback);
+    }
+  }, [open, userPickedCallback, xStatus?.callback_url]);
+
+  const busy = startingOAuth || disconnecting || completingCallback;
+
+  useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !startingOAuth && !disconnecting) {
+      if (e.key === 'Escape' && !busy) {
         onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, startingOAuth, disconnecting, onClose]);
+  }, [open, busy, onClose]);
 
   if (!open) return null;
 
-  const callbackUrl = xStatus?.callback_url?.trim() || DEFAULT_CALLBACK_URL;
+  const callbackUrl = selectedCallbackUrl.trim() || xStatus?.callback_url?.trim() || DEFAULT_CALLBACK_URL;
+  const callbackPresets = (() => {
+    const raw =
+      xStatus?.callback_presets && xStatus.callback_presets.length > 0
+        ? xStatus.callback_presets
+        : [...DEFAULT_CALLBACK_PRESETS];
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const candidate of raw) {
+      const trimmed = candidate.trim();
+      if (trimmed && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        list.push(trimmed);
+      }
+    }
+    const configured = xStatus?.callback_url?.trim();
+    if (configured && !seen.has(configured)) {
+      list.unshift(configured);
+    }
+    return list;
+  })();
+
   const connectedHandle = formatHandle(xStatus?.username);
   const isConnected = Boolean(xStatus?.connected);
   const isOAuth2Connected = isConnected && xStatus?.auth_mode === 'oauth2';
@@ -107,6 +194,13 @@ export function XConnectModal({
     return false;
   };
 
+  const handleSelectPreset = (presetUrl: string) => {
+    setSelectedCallbackUrl(presetUrl);
+    setUserPickedCallback(true);
+    setCopiedCallback(false);
+    setActionError(null);
+  };
+
   const handleCopyCallback = async () => {
     const ok = await copyTextToClipboard(callbackUrl);
     if (ok) {
@@ -116,11 +210,15 @@ export function XConnectModal({
   };
 
   const handleStartOAuthClick = async () => {
-    if (startingOAuth) return;
+    if (startingOAuth || completingCallback) return;
     setStartingOAuth(true);
     setActionError(null);
     try {
-      const resp = await onStartOAuth();
+      const resp = await onStartOAuth({
+        redirect_uri: callbackUrl,
+        include_media_scope: includeMediaScope,
+        auth_host: authHost,
+      });
       if (resp.authorize_url) {
         window.location.assign(resp.authorize_url);
       } else {
@@ -131,6 +229,32 @@ export function XConnectModal({
       const msg = err instanceof ApiError ? err.message : 'Could not start X OAuth 2.0 flow';
       setActionError(msg);
       setStartingOAuth(false);
+    }
+  };
+
+  const handleCompleteCallbackSubmit = async (e?: FormEvent) => {
+    if (e) e.preventDefault();
+    const trimmed = manualCallbackUrl.trim();
+    if (!trimmed || completingCallback || startingOAuth) return;
+    setCompletingCallback(true);
+    setActionError(null);
+    try {
+      const updated = await onCompleteOAuthCallback(trimmed);
+      setManualCallbackUrl('');
+      setVerifyResult({
+        ok: updated.connected,
+        auth_mode: updated.auth_mode,
+        username: updated.username,
+        name: updated.name,
+        user_id: updated.user_id,
+        error: updated.connected ? null : 'OAuth callback completed without an active session.',
+      });
+    } catch (err) {
+      const msg =
+        err instanceof ApiError ? err.message : 'Could not complete X OAuth 2.0 callback';
+      setActionError(msg);
+    } finally {
+      setCompletingCallback(false);
     }
   };
 
@@ -181,7 +305,7 @@ export function XConnectModal({
       <div
         className="fixed inset-0 bg-black/75 backdrop-blur-[2px]"
         onClick={() => {
-          if (!startingOAuth && !disconnecting) onClose();
+          if (!busy) onClose();
         }}
         aria-hidden="true"
       />
@@ -191,7 +315,7 @@ export function XConnectModal({
         aria-modal="true"
         aria-labelledby="x-connect-modal-title"
         data-testid="x-connect-modal"
-        className="relative z-10 flex max-h-[88vh] w-full max-w-[540px] flex-col overflow-hidden rounded-2xl border border-[#D4AF37]/30 bg-[var(--surface-card)] shadow-2xl"
+        className="relative z-10 flex max-h-[90vh] w-full max-w-[560px] flex-col overflow-hidden rounded-2xl border border-[#D4AF37]/30 bg-[var(--surface-card)] shadow-2xl"
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-panel)] px-5 py-4">
@@ -208,8 +332,11 @@ export function XConnectModal({
               </h2>
             </div>
 
-            {/* Live Status Header Pill */}
-            <div className="mt-2.5" data-testid="x-connect-status-header">
+            {/* Live Status Header Pills */}
+            <div
+              className="mt-2.5 flex flex-wrap items-center gap-2"
+              data-testid="x-connect-status-header"
+            >
               {isConnected ? (
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-[#34D399]/35 bg-[#34D399]/12 px-2.5 py-0.5 text-[11.5px] font-medium text-[#34D399]">
                   <span className="h-1.5 w-1.5 rounded-full bg-[#34D399]" aria-hidden="true" />
@@ -224,13 +351,24 @@ export function XConnectModal({
                   <span>Live X API Not Connected</span>
                 </span>
               )}
+
+              {xStatus?.proxy_active && (
+                <span
+                  data-testid="x-proxy-badge"
+                  title="HTTP/HTTPS proxy detected in Studio server environment"
+                  className="inline-flex items-center gap-1 rounded-full border border-[#D4AF37]/30 bg-[#D4AF37]/10 px-2.5 py-0.5 text-[11px] font-medium text-[#E8C96D]"
+                >
+                  <Globe className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>Proxy Active</span>
+                </span>
+              )}
             </div>
           </div>
 
           <button
             type="button"
             onClick={onClose}
-            disabled={startingOAuth || disconnecting}
+            disabled={busy}
             aria-label="Close X connection dialog"
             data-testid="x-connect-close-btn"
             className="rounded-lg p-1.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-elevated)] hover:text-[var(--text-primary)] disabled:opacity-40"
@@ -240,7 +378,7 @@ export function XConnectModal({
         </div>
 
         {/* Body */}
-        <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+        <div className="flex-1 space-y-3.5 overflow-y-auto px-5 py-4">
           {/* Two Clean Auth Tabs */}
           <div
             role="tablist"
@@ -281,8 +419,8 @@ export function XConnectModal({
           </div>
 
           {activeTab === 'oauth2' ? (
-            <div data-testid="x-panel-oauth2" className="space-y-4">
-              {/* Callback URL with 1-Click Copy */}
+            <div data-testid="x-panel-oauth2" className="space-y-3.5">
+              {/* Callback URL Presets + 1-Click Copy */}
               <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-3.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
@@ -307,9 +445,79 @@ export function XConnectModal({
                     )}
                   </button>
                 </div>
-                <code className="mt-1.5 block break-all rounded-lg border border-[var(--border-subtle)] bg-[#08080A] px-2.5 py-2 font-mono text-[11.5px] text-[var(--text-primary)]">
+
+                {/* 1-Click Callback URL Presets */}
+                <div
+                  data-testid="x-callback-presets"
+                  className="mt-2 flex flex-wrap gap-1.5"
+                  role="group"
+                  aria-label="Callback URL presets"
+                >
+                  {callbackPresets.map((presetUrl) => {
+                    const preset = formatCallbackPreset(presetUrl);
+                    const isSelected = callbackUrl === presetUrl;
+                    return (
+                      <button
+                        key={presetUrl}
+                        type="button"
+                        data-testid={`x-callback-preset-${preset.slug}`}
+                        aria-pressed={isSelected}
+                        onClick={() => handleSelectPreset(presetUrl)}
+                        className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition-all ${
+                          isSelected
+                            ? 'border-[#D4AF37]/65 bg-[#D4AF37]/18 text-[#E8C96D] shadow-sm'
+                            : 'border-[var(--border-subtle)] bg-[#08080A] text-[var(--text-secondary)] hover:border-[#D4AF37]/35 hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <code
+                  data-testid="x-callback-url-display"
+                  className="mt-2 block break-all rounded-lg border border-[var(--border-subtle)] bg-[#08080A] px-2.5 py-2 font-mono text-[11.5px] text-[var(--text-primary)]"
+                >
                   {callbackUrl}
                 </code>
+              </div>
+
+              {/* Compact OAuth Options Row */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-panel)] px-3.5 py-3">
+                <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5">
+                  <input
+                    type="checkbox"
+                    data-testid="x-media-scope-toggle"
+                    checked={includeMediaScope}
+                    onChange={(e) => setIncludeMediaScope(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border border-[var(--border-strong)] bg-[#08080A] accent-[#D4AF37]"
+                  />
+                  <span className="min-w-0">
+                    <span className="block text-[12px] font-medium text-[var(--text-primary)]">
+                      Include <code className="font-mono text-[#E8C96D]">media.write</code> scope
+                    </span>
+                    <span className="block text-[10.5px] text-[var(--text-muted)]">
+                      Uncheck if X rejects media.write on your app
+                    </span>
+                  </span>
+                </label>
+
+                <label className="flex shrink-0 items-center gap-2">
+                  <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                    Auth host
+                  </span>
+                  <select
+                    data-testid="x-auth-host-select"
+                    aria-label="X OAuth authorization domain"
+                    value={authHost}
+                    onChange={(e) => setAuthHost(e.target.value as XOAuthHost)}
+                    className="rounded-lg border border-[var(--border-strong)] bg-[#08080A] px-2.5 py-1 font-mono text-[11.5px] text-[#E8C96D] transition-colors hover:border-[#D4AF37]/45 focus:border-[#D4AF37]/65 focus:outline-none"
+                  >
+                    <option value="x.com">x.com</option>
+                    <option value="twitter.com">twitter.com</option>
+                  </select>
+                </label>
               </div>
 
               {/* Required Scopes */}
@@ -318,14 +526,22 @@ export function XConnectModal({
                   Required X Scopes
                 </span>
                 <div className="mt-2 flex flex-wrap gap-1.5">
-                  {REQUIRED_OAUTH2_SCOPES.map((scope) => (
-                    <span
-                      key={scope}
-                      className="rounded-full border border-[#D4AF37]/25 bg-[#08080A] px-2.5 py-0.5 font-mono text-[11px] text-[#E8C96D]"
-                    >
-                      {scope}
-                    </span>
-                  ))}
+                  {REQUIRED_OAUTH2_SCOPES.map((scope) => {
+                    const excluded = scope === 'media.write' && !includeMediaScope;
+                    return (
+                      <span
+                        key={scope}
+                        title={excluded ? 'Excluded from authorization request' : undefined}
+                        className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] transition-opacity ${
+                          excluded
+                            ? 'border-[var(--border-subtle)] bg-[#08080A] text-[var(--text-muted)] line-through opacity-55'
+                            : 'border-[#D4AF37]/25 bg-[#08080A] text-[#E8C96D]'
+                        }`}
+                      >
+                        {scope}
+                      </span>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -339,14 +555,14 @@ export function XConnectModal({
                   <button
                     type="button"
                     data-testid="x-oauth-start-btn"
-                    disabled={startingOAuth}
+                    disabled={startingOAuth || completingCallback}
                     onClick={() => void handleStartOAuthClick()}
                     className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[#D4AF37] px-4 py-2.5 text-[13px] font-semibold text-[#09090B] transition-colors hover:bg-[#E5C458] disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {startingOAuth ? (
                       <>
                         <Loader2 className="h-4 w-4 animate-spin" />
-                        <span>Redirecting to X…</span>
+                        <span>Redirecting to {authHost}…</span>
                       </>
                     ) : (
                       <>
@@ -376,6 +592,110 @@ export function XConnectModal({
                   </pre>
                 </div>
               )}
+
+              {/* Collapsible Troubleshooting & Manual Callback Completion Panel */}
+              <div className="overflow-hidden rounded-xl border border-[#D4AF37]/25 bg-[var(--surface-panel)]">
+                <button
+                  type="button"
+                  data-testid="x-troubleshoot-toggle"
+                  aria-expanded={troubleshootOpen}
+                  onClick={() => setTroubleshootOpen((v) => !v)}
+                  className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-[12px] font-medium text-[#E8C96D] transition-colors hover:bg-[var(--surface-elevated)]/60"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <HelpCircle className="h-3.5 w-3.5 shrink-0 text-[#D4AF37]" />
+                    <span>Fix &apos;Something went wrong&apos; on X</span>
+                  </span>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform ${
+                      troubleshootOpen ? 'rotate-180 text-[#E8C96D]' : ''
+                    }`}
+                  />
+                </button>
+
+                {troubleshootOpen && (
+                  <div
+                    data-testid="x-troubleshoot-panel"
+                    className="space-y-3 border-t border-[var(--border-subtle)] bg-[#08080A]/65 px-3.5 py-3"
+                  >
+                    <ol className="list-decimal space-y-2 pl-4 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+                      <li>
+                        Register{' '}
+                        <code className="font-mono text-[#E8C96D]">
+                          http://lvh.me:8000/api/x/oauth/callback
+                        </code>{' '}
+                        (resolves to <code className="font-mono text-[var(--text-primary)]">127.0.0.1</code>{' '}
+                        automatically — fixes X rejecting{' '}
+                        <code className="font-mono text-[var(--text-primary)]">localhost</code>!) and
+                        make sure Callback URI matches character-for-character with zero trailing
+                        slash.
+                      </li>
+                      <li>
+                        In Developer Portal →{' '}
+                        <strong className="font-medium text-[var(--text-primary)]">
+                          User authentication settings
+                        </strong>
+                        : set{' '}
+                        <strong className="font-medium text-[var(--text-primary)]">
+                          App permissions = Read and write
+                        </strong>
+                        ,{' '}
+                        <strong className="font-medium text-[var(--text-primary)]">
+                          Type of App = Web App, Automated App or Bot
+                        </strong>
+                        , and ensure App is inside a{' '}
+                        <strong className="font-medium text-[var(--text-primary)]">Project</strong>{' '}
+                        (not Standalone).
+                      </li>
+                      <li>
+                        Make sure you are signed into{' '}
+                        <code className="font-mono text-[var(--text-primary)]">x.com</code> in the
+                        same browser window, or try unchecking{' '}
+                        <code className="font-mono text-[#E8C96D]">media.write</code> above / pasting
+                        the redirected callback URL below if a browser proxy intercepted localhost.
+                      </li>
+                    </ol>
+
+                    <form
+                      onSubmit={(e) => void handleCompleteCallbackSubmit(e)}
+                      className="space-y-2 border-t border-[var(--border-subtle)] pt-3"
+                    >
+                      <label
+                        htmlFor="x-manual-callback-input"
+                        className="block text-[11px] font-medium text-[var(--text-secondary)]"
+                      >
+                        Paste redirected callback URL to complete OAuth manually
+                      </label>
+                      <div className="flex flex-col gap-2 sm:flex-row">
+                        <input
+                          id="x-manual-callback-input"
+                          type="text"
+                          data-testid="x-manual-callback-input"
+                          value={manualCallbackUrl}
+                          onChange={(e) => setManualCallbackUrl(e.target.value)}
+                          placeholder="http://lvh.me:8000/api/x/oauth/callback?state=...&code=..."
+                          className="min-w-0 flex-1 rounded-lg border border-[var(--border-strong)] bg-[#08080A] px-2.5 py-1.5 font-mono text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[#D4AF37]/60 focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          data-testid="x-manual-callback-submit"
+                          disabled={completingCallback || !manualCallbackUrl.trim()}
+                          className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[#D4AF37]/45 bg-[#D4AF37]/15 px-3 py-1.5 text-[11.5px] font-semibold text-[#E8C96D] transition-colors hover:border-[#D4AF37]/75 hover:bg-[#D4AF37]/25 disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          {completingCallback ? (
+                            <>
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              <span>Completing…</span>
+                            </>
+                          ) : (
+                            <span>Complete OAuth</span>
+                          )}
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                )}
+              </div>
             </div>
           ) : (
             <div data-testid="x-panel-oauth1" className="space-y-3.5">
@@ -492,7 +812,7 @@ export function XConnectModal({
             <button
               type="button"
               data-testid="x-verify-btn"
-              disabled={verifying || disconnecting || startingOAuth}
+              disabled={verifying || busy}
               onClick={() => void handleVerifyClick()}
               className="inline-flex items-center gap-1.5 rounded-full border border-[#D4AF37]/40 bg-[#D4AF37]/12 px-3.5 py-1.5 text-[12px] font-semibold text-[#E8C96D] transition-colors hover:border-[#D4AF37]/70 hover:bg-[#D4AF37]/20 disabled:cursor-not-allowed disabled:opacity-45"
             >
@@ -513,7 +833,7 @@ export function XConnectModal({
               <button
                 type="button"
                 data-testid="x-disconnect-btn"
-                disabled={disconnecting || verifying || startingOAuth}
+                disabled={busy || verifying}
                 onClick={() => void handleDisconnectClick()}
                 className="inline-flex items-center gap-1.5 rounded-full border border-[#FB7185]/35 bg-transparent px-3 py-1.5 text-[12px] font-medium text-[#FB7185] transition-colors hover:border-[#FB7185]/65 hover:bg-[#FB7185]/12 disabled:cursor-not-allowed disabled:opacity-45"
               >
@@ -530,7 +850,7 @@ export function XConnectModal({
           <button
             type="button"
             onClick={onClose}
-            disabled={startingOAuth || disconnecting}
+            disabled={busy}
             className="rounded-full border border-[var(--border-strong)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-elevated)] disabled:opacity-45"
           >
             Done

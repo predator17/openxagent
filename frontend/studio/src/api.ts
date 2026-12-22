@@ -17,6 +17,7 @@ import type {
   VideoResolution,
   XConnectionStatus,
   XDisconnectResponse,
+  XOAuthStartOptions,
   XOAuthStartResponse,
   XVerifyResponse,
 } from './types';
@@ -398,8 +399,26 @@ export const api = {
       method: 'POST',
     }),
 
-  startXOAuth: (): Promise<XOAuthStartResponse> =>
-    request<XOAuthStartResponse>('/api/x/oauth/start'),
+  startXOAuth: (options?: XOAuthStartOptions): Promise<XOAuthStartResponse> => {
+    const params = new URLSearchParams();
+    if (options?.redirect_uri && options.redirect_uri.trim()) {
+      params.set('redirect_uri', options.redirect_uri.trim());
+    }
+    if (typeof options?.include_media_scope === 'boolean') {
+      params.set('include_media_scope', options.include_media_scope ? 'true' : 'false');
+    }
+    if (options?.auth_host) {
+      params.set('auth_host', options.auth_host);
+    }
+    const qs = params.toString();
+    return request<XOAuthStartResponse>(qs ? `/api/x/oauth/start?${qs}` : '/api/x/oauth/start');
+  },
+
+  completeXOAuthCallback: (callbackUrl: string): Promise<XConnectionStatus> =>
+    request<XConnectionStatus>('/api/x/oauth/complete', {
+      method: 'POST',
+      body: JSON.stringify({ callback_url: callbackUrl }),
+    }),
 
   disconnectX: (): Promise<XDisconnectResponse> =>
     request<XDisconnectResponse>('/api/x/disconnect', {

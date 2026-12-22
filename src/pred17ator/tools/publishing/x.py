@@ -28,7 +28,6 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import unquote, urlparse
 from uuid import uuid4
 
-import httpx
 import structlog
 
 from pred17ator.models.activity import emit_activity
@@ -45,6 +44,7 @@ from pred17ator.tools.publishing.x_oauth import (
     XOAuthError,
     XTokenStore,
     XWriteAuth,
+    build_x_http_client,
     format_x_http_error,
     missing_oauth1_env_vars,
     resolve_x_token_store_path,
@@ -53,6 +53,8 @@ from pred17ator.tools.publishing.x_oauth import (
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
+
+    import httpx
 
     from pred17ator.models.publisher import PublishRequest
     from pred17ator.models.visual import VisualAsset
@@ -767,7 +769,7 @@ class XPublisher:
         client = (
             self._http_client
             if self._http_client is not None
-            else httpx.AsyncClient(timeout=_DEFAULT_HTTP_TIMEOUT_S)
+            else build_x_http_client(timeout=_DEFAULT_HTTP_TIMEOUT_S)
         )
         try:
             auth = await self._resolve_write_auth(client)

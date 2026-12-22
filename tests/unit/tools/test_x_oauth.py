@@ -15,15 +15,20 @@ import pytest
 from pred17ator.settings import Settings
 from pred17ator.tools.publishing.x_oauth import (
     DEFAULT_X_OAUTH2_SCOPES,
+    DEFAULT_X_OAUTH2_SCOPES_NO_MEDIA,
     X_AUTHORIZE_URL,
     X_TOKEN_URL,
+    X_TWITTER_AUTHORIZE_URL,
     X_USERS_ME_URL,
     XOAuth2TokenRecord,
+    XOAuthConfigurationError,
     XOAuthError,
     XOAuthRefreshError,
     XTokenStore,
+    _resolve_http_proxy,
     build_authorize_url,
     build_oauth1_header,
+    build_x_http_client,
     exchange_code_for_tokens,
     format_x_http_error,
     generate_pkce_pair,
@@ -31,6 +36,7 @@ from pred17ator.tools.publishing.x_oauth import (
     refresh_oauth2_tokens,
     resolve_x_oauth2_redirect_uri,
     resolve_x_write_auth,
+    validate_loopback_redirect_uri,
     verify_x_credentials,
 )
 
@@ -62,6 +68,14 @@ _ALL_X_ENV_VARS = (
     "X_OAUTH2_REDIRECT_URI",
     "PRED17_X_TOKEN_STORE_PATH",
     "PRED17_BASE_URL",
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "https_proxy",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
 )
 
 
@@ -514,3 +528,195 @@ class TestCredentialResolutionAndVerify:
         assert "Pay-Per-Use" in format_x_http_error(402, '{"detail": "No credits"}')
         assert "tweet.write" in format_x_http_error(403, '{"detail": "Forbidden"}')
         assert "rate limit" in format_x_http_error(429, '{"detail": "Too Many Requests"}')
+
+
+class TestProxyWiringAndLoopbackValidation:
+    """Proxy resolution, httpx client builder, auth_host toggle, and loopback URI guard."""
+
+    @pytest.mark.asyncio
+    async def test_resolve_http_proxy_priority_and_client_wiring(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        assert _resolve_http_proxy() is None
+        client_no_proxy = build_x_http_client(timeout=12.0)
+        try:
+            assert client_no_proxy._mounts == {}
+        finally:
+            await client_no_proxy.aclose()
+
+        # Verify precedence across proxy env vars with whitespace trimming.
+        monkeypatch.setenv("http_proxy", "  http://127.0.0.1:1080  ")
+        assert _resolve_http_proxy() == "http://127.0.0.1:1080"
+        monkeypatch.setenv("https_proxy", "http://127.0.0.1:2080")
+        assert _resolve_http_proxy() == "http://127.0.0.1:2080"
+        monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:3080")
+        assert _resolve_http_proxy() == "http://127.0.0.1:3080"
+        monkeypatch.setenv("HTTPS_PROXY", "  http://127.0.0.1:7890  ")
+        assert _resolve_http_proxy() == "http://127.0.0.1:7890"
+
+        client_with_proxy = build_x_http_client(timeout=15.0)
+        try:
+            assert len(client_with_proxy._mounts) == 1
+            transport = next(iter(client_with_proxy._mounts.values()))
+            proxy_url = getattr(getattr(transport, "_pool", None), "_proxy_url", None)
+            assert proxy_url is not None
+            assert bytes(proxy_url.host) == b"127.0.0.1"
+            assert proxy_url.port == 7890
+        finally:
+            await client_with_proxy.aclose()
+
+        # Whitespace-only higher-priority var falls through cleanly
+        monkeypatch.setenv("HTTPS_PROXY", "   ")
+        assert _resolve_http_proxy() == "http://127.0.0.1:3080"
+
+    @pytest.mark.asyncio
+    async def test_token_exchange_and_verify_use_build_x_http_client_when_uninjected(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        calls: list[float] = []
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            if str(request.url) == X_TOKEN_URL:
+                return httpx.Response(
+                    200,
+                    json={"access_token": "proxied-tok", "expires_in": 3600},
+                )
+            if str(request.url) == X_USERS_ME_URL:
+                return httpx.Response(
+                    200,
+                    json={"data": {"id": "9", "username": "proxied_user", "name": "Proxied"}},
+                )
+            raise AssertionError(f"Unexpected URL: {request.url}")
+
+        def _fake_builder(timeout: float = 30.0) -> httpx.AsyncClient:
+            calls.append(timeout)
+            return httpx.AsyncClient(transport=httpx.MockTransport(_handler), timeout=timeout)
+
+        monkeypatch.setattr(
+            "pred17ator.tools.publishing.x_oauth.build_x_http_client", _fake_builder
+        )
+
+        rec = await exchange_code_for_tokens(
+            code="c1",
+            code_verifier="v1",
+            redirect_uri="http://lvh.me:8000/api/x/oauth/callback",
+            client_id="cid-1",
+        )
+        assert rec.access_token == "proxied-tok"  # noqa: S105
+
+        res = await verify_x_credentials(oauth2_access_token="proxied-tok")  # noqa: S106
+        assert res.ok is True
+        assert res.username == "proxied_user"
+        assert len(calls) == 2
+
+    @pytest.mark.asyncio
+    async def test_x_publisher_uses_build_x_http_client_when_uninjected(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from pred17ator.models.publisher import PublishRequest
+        from pred17ator.models.safety import SafetyOutput
+        from pred17ator.models.tools import PublisherInput
+        from pred17ator.models.writer import WriterOutput, XThreadAdaptation
+        from pred17ator.tools.idempotency import reset_ledger
+        from pred17ator.tools.publishing.x import X_TWEETS_URL, XPublisher
+
+        reset_ledger()
+        calls: list[float] = []
+
+        def _tweet_handler(request: httpx.Request) -> httpx.Response:
+            assert str(request.url) == X_TWEETS_URL
+            return httpx.Response(201, json={"data": {"id": "7771"}})
+
+        def _fake_builder(timeout: float = 60.0) -> httpx.AsyncClient:
+            calls.append(timeout)
+            return httpx.AsyncClient(transport=httpx.MockTransport(_tweet_handler), timeout=timeout)
+
+        monkeypatch.setattr("pred17ator.tools.publishing.x.build_x_http_client", _fake_builder)
+        try:
+            pub = XPublisher(oauth2_access_token="proxied-pub-tok")  # noqa: S106
+            req = PublishRequest(
+                platform="x",
+                draft=WriterOutput(
+                    draft_markdown="Proxied publish test",
+                    x_thread=XThreadAdaptation(thread_posts=["Proxied publish test"]),
+                    confidence_score=0.95,
+                ),
+                safety=SafetyOutput(passed=True, risk_score=0.01, recommended_action="approve"),
+                idempotency_key="x:proxy:0",
+                dry_run=False,
+            )
+            env = await pub(PublisherInput(request=req), idempotency_key="x:proxy:0")
+            assert env.ok is True
+            assert env.value is not None
+            assert env.value.receipt.external_id == "7771"
+            assert calls == [60.0]
+        finally:
+            reset_ledger()
+
+    def test_build_authorize_url_supports_twitter_host_and_no_media_scope(self) -> None:
+        assert "media.write" not in DEFAULT_X_OAUTH2_SCOPES_NO_MEDIA
+        assert DEFAULT_X_OAUTH2_SCOPES_NO_MEDIA == (
+            "tweet.read tweet.write users.read offline.access"
+        )
+
+        url = build_authorize_url(
+            client_id="cid-123",
+            redirect_uri="http://lvh.me:8000/api/x/oauth/callback",
+            state="st-1",
+            code_challenge="ch-1",
+            scopes=DEFAULT_X_OAUTH2_SCOPES_NO_MEDIA,
+            auth_host="twitter.com",
+        )
+        assert url.startswith(f"{X_TWITTER_AUTHORIZE_URL}?")
+        qs = parse_qs(urlparse(url).query)
+        assert qs["scope"] == [DEFAULT_X_OAUTH2_SCOPES_NO_MEDIA]
+        assert qs["redirect_uri"] == ["http://lvh.me:8000/api/x/oauth/callback"]
+
+        with pytest.raises(XOAuthConfigurationError, match="auth_host"):
+            build_authorize_url(
+                client_id="cid-123",
+                redirect_uri="http://lvh.me:8000/api/x/oauth/callback",
+                state="st-1",
+                code_challenge="ch-1",
+                auth_host="evil.com",  # type: ignore[arg-type]
+            )
+
+    def test_validate_loopback_redirect_uri_allows_safe_and_blocks_open_redirect(self) -> None:
+        for valid in (
+            "http://localhost:8000/api/x/oauth/callback",
+            "http://127.0.0.1:8000/api/x/oauth/callback",
+            "http://lvh.me:8000/api/x/oauth/callback",
+            "http://localtest.me:8000/api/x/oauth/callback",
+            "  http://lvh.me:5173/api/x/oauth/callback  ",
+        ):
+            assert validate_loopback_redirect_uri(valid) == valid.strip()
+
+        # Exact match with configured URI is allowed even over https custom domain
+        custom = "https://studio.example.com/api/x/oauth/callback"
+        assert validate_loopback_redirect_uri(custom, allowed_configured=custom) == custom
+
+        # Reject all open-redirect, scheme, path, userinfo, query, and malformed URIs
+        for invalid in (
+            "",
+            "   ",
+            "https://studio.example.com/api/x/oauth/callback",
+            "https://localhost:8000/api/x/oauth/callback",
+            "http://evil.com/api/x/oauth/callback",
+            "http://localhost.evil.com/api/x/oauth/callback",
+            "http://lvh.me:8000/api/x/oauth/callback/",
+            "http://lvh.me:8000/other/path",
+            "http://lvh.me:8000/api/x/oauth/callback?next=https://evil.com",
+            "http://lvh.me:8000/api/x/oauth/callback#frag",
+            "http://user@localhost:8000/api/x/oauth/callback",
+            "http://localhost:notaport/api/x/oauth/callback",
+            r"http://localhost:8000\@evil.com/api/x/oauth/callback",
+            "javascript:alert(1)",
+        ):
+            with pytest.raises(XOAuthConfigurationError):
+                validate_loopback_redirect_uri(
+                    invalid,
+                    allowed_configured="http://localhost:8000/api/x/oauth/callback",
+                )

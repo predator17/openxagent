@@ -49,6 +49,7 @@ import type {
   VideoResolution,
   WorkspaceMode,
   XConnectionStatus,
+  XOAuthStartOptions,
   XOAuthStartResponse,
   XVerifyResponse,
 } from './types';
@@ -404,9 +405,32 @@ export default function App() {
     return result;
   }, []);
 
-  const handleStartXOAuth = useCallback(async (): Promise<XOAuthStartResponse> => {
-    return api.startXOAuth();
-  }, []);
+  const handleStartXOAuth = useCallback(
+    async (options?: XOAuthStartOptions): Promise<XOAuthStartResponse> => {
+      return api.startXOAuth(options);
+    },
+    [],
+  );
+
+  const handleCompleteXOAuthCallback = useCallback(
+    async (callbackUrl: string): Promise<XConnectionStatus> => {
+      const status = await api.completeXOAuthCallback(callbackUrl);
+      setXStatus(status);
+      void api
+        .health()
+        .then(setHealth)
+        .catch(() => {});
+      const handle = status.username ? `@${status.username.replace(/^@/, '')}` : null;
+      pushToast(
+        'success',
+        handle
+          ? `Connected ${handle} — live X publishing ready`
+          : 'X account connected — live publishing ready',
+      );
+      return status;
+    },
+    [pushToast],
+  );
 
   const handleDisconnectX = useCallback(async (): Promise<void> => {
     await api.disconnectX();
@@ -1573,6 +1597,7 @@ export default function App() {
         onClose={() => setXConnectModalOpen(false)}
         onVerify={handleVerifyX}
         onStartOAuth={handleStartXOAuth}
+        onCompleteOAuthCallback={handleCompleteXOAuthCallback}
         onDisconnect={handleDisconnectX}
       />
 
@@ -1590,7 +1615,7 @@ export default function App() {
                 toast.kind === 'error'
                   ? 'border-[#FB7185]/40 bg-[#1F0D12]/95 text-[#FDA4AF]'
                   : toast.kind === 'success'
-                    ? 'border-[#D4AF37]/35 bg-[#15151B]/95 text-[#E8C96D]'
+                    ? 'border-[#34D399]/40 bg-[#0F1A16]/95 text-[#34D399]'
                     : 'border-[var(--border-strong)] bg-[var(--surface-panel)]/95 text-[var(--text-primary)]'
               }`}
             >

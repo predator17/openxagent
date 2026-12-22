@@ -26,6 +26,7 @@ ImageOutputFormat = Literal["png", "jpeg", "webp"]
 VideoFps = Literal[24, 30, 60]
 XSearchBackendStatus = Literal["grok", "x_api", "none"]
 XAuthMode = Literal["oauth2", "oauth1", "none"]
+XAuthHost = Literal["x.com", "twitter.com"]
 CatalogModality = Literal["reasoning", "image", "video"]
 CampaignMode = Literal["thread", "single"]
 MediaKind = Literal["image", "video"]
@@ -168,6 +169,8 @@ class XConnectionStatusResponse(APIModel):
     oauth1_configured: bool = False
     callback_url: str = ""
     missing_env_vars: list[str] = Field(default_factory=list)
+    proxy_active: bool = False
+    callback_presets: list[str] = Field(default_factory=list)
 
 
 class XVerifyResponse(APIModel):
@@ -186,6 +189,16 @@ class XOAuthStartResponse(APIModel):
 
     authorize_url: str
     state: str
+    redirect_uri: str = ""
+    scopes: str = ""
+
+
+class XOAuthCompleteRequest(APIModel):
+    """Request body for ``POST /api/x/oauth/complete`` manual callback exchange."""
+
+    callback_url: str | None = None
+    code: str | None = None
+    state: str | None = None
 
 
 class XOAuthDisconnectResponse(APIModel):

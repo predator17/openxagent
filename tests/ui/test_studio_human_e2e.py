@@ -27,7 +27,7 @@ import threading
 import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlparse
 from uuid import uuid4
 
 import httpx
@@ -1677,6 +1677,186 @@ def _verify_manual_x_fallback_and_multi_tweet_receipt(
         assert link_href.startswith("https://x.com/pred17ator/status/")
 
 
+def _exercise_x_oauth_start_options(
+    page: Any,
+    actor: HumanActor,
+    expect: Any,
+    base_url: str,
+    lvh_callback: str,
+) -> str:
+    """Exercise callback presets, media.write scope toggle, and auth host selection."""
+    page.goto(base_url, wait_until="networkidle")
+    actor.hover_and_click(page.get_by_test_id("sidebar-x-status-btn"))
+    expect(page.get_by_test_id("x-connect-modal")).to_be_visible()
+    expect(page.get_by_test_id("x-proxy-badge")).to_contain_text("Proxy Active")
+    expect(page.get_by_test_id("x-callback-presets")).to_be_visible()
+
+    actor.hover_and_click(page.get_by_test_id("x-callback-preset-lvh-me"))
+    expect(page.get_by_test_id("x-callback-url-display")).to_have_text(lvh_callback)
+
+    with page.expect_response(
+        lambda resp: "/api/x/oauth/start" in resp.url and resp.request.method == "GET"
+    ) as start_resp_1:
+        actor.hover_and_click(page.get_by_test_id("x-oauth-start-btn"))
+    assert start_resp_1.value.status == 200
+    qs1 = parse_qs(urlparse(start_resp_1.value.request.url).query)
+    assert qs1.get("redirect_uri") == [lvh_callback]
+    assert qs1.get("include_media_scope") == ["true"]
+    assert qs1.get("auth_host") == ["x.com"]
+    page.wait_for_url("https://x.com/**", timeout=5_000)
+    nav_qs1 = parse_qs(urlparse(page.url).query)
+    assert nav_qs1.get("redirect_uri") == [lvh_callback]
+    assert "media.write" in nav_qs1.get("scope", [""])[0]
+
+    page.goto(base_url, wait_until="networkidle")
+    actor.hover_and_click(page.get_by_test_id("sidebar-x-status-btn"))
+    expect(page.get_by_test_id("x-connect-modal")).to_be_visible()
+    actor.hover_and_click(page.get_by_test_id("x-callback-preset-lvh-me"))
+
+    media_toggle = page.get_by_test_id("x-media-scope-toggle")
+    expect(media_toggle).to_be_checked()
+    actor.hover_and_click(media_toggle)
+    expect(media_toggle).not_to_be_checked()
+    page.get_by_test_id("x-auth-host-select").select_option("twitter.com")
+
+    with page.expect_response(
+        lambda resp: "/api/x/oauth/start" in resp.url and resp.request.method == "GET"
+    ) as start_resp_2:
+        actor.hover_and_click(page.get_by_test_id("x-oauth-start-btn"))
+    assert start_resp_2.value.status == 200
+    qs2 = parse_qs(urlparse(start_resp_2.value.request.url).query)
+    assert qs2.get("redirect_uri") == [lvh_callback]
+    assert qs2.get("include_media_scope") == ["false"]
+    assert qs2.get("auth_host") == ["twitter.com"]
+    page.wait_for_url("https://twitter.com/**", timeout=5_000)
+    nav_qs2 = parse_qs(urlparse(page.url).query)
+    assert nav_qs2.get("redirect_uri") == [lvh_callback]
+    assert "media.write" not in nav_qs2.get("scope", [""])[0]
+    return str(nav_qs2["state"][0])
+
+
+def _exercise_x_oauth_manual_complete(
+    page: Any,
+    actor: HumanActor,
+    expect: Any,
+    *,
+    base_url: str,
+    lvh_callback: str,
+    oauth_state: str,
+) -> None:
+    """Expand troubleshooting panel & submit manual callback URL via POST /api/x/oauth/complete."""
+    page.goto(base_url, wait_until="networkidle")
+    actor.hover_and_click(page.get_by_test_id("sidebar-x-status-btn"))
+    expect(page.get_by_test_id("x-connect-modal")).to_be_visible()
+    actor.hover_and_click(page.get_by_test_id("x-troubleshoot-toggle"))
+
+    troubleshoot_panel = page.get_by_test_id("x-troubleshoot-panel")
+    expect(troubleshoot_panel).to_be_visible()
+    expect(troubleshoot_panel).to_contain_text(lvh_callback)
+    expect(troubleshoot_panel).to_contain_text("Read and write")
+
+    manual_url = f"{lvh_callback}?state={oauth_state}&code=mock-e2e-code-77"
+    actor.clear_and_type(page.get_by_test_id("x-manual-callback-input"), manual_url, delay_ms=1)
+    with page.expect_response(
+        lambda resp: "/api/x/oauth/complete" in resp.url and resp.request.method == "POST"
+    ) as complete_resp:
+        actor.hover_and_click(page.get_by_test_id("x-manual-callback-submit"))
+    assert complete_resp.value.status == 200
+
+    expect(page.get_by_test_id("x-connect-status-header")).to_contain_text(
+        "@diag_creator · Connected via OAuth 2.0", timeout=5_000
+    )
+    expect(page.get_by_test_id("toast-success")).to_contain_text("@diag_creator", timeout=5_000)
+    expect(page.get_by_test_id("sidebar-x-status-btn")).to_contain_text("@diag_creator")
+
+
+def _verify_oauth2_diagnostics_presets_and_manual_complete(
+    tmp_path: Path,
+    playwright_browser: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    expect: Any,
+) -> None:
+    """Verify 1-click callback presets, media scope toggle, and manual OAuth completion."""
+    diag_root = tmp_path / "x_oauth_diag_e2e"
+    diag_root.mkdir(parents=True, exist_ok=True)
+    lvh_callback = "http://lvh.me:8000/api/x/oauth/callback"
+
+    def _x_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/2/oauth2/token":
+            return httpx.Response(
+                200,
+                json={
+                    "token_type": "bearer",
+                    "expires_in": 7200,
+                    "access_token": f"e2e-diag-access-{uuid4().hex}",
+                    "refresh_token": f"e2e-diag-refresh-{uuid4().hex}",
+                    "scope": "tweet.read tweet.write users.read offline.access",
+                },
+            )
+        if request.url.path == "/2/users/me":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "id": "77",
+                        "username": "diag_creator",
+                        "name": "Diag Creator",
+                    }
+                },
+            )
+        return httpx.Response(404, json={"detail": "Not found"})
+
+    with monkeypatch.context() as mp:
+        mp.setenv("PRED17_X_OAUTH2_CLIENT_ID", "e2e-diag-client-id")
+        mp.setenv("HTTPS_PROXY", "http://127.0.0.1:7897")
+        x_client = httpx.AsyncClient(transport=httpx.MockTransport(_x_handler))
+        handle, srv, thread = _start_studio_server(
+            diag_root,
+            env_status=(True, True, False),
+            x_http_client=x_client,
+        )
+        try:
+            ctx = playwright_browser.new_context(viewport={"width": 1440, "height": 900})
+            page = ctx.new_page()
+            _stub_external_fonts(page)
+            page.route(
+                "https://x.com/**",
+                lambda route: route.fulfill(
+                    status=200,
+                    content_type="text/html",
+                    body="<html><body>Mock X Authorize</body></html>",
+                ),
+            )
+            page.route(
+                "https://twitter.com/**",
+                lambda route: route.fulfill(
+                    status=200,
+                    content_type="text/html",
+                    body="<html><body>Mock Twitter Authorize</body></html>",
+                ),
+            )
+            actor = HumanActor(page)
+            oauth_state = _exercise_x_oauth_start_options(
+                page, actor, expect, handle.base_url, lvh_callback
+            )
+            _exercise_x_oauth_manual_complete(
+                page,
+                actor,
+                expect,
+                base_url=handle.base_url,
+                lvh_callback=lvh_callback,
+                oauth_state=oauth_state,
+            )
+            actor.assert_clean_session()
+            ctx.close()
+        finally:
+            srv.should_exit = True
+            thread.join(timeout=5.0)
+            close_thread = threading.Thread(target=lambda: asyncio.run(x_client.aclose()))
+            close_thread.start()
+            close_thread.join(timeout=5.0)
+
+
 def _verify_connected_oauth2_verify_and_disconnect(
     tmp_path: Path,
     playwright_browser: Any,
@@ -2692,4 +2872,7 @@ class TestHybridXStudioHumanE2E:
 
         _verify_x_connect_modal_tabs_and_unconfigured_verify(page, actor, expect)
         _verify_manual_x_fallback_and_multi_tweet_receipt(page, actor, expect)
+        _verify_oauth2_diagnostics_presets_and_manual_complete(
+            tmp_path, playwright_browser, monkeypatch, expect
+        )
         _verify_connected_oauth2_verify_and_disconnect(tmp_path, playwright_browser, expect)

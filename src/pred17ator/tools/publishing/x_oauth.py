@@ -43,9 +43,11 @@ logger = structlog.get_logger(__name__)
 
 X_API_BASE_URL = "https://api.x.com"
 X_AUTHORIZE_URL = "https://x.com/i/oauth2/authorize"
+X_TWITTER_AUTHORIZE_URL = "https://twitter.com/i/oauth2/authorize"
 X_TOKEN_URL = f"{X_API_BASE_URL}/2/oauth2/token"
 X_USERS_ME_URL = f"{X_API_BASE_URL}/2/users/me"
 DEFAULT_X_OAUTH2_SCOPES = "tweet.read tweet.write users.read media.write offline.access"
+DEFAULT_X_OAUTH2_SCOPES_NO_MEDIA = "tweet.read tweet.write users.read offline.access"
 
 _REFRESH_SKEW_SECONDS = 120.0
 _DEFAULT_HTTP_TIMEOUT_S = 30.0
@@ -60,6 +62,16 @@ _HTTP_FORBIDDEN = 403
 _HTTP_TOO_MANY_REQUESTS = 429
 
 XAuthMode = Literal["oauth2", "oauth1", "none"]
+XAuthHost = Literal["x.com", "twitter.com"]
+
+_AUTHORIZE_URLS_BY_HOST: dict[str, str] = {
+    "x.com": X_AUTHORIZE_URL,
+    "twitter.com": X_TWITTER_AUTHORIZE_URL,
+}
+_ALLOWED_LOOPBACK_HOSTS: frozenset[str] = frozenset(
+    {"localhost", "127.0.0.1", "lvh.me", "localtest.me"}
+)
+_OAUTH_CALLBACK_PATH = "/api/x/oauth/callback"
 
 _CREATE_TOKENS_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS x_oauth2_tokens (
@@ -90,8 +102,80 @@ class XOAuthError(RuntimeError):
     """Base error raised on X OAuth 2.0 token exchange or refresh failures."""
 
 
+class XOAuthConfigurationError(XOAuthError):
+    """Raised when X OAuth 2.0 PKCE is unconfigured or receives invalid redirect/state."""
+
+
 class XOAuthRefreshError(XOAuthError):
     """Raised when an expired X OAuth 2.0 token cannot be refreshed."""
+
+
+def _resolve_http_proxy() -> str | None:
+    """Resolve an explicit HTTP/HTTPS egress proxy URL from standard proxy env vars."""
+    proxy = _first_env("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")
+    return proxy or None
+
+
+def build_x_http_client(timeout: float = _DEFAULT_HTTP_TIMEOUT_S) -> httpx.AsyncClient:
+    """Create an ``httpx.AsyncClient`` wired with the explicit egress proxy when configured."""
+    proxy = _resolve_http_proxy()
+    if proxy is not None:
+        return httpx.AsyncClient(timeout=timeout, proxy=proxy)
+    return httpx.AsyncClient(timeout=timeout)
+
+
+def validate_loopback_redirect_uri(
+    uri: str,
+    allowed_configured: str | None = None,
+) -> str:
+    """Validate an OAuth 2.0 redirect URI against configured URI or strict loopback whitelist.
+
+    Allows exact match against *allowed_configured*, OR ``http`` URIs whose hostname is
+    strictly in ``{"localhost", "127.0.0.1", "lvh.me", "localtest.me"}`` and whose path
+    is strictly ``/api/x/oauth/callback`` (without userinfo, query, or fragment).
+
+    Raises:
+        XOAuthConfigurationError: If *uri* is empty, malformed, or points outside the
+            allowed loopback hosts/path (prevents open-redirect abuse).
+    """
+    cleaned = uri.strip()
+    if not cleaned:
+        msg = "OAuth redirect_uri must not be empty."
+        raise XOAuthConfigurationError(msg)
+
+    allowed_clean = (allowed_configured or "").strip()
+    if allowed_clean and cleaned == allowed_clean:
+        return cleaned
+
+    if "\\" in cleaned:
+        msg = f"Invalid OAuth redirect_uri: {cleaned!r}"
+        raise XOAuthConfigurationError(msg)
+
+    parsed = urlparse(cleaned)
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        msg = f"Invalid port in OAuth redirect_uri: {cleaned!r}"
+        raise XOAuthConfigurationError(msg) from exc
+
+    host = (parsed.hostname or "").lower()
+    is_valid_loopback = (
+        parsed.scheme == "http"
+        and host in _ALLOWED_LOOPBACK_HOSTS
+        and parsed.path == _OAUTH_CALLBACK_PATH
+        and parsed.username is None
+        and parsed.password is None
+        and not parsed.params
+        and not parsed.query
+        and not parsed.fragment
+    )
+    if not is_valid_loopback:
+        msg = (
+            f"Unsupported OAuth redirect_uri {cleaned!r}: must match the configured callback "
+            "URI or use http://<localhost|127.0.0.1|lvh.me|localtest.me>[:port]/api/x/oauth/callback."
+        )
+        raise XOAuthConfigurationError(msg)
+    return cleaned
 
 
 def _utc_now_iso() -> str:
@@ -447,14 +531,19 @@ def generate_pkce_pair() -> tuple[str, str]:
     return code_verifier, code_challenge
 
 
-def build_authorize_url(
+def build_authorize_url(  # noqa: PLR0917
     client_id: str,
     redirect_uri: str,
     state: str,
     code_challenge: str,
     scopes: str = DEFAULT_X_OAUTH2_SCOPES,
+    auth_host: XAuthHost = "x.com",
 ) -> str:
     """Construct the X OAuth 2.0 PKCE browser authorization URL."""
+    base_url = _AUTHORIZE_URLS_BY_HOST.get(auth_host)
+    if base_url is None:
+        msg = f"Unsupported X OAuth auth_host {auth_host!r}; expected 'x.com' or 'twitter.com'."
+        raise XOAuthConfigurationError(msg)
     params = {
         "response_type": "code",
         "client_id": client_id,
@@ -464,7 +553,7 @@ def build_authorize_url(
         "code_challenge": code_challenge,
         "code_challenge_method": "S256",
     }
-    return f"{X_AUTHORIZE_URL}?{urlencode(params, quote_via=quote)}"
+    return f"{base_url}?{urlencode(params, quote_via=quote)}"
 
 
 def _extract_x_error_detail(body_text: str) -> str:
@@ -562,10 +651,13 @@ async def _post_oauth2_token_endpoint(
     client = (
         http_client
         if http_client is not None
-        else httpx.AsyncClient(timeout=_DEFAULT_HTTP_TIMEOUT_S)
+        else build_x_http_client(timeout=_DEFAULT_HTTP_TIMEOUT_S)
     )
     try:
         resp = await client.post(token_url, data=payload, headers=headers)
+    except httpx.HTTPError as exc:
+        msg = f"{context} network error contacting X: {exc}"
+        raise XOAuthError(msg) from exc
     finally:
         if owns_client:
             await client.aclose()
@@ -966,7 +1058,7 @@ async def verify_x_credentials(
     client = (
         http_client
         if http_client is not None
-        else httpx.AsyncClient(timeout=_DEFAULT_HTTP_TIMEOUT_S)
+        else build_x_http_client(timeout=_DEFAULT_HTTP_TIMEOUT_S)
     )
     try:
         resp = await client.get(users_me_url, headers=headers)
@@ -998,12 +1090,16 @@ async def verify_x_credentials(
 
 __all__ = [
     "DEFAULT_X_OAUTH2_SCOPES",
+    "DEFAULT_X_OAUTH2_SCOPES_NO_MEDIA",
     "X_API_BASE_URL",
     "X_AUTHORIZE_URL",
     "X_TOKEN_URL",
+    "X_TWITTER_AUTHORIZE_URL",
     "X_USERS_ME_URL",
+    "XAuthHost",
     "XAuthMode",
     "XOAuth2TokenRecord",
+    "XOAuthConfigurationError",
     "XOAuthError",
     "XOAuthRefreshError",
     "XTokenStore",
@@ -1011,6 +1107,7 @@ __all__ = [
     "XWriteAuth",
     "build_authorize_url",
     "build_oauth1_header",
+    "build_x_http_client",
     "exchange_code_for_tokens",
     "format_x_http_error",
     "generate_pkce_pair",
@@ -1022,5 +1119,6 @@ __all__ = [
     "resolve_x_oauth2_redirect_uri",
     "resolve_x_token_store_path",
     "resolve_x_write_auth",
+    "validate_loopback_redirect_uri",
     "verify_x_credentials",
 ]
