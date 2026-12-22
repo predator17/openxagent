@@ -1602,13 +1602,30 @@ def _verify_x_connect_modal_tabs_and_unconfigured_verify(
     )
     _assert_no_external_loopback_hosts(modal.inner_text())
 
-    # Direct Keys (No Redirect) is Tab 1 and active by default when not connected via OAuth 2.0
-    tab_oauth1 = page.get_by_test_id("x-tab-oauth1")
+    # OAuth 2.0 (Browser) is Tab 1 and active by default (Dec 2026+ console.x.com apps)
     tab_oauth2 = page.get_by_test_id("x-tab-oauth2")
-    expect(tab_oauth1).to_have_attribute("aria-selected", "true")
-    expect(tab_oauth1).to_contain_text("Direct Keys (No Redirect)")
+    tab_oauth1 = page.get_by_test_id("x-tab-oauth1")
+    expect(tab_oauth2).to_have_attribute("aria-selected", "true")
     expect(tab_oauth2).to_contain_text("OAuth 2.0 (Browser)")
+    expect(tab_oauth1).to_contain_text("Direct Keys (Legacy 1.0a)")
 
+    expect(page.get_by_test_id("x-panel-oauth2")).to_contain_text("/api/x/oauth/callback")
+    presets_group = page.get_by_test_id("x-callback-presets")
+    expect(presets_group.locator("button")).to_have_count(2)
+    expect(page.get_by_test_id("x-callback-preset-127-0-0-1")).to_be_visible()
+    expect(page.get_by_test_id("x-callback-preset-localhost")).to_be_visible()
+    for scope in ("tweet.read", "tweet.write", "users.read", "media.write", "offline.access"):
+        expect(page.get_by_test_id("x-panel-oauth2")).to_contain_text(scope)
+    expect(page.get_by_test_id("x-oauth2-setup-snippet")).to_contain_text(
+        "PRED17_X_OAUTH2_CLIENT_ID"
+    )
+    actor.hover_and_click(page.get_by_test_id("x-troubleshoot-toggle"))
+    expect(page.get_by_test_id("x-troubleshoot-panel")).to_be_visible()
+    _assert_no_external_loopback_hosts(modal.inner_text())
+
+    # Switch to Direct Keys (Legacy 1.0a) tab and verify masked inputs
+    actor.hover_and_click(tab_oauth1)
+    expect(tab_oauth1).to_have_attribute("aria-selected", "true")
     oauth1_panel = page.get_by_test_id("x-panel-oauth1")
     expect(oauth1_panel).to_be_visible()
     expect(oauth1_panel).to_contain_text("x_tokens.sqlite")
@@ -1623,23 +1640,6 @@ def _verify_x_connect_modal_tabs_and_unconfigured_verify(
         expect(field).to_be_visible()
         expect(field).to_have_attribute("type", "password")
     expect(page.get_by_test_id("x-save-oauth1-btn")).to_be_disabled()
-
-    # Switch to OAuth 2.0 (Browser) tab and verify strictly loopback presets & scopes
-    actor.hover_and_click(tab_oauth2)
-    expect(tab_oauth2).to_have_attribute("aria-selected", "true")
-    expect(page.get_by_test_id("x-panel-oauth2")).to_contain_text("/api/x/oauth/callback")
-    presets_group = page.get_by_test_id("x-callback-presets")
-    expect(presets_group.locator("button")).to_have_count(2)
-    expect(page.get_by_test_id("x-callback-preset-127-0-0-1")).to_be_visible()
-    expect(page.get_by_test_id("x-callback-preset-localhost")).to_be_visible()
-    for scope in ("tweet.read", "tweet.write", "users.read", "media.write", "offline.access"):
-        expect(page.get_by_test_id("x-panel-oauth2")).to_contain_text(scope)
-    expect(page.get_by_test_id("x-oauth2-setup-snippet")).to_contain_text(
-        "PRED17_X_OAUTH2_CLIENT_ID"
-    )
-    actor.hover_and_click(page.get_by_test_id("x-troubleshoot-toggle"))
-    expect(page.get_by_test_id("x-troubleshoot-panel")).to_be_visible()
-    _assert_no_external_loopback_hosts(modal.inner_text())
 
     # Run Test Connection -> POST /api/x/verify
     with page.expect_response(
@@ -1714,8 +1714,7 @@ def _exercise_x_oauth_start_options(
     modal = page.get_by_test_id("x-connect-modal")
     expect(modal).to_be_visible()
     expect(page.get_by_test_id("x-proxy-badge")).to_contain_text("Proxy Active")
-    expect(page.get_by_test_id("x-tab-oauth1")).to_have_attribute("aria-selected", "true")
-    actor.hover_and_click(page.get_by_test_id("x-tab-oauth2"))
+    expect(page.get_by_test_id("x-tab-oauth2")).to_have_attribute("aria-selected", "true")
 
     presets = page.get_by_test_id("x-callback-presets")
     expect(presets).to_be_visible()
@@ -1742,7 +1741,6 @@ def _exercise_x_oauth_start_options(
     page.goto(base_url, wait_until="networkidle")
     actor.hover_and_click(page.get_by_test_id("sidebar-x-status-btn"))
     expect(page.get_by_test_id("x-connect-modal")).to_be_visible()
-    actor.hover_and_click(page.get_by_test_id("x-tab-oauth2"))
     actor.hover_and_click(page.get_by_test_id("x-callback-preset-127-0-0-1"))
     expect(page.get_by_test_id("x-callback-url-display")).to_have_text(loopback_ip_callback)
 
@@ -1782,7 +1780,7 @@ def _exercise_x_oauth_manual_complete(
     actor.hover_and_click(page.get_by_test_id("sidebar-x-status-btn"))
     modal = page.get_by_test_id("x-connect-modal")
     expect(modal).to_be_visible()
-    actor.hover_and_click(page.get_by_test_id("x-tab-oauth2"))
+    expect(page.get_by_test_id("x-tab-oauth2")).to_have_attribute("aria-selected", "true")
     actor.hover_and_click(page.get_by_test_id("x-troubleshoot-toggle"))
 
     troubleshoot_panel = page.get_by_test_id("x-troubleshoot-panel")
@@ -1849,6 +1847,8 @@ def _verify_direct_oauth1_keys_connect_and_disconnect(
         modal = page.get_by_test_id("x-connect-modal")
         expect(modal).to_be_visible()
         _assert_no_external_loopback_hosts(modal.inner_text())
+        expect(page.get_by_test_id("x-tab-oauth2")).to_have_attribute("aria-selected", "true")
+        actor.hover_and_click(page.get_by_test_id("x-tab-oauth1"))
         expect(page.get_by_test_id("x-tab-oauth1")).to_have_attribute("aria-selected", "true")
 
         # Fill all 4 password-masked OAuth 1.0a fields & click Verify & Connect X Account

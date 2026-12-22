@@ -101,7 +101,7 @@ export function XConnectModal({
   onCompleteOAuthCallback,
   onDisconnect,
 }: XConnectModalProps) {
-  const [activeTab, setActiveTab] = useState<XAuthTab>('oauth1');
+  const [activeTab, setActiveTab] = useState<XAuthTab>('oauth2');
 
   // Direct OAuth 1.0a keys form (ephemeral — purged immediately after save or modal close)
   const [oauth1ApiKey, setOauth1ApiKey] = useState('');
@@ -133,7 +133,7 @@ export function XConnectModal({
       setOauth1AccessTokenSecret('');
       return;
     }
-    setActiveTab(xStatus?.connected && xStatus.auth_mode === 'oauth2' ? 'oauth2' : 'oauth1');
+    setActiveTab(xStatus?.connected && xStatus.auth_mode === 'oauth1' ? 'oauth1' : 'oauth2');
     const configuredCb = xStatus?.callback_url?.trim();
     setSelectedCallbackUrl(
       configuredCb && isLocalLoopbackUrl(configuredCb) ? configuredCb : DEFAULT_CALLBACK_URL,
@@ -442,31 +442,12 @@ export function XConnectModal({
 
         {/* Body */}
         <div className="flex-1 space-y-3.5 overflow-y-auto px-5 py-4">
-          {/* Two Clean Auth Tabs: Direct Keys (Default) + OAuth 2.0 (Browser) */}
+          {/* Two Clean Auth Tabs: OAuth 2.0 (Default for Dec 2026+ X Apps) + Legacy OAuth 1.0a */}
           <div
             role="tablist"
             aria-label="X authentication methods"
             className="grid grid-cols-2 gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-1"
           >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'oauth1'}
-              data-testid="x-tab-oauth1"
-              onClick={() => {
-                setActiveTab('oauth1');
-                setActionError(null);
-              }}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[12.5px] font-medium transition-all ${
-                activeTab === 'oauth1'
-                  ? 'border border-[#D4AF37]/40 bg-[var(--surface-card)] text-[#E8C96D] shadow-sm'
-                  : 'border border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <KeyRound className="h-3.5 w-3.5" />
-              <span>Direct Keys (No Redirect)</span>
-            </button>
-
             <button
               type="button"
               role="tab"
@@ -485,24 +466,51 @@ export function XConnectModal({
               <Link2 className="h-3.5 w-3.5" />
               <span>OAuth 2.0 (Browser)</span>
             </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'oauth1'}
+              data-testid="x-tab-oauth1"
+              onClick={() => {
+                setActiveTab('oauth1');
+                setActionError(null);
+              }}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[12.5px] font-medium transition-all ${
+                activeTab === 'oauth1'
+                  ? 'border border-[#D4AF37]/40 bg-[var(--surface-card)] text-[#E8C96D] shadow-sm'
+                  : 'border border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              <span>Direct Keys (Legacy 1.0a)</span>
+            </button>
           </div>
 
           {activeTab === 'oauth1' ? (
             <div data-testid="x-panel-oauth1" className="space-y-3.5">
-              {/* Concise 3-step Developer Portal Guide */}
+              {/* Concise 3-step Legacy Developer Portal Guide */}
               <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-3.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[12px] font-medium text-[var(--text-primary)]">
-                    Direct OAuth 1.0a Setup
+                    Legacy OAuth 1.0a Setup
                   </span>
                   <span className="rounded-full border border-[#D4AF37]/35 bg-[#D4AF37]/12 px-2 py-0.5 text-[10.5px] font-semibold text-[#E8C96D]">
-                    Zero Redirect · Never Expires
+                    Pre-Dec 2026 Apps Only
                   </span>
                 </div>
+                <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--text-muted)]">
+                  X retired OAuth 1.0a User Access Tokens for apps created in{' '}
+                  <code className="font-mono text-[#E8C96D]">console.x.com</code> on or after Dec 1,
+                  2026. For newer apps, use{' '}
+                  <strong className="font-medium text-[var(--text-primary)]">
+                    OAuth 2.0 (Browser)
+                  </strong>{' '}
+                  in the first tab.
+                </p>
                 <ol className="mt-2 list-decimal space-y-1.5 pl-4 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
                   <li>
-                    In <code className="font-mono text-[#E8C96D]">developer.x.com</code> → Project →
-                    App, ensure{' '}
+                    In your legacy X app settings, ensure{' '}
                     <strong className="font-medium text-[var(--text-primary)]">
                       Read and write
                     </strong>{' '}
@@ -827,35 +835,48 @@ export function XConnectModal({
                   >
                     <ol className="list-decimal space-y-2 pl-4 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
                       <li>
-                        Prefer{' '}
                         <strong className="font-medium text-[#E8C96D]">
-                          Direct Keys (No Redirect)
+                          Exact Callback URL match (most common cause):
                         </strong>{' '}
-                        in the first tab if X&apos;s browser OAuth screen fails — it verifies
-                        directly from the backend with no browser redirect.
-                      </li>
-                      <li>
-                        If using OAuth 2.0, register{' '}
+                        <code className="font-mono text-[#E8C96D]">127.0.0.1</code> and{' '}
+                        <code className="font-mono text-[#E8C96D]">localhost</code> do{' '}
+                        <strong className="font-medium text-[var(--text-primary)]">not</strong>{' '}
+                        interchange. Select the preset above that matches{' '}
+                        <code className="font-mono text-[#E8C96D]">console.x.com</code> → Apps →
+                        Settings →{' '}
+                        <strong className="font-medium text-[var(--text-primary)]">
+                          Callback URI / redirect URL
+                        </strong>{' '}
+                        byte-for-byte (e.g.{' '}
                         <code className="font-mono text-[#E8C96D]">
                           http://127.0.0.1:8000/api/x/oauth/callback
-                        </code>{' '}
-                        or{' '}
-                        <code className="font-mono text-[#E8C96D]">
-                          http://localhost:8000/api/x/oauth/callback
-                        </code>{' '}
-                        character-for-character with zero trailing slash, set{' '}
-                        <strong className="font-medium text-[var(--text-primary)]">
-                          App permissions = Read and write
-                        </strong>
-                        , and keep the App inside a{' '}
-                        <strong className="font-medium text-[var(--text-primary)]">Project</strong>.
+                        </code>
+                        ) with zero trailing slash.
                       </li>
                       <li>
-                        Make sure you are signed into{' '}
+                        In <code className="font-mono text-[#E8C96D]">console.x.com</code> → Apps →
+                        Settings, verify{' '}
+                        <strong className="font-medium text-[var(--text-primary)]">
+                          App permissions = Read and write
+                        </strong>{' '}
+                        and{' '}
+                        <strong className="font-medium text-[var(--text-primary)]">
+                          Type of app = Web app, automated app or bot
+                        </strong>{' '}
+                        (Confidential client).
+                      </li>
+                      <li>
+                        Stay signed into{' '}
                         <code className="font-mono text-[var(--text-primary)]">x.com</code> in the
-                        same browser window, or try unchecking{' '}
-                        <code className="font-mono text-[#E8C96D]">media.write</code> above / pasting
-                        the redirected callback URL below if a browser proxy intercepted loopback.
+                        same browser window. On X&apos;s consent page, check{' '}
+                        <strong className="font-medium text-[var(--text-primary)]">
+                          I trust this app
+                        </strong>{' '}
+                        before clicking{' '}
+                        <strong className="font-medium text-[var(--text-primary)]">
+                          Authorize app
+                        </strong>
+                        . If a browser proxy intercepts loopback, paste the redirected URL below.
                       </li>
                     </ol>
 
