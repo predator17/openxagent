@@ -11,7 +11,7 @@
 - **FFmpeg** *(optional — only needed for offline local `FFmpegVideoAdapter` fallback or `30`/`60 fps` resampling)*
 
 ```bash
-git clone <repo-url> pred17ator && cd pred17ator
+git clone https://github.com/predator17/pred17ator.git && cd pred17ator
 uv python install 3.14.11
 uv sync --all-extras --all-groups --frozen
 
@@ -22,6 +22,8 @@ chmod 600 .env
 uv run pred17ator doctor
 uv run pred17ator serve --host 127.0.0.1 --port 8000
 ```
+
+> **Optional Local Embeddings:** Default installs keep the dependency footprint lean using the built-in offline deterministic Chroma embedder. To opt into `PRED17_MEMORY_EMBEDDING=sentence_transformers`, install with `uv sync --extra embeddings`.
 
 Verify the server is healthy on **http://127.0.0.1:8000**:
 
@@ -91,7 +93,8 @@ Apps created in `console.x.com` on or after **December 1, 2026** require **OAuth
 ### 2.3 Storage, Security, Proxy & Optional Integrations
 
 ```dotenv
-# Unified runtime data directory & budget ceiling
+# Unified runtime data directory, server URL & budget ceiling
+PRED17_BASE_URL=http://127.0.0.1:8000               # Default loopback origin for Studio & OAuth callbacks
 PRED17_DATA_DIR=data
 PRED17_X_TOKEN_STORE_PATH=data/x_tokens.sqlite
 PRED17_CHROMA_PATH=./data/chroma
@@ -99,25 +102,30 @@ PRED17_COST_CAP_USD=5.0
 PRED17_GLOBAL_COST_CAP_USD=5.0
 PRED17_COST_WARN_PCT=0.80
 
-# Environment & HMAC approval signing
+# Environment, HMAC approval signing & optional non-loopback bearer auth
 PRED17_ENV=dev                                      # dev | test | ci | production
-PRED17_HMAC_SECRET=<32+ char random hex>            # Mandatory in production
+PRED17_HMAC_SECRET=<32+ char random hex>            # Fail-closed (RuntimeError) if unset outside dev/test/ci
+PRED17_STUDIO_API_TOKEN=                            # Required when binding --host to a non-loopback address
 
 # Network proxy for firewalled api.x.com:443 hosts (keep LLM endpoints direct)
-#HTTPS_PROXY=http://127.0.0.1:8118
-#HTTP_PROXY=http://127.0.0.1:8118
+#HTTPS_PROXY=http://proxy.example.com:8080
+#HTTP_PROXY=http://proxy.example.com:8080
 #NO_PROXY=localhost,127.0.0.1,::1,openrouter.ai,generativelanguage.googleapis.com
 
-# Optional Langfuse tracing & P-27 notifications
+# Optional Langfuse tracing (opt-in; zero telemetry by default) & P-27 notifications
 #LANGFUSE_PUBLIC_KEY=pk-...
 #LANGFUSE_SECRET_KEY=sk-...
-#PRED17_LANGFUSE_HOST=http://localhost:3000
+#LANGFUSE_HOST=http://localhost:3000
 #PRED17_TELEGRAM_BOT_TOKEN=
 #PRED17_DISCORD_WEBHOOK_URL=
 ```
 
-> **Firewall / Proxy Verification:** If direct TCP egress to `api.x.com:443` drops SYN packets, `XPublisher`, `XSearchTool`, and `x_oauth` honor `HTTPS_PROXY` automatically (`httpx`). Verify proxy reachability with:
-> `curl -I --max-time 8 --proxy http://127.0.0.1:8118 https://api.x.com/2/openapi.json`
+> **Non-Loopback Binding & Production Security:**
+> - `pred17ator serve` defaults to `--host 127.0.0.1 --port 8000` (`PRED17_BASE_URL=http://127.0.0.1:8000`). If you bind `--host` to a non-loopback address (e.g. `0.0.0.0`), the CLI **fails closed** unless `PRED17_STUDIO_API_TOKEN` is set (enforcing `Authorization: Bearer <token>` on `/api/*` and `?token=<token>` or `Authorization` header on WebSockets) or `--allow-unauthenticated-lan` is explicitly passed.
+> - Whenever `PRED17_ENV` is outside `dev`/`test`/`ci` (such as `production`), `PRED17_HMAC_SECRET` is mandatory and fails closed with `RuntimeError` if unset. In `dev`/`test`/`ci`, an ephemeral per-process secret is generated automatically when unset.
+>
+> **Firewall / Proxy Verification:** If direct TCP egress to `api.x.com:443` is blocked, `XPublisher`, `XSearchTool`, and `x_oauth` honor `HTTPS_PROXY` automatically (`httpx`). Verify proxy reachability with:
+> `curl -I --max-time 8 --proxy http://proxy.example.com:8080 https://api.x.com/2/openapi.json`
 
 ---
 
@@ -127,7 +135,7 @@ Defined in `pyproject.toml` (`[project.scripts]`) and implemented in `src/pred17
 
 | Command | Purpose | Example |
 | :--- | :--- | :--- |
-| `pred17ator serve` | Launch FastAPI + React Hybrid X Studio server (`:8000`) | `uv run pred17ator serve --host 127.0.0.1 --port 8000` |
+| `pred17ator serve` | Launch FastAPI + React Hybrid X Studio server (`127.0.0.1:8000`; requires `PRED17_STUDIO_API_TOKEN` for non-loopback `--host`) | `uv run pred17ator serve --host 127.0.0.1 --port 8000` |
 | `pred17ator run` | Execute one X campaign directly from CLI | `uv run pred17ator run "AI agents in 2026" --mode thread --provider openrouter --thinking-level max --dry-run` |
 | `pred17ator status` | List persisted LangGraph checkpoint thread IDs | `uv run pred17ator status` |
 | `pred17ator budget` | Show cumulative SQLite spend vs. global cap | `uv run pred17ator budget` |

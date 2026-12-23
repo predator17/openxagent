@@ -13,11 +13,12 @@ References:
 
 from __future__ import annotations
 
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
 import yaml
 
+from pred17ator._paths import resolve_config_dir
 from pred17ator.config._semver import (
     check_invalid_semver_files,
     get_changelog_entries,
@@ -37,11 +38,14 @@ from pred17ator.config.models import (
     VisualProvidersConfig,
 )
 
+if TYPE_CHECKING:
+    from pathlib import Path
+
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
 
-_CONFIG_DIR: Path = Path(__file__).resolve().parent.parent.parent.parent / "config"
+_CONFIG_DIR: Path = resolve_config_dir()
 
 _CONFIG_NOT_FOUND_MSG = "No config file found for '{name}' in {config_dir}"
 

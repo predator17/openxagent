@@ -27,7 +27,7 @@ regex_rules:
     post_check: null
 
   - id: api_key
-    pattern: "(?:sk-[a-zA-Z0-9_-]{6,}|key-[a-zA-Z0-9_-]{6,}|api-key-[a-zA-Z0-9_-]{4,})"
+    pattern: "(?:Bearer\\s+[A-Za-z0-9._~+/=-]{20,}|AIzaSy[A-Za-z0-9_-]{20,}|AAAAAAAA[A-Za-z0-9%_-]{20,}|(?:ghp|gho|github_pat)_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|(?:sk|pk)-lf-[A-Za-z0-9-]{16,}|sk-[a-zA-Z0-9_-]{6,}|key-[a-zA-Z0-9_-]{6,}|api-key-[a-zA-Z0-9_-]{4,})"  # yamllint disable-line rule:line-length
     token: api_key
     post_check: null
 

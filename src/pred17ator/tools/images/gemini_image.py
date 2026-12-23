@@ -33,13 +33,15 @@ from pred17ator.models.errors import (
 )
 from pred17ator.models.tools import ImageGenInput, ImageGenOutput, ToolEnvelope
 from pred17ator.models.visual import VisualAsset
-from pred17ator.settings import resolve_gemini_api_key
+from pred17ator.settings import get_settings, resolve_data_path, resolve_gemini_api_key
+from pred17ator.tools._url_safety import resolve_safe_local_reference
 from pred17ator.tools.images.openrouter_image import (
     _MAX_REFERENCE_IMAGES,
     _RESOLUTION_ESTIMATE_USD,
     _compose_image_prompt,
     _detect_image_mime,
     _inspect_and_save_image,
+    _resolve_allowed_reference_dir,
 )
 
 logger = structlog.get_logger(__name__)
@@ -80,8 +82,17 @@ def _estimate_cost_from_usage(data: dict[str, Any], fallback_usd: float) -> floa
     return fallback_usd
 
 
-def _build_reference_inline_parts(reference_image_uris: list[str]) -> list[dict[str, Any]]:
-    """Load local reference images or data URIs as Gemini ``inlineData`` parts."""
+def _build_reference_inline_parts(
+    reference_image_uris: list[str],
+    *,
+    allowed_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Load confined local reference images or data URIs as Gemini ``inlineData`` parts."""
+    effective_allowed = (
+        allowed_dir
+        if allowed_dir is not None
+        else resolve_data_path(get_settings().drafts_dir, "drafts")
+    )
     parts: list[dict[str, Any]] = []
     for raw_uri in list(reference_image_uris)[:_MAX_REFERENCE_IMAGES]:
         cleaned = raw_uri.strip()
@@ -95,7 +106,7 @@ def _build_reference_inline_parts(reference_image_uris: list[str]) -> list[dict[
             continue
         if cleaned.startswith(("http://", "https://")):
             continue
-        local_path = Path(cleaned.removeprefix("file://"))
+        local_path = resolve_safe_local_reference(cleaned, effective_allowed)
         if not local_path.is_file():
             continue
         try:
@@ -172,6 +183,7 @@ class GeminiImageAdapter:
         cost_tracker: Any | None = None,  # noqa: ANN401
         thread_id: str | None = None,
         output_dir: Path | str = _DEFAULT_OUTPUT_DIR,
+        allowed_reference_dir: Path | str | None = None,
         client: httpx.AsyncClient | None = None,
         timeout_s: float = 180.0,
     ) -> None:
@@ -184,6 +196,11 @@ class GeminiImageAdapter:
         self._cost_tracker = cost_tracker
         self._thread_id = thread_id
         self._output_dir = Path(output_dir)
+        self._allowed_reference_dir = _resolve_allowed_reference_dir(
+            self._output_dir,
+            _DEFAULT_OUTPUT_DIR,
+            allowed_reference_dir,
+        )
         self._client = client
         self._timeout_s = timeout_s
 
@@ -262,7 +279,11 @@ class GeminiImageAdapter:
         )
         parts: list[dict[str, Any]] = []
         if reference_image_uris:
-            ref_parts = await asyncio.to_thread(_build_reference_inline_parts, reference_image_uris)
+            ref_parts = await asyncio.to_thread(
+                _build_reference_inline_parts,
+                reference_image_uris,
+                allowed_dir=self._allowed_reference_dir,
+            )
             parts.extend(ref_parts)
         parts.append({"text": effective_prompt})
 

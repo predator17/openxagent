@@ -505,7 +505,11 @@ async def test_live_openrouter_full_x_pipeline(
         tweaked_posts = _tweak_first_post(posts)
         decision = HumanCheckpointDecision(
             approved=True,
-            hmac_token=generate_hmac_token(idem_key),
+            hmac_token=generate_hmac_token(
+                idem_key,
+                thread_id=thread_id,
+                decision="approve",
+            ),
             edited_posts=tweaked_posts,
         )
         final_state = dict(await graph.ainvoke(Command(resume=decision), cfg))

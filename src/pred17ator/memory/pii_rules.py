@@ -11,12 +11,12 @@ References:
 
 from __future__ import annotations
 
-from pathlib import Path
 import re
 from typing import Any
 
 import yaml
 
+from pred17ator._paths import resolve_config_dir
 from pred17ator.observability.redaction import _luhn_check
 
 # ---------------------------------------------------------------------------
@@ -25,15 +25,15 @@ from pred17ator.observability.redaction import _luhn_check
 # ruff: noqa: S105
 # ---------------------------------------------------------------------------
 
-TOKEN_EMAIL = "[REDACTED:EMAIL]"
-TOKEN_PHONE = "[REDACTED:PHONE]"
-TOKEN_NAME = "[REDACTED:NAME]"
-TOKEN_ADDR = "[REDACTED:ADDR]"
-TOKEN_IP = "[REDACTED:IP]"
-TOKEN_CC = "[REDACTED:CC]"
-TOKEN_ID = "[REDACTED:ID]"
-TOKEN_DOB = "[REDACTED:DOB]"
-TOKEN_API_KEY = "[REDACTED:API_KEY]"
+TOKEN_EMAIL = "[REDACTED:EMAIL]"  # nosec B105
+TOKEN_PHONE = "[REDACTED:PHONE]"  # nosec B105
+TOKEN_NAME = "[REDACTED:NAME]"  # nosec B105
+TOKEN_ADDR = "[REDACTED:ADDR]"  # nosec B105
+TOKEN_IP = "[REDACTED:IP]"  # nosec B105
+TOKEN_CC = "[REDACTED:CC]"  # nosec B105
+TOKEN_ID = "[REDACTED:ID]"  # nosec B105
+TOKEN_DOB = "[REDACTED:DOB]"  # nosec B105
+TOKEN_API_KEY = "[REDACTED:API_KEY]"  # nosec B105
 
 # Token name -> token string mapping
 _TOKEN_MAP: dict[str, str] = {
@@ -62,7 +62,7 @@ NER_ENTITY_MAP: dict[str, str] = {
 # YAML config path
 # ---------------------------------------------------------------------------
 
-_CONFIG_PATH = Path(__file__).resolve().parents[3] / "config" / "pii-rules-v1.0.yaml"
+_CONFIG_PATH = resolve_config_dir() / "pii-rules-v1.0.yaml"
 
 
 # ---------------------------------------------------------------------------
@@ -148,7 +148,15 @@ def _load_rules_from_config() -> list[tuple[re.Pattern[str], str, Any]]:
 _FALLBACK_PATTERNS: list[tuple[re.Pattern[str], str, Any]] = [
     (
         re.compile(
-            r"(?:sk-[a-zA-Z0-9_-]{6,}" r"|key-[a-zA-Z0-9_-]{6,}" r"|api-key-[a-zA-Z0-9_-]{4,})"
+            r"(?:Bearer\s+[A-Za-z0-9._~+/=-]{20,}"
+            r"|AIzaSy[A-Za-z0-9_-]{20,}"
+            r"|AAAAAAAA[A-Za-z0-9%_-]{20,}"
+            r"|(?:ghp|gho|github_pat)_[A-Za-z0-9_]{20,}"
+            r"|AKIA[0-9A-Z]{16}"
+            r"|(?:sk|pk)-lf-[A-Za-z0-9-]{16,}"
+            r"|sk-[a-zA-Z0-9_-]{6,}"
+            r"|key-[a-zA-Z0-9_-]{6,}"
+            r"|api-key-[a-zA-Z0-9_-]{4,})"
         ),
         TOKEN_API_KEY,
         None,

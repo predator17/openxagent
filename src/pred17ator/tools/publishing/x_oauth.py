@@ -416,6 +416,7 @@ class XTokenStore:
             with suppress(OSError):
                 self._path.chmod(_TOKEN_FILE_MODE)
         conn = sqlite3.connect(str(self._path))
+        conn.execute("PRAGMA journal_mode=MEMORY;")
         conn.execute("PRAGMA busy_timeout=5000;")
         if create:
             conn.execute(_CREATE_TOKENS_TABLE_SQL)

@@ -1,0 +1,58 @@
+name: Feature Request
+description: Propose a new capability, workflow enhancement, or architectural RFC for pred17ator.
+title: "[Feature]: "
+labels: ["enhancement", "triage"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What user pain point, operational bottleneck, or gap are you trying to solve?
+      placeholder: As a creator / self-hosted operator, I want ... so that ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: Describe the desired UX, API/CLI contract, or architecture change.
+      placeholder: Outline the proposed design, affected components, and any security/safety considerations.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: What alternative designs or workarounds did you evaluate, and why is this approach better?
+    validations:
+      required: false
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Hybrid X Studio (Frontend UX)
+        - Multi-Agent Pipeline & LangGraph
+        - Dual-Provider LLM / Search / Media
+        - X OAuth & Publishing
+        - Security, Safety & Budget Guardrails
+        - CLI, Packaging & Operations
+        - Testing, Eval & CI
+        - Documentation
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria
+      description: Concrete, verifiable criteria defining when this feature is complete.
+      placeholder: |
+        - [ ] ...
+        - [ ] Unit and/or Playwright E2E tests cover the new behavior at $0.00
+        - [ ] Living docs updated
+    validations:
+      required: true

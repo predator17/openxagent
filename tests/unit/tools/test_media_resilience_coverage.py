@@ -504,7 +504,13 @@ class TestVideoAdaptersCoverage:
             cost_tracker=tracker,
             output_dir=tmp_path,
         )
-        with patch("httpx.AsyncClient", return_value=fake_client):
+        with (
+            patch("httpx.AsyncClient", return_value=fake_client),
+            patch(
+                "pred17ator.tools._url_safety.socket.getaddrinfo",
+                return_value=[(2, 1, 6, "", ("93.184.216.34", 443))],
+            ),
+        ):
             asset = await veo.generate_video("veo clip", duration_s=4, generate_audio=False)
         assert asset.provider == "openrouter/google/veo-3.1-lite"
         sent_body = fake_client.post.call_args.kwargs["json"]

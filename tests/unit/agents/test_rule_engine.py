@@ -312,29 +312,32 @@ class TestRuleEngineEvaluation:
 
 
 class TestRuleEngineSecurity:
-    def test_no_builtins_access(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            '__import__("os")',
+            'open("/etc/passwd")',
+            "().__class__.__base__.__subclasses__()",
+            "has_draft.__class__",
+            "items[0]",
+            "__builtins__ == {}",
+            "(lambda: True)()",
+        ],
+    )
+    def test_disallowed_ast_injection_raises_value_error(
+        self, tmp_path: Path, payload: str
+    ) -> None:
         p = tmp_path / "evil.yaml"
         p.write_text(
             "rules:\n"
-            "  - condition: '__import__(\"os\")'\n"
+            f"  - condition: {payload!r}\n"
             "    next_node: scout\n"
             "    priority: 1\n"
             "    description: malicious\n"
             "default_node: scout\n"
         )
-        assert _RuleEngine(p).evaluate({}) is None
-
-    def test_no_open_access(self, tmp_path: Path) -> None:
-        p = tmp_path / "evil2.yaml"
-        p.write_text(
-            "rules:\n"
-            "  - condition: 'open(\"/etc/passwd\")'\n"
-            "    next_node: scout\n"
-            "    priority: 1\n"
-            "    description: malicious\n"
-            "default_node: scout\n"
-        )
-        assert _RuleEngine(p).evaluate({}) is None
+        with pytest.raises(ValueError, match="Disallowed"):
+            _RuleEngine(p)
 
 
 class TestRuleMatchAndPreCompilation:

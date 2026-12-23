@@ -270,6 +270,10 @@ class TestEmailAdapterTLS:
         mock_plain_cls.assert_called_once()
         smtp_conn = mock_plain_ctx.__enter__.return_value
         smtp_conn.starttls.assert_called_once()
+        starttls_ctx = smtp_conn.starttls.call_args.kwargs.get("context")
+        import ssl
+
+        assert isinstance(starttls_ctx, ssl.SSLContext)
         smtp_conn.send_message.assert_called_once()
         msg = smtp_conn.send_message.call_args[0][0]
         assert msg["From"] == "from@example.com"
@@ -301,6 +305,9 @@ class TestEmailAdapterTLS:
 
         assert res.ok is True
         mock_ssl_cls.assert_called_once()
+        import ssl
+
+        assert isinstance(mock_ssl_cls.call_args.kwargs.get("context"), ssl.SSLContext)
         mock_plain_cls.assert_not_called()
         ssl_conn = mock_ssl_ctx.__enter__.return_value
         ssl_conn.starttls.assert_not_called()
@@ -331,23 +338,26 @@ class TestEmailAdapterTLS:
 
 
 class TestHmacSecretFallback:
-    """Dev HMAC fallback is permitted in dev and logs loudly in production."""
+    """Dev HMAC fallback generates an ephemeral random secret in dev and fails closed in prod."""
 
-    def test_dev_fallback_returns_secret_in_dev(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_dev_fallback_returns_ephemeral_secret_in_dev(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         monkeypatch.delenv("PRED17_HMAC_SECRET", raising=False)
         monkeypatch.setenv("PRED17_ENV", "dev")
-        assert _get_hmac_secret()
+        secret = _get_hmac_secret()
+        assert len(secret) >= 64
+        legacy_default = "dev-only-hmac-secret-change-in-prod"  # pragma: allowlist secret
+        assert secret != legacy_default
 
-    def test_dev_fallback_loud_in_production(
+    def test_missing_secret_fails_closed_in_production(
         self,
         monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str],
     ) -> None:
         monkeypatch.delenv("PRED17_HMAC_SECRET", raising=False)
         monkeypatch.setenv("PRED17_ENV", "production")
-        _get_hmac_secret()
-        captured = capsys.readouterr()
-        assert "hmac_dev_secret_used_in_non_dev" in (captured.out + captured.err)
+        with pytest.raises(RuntimeError, match="PRED17_HMAC_SECRET"):
+            _get_hmac_secret()
 
 
 class TestChannelRegistry:

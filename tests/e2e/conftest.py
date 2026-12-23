@@ -286,7 +286,7 @@ def valid_hmac_token() -> Callable[..., str]:
             ic = state.get("iteration_count") or {}
             iteration = sum(v for v in ic.values()) if ic else 0
         key = make_idempotency_key(demand, "human", iteration)
-        return generate_hmac_token(key)
+        return generate_hmac_token(key, thread_id=demand, decision="approve")
 
     return _token_for
 

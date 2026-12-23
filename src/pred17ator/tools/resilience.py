@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 import yaml
 
+from pred17ator._paths import resolve_config_dir
 from pred17ator.models.errors import BudgetExceededError, Pred17atorError
 
 if TYPE_CHECKING:
@@ -86,12 +87,7 @@ def load_resilience_config(
     path: str | pathlib.Path | None = None,
 ) -> tuple[RetryPolicy, CircuitBreakerConfig]:
     """Load retry + circuit-breaker config from YAML (``config/resilience-v1.0.yaml``)."""
-    # File lives at <repo>/src/pred17ator/tools/resilience.py -> parents[3] is <repo>.
-    p = (
-        pathlib.Path(path)
-        if path
-        else pathlib.Path(__file__).resolve().parents[3] / "config" / "resilience-v1.0.yaml"
-    )
+    p = pathlib.Path(path) if path else resolve_config_dir() / "resilience-v1.0.yaml"
     if p.exists():
         with p.open("r", encoding="utf-8") as f:
             raw = yaml.safe_load(f) or {}

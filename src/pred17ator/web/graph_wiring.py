@@ -7,13 +7,13 @@ from functools import partial
 import importlib
 import inspect
 import json
-from pathlib import Path
 import re
 from typing import TYPE_CHECKING, cast
 from uuid import uuid4
 
 import structlog
 
+from pred17ator._paths import resolve_config_dir, resolve_prompts_dir
 from pred17ator.config.models import CostConfig
 from pred17ator.models.activity import ActivityEvent, activity_scope
 from pred17ator.models.publisher import PublishReceipt, PublishRequest
@@ -58,6 +58,7 @@ from pred17ator.web.schemas import (
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+    from pathlib import Path
 
     import httpx
 
@@ -66,8 +67,6 @@ if TYPE_CHECKING:
     from pred17ator.tools.registry import ToolRegistry
 
 logger = structlog.get_logger(__name__)
-
-_REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 def resolve_provider_api_key(provider: ProviderName) -> str | None:
@@ -257,8 +256,8 @@ def build_studio_graph(
         thinking_level=campaign.thinking_level,
     )
     prompt_loader = PromptLoader(
-        root=_REPO_ROOT / "prompts" / "v1.0",
-        lockfile=_REPO_ROOT / "config" / "prompts.lock.yaml",
+        root=resolve_prompts_dir("v1.0"),
+        lockfile=resolve_config_dir() / "prompts.lock.yaml",
     )
     guard = InjectionGuard()
 
@@ -286,7 +285,7 @@ def build_studio_graph(
 
     cfg = get_config("models")
     models_config = cfg if isinstance(cfg, ModelsConfig) else None
-    rule_engine = _RuleEngine(_REPO_ROOT / "config" / "routing-v1.0.yaml")
+    rule_engine = _RuleEngine(resolve_config_dir() / "routing-v1.0.yaml")
     supervisor = build_supervisor(
         Supervisor,
         rule_engine,
@@ -397,8 +396,8 @@ async def run_default_on_demand_safety(
             thinking_level="low",
         )
     prompt_loader = PromptLoader(
-        root=_REPO_ROOT / "prompts" / "v1.0",
-        lockfile=_REPO_ROOT / "config" / "prompts.lock.yaml",
+        root=resolve_prompts_dir("v1.0"),
+        lockfile=resolve_config_dir() / "prompts.lock.yaml",
     )
     guard = InjectionGuard()
     cfg = get_config("models")

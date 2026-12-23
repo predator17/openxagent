@@ -885,8 +885,10 @@ class TestRoutesAndAppEdgeCases:
             _raise_http(PublishExecutionError("x 500", code="publish_failed"))
         assert exc_pub.value.status_code == 502
 
-        with pytest.raises(RuntimeError, match="unhandled"):
-            _raise_http(RuntimeError("unhandled"))
+        with pytest.raises(HTTPException) as exc_unhandled:
+            _raise_http(RuntimeError("sensitive-internal-secret-path"))
+        assert exc_unhandled.value.status_code == 500
+        assert "sensitive-internal-secret-path" not in str(exc_unhandled.value.detail)
 
         # _parse_byte_range edge cases
         assert _parse_byte_range("items=0-5", 100) is None
@@ -933,6 +935,7 @@ class TestRoutesAndAppEdgeCases:
         images_dir = manager.drafts_dir / "images"
         images_dir.mkdir(parents=True, exist_ok=True)
         (images_dir / "empty.png").write_bytes(b"")
+        (images_dir / "sample.png").write_bytes(b"0123456789ABCDEF")
         (images_dir / "sample.bin").write_bytes(b"0123456789ABCDEF")
 
         app = create_app(manager=manager, static_dir=static_dir)
@@ -945,18 +948,22 @@ class TestRoutesAndAppEdgeCases:
             # Static traversal rejected with 400
             assert client.get("/%2e%2e/secret.txt").status_code == 400
 
-            # Media 404, 0-byte 200, malformed Range 416, and unknown MIME 200
+            # Media 404, 0-byte 200, malformed Range 416, and disallowed extension 400
             assert client.get("/api/media/images/missing.png").status_code == 404
             r_empty = client.get("/api/media/images/empty.png")
             assert r_empty.status_code == 200 and r_empty.content == b""
 
             r_bad_range = client.get(
-                "/api/media/images/sample.bin", headers={"Range": "bytes=abc-def"}
+                "/api/media/images/sample.png", headers={"Range": "bytes=abc-def"}
             )
             assert r_bad_range.status_code == 416
-
-            r_bin = client.get("/api/media/images/sample.bin")
-            assert r_bin.status_code == 200 and r_bin.content == b"0123456789ABCDEF"
+            r_ok = client.get("/api/media/images/sample.png")
+            assert (
+                r_ok.status_code == 200
+                and r_ok.content == b"0123456789ABCDEF"
+                and r_ok.headers["cache-control"] == "private, no-store"
+            )
+            assert client.get("/api/media/images/sample.bin").status_code == 400
 
             # Route 404 translations across endpoints (resume, patch, polish, regen, review, etc.)
             assert client.get("/api/campaigns/nope").status_code == 404

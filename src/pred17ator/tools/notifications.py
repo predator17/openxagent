@@ -20,14 +20,16 @@ from email.message import EmailMessage
 import hashlib
 import hmac
 import os
-from pathlib import Path
+import secrets
 import smtplib
+import ssl
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 import httpx
 from pydantic import Field
 import structlog
 
+from pred17ator._paths import resolve_config_dir, resolve_prompts_dir
 from pred17ator.models.base import CostBreakdown, StrictModel, UTCDatetime
 from pred17ator.models.errors import ErrorEnvelope
 from pred17ator.models.tools import ToolEnvelope
@@ -41,8 +43,8 @@ logger = structlog.get_logger(__name__)
 # Prompt template integration (P-27)
 # ---------------------------------------------------------------------------
 
-_PROMPT_ROOT = Path(__file__).resolve().parent.parent.parent.parent / "prompts" / "v1.0"
-_LOCKFILE = Path(__file__).resolve().parent.parent.parent.parent / "config" / "prompts.lock.yaml"
+_PROMPT_ROOT = resolve_prompts_dir("v1.0")
+_LOCKFILE = resolve_config_dir() / "prompts.lock.yaml"
 
 _PROMPT_LOADER: PromptLoader | None = None
 
@@ -67,84 +69,123 @@ def set_prompt_loader(loader: PromptLoader | None) -> None:
 
 
 # ---------------------------------------------------------------------------
-# HMAC-signed URL tokens (AC-08.5 placeholder)
+# HMAC-signed URL tokens (AC-08.5)
 # ---------------------------------------------------------------------------
 
-_HMAC_SECRET_ENV = "PRED17_HMAC_SECRET"  # noqa: S105  # pragma: allowlist secret
-_HMAC_DEV_SECRET = "dev-only-hmac-secret-change-in-prod"  # noqa: S105  # pragma: allowlist secret
+_HMAC_SECRET_ENV = "PRED17_HMAC_SECRET"  # noqa: S105  # nosec B105  # pragma: allowlist secret
+_DEV_ENVS: frozenset[str] = frozenset({"dev", "test", "ci", ""})
+_EPHEMERAL_DEV_HMAC_SECRET: str | None = None
 
 # SMTPS implicit-TLS port (P2-12): STARTTLS must be skipped on this port.
 _SMTPS_PORT = 465
 
 
 def _get_hmac_secret() -> str:
-    """Return the HMAC secret from the environment.
+    """Return the HMAC signing secret from the environment.
 
-    Falls back to a dev-only default. Production deployments must
-    set ``PRED17_HMAC_SECRET``. A loud warning is emitted whenever the
-    insecure dev fallback is used outside an explicit dev/test environment
-    (the dev secret is publicly known, so silent use would let an attacker
-    forge Human-Checkpoint resume tokens -- AC-08.5).
+    * When ``PRED17_HMAC_SECRET`` is set, return it directly.
+    * When unset in non-dev/test/ci environments (e.g., ``production`` or
+      ``staging``), fail closed with ``RuntimeError`` so tokens can never be
+      signed with an unconfigured secret.
+    * In explicit dev/test/ci/unset environments, generate a process-local
+      cryptographically random ephemeral secret via ``secrets.token_hex(32)``
+      (never a hardcoded string).
     """
-    secret = os.environ.get(_HMAC_SECRET_ENV)  # noqa: TID251
+    global _EPHEMERAL_DEV_HMAC_SECRET  # noqa: PLW0603
+
+    secret = os.environ.get(_HMAC_SECRET_ENV, "").strip()  # noqa: TID251
     if secret:
         return secret
-    env = os.environ.get("PRED17_ENV", "").lower()  # noqa: TID251
-    if env not in ("dev", "test", "ci", ""):
+
+    env = os.environ.get("PRED17_ENV", "").strip().lower()  # noqa: TID251
+    if env not in _DEV_ENVS:
         logger.error(
-            "hmac_dev_secret_used_in_non_dev",
+            "hmac_secret_missing_in_non_dev",
             env=env,
-            advice="Set PRED17_HMAC_SECRET; the dev fallback is insecure.",
+            advice="Set PRED17_HMAC_SECRET before starting in non-dev environments.",
         )
-    else:
-        logger.warning("hmac_dev_secret_fallback_active")
-    return _HMAC_DEV_SECRET
+        msg = (
+            f"PRED17_HMAC_SECRET must be set when PRED17_ENV={env!r} "
+            "(refusing to use an ephemeral secret outside dev/test/ci)."
+        )
+        raise RuntimeError(msg)
+
+    if _EPHEMERAL_DEV_HMAC_SECRET is None:
+        _EPHEMERAL_DEV_HMAC_SECRET = secrets.token_hex(32)
+        logger.warning("hmac_ephemeral_dev_secret_active", env=env or "dev")
+    return _EPHEMERAL_DEV_HMAC_SECRET
 
 
-def generate_hmac_token(idempotency_key: str) -> str:
-    """Generate an HMAC-SHA256 token for URL signing (AC-08.5).
+def _build_hmac_message(
+    idempotency_key: str,
+    *,
+    thread_id: str = "",
+    decision: str = "",
+) -> str:
+    """Construct the canonical HMAC payload, binding thread_id and decision when supplied."""
+    if thread_id or decision:
+        return f"{thread_id}:{decision}:{idempotency_key}"
+    return idempotency_key
 
-    Creates a basic HMAC-SHA256 signature from the idempotency key
-    and a secret.
+
+def generate_hmac_token(
+    idempotency_key: str,
+    *,
+    thread_id: str = "",
+    decision: str = "",
+) -> str:
+    """Generate an HMAC-SHA256 token for checkpoint URL signing (AC-08.5).
+
+    Binds ``thread_id`` and ``decision`` (e.g., ``"approve"`` vs ``"reject"``)
+    into the signed payload whenever supplied so a reject token can never be
+    replayed against an approve endpoint or another campaign thread.
 
     Args:
-        idempotency_key: The unique key to sign.
+        idempotency_key: The unique checkpoint idempotency key to sign.
+        thread_id: Optional campaign thread identifier to bind.
+        decision: Optional decision verb (``"approve"`` / ``"reject"`` / ``"revise"``).
 
     Returns:
         Hex-encoded HMAC-SHA256 digest.
     """
     secret = _get_hmac_secret()
+    message = _build_hmac_message(idempotency_key, thread_id=thread_id, decision=decision)
     return hmac.new(
-        secret.encode(),
-        idempotency_key.encode(),
+        secret.encode("utf-8"),
+        message.encode("utf-8"),
         hashlib.sha256,
     ).hexdigest()
 
 
-def verify_hmac_token(idempotency_key: str, token: str | None) -> bool:
+def verify_hmac_token(
+    idempotency_key: str,
+    token: str | None,
+    *,
+    thread_id: str = "",
+    decision: str = "",
+) -> bool:
     """Verify an HMAC-SHA256 token for a Human Checkpoint resume payload.
 
-    Implements AC-08.5 tamper-resistance: a resume decision must carry a
-    token that matches the one produced by :func:`generate_hmac_token` for
-    the same idempotency key. Uses ``hmac.compare_digest`` for
-    constant-time comparison (prevents timing attacks).
+    Uses ``hmac.compare_digest`` for constant-time comparison and verifies the
+    bound ``thread_id`` and ``decision`` when supplied.
 
     Args:
         idempotency_key: The idempotency key the token was signed with.
-        token: The token supplied on the resume payload. ``None`` or
-            empty fails verification (missing-token tamper resistance).
+        token: The token supplied on the resume payload. ``None`` or empty
+            fails verification.
+        thread_id: Optional campaign thread identifier bound into the token.
+        decision: Optional decision verb bound into the token.
 
     Returns:
-        ``True`` iff the token is a valid signature of the idempotency
-        key under the current HMAC secret.
-
-    References:
-        - AC-08.5 (TASK-023 M-01 carry-over; verification implemented in
-          TASK-027 now that Command(resume=...) round-trips the checkpoint).
+        ``True`` iff *token* matches the expected HMAC-SHA256 signature.
     """
     if not token:
         return False
-    expected = generate_hmac_token(idempotency_key)
+    expected = generate_hmac_token(
+        idempotency_key,
+        thread_id=thread_id,
+        decision=decision,
+    )
     return hmac.compare_digest(expected, token)
 
 
@@ -487,12 +528,14 @@ class EmailAdapter:
         self._use_starttls = smtp_port != _SMTPS_PORT if use_starttls is None else use_starttls
 
     def _send_smtp_sync(self, msg: EmailMessage) -> None:
-        """Deliver *msg* via implicit TLS (SMTP_SSL on 465) or STARTTLS."""
+        """Deliver *msg* via implicit TLS (SMTP_SSL on 465) or verified STARTTLS."""
+        tls_context = ssl.create_default_context()
         if self._smtp_port == _SMTPS_PORT:
             with smtplib.SMTP_SSL(
                 self._smtp_host,
                 self._smtp_port,
                 timeout=_SMTP_TIMEOUT_S,
+                context=tls_context,
             ) as smtp:
                 if self._smtp_user and self._smtp_password:
                     smtp.login(self._smtp_user, self._smtp_password)
@@ -505,7 +548,7 @@ class EmailAdapter:
             timeout=_SMTP_TIMEOUT_S,
         ) as smtp:
             if self._use_starttls:
-                smtp.starttls()
+                smtp.starttls(context=tls_context)
             if self._smtp_user and self._smtp_password:
                 smtp.login(self._smtp_user, self._smtp_password)
             smtp.send_message(msg)

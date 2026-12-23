@@ -16,6 +16,8 @@ from __future__ import annotations
 import base64
 import io
 from pathlib import Path
+import socket
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -31,6 +33,23 @@ from pred17ator.tools.images.llm_image_gen import LLMImageAdapter, sanitize_svg
 from pred17ator.tools.images.openrouter_image import OpenRouterImageAdapter
 from pred17ator.tools.videos.ffmpeg_video_gen import FFmpegVideoAdapter
 from pred17ator.tools.videos.openrouter_video import OpenRouterVideoAdapter
+
+
+@pytest.fixture(autouse=True)
+def _mock_public_dns_for_media_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Resolve mocked remote CDN hosts to a public IP so offline SSRF DNS checks succeed."""
+
+    def _fake_getaddrinfo(
+        _host: str,
+        port: object,
+        *_args: Any,
+        **_kwargs: Any,
+    ) -> list[tuple[Any, ...]]:
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", int(str(port or 443))))
+        ]
+
+    monkeypatch.setattr("pred17ator.tools._url_safety.socket.getaddrinfo", _fake_getaddrinfo)
 
 
 def _make_png_bytes(width: int = 32, height: int = 18) -> bytes:

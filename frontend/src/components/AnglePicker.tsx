@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ArrowRight, Check, ExternalLink, Loader2, PenLine, TrendingUp } from 'lucide-react';
 import type { ScoutSignal, TopicAlternative } from '../types';
+import { safeExternalUrl } from '../utils/urlSafety';
 
 interface AnglePickerProps {
   demand: string;
@@ -210,23 +211,26 @@ export function AnglePicker({
                         )}
                         {alt.citations && alt.citations.length > 0 && (
                           <ul className="mt-2 space-y-1">
-                            {alt.citations.slice(0, 3).map((cite, cIdx) => (
-                              <li key={cIdx} className="truncate">
-                                {cite.url ? (
-                                  <a
-                                    href={cite.url}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex items-center gap-1 text-[#E8C96D] hover:underline"
-                                  >
-                                    <ExternalLink className="h-3 w-3 shrink-0" />
-                                    <span className="truncate">{cite.title || cite.url}</span>
-                                  </a>
-                                ) : (
-                                  <span>{cite.title || cite.snippet}</span>
-                                )}
-                              </li>
-                            ))}
+                            {alt.citations.slice(0, 3).map((cite, cIdx) => {
+                              const safeHref = safeExternalUrl(cite.url);
+                              return (
+                                <li key={cIdx} className="truncate">
+                                  {safeHref ? (
+                                    <a
+                                      href={safeHref}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 text-[#E8C96D] hover:underline"
+                                    >
+                                      <ExternalLink className="h-3 w-3 shrink-0" />
+                                      <span className="truncate">{cite.title || safeHref}</span>
+                                    </a>
+                                  ) : (
+                                    <span>{cite.title || cite.snippet}</span>
+                                  )}
+                                </li>
+                              );
+                            })}
                           </ul>
                         )}
                       </details>

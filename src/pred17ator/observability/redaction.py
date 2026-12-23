@@ -125,7 +125,13 @@ _RE_PHONE = re.compile(
 
 _RE_API_KEY = re.compile(
     r"(?:"
-    r"sk-[a-zA-Z0-9_-]{6,}"  # OpenAI-style keys
+    r"Bearer\s+[A-Za-z0-9._~+/=-]{20,}"  # HTTP Bearer tokens
+    r"|AIzaSy[A-Za-z0-9_-]{20,}"  # Google / Gemini API keys
+    r"|AAAAAAAA[A-Za-z0-9%_-]{20,}"  # X (Twitter) bearer tokens
+    r"|(?:ghp|gho|github_pat)_[A-Za-z0-9_]{20,}"  # GitHub personal/OAuth tokens
+    r"|AKIA[0-9A-Z]{16}"  # AWS access key IDs
+    r"|(?:sk|pk)-lf-[A-Za-z0-9-]{16,}"  # Langfuse secret & public keys
+    r"|sk-[a-zA-Z0-9_-]{6,}"  # OpenAI / OpenRouter / Anthropic style keys
     r"|key-[a-zA-Z0-9_-]{6,}"  # generic key- prefix
     r"|api-key-[a-zA-Z0-9_-]{4,}"  # api-key- prefix
     r")"

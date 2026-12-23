@@ -2,6 +2,8 @@
 
 import asyncio
 from contextlib import suppress
+import hmac
+import html
 from http import HTTPStatus
 import mimetypes
 from pathlib import Path
@@ -18,7 +20,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
-from fastapi.responses import RedirectResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 import structlog
 
 from pred17ator.tools.publishing.x_oauth import XOAuthError
@@ -86,8 +88,18 @@ _MIME_OVERRIDES: dict[str, str] = {
     ".mp4": "video/mp4",
     ".webm": "video/webm",
 }
+_ALLOWED_MEDIA_EXTENSIONS: frozenset[str] = frozenset(_MIME_OVERRIDES)
 _STREAM_CHUNK_BYTES = 65_536
+_WS_CLOSE_POLICY_VIOLATION = 1008
 _WS_CLOSE_NOT_FOUND = 4404
+_DEFAULT_ALLOWED_WS_ORIGINS: frozenset[str] = frozenset(
+    {
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:8000",
+        "http://127.0.0.1:8000",
+    }
+)
 
 
 def get_manager(request: Request) -> CampaignManager:
@@ -135,7 +147,13 @@ def _raise_http(exc: Exception) -> None:
         raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=str(exc)) from exc
     if isinstance(exc, XOAuthError):
         raise HTTPException(status_code=HTTPStatus.BAD_GATEWAY, detail=str(exc)) from exc
-    raise exc
+    if isinstance(exc, HTTPException):
+        raise exc
+    logger.exception("api_unhandled_exception", error_type=type(exc).__name__)
+    raise HTTPException(
+        status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+        detail="Internal server error. Check server logs for details.",
+    ) from exc
 
 
 def _extract_oauth_callback_params(
@@ -257,9 +275,17 @@ async def x_oauth_callback(
         )
     try:
         await manager.complete_x_oauth_callback(code=code, state=state)
-    except Exception as exc:
+    except XOAuthError as exc:
+        logger.warning("x_oauth_callback_failed", error=str(exc))
         return RedirectResponse(
             url=f"/?x_error={quote(str(exc), safe='')}",
+            status_code=HTTPStatus.FOUND,
+        )
+    except Exception:
+        logger.exception("x_oauth_callback_unexpected_error")
+        safe_msg = quote("X authentication failed unexpectedly. Check server logs.", safe="")
+        return RedirectResponse(
+            url=f"/?x_error={safe_msg}",
             status_code=HTTPStatus.FOUND,
         )
     return RedirectResponse(url="/?x_connected=1", status_code=HTTPStatus.FOUND)
@@ -452,31 +478,160 @@ async def review_campaign(
         raise
 
 
-@api_router.get("/campaigns/{thread_id}/approve", response_model=HmacDecisionResponse)
-async def approve_campaign_hmac(
+def _render_hmac_confirm_page(
+    *,
+    thread_id: str,
+    decision: str,
+    key: str,
+    token: str,
+) -> HTMLResponse:
+    """Render a minimal, escaped, script-free HTML confirmation form submitting POST."""
+    action_label = "Approve Campaign" if decision == "approve" else "Reject Campaign"
+    safe_tid = html.escape(thread_id, quote=True)
+    safe_action_url = html.escape(
+        f"/api/campaigns/{quote(thread_id, safe='')}/{decision}",
+        quote=True,
+    )
+    safe_key = html.escape(key, quote=True)
+    safe_token = html.escape(token, quote=True)
+    body = (
+        "<!doctype html>\n"
+        '<html lang="en">\n'
+        "<head>\n"
+        '  <meta charset="utf-8">\n'
+        f"  <title>Confirm {action_label} — pred17ator</title>\n"
+        "</head>\n"
+        "<body>\n"
+        f"  <h1>Confirm {action_label}</h1>\n"
+        f"  <p>Campaign: <code>{safe_tid}</code></p>\n"
+        "  <p>Click below to submit this review decision. Visiting this page alone "
+        "does not modify campaign state.</p>\n"
+        f'  <form method="post" action="{safe_action_url}">\n'
+        f'    <input type="hidden" name="key" value="{safe_key}">\n'
+        f'    <input type="hidden" name="token" value="{safe_token}">\n'
+        f'    <button type="submit">{action_label}</button>\n'
+        "  </form>\n"
+        "</body>\n"
+        "</html>\n"
+    )
+    return HTMLResponse(
+        content=body,
+        status_code=HTTPStatus.OK,
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+async def _extract_hmac_post_params(
+    request: Request,
+    key: str | None,
+    token: str | None,
+) -> tuple[str, str]:
+    """Read ``key`` and ``token`` from query params or form-encoded POST body."""
+    resolved_key = (key or "").strip()
+    resolved_token = (token or "").strip()
+    if not (resolved_key and resolved_token):
+        content_type = request.headers.get("content-type", "").lower()
+        if "application/x-www-form-urlencoded" in content_type or (
+            "multipart/form-data" in content_type
+        ):
+            form = await request.form()
+            if not resolved_key:
+                raw_k = form.get("key")
+                if isinstance(raw_k, str):
+                    resolved_key = raw_k.strip()
+            if not resolved_token:
+                raw_t = form.get("token")
+                if isinstance(raw_t, str):
+                    resolved_token = raw_t.strip()
+    if not resolved_key or not resolved_token:
+        raise HTTPException(
+            status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
+            detail="Both 'key' and 'token' are required",
+        )
+    return resolved_key, resolved_token
+
+
+@api_router.get("/campaigns/{thread_id}/approve", response_class=HTMLResponse)
+async def approve_campaign_hmac_confirm(
     thread_id: str,
     key: KeyQuery,
     token: TokenQuery,
     manager: ManagerDep,
-) -> HmacDecisionResponse:
-    """Verify an HMAC approval link and resume the campaign's human checkpoint."""
+) -> HTMLResponse:
+    """Validate an HMAC approval link and render a POST confirmation form (no GET mutation)."""
     try:
-        return await manager.handle_hmac_decision(thread_id, "approve", key, token)
+        await manager.verify_hmac_link(thread_id, "approve", key, token)
+    except Exception as exc:
+        _raise_http(exc)
+        raise
+    return _render_hmac_confirm_page(
+        thread_id=thread_id,
+        decision="approve",
+        key=key,
+        token=token,
+    )
+
+
+@api_router.post("/campaigns/{thread_id}/approve", response_model=HmacDecisionResponse)
+async def approve_campaign_hmac(
+    thread_id: str,
+    request: Request,
+    manager: ManagerDep,
+    key: Annotated[str | None, Query(min_length=1)] = None,
+    token: Annotated[str | None, Query(min_length=1)] = None,
+) -> HmacDecisionResponse:
+    """Verify an HMAC approval token and resume the campaign's human checkpoint."""
+    resolved_key, resolved_token = await _extract_hmac_post_params(request, key, token)
+    try:
+        return await manager.handle_hmac_decision(
+            thread_id,
+            "approve",
+            resolved_key,
+            resolved_token,
+        )
     except Exception as exc:
         _raise_http(exc)
         raise
 
 
-@api_router.get("/campaigns/{thread_id}/reject", response_model=HmacDecisionResponse)
-async def reject_campaign_hmac(
+@api_router.get("/campaigns/{thread_id}/reject", response_class=HTMLResponse)
+async def reject_campaign_hmac_confirm(
     thread_id: str,
     key: KeyQuery,
     token: TokenQuery,
     manager: ManagerDep,
-) -> HmacDecisionResponse:
-    """Verify an HMAC rejection link and resume the campaign's human checkpoint."""
+) -> HTMLResponse:
+    """Validate an HMAC rejection link and render a POST confirmation form (no GET mutation)."""
     try:
-        return await manager.handle_hmac_decision(thread_id, "reject", key, token)
+        await manager.verify_hmac_link(thread_id, "reject", key, token)
+    except Exception as exc:
+        _raise_http(exc)
+        raise
+    return _render_hmac_confirm_page(
+        thread_id=thread_id,
+        decision="reject",
+        key=key,
+        token=token,
+    )
+
+
+@api_router.post("/campaigns/{thread_id}/reject", response_model=HmacDecisionResponse)
+async def reject_campaign_hmac(
+    thread_id: str,
+    request: Request,
+    manager: ManagerDep,
+    key: Annotated[str | None, Query(min_length=1)] = None,
+    token: Annotated[str | None, Query(min_length=1)] = None,
+) -> HmacDecisionResponse:
+    """Verify an HMAC rejection token and resume the campaign's human checkpoint."""
+    resolved_key, resolved_token = await _extract_hmac_post_params(request, key, token)
+    try:
+        return await manager.handle_hmac_decision(
+            thread_id,
+            "reject",
+            resolved_key,
+            resolved_token,
+        )
     except Exception as exc:
         _raise_http(exc)
         raise
@@ -535,6 +690,12 @@ def _resolve_safe_media_path(drafts_dir: Path, kind: str, filename: str) -> Path
         raise HTTPException(
             status_code=HTTPStatus.BAD_REQUEST,
             detail="Invalid media filename",
+        )
+
+    if Path(filename).suffix.lower() not in _ALLOWED_MEDIA_EXTENSIONS:
+        raise HTTPException(
+            status_code=HTTPStatus.BAD_REQUEST,
+            detail="Unsupported media file extension",
         )
 
     allowed_root = (drafts_dir / subdir).resolve()
@@ -614,7 +775,7 @@ def serve_media(
 
     base_headers: dict[str, str] = {
         "Accept-Ranges": "bytes",
-        "Cache-Control": "public, max-age=300",
+        "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
     }
     if mime_type == "image/svg+xml":
@@ -665,9 +826,71 @@ def serve_media(
 # ---------------------------------------------------------------------------
 
 
+def is_origin_allowed(
+    origin: str,
+    *,
+    host: str,
+    scheme: str,
+    allowed_origins: frozenset[str],
+) -> bool:
+    """Return True iff *origin* is in *allowed_origins* or strictly same-origin with *host*."""
+    norm_origin = origin.rstrip("/").lower()
+    if norm_origin in allowed_origins:
+        return True
+    clean_host = host.strip().lower()
+    if not clean_host:
+        return False
+    http_scheme = "https" if scheme.lower() in {"https", "wss"} else "http"
+    return norm_origin == f"{http_scheme}://{clean_host}"
+
+
+def _extract_ws_bearer_token(websocket: WebSocket) -> str:
+    """Extract an API bearer token from WebSocket query string or Authorization header."""
+    query_token = (websocket.query_params.get("token") or "").strip()
+    if query_token:
+        return query_token
+    auth = (websocket.headers.get("authorization") or "").strip()
+    if len(auth) > 7 and auth[:7].lower() == "bearer ":  # noqa: PLR2004
+        return auth[7:].strip()
+    return ""
+
+
+async def _authorize_ws_handshake(websocket: WebSocket, thread_id: str) -> bool:
+    """Validate WebSocket Origin (CSWSH) and optional API token before accepting."""
+    origin = (websocket.headers.get("origin") or "").strip()
+    allowed_origins: frozenset[str] = getattr(
+        websocket.app.state,
+        "cors_origins",
+        _DEFAULT_ALLOWED_WS_ORIGINS,
+    )
+    ws_host = (websocket.headers.get("host") or "").strip()
+    ws_scheme = str(websocket.scope.get("scheme", "ws"))
+    if origin and not is_origin_allowed(
+        origin,
+        host=ws_host,
+        scheme=ws_scheme,
+        allowed_origins=allowed_origins,
+    ):
+        logger.warning("ws_origin_rejected", origin=origin, thread_id=thread_id)
+        await websocket.close(code=_WS_CLOSE_POLICY_VIOLATION, reason="Origin not allowed")
+        return False
+
+    expected_token = str(getattr(websocket.app.state, "studio_api_token", "") or "").strip()
+    if expected_token:
+        supplied_token = _extract_ws_bearer_token(websocket)
+        if not supplied_token or not hmac.compare_digest(supplied_token, expected_token):
+            logger.warning("ws_auth_rejected", thread_id=thread_id)
+            await websocket.close(code=_WS_CLOSE_POLICY_VIOLATION, reason="Unauthorized")
+            return False
+    return True
+
+
 @api_router.websocket("/campaigns/{thread_id}/stream")
 async def stream_campaign(websocket: WebSocket, thread_id: str) -> None:
     """Stream live JSON pipeline events (``node_start``, ``interrupt``, ``done``, etc.)."""
+    if not await _authorize_ws_handshake(websocket, thread_id):
+        return
+
     await websocket.accept()
     manager: CampaignManager = websocket.app.state.campaign_manager
 

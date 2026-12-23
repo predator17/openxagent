@@ -1,0 +1,114 @@
+name: Bug Report
+description: Report a reproducible defect in pred17ator (Studio, CLI, pipeline, or publishing).
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        **Security vulnerabilities:** Do **not** file a public bug report. Use
+        [GitHub Security Advisories](https://github.com/predator17/pred17ator/security/advisories/new)
+        (see `SECURITY.md`). Please redact all API keys, OAuth tokens, and personal data before submitting.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: Clear, concise summary of what went wrong.
+      placeholder: e.g., Regenerating an image in Storyboard fails with HTTP 502 when Direct Gemini is selected.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      description: Minimal steps to reproduce the issue reliably.
+      placeholder: |
+        1. Start Studio with `uv run pred17ator serve`
+        2. ...
+        3. Observe error ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: Expected vs. Actual Behavior
+      description: Describe what you expected to happen and what actually happened.
+      placeholder: |
+        **Expected:** ...
+        **Actual:** ...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Linux
+        - macOS
+        - Windows (WSL2)
+        - Windows (Native)
+        - Container / Docker
+    validations:
+      required: true
+
+  - type: input
+    id: runtime
+    attributes:
+      label: Python & uv Version
+      description: Output of `python --version && uv --version` (plus `node --version` if frontend-related).
+      placeholder: Python 3.14.11, uv 0.14.0, Node 22.x
+    validations:
+      required: true
+
+  - type: dropdown
+    id: provider
+    attributes:
+      label: Active LLM / Media Provider
+      options:
+        - OpenRouter
+        - Direct Google Gemini API
+        - Both (OpenRouter + Direct Gemini)
+        - Offline / Stubs / Tests
+    validations:
+      required: true
+
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Affected Surface
+      options:
+        - Hybrid X Studio (Web UI)
+        - CLI (`pred17ator`)
+        - REST / WebSocket API
+        - LangGraph Pipeline / Agents
+        - X OAuth / Publishing
+        - Packaging / Install
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs, Tracebacks & Screenshots
+      description: >-
+        Paste relevant structured logs, browser console errors, or drag-and-drop screenshots.
+        **Double-check that all API keys, bearer tokens, OAuth codes, and private paths are redacted.**
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Pre-Submission Checklist
+      options:
+        - label: I have redacted all API keys, OAuth tokens, secrets, and PII from logs/screenshots.
+          required: true
+        - label: I confirmed this is not a security vulnerability (security issues belong in GitHub Security Advisories).
+          required: true
+        - label: I searched existing open and closed issues to avoid duplicates.
+          required: true

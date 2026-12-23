@@ -226,7 +226,12 @@ def _make_review_nodes(thread_id: str, safety_passes: bool) -> tuple[Any, Any, A
         sentiment = getattr(feedback, "sentiment", "reject") if feedback is not None else "approve"
 
         if approved:
-            if not verify_hmac_token(ikey, hmac_token):
+            if not verify_hmac_token(
+                ikey,
+                hmac_token,
+                thread_id=thread_id,
+                decision="approve",
+            ):
                 return {"human_approved": False, "revision_requested": False}
             return {"human_approved": True, "revision_requested": False}
         if sentiment == "revise":
@@ -814,10 +819,10 @@ def test_media_regen_revise_approve_and_publish_lifecycle(tmp_path: Any) -> None
 
 
 def test_hmac_approve_and_reject_callbacks(tmp_path: Any) -> None:
-    """Verify GET /approve and /reject enforce HMAC signatures & idempotency keys."""
+    """Verify GET confirm page + POST /approve and /reject enforce bound HMAC signatures."""
     app = create_app(manager=_make_manager(tmp_path))
     with TestClient(app) as client:
-        # Campaign 1: test tamper rejection + valid approve
+        # Campaign 1: test tamper rejection, GET confirm (no mutation), & valid POST approve
         c1 = client.post(
             "/api/campaigns",
             json={"demand": "HMAC approve test", "pause_for_topic": False},
@@ -825,37 +830,70 @@ def test_hmac_approve_and_reject_callbacks(tmp_path: Any) -> None:
         d1 = _wait_for_status(client, c1, {"awaiting_review"})
         ikey1 = d1["interrupt"]["idempotency_key"]
 
-        # Tampered token -> 403
-        bad = client.get(f"/api/campaigns/{c1}/approve", params={"key": ikey1, "token": "forged"})
-        assert bad.status_code == 403
+        # Tampered token -> 403 on both GET confirm and POST execute
+        bad_get = client.get(
+            f"/api/campaigns/{c1}/approve", params={"key": ikey1, "token": "forged"}
+        )
+        assert bad_get.status_code == 403
+        bad_post = client.post(
+            f"/api/campaigns/{c1}/approve", params={"key": ikey1, "token": "forged"}
+        )
+        assert bad_post.status_code == 403
 
         # Wrong key signed with valid HMAC -> 403 (key mismatch)
         wrong_key = "other:human:0"
-        wrong_tok = generate_hmac_token(wrong_key)
-        mismatch = client.get(
+        wrong_tok = generate_hmac_token(wrong_key, thread_id=c1, decision="approve")
+        mismatch = client.post(
             f"/api/campaigns/{c1}/approve",
             params={"key": wrong_key, "token": wrong_tok},
         )
         assert mismatch.status_code == 403
 
-        # Valid key + valid HMAC -> 200 approved
-        valid_tok = generate_hmac_token(ikey1)
-        ok = client.get(f"/api/campaigns/{c1}/approve", params={"key": ikey1, "token": valid_tok})
+        # Cross-decision replay: reject token MUST fail on /approve
+        reject_tok_for_c1 = generate_hmac_token(ikey1, thread_id=c1, decision="reject")
+        replay_bad = client.post(
+            f"/api/campaigns/{c1}/approve",
+            params={"key": ikey1, "token": reject_tok_for_c1},
+        )
+        assert replay_bad.status_code == 403
+
+        # Valid key + valid bound HMAC on GET renders safe confirmation HTML without mutating!
+        valid_tok = generate_hmac_token(ikey1, thread_id=c1, decision="approve")
+        confirm = client.get(
+            f"/api/campaigns/{c1}/approve", params={"key": ikey1, "token": valid_tok}
+        )
+        assert confirm.status_code == 200
+        assert "text/html" in confirm.headers["content-type"]
+        assert '<form method="post"' in confirm.text
+        assert "<script" not in confirm.text.lower()
+        assert client.get(f"/api/campaigns/{c1}").json()["status"] == "awaiting_review"
+
+        # Submitting POST (form-encoded body) approves campaign
+        ok = client.post(
+            f"/api/campaigns/{c1}/approve",
+            data={"key": ikey1, "token": valid_tok},
+        )
         assert ok.status_code == 200
         assert ok.json()["decision"] == "approve"
         assert ok.json()["status"] == "approved"
         assert client.get(f"/api/campaigns/{c1}").json()["human_approved"] is True
 
-        # Campaign 2: valid HMAC reject
+        # Campaign 2: valid bound HMAC reject via POST query params
         c2 = client.post(
             "/api/campaigns",
             json={"demand": "HMAC reject test", "pause_for_topic": False},
         ).json()["thread_id"]
         d2 = _wait_for_status(client, c2, {"awaiting_review"})
         ikey2 = d2["interrupt"]["idempotency_key"]
-        tok2 = generate_hmac_token(ikey2)
+        tok2 = generate_hmac_token(ikey2, thread_id=c2, decision="reject")
 
-        rej = client.get(f"/api/campaigns/{c2}/reject", params={"key": ikey2, "token": tok2})
+        rej_confirm = client.get(
+            f"/api/campaigns/{c2}/reject", params={"key": ikey2, "token": tok2}
+        )
+        assert rej_confirm.status_code == 200
+        assert client.get(f"/api/campaigns/{c2}").json()["status"] == "awaiting_review"
+
+        rej = client.post(f"/api/campaigns/{c2}/reject", params={"key": ikey2, "token": tok2})
         assert rej.status_code == 200
         assert rej.json()["decision"] == "reject"
         assert rej.json()["status"] == "failed"
@@ -2783,9 +2821,9 @@ def test_capped_campaign_approve_runs_on_demand_safety_and_unlocks_publish(
             flags=[],
         )
 
-    def tracking_hmac(key: str) -> str:
+    def tracking_hmac(key: str, *, thread_id: str = "", decision: str = "") -> str:
         hmac_keys.append(key)
-        return generate_hmac_token(key)
+        return generate_hmac_token(key, thread_id=thread_id, decision=decision)
 
     mgr = _make_manager(
         tmp_path,
@@ -3233,8 +3271,25 @@ def test_p0_2_hmac_deep_links_signed_and_gated(tmp_path: Any) -> None:
     assert approve_qs["key"] == [idem_key]
     assert reject_qs["key"] == [idem_key]
     assert len(approve_qs.get("token", [""])[0]) >= 32
-    assert approve_qs["token"] == reject_qs["token"]
-    assert verify_hmac_token(idem_key, approve_qs["token"][0]) is True
+    assert approve_qs["token"] != reject_qs["token"]
+    assert (
+        verify_hmac_token(
+            idem_key,
+            approve_qs["token"][0],
+            thread_id="camp_hmac_signed",
+            decision="approve",
+        )
+        is True
+    )
+    assert (
+        verify_hmac_token(
+            idem_key,
+            reject_qs["token"][0],
+            thread_id="camp_hmac_signed",
+            decision="approve",
+        )
+        is False
+    )
 
     mgr = _make_manager(tmp_path)
     with TestClient(create_app(manager=mgr)) as client:
@@ -3261,15 +3316,23 @@ def test_p0_2_hmac_deep_links_signed_and_gated(tmp_path: Any) -> None:
 
         # Tampered token rejected with 403
         assert (
-            client.get(
+            client.post(
                 f"/api/campaigns/{tid}/approve",
                 params={"key": live_key, "token": "tampered-token"},
             ).status_code
             == 403
         )
 
-        # Valid signed token approves campaign (200)
-        ok_resp = client.get(
+        # GET confirmation page succeeds without mutating campaign
+        confirm_resp = client.get(
+            f"/api/campaigns/{tid}/approve",
+            params={"key": live_key, "token": signed_token},
+        )
+        assert confirm_resp.status_code == 200
+        assert client.get(f"/api/campaigns/{tid}").json()["status"] == "awaiting_review"
+
+        # Valid signed token on POST approves campaign (200)
+        ok_resp = client.post(
             f"/api/campaigns/{tid}/approve",
             params={"key": live_key, "token": signed_token},
         )
@@ -3287,8 +3350,8 @@ def test_p0_2_hmac_deep_links_signed_and_gated(tmp_path: Any) -> None:
                 safety=SafetyDetail(passed=True, risk_score=0.01, recommended_action="approve"),
             )
             k = f"{bad_tid}:human:1"
-            t = generate_hmac_token(k)
-            resp = client.get(
+            t = generate_hmac_token(k, thread_id=bad_tid, decision="approve")
+            resp = client.post(
                 f"/api/campaigns/{bad_tid}/approve",
                 params={"key": k, "token": t},
             )
@@ -3311,8 +3374,8 @@ def test_p0_2_hmac_deep_links_signed_and_gated(tmp_path: Any) -> None:
                 safety=safety_obj,
             )
             k = f"{unsafe_tid}:human:1"
-            t = generate_hmac_token(k)
-            resp = client.get(
+            t = generate_hmac_token(k, thread_id=unsafe_tid, decision="approve")
+            resp = client.post(
                 f"/api/campaigns/{unsafe_tid}/approve",
                 params={"key": k, "token": t},
             )

@@ -24,6 +24,7 @@ import type {
   XSaveCredentialsRequest,
   XVerifyResponse,
 } from '../types';
+import { safeExternalUrl } from '../utils/urlSafety';
 
 type XAuthTab = 'oauth1' | 'oauth2';
 
@@ -282,10 +283,11 @@ export function XConnectModal({
         include_media_scope: includeMediaScope,
         auth_host: authHost,
       });
-      if (resp.authorize_url) {
-        window.location.assign(resp.authorize_url);
+      const safeAuthorizeUrl = safeExternalUrl(resp.authorize_url);
+      if (safeAuthorizeUrl) {
+        window.location.assign(safeAuthorizeUrl);
       } else {
-        setActionError('Backend did not return an X authorization URL.');
+        setActionError('Backend returned an invalid or unsafe X authorization URL.');
         setStartingOAuth(false);
       }
     } catch (err) {

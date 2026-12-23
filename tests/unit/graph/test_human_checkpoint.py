@@ -143,7 +143,7 @@ def _valid_token(state: GraphState | None = None) -> str:
     ic = s.get("iteration_count", {})
     iteration = sum(v for v in ic.values()) if ic else 0
     key = make_idempotency_key(raw_demand, "human", iteration)
-    return generate_hmac_token(key)
+    return generate_hmac_token(key, thread_id=raw_demand, decision="approve")
 
 
 def _mock_registry(ok: bool = True) -> MagicMock:
@@ -552,6 +552,7 @@ class TestCriticTargetScale:
         idem_key = "camp-hmac-99:human:0"
         payload = _build_payload(state, "# Launch thread", "sha256:def", idem_key, "x")
 
+        tokens_by_action: dict[str, str] = {}
         for url, expected_action in (
             (payload.approve_url, "approve"),
             (payload.reject_url, "reject"),
@@ -561,7 +562,28 @@ class TestCriticTargetScale:
             qs = parse_qs(parsed.query)
             assert qs["key"] == [idem_key]
             assert "token" in qs and len(qs["token"][0]) >= 16
-            assert verify_hmac_token(idem_key, qs["token"][0]) is True
+            tok = qs["token"][0]
+            tokens_by_action[expected_action] = tok
+            assert (
+                verify_hmac_token(
+                    idem_key,
+                    tok,
+                    thread_id="camp-hmac-99",
+                    decision=expected_action,
+                )
+                is True
+            )
+        # Decision-bound tokens are distinct so reject can never replay on approve
+        assert tokens_by_action["approve"] != tokens_by_action["reject"]
+        assert (
+            verify_hmac_token(
+                idem_key,
+                tokens_by_action["reject"],
+                thread_id="camp-hmac-99",
+                decision="approve",
+            )
+            is False
+        )
 
 
 class TestHumanCheckpointHmacVerification:
@@ -593,7 +615,11 @@ class TestHumanCheckpointHmacVerification:
 
         raw_demand = state.get("user_demand", "unknown") or "unknown"
         expected_key = make_idempotency_key(raw_demand[:50], "human", 0)
-        token = generate_hmac_token(expected_key)
+        token = generate_hmac_token(
+            expected_key,
+            thread_id=raw_demand[:50],
+            decision="approve",
+        )
 
         with patch(
             "pred17ator.graph.interrupts.interrupt",

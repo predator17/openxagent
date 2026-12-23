@@ -587,7 +587,6 @@ export default function App() {
     if (initialCampaign) {
       void loadCampaign(initialCampaign, true);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Refresh X connection status whenever XConnectModal opens

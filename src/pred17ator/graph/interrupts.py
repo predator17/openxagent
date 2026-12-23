@@ -68,7 +68,7 @@ def _get_base_url() -> str:
     try:
         return get_settings().base_url
     except Exception:
-        return "http://localhost:8000"
+        return "http://127.0.0.1:8000"
 
 
 def _resolve_thread_id(state: GraphState) -> str:
@@ -101,7 +101,16 @@ def _build_payload(
     ic = state.get("iteration_count", {})
     base_url = _get_base_url().rstrip("/")
     thread_id = _resolve_thread_id(state)
-    hmac_token = generate_hmac_token(idempotency_key)
+    approve_token = generate_hmac_token(
+        idempotency_key,
+        thread_id=thread_id,
+        decision="approve",
+    )
+    reject_token = generate_hmac_token(
+        idempotency_key,
+        thread_id=thread_id,
+        decision="reject",
+    )
     return NotificationPayload(
         thread_id=thread_id,
         draft_summary=draft_text[:200],
@@ -112,10 +121,12 @@ def _build_payload(
         iteration_count=str(ic) if ic else "{}",
         escalation_tier=0,
         approve_url=(
-            f"{base_url}/api/campaigns/{thread_id}/approve?key={idempotency_key}&token={hmac_token}"
+            f"{base_url}/api/campaigns/{thread_id}/approve"
+            f"?key={idempotency_key}&token={approve_token}"
         ),
         reject_url=(
-            f"{base_url}/api/campaigns/{thread_id}/reject?key={idempotency_key}&token={hmac_token}"
+            f"{base_url}/api/campaigns/{thread_id}/reject"
+            f"?key={idempotency_key}&token={reject_token}"
         ),
         feedback_url=f"{base_url}/?campaign={thread_id}",
         draft_hash=draft_hash,
@@ -304,8 +315,8 @@ async def human_checkpoint(  # noqa: PLR0912
     draft_hash = _compute_draft_hash(draft_text) if draft_text else ""
     last_hash = state.get("last_notified_draft_hash")
 
+    thread_id = _resolve_thread_id(state)
     if idempotency_key is None:
-        thread_id = _resolve_thread_id(state)
         ic = state.get("iteration_count", {})
         iteration = sum(v for v in ic.values()) if ic else 0
         idempotency_key = make_idempotency_key(thread_id, "human", iteration)
@@ -339,8 +350,13 @@ async def human_checkpoint(  # noqa: PLR0912
         msg = f"Unexpected human_checkpoint resume payload: {type(raw_decision).__name__}"
         raise TypeError(msg)
 
-    # AC-08.5 tamper-resistance: approval requires valid HMAC token.
-    if decision.approved and not verify_hmac_token(idempotency_key, decision.hmac_token):
+    # AC-08.5 tamper-resistance: approval requires valid decision+thread bound HMAC token.
+    if decision.approved and not verify_hmac_token(
+        idempotency_key,
+        decision.hmac_token,
+        thread_id=thread_id,
+        decision="approve",
+    ):
         logger.warning(
             "human_checkpoint_hmac_verification_failed",
             idempotency_key=idempotency_key,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import io
+import socket
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -19,6 +20,23 @@ from pred17ator.tools.videos.openrouter_video import OpenRouterVideoAdapter
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+@pytest.fixture(autouse=True)
+def _mock_public_dns_for_activity_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Resolve mocked CDN hosts to a public IP for offline media download tests."""
+
+    def _fake_getaddrinfo(
+        _host: str,
+        port: object,
+        *_args: Any,
+        **_kwargs: Any,
+    ) -> list[tuple[Any, ...]]:
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", int(str(port or 443))))
+        ]
+
+    monkeypatch.setattr("pred17ator.tools._url_safety.socket.getaddrinfo", _fake_getaddrinfo)
 
 
 def _png_bytes(width: int = 32, height: int = 18) -> bytes:

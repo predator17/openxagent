@@ -15,7 +15,9 @@ import re
 import time
 from typing import TYPE_CHECKING, ClassVar
 from uuid import uuid4
+import xml.etree.ElementTree as StdET  # nosec B405
 
+import defusedxml.ElementTree as DefusedET
 import structlog
 
 from pred17ator.models.base import CostBreakdown
@@ -30,24 +32,148 @@ logger = structlog.get_logger(__name__)
 
 _IMAGE_DIR = Path("data/drafts/images")
 _DEFAULT_SVG_MODEL = "google/gemini-4-neon"
+_EMPTY_SAFE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" />'
 
-# XSS / active-content sanitization regexes for LLM-generated SVG.
-_SCRIPT_TAG_RE = re.compile(r"<script\b[^>]*>[\s\S]*?</script>", re.IGNORECASE)
-_SCRIPT_SELF_RE = re.compile(r"<script\b[^>]*/?>", re.IGNORECASE)
-_FOREIGN_OBJ_RE = re.compile(r"<foreignObject\b[^>]*>[\s\S]*?</foreignObject>", re.IGNORECASE)
-_FOREIGN_SELF_RE = re.compile(r"<foreignObject\b[^>]*/?>", re.IGNORECASE)
-_EVENT_HANDLER_RE = re.compile(r"""\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.IGNORECASE)
-_JS_URI_RE = re.compile(r"""javascript\s*:""", re.IGNORECASE)
+_SVG_NS = "http://www.w3.org/2000/svg"
+_XLINK_NS = "http://www.w3.org/1999/xlink"
+
+StdET.register_namespace("", _SVG_NS)
+StdET.register_namespace("xlink", _XLINK_NS)
+
+# Strictly allowlisted static SVG element local names (lowercase).
+# Excludes <script>, <foreignObject>, <iframe>, <animate*>, <set>, <style>, <object>, <embed>.
+_ALLOWED_SVG_TAGS: frozenset[str] = frozenset(
+    {
+        "svg",
+        "g",
+        "defs",
+        "title",
+        "desc",
+        "path",
+        "rect",
+        "circle",
+        "ellipse",
+        "line",
+        "polyline",
+        "polygon",
+        "text",
+        "tspan",
+        "lineargradient",
+        "radialgradient",
+        "stop",
+        "clippath",
+        "mask",
+        "pattern",
+        "symbol",
+        "filter",
+        "fegaussianblur",
+        "feoffset",
+        "feblend",
+        "fecolormatrix",
+        "fedropshadow",
+        "femerge",
+        "femergenode",
+        "feflood",
+        "fecomposite",
+        "use",
+        "a",
+    }
+)
+_FRAGMENT_REF_RE = re.compile(r"^#[A-Za-z_][A-Za-z0-9_.:-]*$")
+_DANGEROUS_URI_SCHEMES: tuple[str, ...] = ("javascript:", "vbscript:", "data:")
+_DANGEROUS_STYLE_RE = re.compile(
+    r"(?:url\s*\(|expression\s*\(|@import|javascript\s*:|vbscript\s*:)",
+    re.IGNORECASE,
+)
+
+
+def _xml_local_name(name: str) -> str:
+    """Return the lowercase local name of an XML tag or attribute, stripping ``{ns}``."""
+    if "}" in name:
+        return name.rsplit("}", 1)[-1].lower()
+    return name.lower()
+
+
+def _is_safe_href(tag_local: str, raw_value: str) -> bool:
+    """Validate ``href`` / ``xlink:href`` attributes on SVG elements."""
+    compact = "".join(ch for ch in raw_value if not ch.isspace() and ord(ch) >= 32)  # noqa: PLR2004
+    lowered = compact.lower()
+    if not lowered:
+        return False
+    if lowered.startswith(_DANGEROUS_URI_SCHEMES):
+        return False
+    if tag_local == "use":
+        # Block external <use> references (SSRF / external SVG sprite injection).
+        return bool(_FRAGMENT_REF_RE.match(compact))
+    # On <a> and gradients/patterns/etc., allow only local #fragments or explicit https:// URLs.
+    return bool(_FRAGMENT_REF_RE.match(compact)) or lowered.startswith("https://")
+
+
+def _sanitize_svg_element(elem: StdET.Element) -> StdET.Element | None:
+    """Recursively rebuild *elem* keeping only allowlisted tags and safe attributes."""
+    tag_local = _xml_local_name(elem.tag)
+    if tag_local not in _ALLOWED_SVG_TAGS:
+        return None
+
+    clean_attrib: dict[str, str] = {}
+    has_use_href = False
+    use_href_invalid = False
+    for attr_name, attr_val in elem.attrib.items():
+        attr_local = _xml_local_name(attr_name)
+        if attr_local.startswith("on"):
+            continue
+        if attr_local in {"href", "src"}:
+            if tag_local == "use":
+                has_use_href = True
+            if not _is_safe_href(tag_local, attr_val):
+                if tag_local == "use":
+                    use_href_invalid = True
+                continue
+        elif (attr_local == "style" and _DANGEROUS_STYLE_RE.search(attr_val)) or any(
+            scheme in "".join(attr_val.split()).lower() for scheme in _DANGEROUS_URI_SCHEMES
+        ):
+            continue
+        clean_attrib[attr_name] = attr_val
+
+    # Drop <use> elements that attempted to load an external/unsafe resource.
+    if tag_local == "use" and has_use_href and use_href_invalid:
+        return None
+
+    rebuilt = StdET.Element(elem.tag, clean_attrib)
+    rebuilt.text = elem.text
+    rebuilt.tail = elem.tail
+    for child in elem:
+        safe_child = _sanitize_svg_element(child)
+        if safe_child is not None:
+            rebuilt.append(safe_child)
+    return rebuilt
 
 
 def sanitize_svg(svg: str) -> str:
-    """Strip active script content, event handlers, and foreignObject from SVG."""
-    cleaned = _SCRIPT_TAG_RE.sub("", svg)
-    cleaned = _SCRIPT_SELF_RE.sub("", cleaned)
-    cleaned = _FOREIGN_OBJ_RE.sub("", cleaned)
-    cleaned = _FOREIGN_SELF_RE.sub("", cleaned)
-    cleaned = _EVENT_HANDLER_RE.sub("", cleaned)
-    return _JS_URI_RE.sub("", cleaned)
+    """Parse and sanitize SVG using ``defusedxml`` and a strict element/attribute allowlist.
+
+    Strips ``<script>``, ``<foreignObject>``, ``<iframe>``, ``<animate*>``,
+    ``<set>``, ``<style>``, all ``on*`` event handlers, ``javascript:`` /
+    ``data:`` URIs, external ``<use>`` references, and XXE/entity-expansion
+    payloads. Returns a safe empty SVG if the input cannot be parsed cleanly.
+    """
+    raw = svg.strip()
+    if not raw:
+        return _EMPTY_SAFE_SVG
+    try:
+        root = DefusedET.fromstring(raw)
+    except Exception:
+        logger.warning("svg_xml_parse_failed_returning_empty_safe_svg")
+        return _EMPTY_SAFE_SVG
+
+    if _xml_local_name(root.tag) != "svg":
+        logger.warning("svg_root_tag_rejected", tag=root.tag)
+        return _EMPTY_SAFE_SVG
+
+    safe_root = _sanitize_svg_element(root)
+    if safe_root is None:
+        return _EMPTY_SAFE_SVG
+    return str(StdET.tostring(safe_root, encoding="unicode"))
 
 
 class LLMImageAdapter:

@@ -8,11 +8,11 @@ unavailable. Unified on ``google/gemini-4-neon``.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from typing import Any
 
 import structlog
 
+from pred17ator._paths import resolve_config_dir, resolve_prompts_dir
 from pred17ator.agents.base import DEFAULT_REASONING_MODEL
 from pred17ator.graph.state import DEFAULT_ITERATION_COUNT, GraphState
 
@@ -76,10 +76,9 @@ def _render_fallback_prompt(
     try:
         from pred17ator.llm.prompts import PromptLoader
 
-        repo = Path(__file__).resolve().parents[3]
         loader = PromptLoader(
-            root=repo / "prompts" / "v1.0",
-            lockfile=repo / "config" / "prompts.lock.yaml",
+            root=resolve_prompts_dir("v1.0"),
+            lockfile=resolve_config_dir() / "prompts.lock.yaml",
         )
         rendered = loader.render(
             "P-03.supervisor.route",

@@ -19,7 +19,6 @@ References:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import structlog
@@ -27,6 +26,7 @@ import yaml
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from pathlib import Path
 
     from pred17ator.models.critic import CriticOutput
     from pred17ator.models.routing import RoutingDecision
@@ -121,15 +121,12 @@ def apply_cycle_policy(path: Path | None = None) -> None:
     global _DELTA_CRITIC_THRESHOLD  # noqa: PLW0603
 
     if path is None:
-        path = Path(__file__).resolve()
-        for _ in range(10):
-            candidate = path / "config" / "cycle-policy-v1.0.yaml"
-            if candidate.exists():
-                path = candidate
-                break
-            path = path.parent
-        else:
+        from pred17ator._paths import resolve_config_dir  # noqa: PLC0415
+
+        candidate = resolve_config_dir() / "cycle-policy-v1.0.yaml"
+        if not candidate.exists():
             return
+        path = candidate
 
     result = load_cycle_policy(path)
     if result is None:

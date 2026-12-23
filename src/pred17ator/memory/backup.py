@@ -54,6 +54,8 @@ class _BackupStore(Protocol):
 _EXPORT_VERSION = 1
 _FEEDBACK_FIELD = "user_feedback_history"
 _SCHEMA_PATH = Path(__file__).with_name("memory_export.schema.json")
+_MAX_RESTORE_BYTES = 50 * 1024 * 1024  # 50 MiB decompression cap
+_SNAPSHOT_DATA_ENTRY = "data.json"
 
 
 # ---------------------------------------------------------------------------
@@ -241,32 +243,75 @@ def restore_snapshot(
 ) -> None:
     """Restore Chroma data from a tar.gz snapshot.
 
+    Security hardening:
+        * Accepts ONLY a regular file member named exactly ``"data.json"``
+          (rejecting symlinks, directories, traversal paths, and unexpected
+          entries).
+        * Enforces a strict 50 MiB cap on both tar header size and actual
+          decompressed bytes read to block gzip/tar decompression bombs.
+        * Validates the parsed JSON payload against ``memory_export.schema.json``
+          via :func:`_validate_export` before mutating *store*.
+
     Raises:
-        tarfile.TarError: If the backup is corrupt.
+        tarfile.TarError: If the backup archive is corrupt.
+        ValueError: If ``data.json`` is missing, not a regular file, exceeds
+            the 50 MiB safety limit, or is malformed JSON.
+        jsonschema.ValidationError: If the payload fails schema validation.
         OSError: If the file cannot be read.
     """
+    restored = False
     with tarfile.open(backup_path, "r:gz") as tar:
         for member in tar.getmembers():
-            if member.name.endswith(".json"):
-                f = tar.extractfile(member)
-                if f is None:
-                    continue
-                data = json.loads(f.read().decode("utf-8"))
-                all_docs = [
-                    {
-                        "collection_name": coll.get("name", ""),
-                        "field": coll.get("field", ""),
-                        "schema_version": coll.get(
-                            "schema_version",
-                            1,
-                        ),
-                        **doc,
-                    }
-                    for coll in data.get("collections", [])
-                    for doc in coll.get("documents", [])
-                ]
-                store.load_collections(all_docs)
-                break
+            if member.name != _SNAPSHOT_DATA_ENTRY:
+                continue
+            if not member.isfile():
+                msg = f"Snapshot entry '{_SNAPSHOT_DATA_ENTRY}' must be a regular file"
+                raise ValueError(msg)
+            if member.size > _MAX_RESTORE_BYTES:
+                msg = (
+                    f"Snapshot entry '{_SNAPSHOT_DATA_ENTRY}' exceeds maximum "
+                    f"allowed size ({_MAX_RESTORE_BYTES} bytes)"
+                )
+                raise ValueError(msg)
+
+            extracted = tar.extractfile(member)
+            if extracted is None:
+                msg = f"Failed to extract '{_SNAPSHOT_DATA_ENTRY}' from snapshot"
+                raise ValueError(msg)
+            raw_bytes = extracted.read(_MAX_RESTORE_BYTES + 1)
+            if len(raw_bytes) > _MAX_RESTORE_BYTES:
+                msg = (
+                    f"Decompressed snapshot payload exceeds maximum "
+                    f"allowed size ({_MAX_RESTORE_BYTES} bytes)"
+                )
+                raise ValueError(msg)
+
+            data = json.loads(raw_bytes.decode("utf-8"))
+            if not isinstance(data, dict):
+                msg = "Snapshot payload root must be a JSON object"
+                raise TypeError(msg)
+            _validate_export(data)
+
+            all_docs = [
+                {
+                    "collection_name": coll.get("name", ""),
+                    "field": coll.get("field", ""),
+                    "schema_version": coll.get(
+                        "schema_version",
+                        1,
+                    ),
+                    **doc,
+                }
+                for coll in data.get("collections", [])
+                for doc in coll.get("documents", [])
+            ]
+            store.load_collections(all_docs)
+            restored = True
+            break
+
+    if not restored:
+        msg = f"Snapshot archive is missing required regular file '{_SNAPSHOT_DATA_ENTRY}'"
+        raise ValueError(msg)
 
     logger.info(
         "restored_snapshot",

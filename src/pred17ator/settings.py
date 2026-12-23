@@ -34,7 +34,8 @@ Env-var overrides (prefix ``PRED17_``):
     * ``PRED17_VIDEO_MODEL``                — default ``google/gemini-omni-1.2-flash``
     * ``PRED17_VISUAL_PROVIDER``            — default ``openrouter.image``
     * ``PRED17_VIDEO_PROVIDER``             — default ``openrouter.video``
-    * ``PRED17_BASE_URL``                   — studio URL (default ``http://localhost:8000``)
+    * ``PRED17_BASE_URL``                   — studio URL (default ``http://127.0.0.1:8000``)
+    * ``PRED17_STUDIO_API_TOKEN``           — optional Bearer token protecting ``/api/*`` & WS
     * ``PRED17_HMAC_SECRET``                — HMAC secret for checkpoint callbacks
     * ``PRED17_CHROMA_PATH``                — Chroma dir (default ``./data/chroma``)
     * ``PRED17_COST_LEDGER_PATH``           — cost ledger DB (default ``data/cost_ledger.sqlite``)
@@ -104,7 +105,8 @@ class Settings(BaseSettings):
     video_model: str = "google/gemini-omni-1.2-flash"
     visual_provider: str = "openrouter.image"
     video_provider: str = "openrouter.video"
-    base_url: str = "http://localhost:8000"
+    base_url: str = "http://127.0.0.1:8000"
+    studio_api_token: str = Field(default="", repr=False)
     hmac_secret: str = Field(default="", repr=False)
     chroma_path: str = "./data/chroma"
     cost_ledger_path: str = "data/cost_ledger.sqlite"

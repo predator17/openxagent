@@ -22,6 +22,7 @@ from dotenv import load_dotenv
 import typer
 
 from pred17ator import __version__
+from pred17ator._paths import resolve_config_dir, resolve_prompts_dir
 from pred17ator.config.loader import get_config, validate_changelog
 from pred17ator.graph.checkpointer import (
     create_sqlite_checkpointer,
@@ -60,6 +61,7 @@ _VALID_PROVIDERS: frozenset[str] = frozenset({"openrouter", "gemini"})
 _VALID_THINKING_LEVELS: frozenset[str] = frozenset(
     {"minimal", "low", "medium", "high", "xhigh", "max"}
 )
+_LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 def _build_cli_tool_registry(
@@ -146,8 +148,28 @@ def serve(
     host: Annotated[str, typer.Option("--host", help="Bind address")] = "127.0.0.1",
     port: Annotated[int, typer.Option("--port", help="HTTP/WS port")] = 8000,
     reload: Annotated[bool, typer.Option("--reload", help="Auto-reload on code changes")] = False,
+    allow_unauthenticated_lan: Annotated[
+        bool,
+        typer.Option(
+            "--allow-unauthenticated-lan",
+            help="Explicitly allow binding a non-loopback host without PRED17_STUDIO_API_TOKEN",
+        ),
+    ] = False,
 ) -> None:
     """Launch the FastAPI + React X Studio web server."""
+    normalized_host = host.strip().lower().strip("[]")
+    if normalized_host not in _LOOPBACK_HOSTS:
+        settings = get_settings()
+        if not settings.studio_api_token.strip() and not allow_unauthenticated_lan:
+            typer.echo(
+                f"Error: Refusing to bind non-loopback host '{host}' without "
+                "PRED17_STUDIO_API_TOKEN set. Set PRED17_STUDIO_API_TOKEN to protect "
+                "API and WebSocket routes, or pass --allow-unauthenticated-lan to "
+                "explicitly override.",
+                err=True,
+            )
+            raise typer.Exit(code=2)
+
     import uvicorn  # noqa: PLC0415
 
     uvicorn.run(
@@ -316,7 +338,8 @@ def doctor() -> None:
     from pred17ator.llm.prompts import PromptLoader  # noqa: PLC0415
 
     settings = get_settings()
-    repo_root = Path(__file__).resolve().parents[2]
+    config_dir = resolve_config_dir()
+    prompts_dir = resolve_prompts_dir("v1.0")
     issues: list[str] = []
 
     # 1. Config domain validation
@@ -331,8 +354,7 @@ def doctor() -> None:
         issues.append(f"CHANGELOG-config.md missing entries: {missing_cl}")
 
     # 2. Prompt lockfile validation
-    prompts_dir = repo_root / "prompts" / "v1.0"
-    lockfile = repo_root / "config" / "prompts.lock.yaml"
+    lockfile = config_dir / "prompts.lock.yaml"
     loader = PromptLoader(root=prompts_dir, lockfile=lockfile)
     missing_prompts = PromptLoader.validate_lockfile(lockfile, prompts_dir)
     if missing_prompts:
@@ -381,7 +403,8 @@ async def _execute_cli_run(
     video: bool,
     pause_for_topic: bool,
     budget_cap: float,
-    repo_root: Path,
+    config_dir: Path | None = None,
+    prompts_dir: Path | None = None,
 ) -> dict[str, object]:
     """Build and invoke the LangGraph pipeline for ``pred17ator run``."""
     from pred17ator.agents import (  # noqa: PLC0415
@@ -426,9 +449,11 @@ async def _execute_cli_run(
         model_override=reasoning_model,
         thinking_level=thinking_lit,
     )
+    resolved_config_dir = config_dir or resolve_config_dir()
+    resolved_prompts_dir = prompts_dir or resolve_prompts_dir("v1.0")
     prompt_loader = PromptLoader(
-        root=repo_root / "prompts" / "v1.0",
-        lockfile=repo_root / "config" / "prompts.lock.yaml",
+        root=resolved_prompts_dir,
+        lockfile=resolved_config_dir / "prompts.lock.yaml",
     )
     guard = InjectionGuard()
     memory = ChromaStore(persist_directory=str(chroma_dir))
@@ -445,7 +470,7 @@ async def _execute_cli_run(
     )
     cfg = get_config("models")
     models_cfg = cfg if isinstance(cfg, ModelsConfig) else None
-    rule_engine = _RuleEngine(repo_root / "config" / "routing-v1.0.yaml")
+    rule_engine = _RuleEngine(resolved_config_dir / "routing-v1.0.yaml")
     supervisor = Supervisor(
         rule_engine=rule_engine,
         gateway=gateway,
@@ -567,7 +592,6 @@ def run(  # noqa: PLR0917
             video=video,
             pause_for_topic=pause_for_topic,
             budget_cap=budget_cap,
-            repo_root=Path(__file__).resolve().parents[2],
         )
     )
     typer.echo(json.dumps(summary, indent=2))

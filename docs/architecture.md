@@ -8,7 +8,7 @@
 
 ## 1. LangGraph Hub-and-Spoke Topology
 
-The pipeline is a single compiled `StateGraph(GraphState)` built by `src/pred17ator/graph/builder.py::build_graph()`. Every campaign enters through `guard` (`InjectionGuard`) and routes through a deterministic hub-and-spoke **Supervisor** coordinating **11 agents** (`Supervisor` + 10 spoke agents) and **2 LangGraph `interrupt()` checkpoints** (`topic_checkpoint` and `human`). All spoke agents return control exclusively to `Supervisor`; agents never import or invoke one another.
+The pipeline is a single compiled `StateGraph(GraphState)` built by `src/pred17ator/graph/builder.py::build_graph()`. Every campaign enters through `guard` (`InjectionGuard`) and routes through a deterministic hub-and-spoke **Supervisor** coordinating **11 agent classes** (`Supervisor` + 10 spoke agent classes — **10** wired into the active Studio graph by `web/graph_wiring.py`, with `analyst` optional/on-demand when `phase3_enabled=True`) and **2 LangGraph `interrupt()` checkpoints** (`topic_checkpoint` and `human`). All spoke agents return control exclusively to `Supervisor`; agents never import or invoke one another.
 
 ```mermaid
 flowchart TD
@@ -36,7 +36,7 @@ flowchart TD
 
 ### 1.1 Deterministic Routing & Cycle Bounds
 
-`Supervisor` (`src/pred17ator/agents/supervisor.py`) evaluates strictly prioritized rules in `config/routing-v1.0.yaml` (priority `100` down to `5`, with `P-03.supervisor.route` as optional LLM fallback when no rule matches). Every `RoutingDecision` is checked by `CycleBoundsGuard` (`src/pred17ator/graph/cycle_bounds.py`, configured by `config/cycle-policy-v1.0.yaml` and `config/default.yaml`):
+`Supervisor` (`src/pred17ator/agents/supervisor.py`) evaluates strictly prioritized rules in `config/routing-v1.0.yaml` (priority `100` down to `5`, with `P-03.supervisor.route` as optional LLM fallback when no rule matches) using an **AST-safe boolean expression evaluator** (`src/pred17ator/agents/_rule_engine.py` — strict `ast.parse(..., mode="eval")` whitelist permitting only `BoolOp`, `Compare`, `UnaryOp(Not)`, `Name`, and `Constant`, with zero `eval()`). Every `RoutingDecision` is checked by `CycleBoundsGuard` (`src/pred17ator/graph/cycle_bounds.py`, configured by `config/cycle-policy-v1.0.yaml` and `config/default.yaml`):
 
 | Counter Key | Guarded Nodes | Hard Limit | Exhaustion Target | Notes |
 | :--- | :--- | :---: | :--- | :--- |
@@ -91,7 +91,7 @@ Every channel written by any node is declared on `GraphState(TypedDict, total=Fa
 | **A. Run Intent & Models** | 9 | `messages`, `user_demand`, `thread_id`, `post_mode`, `llm_provider`, `reasoning_model`, `image_model`, `video_model`, `thinking_level` | `add_messages` on `messages`; overwrite on scalars |
 | **B. Artifacts & Flags** | 24 | `topic_proposal`, `topic_alternatives`, `selected_topic_index`, `topic_confirmed`, `pause_for_topic_selection`, `research_brief`, `current_draft`, `edited_thread_posts`, `visual_assets`, `visual_references`, `visual_attempted`, `generate_images`, `generate_video`, `image_count`, `safety_report`, `safety_agent_enabled`, `human_approved`, `revision_requested`, `last_notified_draft_hash`, `dry_run`, `published`, `analytics_report`, `last_best_draft`, `phase3_enabled` | Latest-write wins per pass |
 | **C. Append-Only Histories** | 3 | `critic_history`, `feedback_history`, `draft_history` | `operator.add` (list concatenation) |
-| **D. Supervisor-Only Control** | 2 | `routing_decision`, `iteration_count` | **BR-02 protected:** runtime-enforced in `builder.py` & `merge_state()`; non-Supervisor writes raise `RuntimeError` |
+| **D. Supervisor-Only Control** | 2 | `routing_decision`, `iteration_count` | **Supervisor-protected:** runtime-enforced in `builder.py` & `merge_state()`; non-Supervisor writes raise `RuntimeError` |
 
 Transient caches (`tool_cache`, `prompt_render_buffer`) live separately in `EphemeralState` and are rebuilt on resume.
 
@@ -102,7 +102,7 @@ Transient caches (`tool_cache`, `prompt_render_buffer`) live separately in `Ephe
 
 ### 3.3 Universal Checkpoint Resume & 53-Class Strict Msgpack Serializer
 - **Async SQLite Checkpointer (`src/pred17ator/graph/checkpointer.py`):** Uses `AsyncSqliteSaver` (`aiosqlite`) backed by `data/checkpoints.sqlite`. On Studio startup, any campaign previously marked `running` transitions cleanly to `interrupted` (`resumable = True`).
-- **53-Class Strict Msgpack Allowlist:** `get_allowed_msgpack_modules()` introspects every public `BaseModel` and `Enum` across `pred17ator.models.*` (**53 classes**) and injects them into `JsonPlusSerializer(allowed_msgpack_modules=...)`, ensuring zero unregistered-type deserialization warnings and full `LANGGRAPH_STRICT_MSGPACK=true` compatibility.
+- **53-Class Strict Msgpack Allowlist:** `get_allowed_msgpack_modules()` introspects every public `BaseModel` and `Enum` across `pred17ator.models.*` (**53 classes**) and injects them into `JsonPlusSerializer(allowed_msgpack_modules=...)` across both SQLite (`checkpointer.py`) and Postgres (`postgres_checkpointer.py`), ensuring zero unregistered-type deserialization warnings and full `LANGGRAPH_STRICT_MSGPACK=true` compatibility.
 - **Universal Resume (`POST /api/campaigns/{thread_id}/resume`):** Resumes any `interrupted`, `failed`, or `capped` campaign directly from its latest saved LangGraph checkpoint (optionally raising `global_cap_usd` / `budget_cap_usd` or overriding provider/model/thinking) without re-executing completed upstream nodes.
 - **Crash-Replay Idempotency:** `SideEffectLedger` (`src/pred17ator/tools/idempotency.py`) persists publish receipts alongside `data/checkpoints.sqlite` (`{sqlite_path}.ledger.json`) so replaying a checkpoint never posts duplicate tweets.
 
@@ -115,10 +115,10 @@ The Studio backend separates HTTP transport, persistence, X OAuth, real-time str
 
 | Module | Responsibility |
 | :--- | :--- |
-| `app.py` | FastAPI factory (`create_app()`), lifespan hooks, CORS allowlist, static SPA asset serving (`src/pred17ator/web/static/`) |
-| `routes.py` | Thin REST, HMAC callback, HTTP `Range` media streaming, and WebSocket route handlers |
+| `app.py` | FastAPI factory (`create_app()`), lifespan hooks, CORS allowlist, ASGI security headers, cross-site `Origin` CSRF guard, optional `PRED17_STUDIO_API_TOKEN` bearer auth, static SPA asset serving (`src/pred17ator/web/static/`) |
+| `routes.py` | Thin REST, HMAC confirmation/execution callbacks (`GET`/`POST`), allowlisted HTTP `Range` media streaming, and `Origin`-validated WebSocket route handlers |
 | `schemas.py` | Strict Pydantic v2 API request/response and stream frame schemas (`extra="forbid"`) |
-| `manager.py` | Thin `CampaignManager` facade coordinating store, X service, stream hub, and graph wiring |
+| `manager.py` | `CampaignManager` orchestrator coordinating campaign lifecycle, LangGraph execution, and review/publish gates while delegating to 6 companion modules (`store.py`, `x_service.py`, `stream_hub.py`, `graph_wiring.py`, `projections.py`, `errors.py`) |
 | `store.py` | `CampaignStore` (`aiosqlite` CRUD, WAL mode, startup interruption recovery, per-campaign `asyncio.Lock`, delete cleanup) |
 | `x_service.py` | X OAuth 2.0 PKCE state/exchange, OAuth 1.0a credential verification/storage, status, disconnect |
 | `stream_hub.py` | WebSocket subscriber fan-out (`Queue`), `ActivityEvent` projection, and live `cost_tick` / `error` dispatch |
@@ -134,9 +134,12 @@ All mutable local runtime state lives under a single gitignored `data/` director
 | `data/campaigns.sqlite` | `aiosqlite` (WAL) | Studio campaign workspace state, inline edits, activity logs, receipts |
 | `data/checkpoints.sqlite` | `AsyncSqliteSaver` (WAL) | LangGraph node checkpoints + `.ledger.json` side-effect idempotency log |
 | `data/cost_ledger.sqlite` | `sqlite3` (WAL) | Durable `CostTracker` `cost_calls` log + `budget_settings` global/thread caps |
-| `data/x_tokens.sqlite` | `sqlite3` (`chmod 0o600`) | Active X OAuth 2.0 User-Context tokens & optional stored OAuth 1.0a keys |
+| `data/x_tokens.sqlite` | `sqlite3` (`chmod 0o600`, `journal_mode=MEMORY`) | Active X OAuth 2.0 User-Context tokens & optional stored OAuth 1.0a keys |
 | `data/chroma/` | Embedded ChromaDB (`1.5.x`) | Persistent vector RAG memory (`ChromaStore`, offline 384-d deterministic embedder by default; export schema at `src/pred17ator/memory/memory_export.schema.json`) |
 | `data/drafts/{images,videos}/` | Local filesystem | Generated PNG/JPEG/WebP/SVG images and MP4 videos served via `/api/media/{kind}/{filename}` |
+
+### 4.3 Wheel Packaging & Bundled Resource Resolution (`_paths.py`)
+`pred17ator` ships as a self-contained PEP 561 typed Python wheel (`src/pred17ator/py.typed`) via Hatch `force-include`, bundling `config/*.yaml` and `prompts/v1.0/**/*.yaml` into `pred17ator/_bundled/{config,prompts}` while preserving the canonical top-level `config/` and `prompts/` directories in Git checkouts. All runtime config and prompt consumers resolve assets through `src/pred17ator/_paths.py` (`resolve_config_dir()`, `resolve_prompts_dir()`), which prefers an editable repository checkout when present and transparently falls back to `importlib.resources.files("pred17ator") / "_bundled"` in installed wheels.
 
 ---
 
@@ -178,7 +181,7 @@ Two hard contracts in `pyproject.toml` (`[tool.importlinter]`) are verified in C
                        └── pred17ator.models   (bottom SSOT + ActivityEvent bus)
    ```
    *(Documented cross-layer allowances are explicitly enumerated in `pyproject.toml` — e.g., spoke agents reading `GraphState`, `safety/pii.py` re-exporting `memory/pii.py`, offline media adapters calling `LLMGateway`, and `Supervisor` checking `CostTracker`.)*
-2. **Mutual Agent Independence:** All 11 agent modules (`supervisor`, `scout`, `topic_selector`, `researcher`, `writer`, `visual_artist`, `editor`, `critic`, `safety`, `publisher`, `analyst`) are strictly prohibited from importing one another.
+2. **Mutual Agent Independence:** All 11 agent modules (`supervisor`, `scout`, `topic_selector`, `researcher`, `writer`, `visual_artist`, `editor`, `critic`, `safety`, `publisher`, and optional on-demand `analyst`) are strictly prohibited from importing one another.
 
 ---
 
@@ -187,7 +190,7 @@ Two hard contracts in `pyproject.toml` (`[tool.importlinter]`) are verified in C
 | # | Decision | Choice | Rationale |
 | :---: | :--- | :--- | :--- |
 | **D1** | **Platform Scope** | 100% X (Twitter) only | Eliminates multi-platform schema/policy drift and focuses every prompt, UI surface, and publisher contract on high-craft X posts and threads. |
-| **D2** | **Orchestration** | LangGraph `1.x` hub-and-spoke + YAML `Supervisor` | Deterministic priority routing, first-class `interrupt()` checkpoints, and bounded cycles (`3 / 2 / 5 / 2`) keep orchestration auditable and crash-resumable. |
+| **D2** | **Orchestration** | LangGraph `1.x` hub-and-spoke + AST-safe YAML `Supervisor` | Deterministic priority routing via whitelisted AST evaluator (zero `eval()`), first-class `interrupt()` checkpoints, and bounded cycles (`3 / 2 / 5 / 2`) keep orchestration auditable and crash-resumable. |
 | **D3** | **LLM & Thinking** | Dual-Provider (OpenRouter + Direct Gemini), `gemini-4-neon`, `"max"` thinking | Avoids vendor lock-in while maximizing draft/critique quality; automatic token/timeout headroom prevents reasoning from starving structured JSON. |
 | **D4** | **Live X Search** | Grok 4.7 (`x-ai/grok-4.7`) via OpenRouter Responses API + auto failover | Provides live cited X trends even when X API v2 search bearer tokens return 401/403 or `api.x.com` is firewalled. |
 | **D5** | **Media Stack** | Nano Banana 3 images + Google Omni 1.2 Flash video (`veo-3.1-lite` storage-off fallback) | Unified Google media quality with native synchronized video audio (`~$0.28`/4s at 720p) and zero-cost SVG/FFmpeg offline fallbacks. |

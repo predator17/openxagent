@@ -65,8 +65,10 @@ def _create_postgres_saver(dsn: str) -> BaseCheckpointSaver[str]:
         from langgraph.checkpoint.postgres import PostgresSaver
         import psycopg
 
+        from pred17ator.graph.checkpointer import build_checkpoint_serializer
+
         conn = psycopg.connect(dsn)
-        saver = PostgresSaver(conn)
+        saver = PostgresSaver(conn, serde=build_checkpoint_serializer())
         saver.setup()
         logger.info("postgres_checkpointer_created", backend="postgres")
         return saver  # type: ignore[no-any-return]
@@ -83,8 +85,10 @@ async def create_async_postgres_saver(dsn: str) -> BaseCheckpointSaver[str]:
         from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
         import psycopg
 
+        from pred17ator.graph.checkpointer import build_checkpoint_serializer
+
         conn = await psycopg.AsyncConnection.connect(dsn)
-        saver = AsyncPostgresSaver(conn)
+        saver = AsyncPostgresSaver(conn, serde=build_checkpoint_serializer())
         await saver.setup()
         logger.info("async_postgres_checkpointer_created", backend="postgres")
         return saver  # type: ignore[no-any-return]

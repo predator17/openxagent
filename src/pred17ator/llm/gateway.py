@@ -18,7 +18,6 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 import math
-from pathlib import Path
 import re
 import time
 from typing import Any, cast
@@ -74,7 +73,6 @@ __all__ = [
 
 logger = structlog.get_logger(__name__)
 
-_CONFIG_DIR_HINT = "config"
 _DEFAULT_NEON_SLUGS: frozenset[str] = frozenset(
     {"google/gemini-4-neon", "gemini-4-neon", "gemini/gemini-4-neon"}
 )
@@ -371,9 +369,10 @@ class LLMGateway:
         if config is not None:
             self._config = config
         else:
-            repo_root = Path(__file__).resolve().parents[3]
+            from pred17ator._paths import resolve_config_dir  # noqa: PLC0415
+
             self._config = ConfigLoader(
-                config_dir=repo_root / _CONFIG_DIR_HINT,
+                config_dir=resolve_config_dir(),
             )
         self._models_cache: ModelsConfig | None = None
         self._fallback_chain = FallbackChain()

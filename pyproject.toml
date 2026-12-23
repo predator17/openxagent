@@ -1,11 +1,22 @@
 [project]
 name            = "pred17ator"
 version         = "0.2.0"
-description     = "Stateful multi-agent content system (LangGraph) — pred17ator."
+description     = "Stateful multi-agent X content studio (LangGraph + FastAPI + React)."
 requires-python = ">=3.14"
 authors         = [{ name = "pred17ator team" }]
 license         = { text = "Proprietary — All rights reserved." }
 readme          = "README.md"
+keywords        = ["langgraph", "multi-agent", "ai-agents", "fastapi", "x", "content-studio", "gemini", "openrouter"]
+classifiers     = [
+  "Development Status :: 4 - Beta",
+  "Framework :: FastAPI",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Typing :: Typed",
+]
 dependencies = [
   "langgraph>=1.1,<2.0",
   "langgraph-checkpoint-sqlite>=3.0.1",
@@ -13,7 +24,6 @@ dependencies = [
   "pydantic>=2.10",
   "pydantic-settings>=2.6",
   "chromadb>=0.5",
-  "sentence-transformers>=2.0",
   "langchain-text-splitters>=0.3",
   "fastapi>=0.115",
   "uvicorn[standard]>=0.32",
@@ -29,22 +39,19 @@ dependencies = [
   "typer>=0.12",
   "orjson>=3.10",
   "pillow>=11.0",
+  "defusedxml>=0.7",
 ]
 
+[project.urls]
+Homepage      = "https://github.com/predator17/pred17ator"
+Repository    = "https://github.com/predator17/pred17ator"
+Issues        = "https://github.com/predator17/pred17ator/issues"
+Documentation = "https://github.com/predator17/pred17ator/tree/master/docs"
+
 [project.optional-dependencies]
-dev = [
-  "ruff>=0.7", "black>=25.1", "mypy>=1.13",
-  "pytest>=8.3", "pytest-asyncio>=0.24", "pytest-xdist>=3.6",
-  "pytest-cov>=5.0", "pytest-benchmark>=4.0",
-  "syrupy>=4.7", "hypothesis>=6.115", "freezegun>=1.5",
-  "pre-commit>=4.0", "commitizen>=3.29",
-  "bandit>=1.8", "pip-audit>=2.7", "detect-secrets>=1.5",
-  "import-linter>=2.0", "yamllint>=1.35",
-  "types-PyYAML>=6.0",
-  "playwright>=1.48", "pytest-playwright>=0.5",
-]
-eval     = ["scikit-learn>=1.5", "scipy>=1.14", "pandas>=2.2"]
-obs      = ["langfuse>=2.0", "opentelemetry-sdk>=1.27", "prometheus-client>=0.21"]
+embeddings = ["sentence-transformers>=2.0"]
+eval       = ["scikit-learn>=1.5", "scipy>=1.14", "pandas>=2.2"]
+obs        = ["langfuse>=2.0", "opentelemetry-sdk>=1.27", "prometheus-client>=0.21"]
 
 [project.scripts]
 pred17ator        = "pred17ator.cli:app"
@@ -56,6 +63,19 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pred17ator"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"config"  = "pred17ator/_bundled/config"
+"prompts" = "pred17ator/_bundled/prompts"
+
+[tool.hatch.build.targets.sdist]
+include = [
+  "/src",
+  "/config",
+  "/prompts",
+  "/README.md",
+  "/pyproject.toml",
+]
 
 [tool.ruff]
 target-version = "py314"
@@ -112,17 +132,17 @@ ignore = [
 "src/pred17ator/agents/supervisor.py" = ["PLC0415"]
 "src/pred17ator/agents/_llm_fallback.py" = ["PLC0415", "ANN401"]
 "src/pred17ator/graph/cycle_bounds.py" = ["PLR2004"]
-"src/pred17ator/tools/resilience.py" = ["ANN401", "TRY300"]  # TASK-038
-"src/pred17ator/tools/publishing/x.py" = ["PLC0415", "TRY300"]  # TASK-035; audit F-54: ledger record-then-return
-"src/pred17ator/tools/idempotency.py" = ["ANN401", "D107", "N817", "PLC0415", "TRY003", "TID251"]  # TASK-036; audit F-54: env-gated ledger persist path
-"src/pred17ator/agents/analyst.py" = ["PLC0415", "ARG002"]  # TASK-041
-"src/pred17ator/memory/writeback.py" = ["PLC0415"]  # TASK-042
-"src/pred17ator/graph/postgres_checkpointer.py" = ["TID251", "TRY003", "PLC0415", "TRY300"]  # TASK-044
-"src/pred17ator/tools/videos/ffmpeg_video_gen.py" = ["PLC0415", "PLR2004", "TRY003", "ASYNC240"]  # TASK-E2E: LLM storyboard + PIL slides + ffmpeg mux
-"src/pred17ator/tools/images/llm_image_gen.py" = ["PLC0415", "ASYNC240"]  # TASK-E2E: lazy LLM gateway import
+"src/pred17ator/tools/resilience.py" = ["ANN401", "TRY300"]  # retry/circuit-breaker wrapper
+"src/pred17ator/tools/publishing/x.py" = ["PLC0415", "TRY300"]  # ledger record-then-return
+"src/pred17ator/tools/idempotency.py" = ["ANN401", "D107", "N817", "PLC0415", "TRY003", "TID251"]  # env-gated ledger persist path
+"src/pred17ator/agents/analyst.py" = ["PLC0415", "ARG002"]  # analytics adapter lazy import
+"src/pred17ator/memory/writeback.py" = ["PLC0415"]  # memory writeback lazy import
+"src/pred17ator/graph/postgres_checkpointer.py" = ["TID251", "TRY003", "PLC0415", "TRY300"]  # optional Postgres saver
+"src/pred17ator/tools/videos/ffmpeg_video_gen.py" = ["PLC0415", "PLR2004", "TRY003", "ASYNC240"]  # LLM storyboard + PIL slides + ffmpeg mux
+"src/pred17ator/tools/images/llm_image_gen.py" = ["PLC0415", "ASYNC240"]  # lazy LLM gateway import
 "src/pred17ator/tools/search/x_search.py" = ["TID251"]
-"src/pred17ator/tools/search/_query_util.py" = ["PLR0912", "PLW0108"]  # TASK-QUALITY: X query sanitiser
-"src/pred17ator/memory/_embedding.py" = ["TID251", "PLR2004"]  # TASK-E2E: offline embedder env toggle + n-gram size
+"src/pred17ator/tools/search/_query_util.py" = ["PLR0912", "PLW0108"]  # X query sanitiser
+"src/pred17ator/memory/_embedding.py" = ["TID251", "PLR2004"]  # offline embedder env toggle + n-gram size
 "src/pred17ator/llm/_json_fixer.py" = ["PLC0415", "FURB162", "PLR0912"]  # LLM JSON post-processor
 "src/pred17ator/agents/writer.py" = ["PLC0415", "PLR0912", "PLR0915", "E501"]  # LLM JSON post-processing + X adapters
 "src/pred17ator/agents/researcher.py" = ["PLC0415", "PLR0912", "PLR0915", "E501"]  # LLM JSON post-processing (citations/trace)
@@ -181,7 +201,7 @@ module = ["langgraph.*", "langchain_core.*", "langchain_text_splitters.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = ["structlog.*", "structlog", "langfuse.*", "langfuse", "sentence_transformers.*", "jsonschema"]
+module = ["structlog.*", "structlog", "langfuse.*", "langfuse", "sentence_transformers.*", "jsonschema", "defusedxml", "defusedxml.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
@@ -228,7 +248,7 @@ show_missing = true
 root_package = "pred17ator"
 
 [[tool.importlinter.contracts]]
-name = "Layered architecture (HLD §4)"
+name = "Layered architecture"
 type = "layers"
 layers = [
   "pred17ator.web",
@@ -238,58 +258,49 @@ layers = [
   "pred17ator.models",
 ]
 ignored_imports = [
-  # safety/pii.py is a documented facade re-export from memory/pii.py (Doc #12 §18.1)
+  # safety/pii.py is a facade re-export from memory/pii.py
   "pred17ator.safety.pii -> pred17ator.memory.pii",
-  # memory/_llm_moderation.py uses LLMRequest for P-28 moderation (Doc #12 §13.2)
+  # memory/_llm_moderation.py uses LLMRequest for P-28 moderation
   "pred17ator.memory._llm_moderation -> pred17ator.llm._gateway_types",
-  # BaseAgent + all spoke agents consume GraphState by architectural design (HLD §7)
+  # BaseAgent + hub-and-spoke agents consume GraphState by design
   "pred17ator.agents.base -> pred17ator.graph.state",
-  # Supervisor consumes GraphState by architectural design (HLD §7 hub-and-spoke router)
   "pred17ator.agents.supervisor -> pred17ator.graph.state",
-  # Supervisor delegates cycle-bounds enforcement to graph.cycle_bounds (Doc #7 §12.2)
+  # Supervisor delegates cycle-bounds enforcement to graph.cycle_bounds
   "pred17ator.agents.supervisor -> pred17ator.graph.cycle_bounds",
-  # Scout consumes GraphState by architectural design (HLD §7 hub-and-spoke)
   "pred17ator.agents.scout -> pred17ator.graph.state",
-  # TopicSelector consumes GraphState by architectural design (HLD §7 hub-and-spoke)
   "pred17ator.agents.topic_selector -> pred17ator.graph.state",
-  # Researcher consumes GraphState by architectural design (HLD §7 hub-and-spoke)
   "pred17ator.agents.researcher -> pred17ator.graph.state",
-  # Writer consumes GraphState by architectural design (HLD §7 hub-and-spoke)
   "pred17ator.agents.writer -> pred17ator.graph.state",
-  # Critic consumes GraphState by architectural design (HLD §7 hub-and-spoke)
   "pred17ator.agents.critic -> pred17ator.graph.state",
-  # Editor consumes GraphState by architectural design (HLD §7 hub-and-spoke)
   "pred17ator.agents.editor -> pred17ator.graph.state",
-  # Publisher consumes GraphState by architectural design (HLD §7 hub-and-spoke)
   "pred17ator.agents.publisher -> pred17ator.graph.state",
-  # Visual Artist consumes GraphState (Phase 2, TASK-030)
   "pred17ator.agents.visual_artist -> pred17ator.graph.state",
   "pred17ator.agents.safety -> pred17ator.graph.state",
   "pred17ator.agents.analyst -> pred17ator.graph.state",
-  # Supervisor LLM fallback module uses PromptLoader + LLMRequest for P-04 (Doc #8 §13.2)
+  # Supervisor LLM fallback module uses PromptLoader + LLMRequest for P-03
   "pred17ator.agents._llm_fallback -> pred17ator.graph.state",
   "pred17ator.agents._llm_fallback -> pred17ator.llm._gateway_types",
   "pred17ator.agents._llm_fallback -> pred17ator.llm.prompts",
-  # safety/injection_guard.py delegates sanitisation to llm._sanitizers (Doc #12 §5, TASK-015)
+  # safety/injection_guard.py delegates sanitisation to llm._sanitizers
   "pred17ator.safety.injection_guard -> pred17ator.llm._sanitizers",
-  # tools/notifications.py uses PromptLoader for P-27 prompt rendering (Doc #8, TASK-023)
+  # tools/notifications.py uses PromptLoader for P-27 prompt rendering
   "pred17ator.tools.notifications -> pred17ator.llm.prompts",
-  # TASK-E2E: LLMImageAdapter uses LLMGateway to generate SVG art (no external image API)
+  # LLMImageAdapter uses LLMGateway to generate fallback SVG art
   "pred17ator.tools.images.llm_image_gen -> pred17ator.llm.gateway",
   "pred17ator.tools.images.llm_image_gen -> pred17ator.llm._gateway_types",
-  # TASK-E2E: FFmpegVideoAdapter uses LLMGateway for storyboard generation
+  # FFmpegVideoAdapter uses LLMGateway for storyboard generation
   "pred17ator.tools.videos.ffmpeg_video_gen -> pred17ator.llm.gateway",
   "pred17ator.tools.videos.ffmpeg_video_gen -> pred17ator.llm._gateway_types",
-  # TASK-025: observability.cost imports from config.models (CostConfig) and models.errors
+  # observability.cost imports CostConfig, ErrorEnvelope, and Langfuse exporter
   "pred17ator.observability.cost -> pred17ator.config.models",
   "pred17ator.observability.cost -> pred17ator.models.errors",
   "pred17ator.observability.cost -> pred17ator.observability.langfuse_exporter",
-  # TASK-025: Supervisor uses CostTracker (agents -> observability for cost enforcement)
+  # Supervisor enforces per-run & global budgets via CostTracker
   "pred17ator.agents.supervisor -> pred17ator.observability.cost",
 ]
 
 [[tool.importlinter.contracts]]
-name = "Agents do not import each other (HLD §4 / ADR-0031)"
+name = "Agents do not import each other"
 type = "independence"
 modules = [
   "pred17ator.agents.supervisor",
@@ -307,17 +318,17 @@ modules = [
 
 [tool.bandit]
 exclude_dirs = ["tests"]
-skips = ["B101", "B105", "B110"]
+skips = ["B101", "B110"]
 
 [dependency-groups]
 dev = [
-    "ruff>=0.7", "black>=25.1", "mypy>=1.13",
-    "pytest>=8.3", "pytest-asyncio>=0.24", "pytest-xdist>=3.6",
-    "pytest-cov>=5.0", "pytest-benchmark>=4.0",
-    "syrupy>=4.7", "hypothesis>=6.115", "freezegun>=1.5",
-    "pre-commit>=4.0", "commitizen>=3.29",
-    "bandit>=1.8", "pip-audit>=2.7", "detect-secrets>=1.5",
-    "import-linter>=2.0", "yamllint>=1.35",
-    "types-PyYAML>=6.0",
-    "playwright>=1.48", "pytest-playwright>=0.5",
+  "ruff>=0.7", "black>=25.1", "mypy>=1.13",
+  "pytest>=8.3", "pytest-asyncio>=0.24", "pytest-xdist>=3.6",
+  "pytest-cov>=5.0", "pytest-benchmark>=4.0",
+  "syrupy>=4.7", "hypothesis>=6.115", "freezegun>=1.5",
+  "pre-commit>=4.0", "commitizen>=3.29",
+  "bandit>=1.8", "pip-audit>=2.7", "detect-secrets>=1.5",
+  "import-linter>=2.0", "yamllint>=1.35",
+  "types-PyYAML>=6.0",
+  "playwright>=1.48", "pytest-playwright>=0.5",
 ]

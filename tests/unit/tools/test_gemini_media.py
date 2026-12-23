@@ -5,7 +5,8 @@ from __future__ import annotations
 import base64
 import io
 import json
-from typing import TYPE_CHECKING
+import socket
+from typing import TYPE_CHECKING, Any
 
 import httpx
 from PIL import Image
@@ -20,6 +21,23 @@ from pred17ator.tools.videos.openrouter_video import OpenRouterVideoAdapter
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+@pytest.fixture(autouse=True)
+def _mock_public_dns_for_gemini_media_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Resolve mocked remote CDN/Gemini hosts to a public IP for offline unit tests."""
+
+    def _fake_getaddrinfo(
+        _host: str,
+        port: object,
+        *_args: Any,
+        **_kwargs: Any,
+    ) -> list[tuple[Any, ...]]:
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", int(str(port or 443))))
+        ]
+
+    monkeypatch.setattr("pred17ator.tools._url_safety.socket.getaddrinfo", _fake_getaddrinfo)
 
 
 def _make_png(width: int = 48, height: int = 27) -> bytes:

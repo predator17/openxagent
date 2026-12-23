@@ -22,6 +22,7 @@ import {
 import { copyTextToClipboard } from '../api';
 import type { CampaignDetail, ReviewDecision, ToastNotice, XConnectionStatus } from '../types';
 import { computePublishGates } from '../utils/publishGates';
+import { safeExternalUrl } from '../utils/urlSafety';
 
 const POLISH_PILLS = [
   'Sharpen hook',
@@ -165,7 +166,13 @@ export function CompanionRail({
   };
 
   const xHandle = xStatus?.username ? `@${xStatus.username.replace(/^@/, '')}` : null;
-  const xIntentHref = `https://x.com/intent/post?text=${encodeURIComponent(posts[0] || '')}`;
+  const xIntentHref =
+    safeExternalUrl(`https://x.com/intent/post?text=${encodeURIComponent(posts[0] || '')}`) ??
+    'https://x.com/intent/post';
+  const safeReceiptUrl = safeExternalUrl(receipt?.url);
+  const safeTweetUrls = (receipt?.tweet_urls ?? [])
+    .map((url, originalIdx) => ({ safeUrl: safeExternalUrl(url), originalIdx }))
+    .filter((item): item is { safeUrl: string; originalIdx: number } => item.safeUrl !== null);
   const isPublished =
     campaign.status === 'published' ||
     (receipt?.status === 'published' && !receipt.dry_run);
@@ -870,9 +877,9 @@ export function CompanionRail({
               </div>
             )}
             {receipt.error && <p className="mt-1 text-[11.5px] opacity-90">{receipt.error}</p>}
-            {receipt.url && !receipt.dry_run && (
+            {safeReceiptUrl && !receipt.dry_run && (
               <a
-                href={receipt.url}
+                href={safeReceiptUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="mt-1.5 inline-flex items-center gap-1 text-[11.5px] underline hover:opacity-80"
@@ -881,22 +888,22 @@ export function CompanionRail({
                 <ExternalLink className="h-3 w-3" />
               </a>
             )}
-            {!receipt.dry_run && receipt.tweet_urls && receipt.tweet_urls.length > 0 && (
+            {!receipt.dry_run && safeTweetUrls.length > 0 && (
               <div
                 data-testid="receipt-tweet-links"
                 className="mt-2 flex flex-wrap items-center gap-1.5"
               >
-                {receipt.tweet_urls.map((tweetUrl, idx) => (
+                {safeTweetUrls.map(({ safeUrl, originalIdx }) => (
                   <a
-                    key={`${tweetUrl}-${idx}`}
-                    href={tweetUrl}
+                    key={`${safeUrl}-${originalIdx}`}
+                    href={safeUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    data-testid={`receipt-tweet-link-${idx}`}
-                    title={`Open Tweet #${idx + 1} on X`}
+                    data-testid={`receipt-tweet-link-${originalIdx}`}
+                    title={`Open Tweet #${originalIdx + 1} on X`}
                     className="inline-flex items-center gap-1 rounded-full border border-[#34D399]/35 bg-[#08080A]/60 px-2 py-0.5 text-[11px] font-medium text-[#34D399] transition-colors hover:border-[#34D399]/70 hover:bg-[#34D399]/15"
                   >
-                    <span>{idx === 0 ? 'Open Tweet #1' : `#${idx + 1}`}</span>
+                    <span>{originalIdx === 0 ? 'Open Tweet #1' : `#${originalIdx + 1}`}</span>
                     <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
                   </a>
                 ))}

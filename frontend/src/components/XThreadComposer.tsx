@@ -168,7 +168,7 @@ export function XThreadComposer({
   const hasContent = posts.length > 0;
   const displayHandle = xStatus?.username
     ? `@${xStatus.username.replace(/^@/, '')}`
-    : '@pred17ator';
+    : '@your_handle';
   const displayName = xStatus?.name?.trim() || 'You';
 
   return (

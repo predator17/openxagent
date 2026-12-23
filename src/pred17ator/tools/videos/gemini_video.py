@@ -32,6 +32,7 @@ from pred17ator.models.errors import (
 from pred17ator.models.tools import ImageGenInput, ImageGenOutput, ToolEnvelope, VideoGenInput
 from pred17ator.models.visual import VisualAsset
 from pred17ator.settings import resolve_gemini_api_key
+from pred17ator.tools._url_safety import validate_egress_url
 from pred17ator.tools.videos.openrouter_video import (
     _DEFAULT_FPS,
     _RESOLUTION_DIMS,
@@ -277,12 +278,13 @@ class GeminiVideoAdapter:
         if inline_bytes is not None:
             return inline_bytes
         if uri is not None:
+            safe_uri = await asyncio.to_thread(validate_egress_url, uri)
             dl_headers = (
                 {"x-goog-api-key": api_key}
-                if _is_trusted_gemini_download_url(uri, self._base_url)
+                if _is_trusted_gemini_download_url(safe_uri, self._base_url)
                 else {}
             )
-            dl_resp = await client.get(uri, headers=dl_headers)
+            dl_resp = await client.get(safe_uri, headers=dl_headers, follow_redirects=False)
             dl_resp.raise_for_status()
             return dl_resp.content
         msg = f"Gemini Interactions job completed without video URI or data: {job}"

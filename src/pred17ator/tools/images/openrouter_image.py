@@ -35,7 +35,8 @@ from pred17ator.models.errors import (
 )
 from pred17ator.models.tools import ImageGenInput, ImageGenOutput, ToolEnvelope
 from pred17ator.models.visual import VisualAsset
-from pred17ator.settings import resolve_openrouter_api_key
+from pred17ator.settings import get_settings, resolve_data_path, resolve_openrouter_api_key
+from pred17ator.tools._url_safety import resolve_safe_local_reference, validate_egress_url
 
 logger = structlog.get_logger(__name__)
 
@@ -141,25 +142,49 @@ def _compose_image_prompt(
     return " ".join(p for p in parts if p)
 
 
-def _format_input_references(reference_image_uris: list[str]) -> list[dict[str, Any]]:
-    """Build OpenRouter ``input_references`` image_url objects from URIs or local files."""
+def _resolve_allowed_reference_dir(
+    output_dir: Path,
+    default_output_dir: Path,
+    explicit: Path | str | None = None,
+) -> Path:
+    """Resolve the directory confining local reference-image reads."""
+    if explicit is not None:
+        return Path(explicit)
+    if output_dir == default_output_dir:
+        return resolve_data_path(get_settings().drafts_dir, "drafts")
+    resolved_out = output_dir.resolve()
+    if resolved_out.name == "images" and resolved_out.parent != resolved_out.parent.parent:
+        return resolved_out.parent
+    return resolved_out
+
+
+def _format_input_references(
+    reference_image_uris: list[str],
+    *,
+    allowed_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Build OpenRouter ``input_references`` image_url objects from URIs or confined local files."""
+    effective_allowed = (
+        allowed_dir
+        if allowed_dir is not None
+        else resolve_data_path(get_settings().drafts_dir, "drafts")
+    )
     formatted: list[dict[str, Any]] = []
     for raw_uri in list(reference_image_uris)[:_MAX_REFERENCE_IMAGES]:
         cleaned = raw_uri.strip()
         if not cleaned:
             continue
-        url_val = cleaned
         is_remote = cleaned.startswith(("http://", "https://", "data:"))
         if cleaned.startswith("file://") or not is_remote:
-            local_path = Path(cleaned.removeprefix("file://"))
-            if local_path.is_file():
-                try:
-                    raw_bytes = local_path.read_bytes()
-                    ref_mime = _detect_image_mime(raw_bytes)
-                    b64 = base64.b64encode(raw_bytes).decode("ascii")
-                    url_val = f"data:{ref_mime};base64,{b64}"
-                except Exception:
-                    url_val = cleaned
+            local_path = resolve_safe_local_reference(cleaned, effective_allowed)
+            if not local_path.is_file():
+                continue
+            raw_bytes = local_path.read_bytes()
+            ref_mime = _detect_image_mime(raw_bytes)
+            b64 = base64.b64encode(raw_bytes).decode("ascii")
+            url_val = f"data:{ref_mime};base64,{b64}"
+        else:
+            url_val = cleaned
         formatted.append({"type": "image_url", "image_url": {"url": url_val}})
     return formatted
 
@@ -267,6 +292,7 @@ class OpenRouterImageAdapter:
         cost_tracker: Any | None = None,  # noqa: ANN401
         thread_id: str | None = None,
         output_dir: Path | str = _DEFAULT_OUTPUT_DIR,
+        allowed_reference_dir: Path | str | None = None,
         client: httpx.AsyncClient | None = None,
         timeout_s: float = 120.0,
     ) -> None:
@@ -277,6 +303,11 @@ class OpenRouterImageAdapter:
         self._cost_tracker = cost_tracker
         self._thread_id = thread_id
         self._output_dir = Path(output_dir)
+        self._allowed_reference_dir = _resolve_allowed_reference_dir(
+            self._output_dir,
+            _DEFAULT_OUTPUT_DIR,
+            allowed_reference_dir,
+        )
         self._client = client
         self._timeout_s = timeout_s
 
@@ -379,7 +410,11 @@ class OpenRouterImageAdapter:
         if output_format is not None and _model_supports_native_output_format(self._model):
             body["output_format"] = output_format
         if reference_image_uris:
-            refs = await asyncio.to_thread(_format_input_references, reference_image_uris)
+            refs = await asyncio.to_thread(
+                _format_input_references,
+                reference_image_uris,
+                allowed_dir=self._allowed_reference_dir,
+            )
             if refs:
                 body["input_references"] = refs
 
@@ -516,7 +551,8 @@ class OpenRouterImageAdapter:
         if isinstance(url, str) and url.strip():
             if url.startswith("data:") and "," in url:
                 return base64.b64decode(url.split(",", 1)[1])
-            dl = await client.get(url)
+            safe_url = await asyncio.to_thread(validate_egress_url, url)
+            dl = await client.get(safe_url, follow_redirects=False)
             dl.raise_for_status()
             return dl.content
 

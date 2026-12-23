@@ -1128,7 +1128,7 @@ class ModelCatalogService:
         owns_client = self._client is None
         client = self._client or httpx.AsyncClient(
             timeout=httpx.Timeout(self._timeout_s),
-            follow_redirects=True,
+            follow_redirects=False,
         )
         headers: dict[str, str] = {}
         or_key = (
@@ -1186,11 +1186,11 @@ class ModelCatalogService:
         owns_client = self._client is None
         client = self._client or httpx.AsyncClient(
             timeout=httpx.Timeout(self._timeout_s),
-            follow_redirects=True,
+            follow_redirects=False,
         )
         try:
             all_models: list[dict[str, Any]] = []
-            page_token = ""
+            page_token = ""  # nosec B105
             for _ in range(5):
                 params: dict[str, str] = {"pageSize": "1000"}
                 if page_token:

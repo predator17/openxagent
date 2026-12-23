@@ -137,7 +137,7 @@ def _valid_token(state: GraphState | None = None) -> str:
     ic = s.get("iteration_count", {})
     iteration = sum(v for v in ic.values()) if ic else 0
     key = make_idempotency_key(raw_demand[:50], "human", iteration)
-    return generate_hmac_token(key)
+    return generate_hmac_token(key, thread_id=raw_demand[:50], decision="approve")
 
 
 def _base_state(**overrides: Any) -> GraphState:

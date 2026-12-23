@@ -278,8 +278,8 @@ class CampaignManager:
         video_generator: MediaGeneratorFn | None = None,
         x_publish_fn: XPublishFn | None = None,
         safety_evaluator: SafetyEvaluatorFn | None = None,
-        hmac_generator: Callable[[str], str] | None = None,
-        hmac_verifier: Callable[[str, str | None], bool] | None = None,
+        hmac_generator: Callable[..., str] | None = None,
+        hmac_verifier: Callable[..., bool] | None = None,
         env_status_fn: EnvStatusFn | None = None,
         catalog_service: ModelCatalogProtocol | None = None,
         x_token_store_path: Path | str | None = None,
@@ -307,8 +307,8 @@ class CampaignManager:
         self._video_generator = video_generator
         self._x_publish_fn = x_publish_fn
         self._safety_evaluator = safety_evaluator
-        self._generate_hmac = hmac_generator or generate_hmac_token
-        self._verify_hmac = hmac_verifier or verify_hmac_token
+        self._generate_hmac: Callable[..., str] = hmac_generator or generate_hmac_token
+        self._verify_hmac: Callable[..., bool] = hmac_verifier or verify_hmac_token
         self._custom_env_status_fn = env_status_fn is not None
         self._env_status_fn = env_status_fn or _default_env_status
         self._catalog_service: ModelCatalogProtocol | None = catalog_service
@@ -1661,6 +1661,42 @@ class CampaignManager:
             msg = "Draft failed safety checks and cannot be approved for publishing"
             raise CampaignConflictError(msg)
 
+    def _sign_hmac(
+        self,
+        idempotency_key: str,
+        *,
+        thread_id: str,
+        decision: str,
+    ) -> str:
+        """Sign an HMAC token bound to ``thread_id`` and ``decision``."""
+        try:
+            return self._generate_hmac(
+                idempotency_key,
+                thread_id=thread_id,
+                decision=decision,
+            )
+        except TypeError:
+            return self._generate_hmac(idempotency_key)
+
+    def _check_hmac(
+        self,
+        idempotency_key: str,
+        token: str | None,
+        *,
+        thread_id: str,
+        decision: str,
+    ) -> bool:
+        """Verify an HMAC token bound to ``thread_id`` and ``decision``."""
+        try:
+            return self._verify_hmac(
+                idempotency_key,
+                token,
+                thread_id=thread_id,
+                decision=decision,
+            )
+        except TypeError:
+            return self._verify_hmac(idempotency_key, token)
+
     async def _submit_revise_review(
         self,
         campaign: CampaignDetail,
@@ -1683,7 +1719,7 @@ class CampaignManager:
             if campaign.interrupt is not None
             else f"{thread_id}:human:{len(campaign.draft_history)}"
         )
-        hmac_token = self._generate_hmac(idempotency_key)
+        hmac_token = self._sign_hmac(idempotency_key, thread_id=thread_id, decision="revise")
         feedback_text = req.feedback or "Please revise the draft based on review."
         decision_obj = _build_human_decision(
             approved=False,
@@ -1737,7 +1773,7 @@ class CampaignManager:
             if campaign.interrupt is not None
             else f"{thread_id}:human:{len(campaign.draft_history)}"
         )
-        hmac_token = self._generate_hmac(idempotency_key)
+        hmac_token = self._sign_hmac(idempotency_key, thread_id=thread_id, decision="approve")
         has_human_interrupt = (
             campaign.status == "awaiting_review"
             and campaign.interrupt is not None
@@ -1802,7 +1838,7 @@ class CampaignManager:
             if campaign.interrupt is not None
             else f"{thread_id}:human:{len(campaign.draft_history)}"
         )
-        hmac_token = self._generate_hmac(idempotency_key)
+        hmac_token = self._sign_hmac(idempotency_key, thread_id=thread_id, decision="reject")
         reject_text = req.feedback or "Rejected by reviewer"
         has_human_interrupt = (
             campaign.status == "awaiting_review"
@@ -1852,6 +1888,31 @@ class CampaignManager:
                 return await self._submit_approve_review(campaign, req)
             return await self._submit_reject_review(campaign, req)
 
+    async def verify_hmac_link(
+        self,
+        thread_id: str,
+        decision: str,
+        key: str,
+        token: str,
+    ) -> CampaignDetail:
+        """Validate a decision-bound HMAC deep link without mutating campaign state."""
+        await self._ensure_started()
+        if not self._check_hmac(key, token, thread_id=thread_id, decision=decision):
+            msg = "Invalid or tampered HMAC token"
+            raise HmacVerificationError(msg)
+
+        async with self._store.lock_for(thread_id):
+            campaign = self._require_campaign(thread_id)
+            if (
+                campaign.interrupt is not None
+                and campaign.interrupt.kind == "human_review"
+                and campaign.interrupt.idempotency_key
+                and not hmac.compare_digest(campaign.interrupt.idempotency_key, key)
+            ):
+                msg = "HMAC idempotency key does not match the active review checkpoint"
+                raise HmacVerificationError(msg)
+            return campaign.model_copy(deep=True)
+
     async def handle_hmac_decision(
         self,
         thread_id: str,
@@ -1861,7 +1922,7 @@ class CampaignManager:
     ) -> HmacDecisionResponse:
         """Verify an HMAC deep-link token, enforce status & safety gates, and resume checkpoint."""
         await self._ensure_started()
-        if not self._verify_hmac(key, token):
+        if not self._check_hmac(key, token, thread_id=thread_id, decision=decision):
             msg = "Invalid or tampered HMAC token"
             raise HmacVerificationError(msg)
 

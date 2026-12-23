@@ -20,6 +20,7 @@ import type {
   WorkspaceMode,
   XConnectionStatus,
 } from '../types';
+import { safeExternalUrl } from '../utils/urlSafety';
 
 interface TopBarProps {
   activeCampaign: CampaignDetail | null;
@@ -71,8 +72,8 @@ export function TopBar({
     activeCampaign?.status !== 'running' &&
     activeCampaign?.status !== 'awaiting_topic';
   const publishedUrl =
-    activeCampaign?.status === 'published' && activeCampaign.publish_receipt?.url
-      ? activeCampaign.publish_receipt.url
+    activeCampaign?.status === 'published'
+      ? safeExternalUrl(activeCampaign.publish_receipt?.url)
       : null;
   const xHandle =
     xStatus?.connected && xStatus.username ? `@${xStatus.username.replace(/^@/, '')}` : null;

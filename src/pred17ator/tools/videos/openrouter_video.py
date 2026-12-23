@@ -44,6 +44,7 @@ from pred17ator.models.errors import (
 from pred17ator.models.tools import ImageGenInput, ImageGenOutput, ToolEnvelope, VideoGenInput
 from pred17ator.models.visual import VisualAsset
 from pred17ator.settings import resolve_openrouter_api_key
+from pred17ator.tools._url_safety import validate_egress_url
 
 logger = structlog.get_logger(__name__)
 
@@ -580,12 +581,13 @@ class OpenRouterVideoAdapter:
             )
 
         download_url = _extract_download_url(job, self._base_url, job_id)
+        safe_download_url = await asyncio.to_thread(validate_egress_url, download_url)
         dl_headers = (
             {"Authorization": f"Bearer {api_key}"}
-            if _is_same_api_origin(download_url, self._base_url)
+            if _is_same_api_origin(safe_download_url, self._base_url)
             else {}
         )
-        dl_resp = await client.get(download_url, headers=dl_headers)
+        dl_resp = await client.get(safe_download_url, headers=dl_headers, follow_redirects=False)
         dl_resp.raise_for_status()
         return (
             job,

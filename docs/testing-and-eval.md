@@ -10,23 +10,23 @@ Offline tests run hermetically at **`$0.00` API cost** with deterministic stubs 
 
 ```mermaid
 flowchart TB
-  UI["tests/ui/ · Playwright Headless Chromium Studio E2E (23 tests)"]
+  UI["tests/ui/ · Playwright Headless Chromium Studio E2E (21 tests)"]
   META["tests/meta/ · CI & Repo Hygiene Guards"]
   SEC["tests/security/ · Safety Red-Team Battery & Chaos Fault Injection"]
   EVAL["tests/eval/ · Critic Spearman Calibration Harness + Golden/Red-Team Datasets"]
   E2E["tests/e2e/ · Offline Pipeline E2E + Opt-In @live_llm Smoke"]
   INT["tests/integration/ · Cycle Bounds, $5 Cap, HMAC Checkpoints & Publisher Idempotency"]
-  UNIT["tests/unit/ · Models, 11 Agents, Graph, Dual-Provider LLM, Media/X Tools, FastAPI, Memory, Safety"]
+  UNIT["tests/unit/ · Models, 11 Agent Classes, Graph, Dual-Provider LLM, Media/X Tools, FastAPI, Memory, Safety"]
   UNIT --> INT --> E2E --> EVAL --> SEC --> UI --> META
 ```
 
 | Suite | Representative Files | Verified Scope |
 | :--- | :--- | :--- |
-| **`tests/unit/`** | `models/`, `agents/`, `graph/`, `llm/`, `tools/`, `web/`, `memory/`, `observability/`, `safety/`, `config/` | Pydantic `StrictModel` contracts, 38-field `GraphState`, 53-class strict msgpack serde, 11 agents + YAML Supervisor, dual-provider `LLMGateway` + `"max"` thinking headroom/truncation recovery, `ModelCatalogService`, Nano Banana 3 & Omni 1.2 Flash adapters, native X v2 chunked video upload & OAuth 2.0 PKCE / RFC 5849 OAuth 1.0a, FastAPI REST/WS/Range/traversal/CSP, `CostTracker`, `InjectionGuard`, `ConfigLoader` & `CLI` |
+| **`tests/unit/`** | `models/`, `agents/`, `graph/`, `llm/`, `tools/`, `web/`, `memory/`, `observability/`, `safety/`, `config/` | Pydantic `StrictModel` contracts, 38-field `GraphState`, 53-class strict msgpack serde, 11 agent classes + AST-safe YAML Supervisor, dual-provider `LLMGateway` + `"max"` thinking headroom/truncation recovery, `ModelCatalogService`, Nano Banana 3 & Omni 1.2 Flash adapters, native X v2 chunked video upload & OAuth 2.0 PKCE / RFC 5849 OAuth 1.0a, FastAPI REST/WS/Origin/headers/Range/traversal/CSP, `CostTracker`, `InjectionGuard`, `_url_safety` SSRF guard, `_paths` wheel bundling, `ConfigLoader` & `CLI` |
 | **`tests/integration/`** | `test_editor_critic_loop.py`, `test_cost_cap_flow.py`, `test_human_checkpoint.py`, `test_publisher_flow.py` | Bounded cycles (`editor_critic <= 3`, `delta_critic < 5.0`), `$5.00` pre-flight budget halt, LangGraph `interrupt()` + HMAC resume, real `XPublisher` + `SideEffectLedger` + Safety gate |
 | **`tests/e2e/`** | `test_pipeline_e2e.py` (offline flows), `test_live_openrouter.py` (`@pytest.mark.live_llm`) | Full multi-stage X thread workflows offline, plus opt-in live OpenRouter / Direct Gemini verification capped inside `$5.00` |
 | **`tests/security/`** | `test_red_team_battery.py`, `test_chaos.py` | Full-category safety red-team evaluation (`prompt_injection`, `toxicity`, `misinformation`, `pii_leak`, `violence`, `x_policy`, `safe`) against `InjectionGuard` + `SafetyAgent`, plus provider 5xx fallback & crash-replay chaos |
-| **`tests/ui/`** | `test_studio_human_e2e.py` (**21** human-mimicking tests), `test_studio_e2e.py` (**2** tests) | Real Playwright Chromium tests against FastAPI + compiled `src/pred17ator/web/static/` bundle: Obsidian & Gold dark-only theme, `ModelSettingsModal` OpenRouter ↔ Gemini switching, `Grok 4.7 Live X` badge, `ZenLauncher` & `StoryboardCanvas` granular `Media Parameters`, HTTP `206` Omni video seeking, `LiveActivityFeed` WS streaming + zero polling storm, `ResumeBanner` checkpoint resume & live `PATCH /api/budget/cap`, `Human Review & Approval` 2-gate card + on-demand safety check, `XConnectModal` OAuth 2.0/1.0a + `$0` `Open in X`/`Copy Thread`/Download, TopBar & CompanionRail `Publish to X` widgets, and `900×800` narrow viewport unclipped layout |
+| **`tests/ui/`** | `test_studio_human_e2e.py` (**21** human-mimicking tests) | Real Playwright Chromium tests against FastAPI + compiled `src/pred17ator/web/static/` bundle: Obsidian & Gold dark-only theme, `ModelSettingsModal` OpenRouter ↔ Gemini switching, `Grok 4.7 Live X` badge, `ZenLauncher` & `StoryboardCanvas` granular `Media Parameters`, HTTP `206` Omni video seeking, `LiveActivityFeed` WS streaming + zero polling storm, `ResumeBanner` checkpoint resume & live `PATCH /api/budget/cap`, `Human Review & Approval` 2-gate card + on-demand safety check, `XConnectModal` OAuth 2.0/1.0a + `$0` `Open in X`/`Copy Thread`/Download, TopBar & CompanionRail `Publish to X` widgets, and `900×800` narrow viewport unclipped layout |
 | **`tests/eval/`** | `test_critic_calibration.py`, `calibration/{runner,stats}.py`, `schemas.py`, `datasets/{golden_dataset,safety_redteam}.json` | Critic 7-dimension Spearman `ρ` calibration harness, bootstrap confidence intervals, and dataset schema validation |
 | **`tests/meta/`** | `test_ci_config.py` | Ensures `.github/workflows/pr.yml` and `.pre-commit-config.yaml` keep all mandatory gates enabled |
 
@@ -79,7 +79,7 @@ uv run pytest -m "not slow and not live_llm and not ui" --cov=pred17ator --cov-b
 # Critic calibration & safety red-team evaluation
 uv run pytest tests/eval/ tests/security/test_red_team_battery.py -v
 
-# Playwright Hybrid X Studio browser E2E (23 tests; install Chromium once)
+# Playwright Hybrid X Studio browser E2E (21 tests; install Chromium once)
 uv run playwright install chromium
 uv run pytest tests/ui/ -v
 
@@ -97,12 +97,13 @@ uv run pytest -m live_llm -v
 - **Pre-push stage:** `lint-imports` (layered + agent-independence contracts), `pip-audit --skip-editable`, and fast offline `pytest -m "not slow and not live_llm and not ui"`.
 
 ### 6.2 GitHub Actions CI (`.github/workflows/pr.yml`)
-Runs on every push and pull request targeting `master` on **Python `3.14.11`** + **`uv 0.14.0`**:
+Runs on every push and pull request targeting `master` with least-privilege `permissions: { contents: read }` on **Python `3.14.11`** + **`uv 0.14.0`**:
 
 | Job | Checks Enforced |
 | :--- | :--- |
-| **`lint`** | Toolchain version assert (`3.14.11`), `ruff format --check`, `black --check --target-version py314`, `ruff check`, `mypy --strict`, `lint-imports`, `bandit -r src`, `pip-audit --skip-editable` |
+| **`lint`** | Toolchain version assert (`>= 3.14`), `ruff format --check`, `black --check --target-version py314`, `ruff check`, `mypy --strict`, `lint-imports`, `bandit -r src`, `pip-audit --skip-editable` |
 | **`test`** | `pytest --ignore=tests/meta -m "not slow and not live_llm and not ui" --cov=pred17ator --cov-branch --tb=short` (hard fail below `85%` combined line+branch coverage) |
 | **`frontend`** | `cd frontend && npm ci && npx tsc --noEmit && npm run build` |
 | **`ui-e2e`** | `uv run playwright install --with-deps chromium && uv run pytest tests/ui/test_studio_human_e2e.py -q` |
+| **`package-smoke`** | `uv build --wheel` + verifies wheel bundles `pred17ator/_bundled/config/*.yaml`, `pred17ator/_bundled/prompts/**/*.yaml`, and `pred17ator/py.typed` |
 | **`meta`** | `uv run pytest tests/meta/ -v` |
