@@ -2232,7 +2232,7 @@ def _verify_connected_publish_widget_flow(
     page.goto(f"{base_url}/?campaign={thread_id}", wait_until="networkidle")
     expect(page.get_by_test_id("x-thread-composer")).to_be_visible(timeout=8_000)
 
-    # Tweet cards reflect the connected @oauth2_creator handle instead of hardcoded @pred17ator
+    # Tweet cards reflect the connected @oauth2_creator handle instead of hardcoded @demo_handle
     expect(page.get_by_test_id("tweet-handle-0")).to_have_text("@oauth2_creator", timeout=6_000)
     expect(page.get_by_test_id("tweet-handle-1")).to_have_text("@oauth2_creator")
 

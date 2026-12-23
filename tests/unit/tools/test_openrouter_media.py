@@ -590,7 +590,9 @@ class TestFallbackMediaHardening:
         assert "<circle" in saved
 
     @pytest.mark.asyncio
-    async def test_ffmpeg_adapter_propagates_budget_exceeded(self, tmp_path: Path) -> None:
+    async def test_ffmpeg_adapter_propagates_budget_exceeded(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         from datetime import UTC, datetime
 
         budget_err = BudgetExceededError(
@@ -605,9 +607,38 @@ class TestFallbackMediaHardening:
         gateway = MagicMock()
         gateway.complete = AsyncMock(side_effect=budget_err)
         adapter = FFmpegVideoAdapter(gateway=gateway, output_dir=tmp_path / "vid")
+        monkeypatch.setattr(
+            "pred17ator.tools.videos.ffmpeg_video_gen.shutil.which",
+            lambda _cmd: "/usr/bin/ffmpeg",
+        )
 
         with pytest.raises(BudgetExceededError):
             await adapter(
                 ImageGenInput(prompt="Should not swallow budget error", kind="video"),
                 idempotency_key="camp-f1:ffmpeg.video:0",
             )
+
+    @pytest.mark.asyncio
+    async def test_ffmpeg_adapter_preflight_budget_exceeded_without_ffmpeg(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        tracker = CostTracker(db_path=tmp_path / "cost.sqlite", global_cap_usd=5.0)
+        with pytest.raises(BudgetExceededError):
+            tracker.record_call("camp-f2", "writer", 5.0)
+
+        gateway = MagicMock()
+        gateway.cost_tracker = tracker
+        gateway.thread_id = "camp-f2"
+        gateway.complete = AsyncMock()
+        adapter = FFmpegVideoAdapter(gateway=gateway, output_dir=tmp_path / "vid")
+        monkeypatch.setattr(
+            "pred17ator.tools.videos.ffmpeg_video_gen.shutil.which",
+            lambda _cmd: None,
+        )
+
+        with pytest.raises(BudgetExceededError):
+            await adapter(
+                ImageGenInput(prompt="Blocked pre-flight even without ffmpeg", kind="video"),
+                idempotency_key="camp-f2:ffmpeg.video:0",
+            )
+        gateway.complete.assert_not_awaited()

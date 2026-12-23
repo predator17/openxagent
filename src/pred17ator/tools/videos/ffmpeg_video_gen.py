@@ -85,6 +85,14 @@ class FFmpegVideoAdapter:
         self._model_id = model_id
         self._output_dir = Path(output_dir)
 
+    def _preflight_budget_check(self) -> None:
+        """Enforce gateway budget caps before host-binary checks or LLM calls."""
+        cost_tracker = getattr(self._gateway, "cost_tracker", None)
+        thread_id = getattr(self._gateway, "thread_id", None)
+        check_budget = getattr(cost_tracker, "check_budget", None)
+        if isinstance(thread_id, str) and thread_id and callable(check_budget):
+            check_budget(thread_id)
+
     async def __call__(
         self,
         payload: ImageGenInput,
@@ -94,6 +102,8 @@ class FFmpegVideoAdapter:
         """Generate a short MP4 locally from the prompt/article context."""
         t0 = time.monotonic()
         logger.info("ffmpeg_video_start", prompt=payload.prompt[:100])
+
+        self._preflight_budget_check()
 
         if not shutil.which("ffmpeg"):
             logger.warning("ffmpeg_video_no_ffmpeg")
