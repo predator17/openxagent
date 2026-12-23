@@ -16,7 +16,7 @@ from unittest.mock import patch
 from pydantic import ValidationError
 import pytest
 
-from pred17ator.config.models import CostConfig
+from openxagent.config.models import CostConfig
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -25,7 +25,9 @@ from pred17ator.config.models import CostConfig
 
 @pytest.fixture(autouse=True)
 def _isolate_budget_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Isolate unit tests from .env PRED17_*_COST_CAP_USD overrides."""
+    """Isolate unit tests from .env OPENXAGENT_* / PRED17_* cost cap overrides."""
+    monkeypatch.delenv("OPENXAGENT_GLOBAL_COST_CAP_USD", raising=False)
+    monkeypatch.delenv("OPENXAGENT_COST_CAP_USD", raising=False)
     monkeypatch.delenv("PRED17_GLOBAL_COST_CAP_USD", raising=False)
     monkeypatch.delenv("PRED17_COST_CAP_USD", raising=False)
 
@@ -54,7 +56,7 @@ class TestCampaignBudget:
 
     def test_budget_default_values(self) -> None:
         """Fresh budget has total_usd=0.0, empty agent_costs, warning_fired=False (#1)."""
-        from pred17ator.observability.cost import CampaignBudget
+        from openxagent.observability.cost import CampaignBudget
 
         budget = CampaignBudget(
             thread_id="t1",
@@ -68,7 +70,7 @@ class TestCampaignBudget:
 
     def test_budget_rejects_negative_cap(self) -> None:
         """cap_usd < 0 raises ValidationError (#2)."""
-        from pred17ator.observability.cost import CampaignBudget
+        from openxagent.observability.cost import CampaignBudget
 
         with pytest.raises(ValidationError):
             CampaignBudget(
@@ -79,7 +81,7 @@ class TestCampaignBudget:
 
     def test_budget_per_agent_tracking(self) -> None:
         """Record 3 calls via CostTracker from different agents; verify per-agent totals (#3)."""
-        from pred17ator.observability.cost import CostTracker
+        from openxagent.observability.cost import CostTracker
 
         tracker = CostTracker(_default_cost_config())
         tracker.record_call("t1", "writer", 0.50)
@@ -93,7 +95,7 @@ class TestCampaignBudget:
 
     def test_budget_total_matches_sum(self) -> None:
         """CostTracker total_usd matches exact sum of recorded per-agent costs (#4)."""
-        from pred17ator.observability.cost import CostTracker
+        from openxagent.observability.cost import CostTracker
 
         tracker = CostTracker(_default_cost_config())
         tracker.record_call("t1", "writer", 0.50)
@@ -116,7 +118,7 @@ class TestCostTracker:
 
     def test_record_call_accumulates_cost(self) -> None:
         """$0.50 then $0.30 → total_usd == $0.80 (#5)."""
-        from pred17ator.observability.cost import CostTracker
+        from openxagent.observability.cost import CostTracker
 
         cfg = _default_cost_config()
         tracker = CostTracker(cfg)
@@ -126,7 +128,7 @@ class TestCostTracker:
 
     def test_record_call_per_agent_breakdown(self) -> None:
         """writer=$0.50, critic=$0.30 → correct per-agent totals (#6)."""
-        from pred17ator.observability.cost import CostTracker
+        from openxagent.observability.cost import CostTracker
 
         cfg = _default_cost_config()
         tracker = CostTracker(cfg)
@@ -140,7 +142,7 @@ class TestCostTracker:
 
     def test_check_budget_under_cap_no_error(self) -> None:
         """total < cap → no error (#7)."""
-        from pred17ator.observability.cost import CostTracker
+        from openxagent.observability.cost import CostTracker
 
         cfg = _default_cost_config(cap_usd=20.0)
         tracker = CostTracker(cfg)
@@ -150,8 +152,8 @@ class TestCostTracker:
 
     def test_check_budget_at_cap_raises(self) -> None:
         """total == $20.00 → BudgetExceededError (#8)."""
-        from pred17ator.models.errors import BudgetExceededError
-        from pred17ator.observability.cost import CostTracker
+        from openxagent.models.errors import BudgetExceededError
+        from openxagent.observability.cost import CostTracker
 
         cfg = _default_cost_config(cap_usd=20.0)
         tracker = CostTracker(cfg)
@@ -164,8 +166,8 @@ class TestCostTracker:
 
     def test_check_budget_over_cap_raises(self) -> None:
         """total > $20.00 → BudgetExceededError (#9)."""
-        from pred17ator.models.errors import BudgetExceededError
-        from pred17ator.observability.cost import CostTracker
+        from openxagent.models.errors import BudgetExceededError
+        from openxagent.observability.cost import CostTracker
 
         cfg = _default_cost_config(cap_usd=20.0)
         tracker = CostTracker(cfg)
@@ -178,12 +180,12 @@ class TestCostTracker:
 
     def test_80pct_warning_emitted_once(self) -> None:
         """At 80% ($16), warning logged exactly once (#10)."""
-        from pred17ator.observability.cost import CostTracker
+        from openxagent.observability.cost import CostTracker
 
         cfg = _default_cost_config(cap_usd=20.0, warn_pct=0.80)
         tracker = CostTracker(cfg)
 
-        with patch("pred17ator.observability.cost.logger") as mock_logger:
+        with patch("openxagent.observability.cost.logger") as mock_logger:
             tracker.record_call("t1", "writer", 16.0)
             mock_logger.warning.assert_called_once()
             call_args = mock_logger.warning.call_args
@@ -195,29 +197,29 @@ class TestCostTracker:
 
     def test_warning_not_emitted_below_80pct(self) -> None:
         """At 79% ($15.80), no warning (#11)."""
-        from pred17ator.observability.cost import CostTracker
+        from openxagent.observability.cost import CostTracker
 
         cfg = _default_cost_config(cap_usd=20.0, warn_pct=0.80)
         tracker = CostTracker(cfg)
 
-        with patch("pred17ator.observability.cost.logger") as mock_logger:
+        with patch("openxagent.observability.cost.logger") as mock_logger:
             tracker.record_call("t1", "writer", 15.80)
             mock_logger.warning.assert_not_called()
 
     def test_config_driven_thresholds(self) -> None:
         """Custom cap $15, warn_pct=0.70 → warning at $10.50 (#12)."""
-        from pred17ator.observability.cost import CostTracker
+        from openxagent.observability.cost import CostTracker
 
         cfg = _default_cost_config(cap_usd=15.0, warn_pct=0.70)
         tracker = CostTracker(cfg)
 
-        with patch("pred17ator.observability.cost.logger") as mock_logger:
+        with patch("openxagent.observability.cost.logger") as mock_logger:
             tracker.record_call("t1", "writer", 10.50)
             mock_logger.warning.assert_called_once()
 
     def test_thread_id_scoping(self) -> None:
         """Different thread_ids maintain separate budgets (#13)."""
-        from pred17ator.observability.cost import CostTracker
+        from openxagent.observability.cost import CostTracker
 
         cfg = _default_cost_config()
         tracker = CostTracker(cfg)
@@ -235,8 +237,8 @@ class TestCostTracker:
 
     def test_checkpoint_preserved_on_error(self) -> None:
         """BudgetExceededError does not corrupt state (#14)."""
-        from pred17ator.models.errors import BudgetExceededError
-        from pred17ator.observability.cost import CostTracker
+        from openxagent.models.errors import BudgetExceededError
+        from openxagent.observability.cost import CostTracker
 
         cfg = _default_cost_config(cap_usd=10.0)
         tracker = CostTracker(cfg)
@@ -257,7 +259,7 @@ class TestCostTracker:
 
     def test_record_call_validates_cost_tags(self) -> None:
         """Missing required CostTags keys → ValueError (#15)."""
-        from pred17ator.observability.cost import CostTracker
+        from openxagent.observability.cost import CostTracker
 
         cfg = _default_cost_config()
         tracker = CostTracker(cfg)
@@ -272,7 +274,7 @@ class TestCostTracker:
 
     def test_no_race_condition_deterministic(self) -> None:
         """Sequential calls produce deterministic totals (#16)."""
-        from pred17ator.observability.cost import CostTracker
+        from openxagent.observability.cost import CostTracker
 
         cfg = _default_cost_config()
         tracker = CostTracker(cfg)
@@ -287,7 +289,7 @@ class TestCostTracker:
 
     def test_get_budget_returns_none_for_unknown_thread(self) -> None:
         """get_budget returns None for unregistered thread_id."""
-        from pred17ator.observability.cost import CostTracker
+        from openxagent.observability.cost import CostTracker
 
         cfg = _default_cost_config()
         tracker = CostTracker(cfg)
@@ -295,7 +297,7 @@ class TestCostTracker:
 
     def test_total_usd_for_unknown_thread_is_zero(self) -> None:
         """total_usd returns 0.0 for unregistered thread_id."""
-        from pred17ator.observability.cost import CostTracker
+        from openxagent.observability.cost import CostTracker
 
         cfg = _default_cost_config()
         tracker = CostTracker(cfg)
@@ -303,7 +305,7 @@ class TestCostTracker:
 
     def test_valid_cost_tags_accepted(self) -> None:
         """Valid CostTags with all required keys → no error."""
-        from pred17ator.observability.cost import CostTracker
+        from openxagent.observability.cost import CostTracker
 
         cfg = _default_cost_config()
         tracker = CostTracker(cfg)
@@ -322,7 +324,7 @@ class TestCostTracker:
 
     def test_check_budget_unknown_thread_no_error(self) -> None:
         """check_budget for unknown thread_id does not raise."""
-        from pred17ator.observability.cost import CostTracker
+        from openxagent.observability.cost import CostTracker
 
         cfg = _default_cost_config(cap_usd=20.0)
         tracker = CostTracker(cfg)
@@ -331,12 +333,12 @@ class TestCostTracker:
 
     def test_80pct_warning_exactly_at_threshold(self) -> None:
         """Warning fires exactly when total == cap * warn_pct."""
-        from pred17ator.observability.cost import CostTracker
+        from openxagent.observability.cost import CostTracker
 
         cfg = _default_cost_config(cap_usd=10.0, warn_pct=0.80)
         tracker = CostTracker(cfg)
 
-        with patch("pred17ator.observability.cost.logger") as mock_logger:
+        with patch("openxagent.observability.cost.logger") as mock_logger:
             # 7.99 → below threshold
             tracker.record_call("t1", "writer", 7.99)
             mock_logger.warning.assert_not_called()
@@ -354,12 +356,12 @@ class TestGlobalPersistentBudgetCap:
     ) -> None:
         from pathlib import Path
 
-        from pred17ator.models.errors import BudgetExceededError
-        from pred17ator.observability.cost import CostTracker
+        from openxagent.models.errors import BudgetExceededError
+        from openxagent.observability.cost import CostTracker
 
         # Default persistent global cap stays $5.00 even if legacy per-run cap is $20.00.
-        monkeypatch.setenv("PRED17_COST_CAP_USD", "20.0")
-        monkeypatch.delenv("PRED17_GLOBAL_COST_CAP_USD", raising=False)
+        monkeypatch.setenv("OPENXAGENT_COST_CAP_USD", "20.0")
+        monkeypatch.delenv("OPENXAGENT_GLOBAL_COST_CAP_USD", raising=False)
 
         db = Path(str(tmp_path)) / "budget.sqlite"
         t1 = CostTracker(db_path=db)

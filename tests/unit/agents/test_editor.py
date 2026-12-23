@@ -30,24 +30,24 @@ from uuid import uuid4
 from langchain_core.messages import AIMessage
 import pytest
 
-from pred17ator.agents._editor_messages import (
+from openxagent.agents._editor_messages import (
     build_section_manifest,
     check_section_diff,
     merge_citations,
 )
-from pred17ator.agents.editor import Editor
-from pred17ator.config.models import ModelRoutingEntry, ModelsConfig
-from pred17ator.graph.state import DEFAULT_ITERATION_COUNT, GraphState
-from pred17ator.models.base import (
+from openxagent.agents.editor import Editor
+from openxagent.config.models import ModelRoutingEntry, ModelsConfig
+from openxagent.graph.state import DEFAULT_ITERATION_COUNT, GraphState
+from openxagent.models.base import (
     Citation,
     CostBreakdown,
     TraceMetadata,
 )
-from pred17ator.models.critic import CriticOutput, RubricScore
-from pred17ator.models.errors import InjectionBlockedError
-from pred17ator.models.guardrails import InjectionVerdict
-from pred17ator.models.user import UserFeedback
-from pred17ator.models.writer import (
+from openxagent.models.critic import CriticOutput, RubricScore
+from openxagent.models.errors import InjectionBlockedError
+from openxagent.models.guardrails import InjectionVerdict
+from openxagent.models.user import UserFeedback
+from openxagent.models.writer import (
     WriterOutput,
     XThreadAdaptation,
 )
@@ -895,9 +895,9 @@ class TestEditorAsyncConfig:
         self,
     ) -> None:
         """Default agent config matches config/models.yaml editor entry."""
-        import pred17ator.agents.editor as mod
-        from pred17ator.config import get_config
-        from pred17ator.config.models import ModelsConfig
+        import openxagent.agents.editor as mod
+        from openxagent.config import get_config
+        from openxagent.config.models import ModelsConfig
 
         models_cfg = get_config("models")
         assert isinstance(models_cfg, ModelsConfig)
@@ -1028,7 +1028,7 @@ class TestEditorEdgeCases:
 
         original_md = "## A\n\nAlpha.\n\n## B\n\nBeta.\n"
         revised_md = "## A\n\nAlpha revised.\n\n## B\n\nBeta revised.\n"
-        with patch("pred17ator.agents._editor_messages.logger") as mock_logger:
+        with patch("openxagent.agents._editor_messages.logger") as mock_logger:
             result = check_section_diff(
                 original_md,
                 revised_md,
@@ -1062,7 +1062,7 @@ class TestEditorEdgeCases:
             sources=["https://example.com/source1"],
             citations=[_citation(url="https://example.com/c1")],
         )
-        with patch("pred17ator.agents._editor_messages.logger") as mock_logger:
+        with patch("openxagent.agents._editor_messages.logger") as mock_logger:
             merged = merge_citations(original, revised)
         assert len(merged.sources) == 2
         assert len(merged.citations) == 2

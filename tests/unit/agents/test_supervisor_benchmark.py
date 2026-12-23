@@ -15,9 +15,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from pred17ator.agents._rule_engine import _RuleEngine
-from pred17ator.agents.supervisor import Supervisor
-from pred17ator.graph.state import DEFAULT_ITERATION_COUNT, GraphState
+from openxagent.agents._rule_engine import _RuleEngine
+from openxagent.agents.supervisor import Supervisor
+from openxagent.graph.state import DEFAULT_ITERATION_COUNT, GraphState
 
 # ---------------------------------------------------------------------------
 # Helpers

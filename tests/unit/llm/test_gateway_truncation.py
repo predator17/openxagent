@@ -8,17 +8,17 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from pred17ator.config.loader import ConfigLoader
-from pred17ator.llm._gateway_types import map_finish_reason
-from pred17ator.llm.gateway import LLMGateway, LLMRequest
-from pred17ator.models.activity import ActivityEvent, activity_scope
-from pred17ator.models.base import StrictModel
-from pred17ator.models.errors import LLMError
-from pred17ator.observability.cost import CostTracker
+from openxagent.config.loader import ConfigLoader
+from openxagent.llm._gateway_types import map_finish_reason
+from openxagent.llm.gateway import LLMGateway, LLMRequest
+from openxagent.models.activity import ActivityEvent, activity_scope
+from openxagent.models.base import StrictModel
+from openxagent.models.errors import LLMError
+from openxagent.observability.cost import CostTracker
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-_PATCH_ACOMPLETION = "pred17ator.llm.gateway.litellm.acompletion"
-_PATCH_COST = "pred17ator.llm.gateway.litellm.completion_cost"
+_PATCH_ACOMPLETION = "openxagent.llm.gateway.litellm.acompletion"
+_PATCH_COST = "openxagent.llm.gateway.litellm.completion_cost"
 
 
 class _BriefStub(StrictModel):

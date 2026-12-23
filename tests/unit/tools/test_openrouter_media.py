@@ -24,15 +24,15 @@ import httpx
 from PIL import Image
 import pytest
 
-from pred17ator.llm._gateway_types import LLMResponse
-from pred17ator.models.base import CostBreakdown
-from pred17ator.models.errors import BudgetExceededError, ErrorEnvelope
-from pred17ator.models.tools import ImageGenInput, VideoGenInput
-from pred17ator.observability.cost import CostTracker
-from pred17ator.tools.images.llm_image_gen import LLMImageAdapter, sanitize_svg
-from pred17ator.tools.images.openrouter_image import OpenRouterImageAdapter
-from pred17ator.tools.videos.ffmpeg_video_gen import FFmpegVideoAdapter
-from pred17ator.tools.videos.openrouter_video import OpenRouterVideoAdapter
+from openxagent.llm._gateway_types import LLMResponse
+from openxagent.models.base import CostBreakdown
+from openxagent.models.errors import BudgetExceededError, ErrorEnvelope
+from openxagent.models.tools import ImageGenInput, VideoGenInput
+from openxagent.observability.cost import CostTracker
+from openxagent.tools.images.llm_image_gen import LLMImageAdapter, sanitize_svg
+from openxagent.tools.images.openrouter_image import OpenRouterImageAdapter
+from openxagent.tools.videos.ffmpeg_video_gen import FFmpegVideoAdapter
+from openxagent.tools.videos.openrouter_video import OpenRouterVideoAdapter
 
 
 @pytest.fixture(autouse=True)
@@ -49,7 +49,7 @@ def _mock_public_dns_for_media_tests(monkeypatch: pytest.MonkeyPatch) -> None:
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", int(str(port or 443))))
         ]
 
-    monkeypatch.setattr("pred17ator.tools._url_safety.socket.getaddrinfo", _fake_getaddrinfo)
+    monkeypatch.setattr("openxagent.tools._url_safety.socket.getaddrinfo", _fake_getaddrinfo)
 
 
 def _make_png_bytes(width: int = 32, height: int = 18) -> bytes:
@@ -180,7 +180,7 @@ class TestOpenRouterImageAdapter:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-        monkeypatch.delenv("PRED17_OPENROUTER_API_KEY", raising=False)
+        monkeypatch.delenv("OPENXAGENT_OPENROUTER_API_KEY", raising=False)
         adapter = OpenRouterImageAdapter(output_dir=tmp_path / "images")
         env = await adapter(
             ImageGenInput(prompt="No key"),
@@ -507,7 +507,7 @@ class TestOpenRouterVideoAdapter:
         self, tmp_path: Path
     ) -> None:
         """Wave 2B: Authorization header is sent ONLY on exact HTTPS API origin+path."""
-        from pred17ator.tools.videos.openrouter_video import _is_same_api_origin
+        from openxagent.tools.videos.openrouter_video import _is_same_api_origin
 
         base = "https://openrouter.ai/api/v1"
         assert _is_same_api_origin("https://openrouter.ai/api/v1/videos/j1/content", base) is True
@@ -608,7 +608,7 @@ class TestFallbackMediaHardening:
         gateway.complete = AsyncMock(side_effect=budget_err)
         adapter = FFmpegVideoAdapter(gateway=gateway, output_dir=tmp_path / "vid")
         monkeypatch.setattr(
-            "pred17ator.tools.videos.ffmpeg_video_gen.shutil.which",
+            "openxagent.tools.videos.ffmpeg_video_gen.shutil.which",
             lambda _cmd: "/usr/bin/ffmpeg",
         )
 
@@ -632,7 +632,7 @@ class TestFallbackMediaHardening:
         gateway.complete = AsyncMock()
         adapter = FFmpegVideoAdapter(gateway=gateway, output_dir=tmp_path / "vid")
         monkeypatch.setattr(
-            "pred17ator.tools.videos.ffmpeg_video_gen.shutil.which",
+            "openxagent.tools.videos.ffmpeg_video_gen.shutil.which",
             lambda _cmd: None,
         )
 

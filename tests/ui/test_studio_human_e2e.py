@@ -35,12 +35,12 @@ from PIL import Image
 import pytest
 import uvicorn
 
-from pred17ator.models.activity import emit_activity
-from pred17ator.models.errors import BudgetExceededError, ErrorEnvelope
-from pred17ator.tools.publishing.x_oauth import XOAuth2TokenRecord, XTokenStore
-from pred17ator.web.app import create_app
-from pred17ator.web.manager import CampaignManager
-from pred17ator.web.schemas import (
+from openxagent.models.activity import emit_activity
+from openxagent.models.errors import BudgetExceededError, ErrorEnvelope
+from openxagent.tools.publishing.x_oauth import XOAuth2TokenRecord, XTokenStore
+from openxagent.web.app import create_app
+from openxagent.web.manager import CampaignManager
+from openxagent.web.schemas import (
     CampaignConfig,
     CampaignCostDetail,
     CampaignDetail,
@@ -61,7 +61,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-STATIC_DIR = REPO_ROOT / "src" / "pred17ator" / "web" / "static"
+STATIC_DIR = REPO_ROOT / "src" / "openxagent" / "web" / "static"
 
 
 # ---------------------------------------------------------------------------
@@ -972,7 +972,7 @@ def _start_studio_server(
     ) -> PublishReceiptItem:
         posts = campaign.x_thread.posts if campaign.x_thread else ["post"]
         tweet_ids = [str(1900000000000000777 + idx) for idx in range(max(1, len(posts)))]
-        tweet_urls = [f"https://x.com/pred17ator/status/{tid}" for tid in tweet_ids]
+        tweet_urls = [f"https://x.com/openxagent/status/{tid}" for tid in tweet_ids]
         return PublishReceiptItem(
             platform="x",
             external_id="dry-run-ok" if dry_run else tweet_ids[0],
@@ -1557,15 +1557,15 @@ def _launch_to_composer(
 def _clear_x_env_vars(monkeypatch: pytest.MonkeyPatch) -> None:
     """Clear X credential env vars so X Connect E2E scenarios are deterministic."""
     for env_key in (
-        "PRED17_X_API_KEY",
-        "PRED17_X_API_SECRET",
-        "PRED17_X_ACCESS_TOKEN",
-        "PRED17_X_ACCESS_TOKEN_SECRET",
-        "PRED17_X_ACCESS_SECRET",
-        "PRED17_X_OAUTH2_CLIENT_ID",
-        "PRED17_X_OAUTH2_CLIENT_SECRET",
-        "PRED17_X_OAUTH2_ACCESS_TOKEN",
-        "PRED17_X_OAUTH2_REFRESH_TOKEN",
+        "OPENXAGENT_X_API_KEY",
+        "OPENXAGENT_X_API_SECRET",
+        "OPENXAGENT_X_ACCESS_TOKEN",
+        "OPENXAGENT_X_ACCESS_TOKEN_SECRET",
+        "OPENXAGENT_X_ACCESS_SECRET",
+        "OPENXAGENT_X_OAUTH2_CLIENT_ID",
+        "OPENXAGENT_X_OAUTH2_CLIENT_SECRET",
+        "OPENXAGENT_X_OAUTH2_ACCESS_TOKEN",
+        "OPENXAGENT_X_OAUTH2_REFRESH_TOKEN",
         "X_API_KEY",
         "X_API_SECRET",
         "X_ACCESS_TOKEN",
@@ -1619,7 +1619,7 @@ def _verify_x_connect_modal_tabs_and_unconfigured_verify(
     for scope in ("tweet.read", "tweet.write", "users.read", "media.write", "offline.access"):
         expect(page.get_by_test_id("x-panel-oauth2")).to_contain_text(scope)
     expect(page.get_by_test_id("x-oauth2-setup-snippet")).to_contain_text(
-        "PRED17_X_OAUTH2_CLIENT_ID"
+        "OPENXAGENT_X_OAUTH2_CLIENT_ID"
     )
     actor.hover_and_click(page.get_by_test_id("x-troubleshoot-toggle"))
     expect(page.get_by_test_id("x-troubleshoot-panel")).to_be_visible()
@@ -1631,7 +1631,7 @@ def _verify_x_connect_modal_tabs_and_unconfigured_verify(
     oauth1_panel = page.get_by_test_id("x-panel-oauth1")
     expect(oauth1_panel).to_be_visible()
     expect(oauth1_panel).to_contain_text("x_tokens.sqlite")
-    expect(oauth1_panel).to_contain_text("PRED17_X_*")
+    expect(oauth1_panel).to_contain_text("OPENXAGENT_X_*")
     for field_testid in (
         "x-oauth1-api-key",
         "x-oauth1-api-secret",
@@ -1698,7 +1698,7 @@ def _verify_manual_x_fallback_and_multi_tweet_receipt(
         expect(link).to_be_visible()
         expect(link).to_contain_text(expected_label)
         link_href = link.get_attribute("href") or ""
-        assert link_href.startswith("https://x.com/pred17ator/status/")
+        assert link_href.startswith("https://x.com/openxagent/status/")
 
 
 def _exercise_x_oauth_start_options(
@@ -1943,7 +1943,7 @@ def _verify_oauth2_diagnostics_presets_and_manual_complete(
         return httpx.Response(404, json={"detail": "Not found"})
 
     with monkeypatch.context() as mp:
-        mp.setenv("PRED17_X_OAUTH2_CLIENT_ID", "e2e-diag-client-id")
+        mp.setenv("OPENXAGENT_X_OAUTH2_CLIENT_ID", "e2e-diag-client-id")
         mp.setenv("HTTPS_PROXY", "http://127.0.0.1:7897")
         x_client = httpx.AsyncClient(transport=httpx.MockTransport(_x_handler))
         handle, srv, thread = _start_studio_server(
@@ -2104,7 +2104,7 @@ def _seed_approved_mixed_media_campaign(root: Path, thread_id: str) -> None:
     (videos_dir / f"{thread_id}_vid1.mp4").write_bytes(_make_valid_mp4_bytes())
 
     posts = [
-        "1/ Shipped a dedicated Obsidian & Brushed Gold Publish to X widget in pred17ator.",
+        "1/ Shipped a dedicated Obsidian & Brushed Gold Publish to X widget in openxagent.",
         "2/ Connected X accounts auto-arm Live Ready mode — zero hunting behind Dry-Run toggles.",
         "3/ One click in TopBar or Companion Rail opens live confirmation with full media summary.",
     ]

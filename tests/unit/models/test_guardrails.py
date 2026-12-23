@@ -10,7 +10,7 @@ from __future__ import annotations
 from pydantic import ValidationError
 import pytest
 
-from pred17ator.models.guardrails import (
+from openxagent.models.guardrails import (
     _INJECTION_CATEGORIES,
     InjectionVerdict,
 )

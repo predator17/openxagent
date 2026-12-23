@@ -1,5 +1,5 @@
 name: Feature Request
-description: Propose a new capability, workflow enhancement, or architectural RFC for pred17ator.
+description: Propose a new capability, workflow enhancement, or architectural RFC for OpenXAgent.
 title: "[Feature]: "
 labels: ["enhancement", "triage"]
 body:

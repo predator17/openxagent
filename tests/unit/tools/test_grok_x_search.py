@@ -10,16 +10,16 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 
-from pred17ator.models.activity import ActivityEvent, activity_scope
-from pred17ator.models.errors import BudgetExceededError
-from pred17ator.models.tools import XSearchInput
-from pred17ator.observability.cost import CostTracker
-from pred17ator.tools.search._query_util import compact_x_query, sanitise_x_query
-from pred17ator.tools.search.grok_x_search import (
+from openxagent.models.activity import ActivityEvent, activity_scope
+from openxagent.models.errors import BudgetExceededError
+from openxagent.models.tools import XSearchInput
+from openxagent.observability.cost import CostTracker
+from openxagent.tools.search._query_util import compact_x_query, sanitise_x_query
+from openxagent.tools.search.grok_x_search import (
     DEFAULT_GROK_X_SEARCH_MODEL,
     GrokXSearchClient,
 )
-from pred17ator.tools.search.x_search import XSearchTool, reset_x_auth_circuit
+from openxagent.tools.search.x_search import XSearchTool, reset_x_auth_circuit
 
 
 def _sample_responses_payload(
@@ -282,8 +282,8 @@ class TestXSearchToolBackendRouting:
     """Verify XSearchTool backend resolution, Grok primary routing, and 401 failover."""
 
     def test_active_backend_resolution(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.delenv("PRED17_X_SEARCH_BACKEND", raising=False)
-        monkeypatch.delenv("PRED17_OPENROUTER_API_KEY", raising=False)
+        monkeypatch.delenv("OPENXAGENT_X_SEARCH_BACKEND", raising=False)
+        monkeypatch.delenv("OPENXAGENT_OPENROUTER_API_KEY", raising=False)
         monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
         monkeypatch.delenv("X_BEARER_TOKEN", raising=False)
 

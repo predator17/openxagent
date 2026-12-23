@@ -20,19 +20,19 @@ from uuid import uuid4
 from langchain_core.messages import AIMessage, BaseMessage
 import pytest
 
-from pred17ator.agents._writer_adapters import (
+from openxagent.agents._writer_adapters import (
     apply_truncation_penalty,
     enforce_x_post_limits,
     validate_and_enforce_platform_constraints,
 )
-from pred17ator.agents.writer import Writer, _split_rag_context
-from pred17ator.config.models import ModelRoutingEntry, ModelsConfig
-from pred17ator.graph.state import DEFAULT_ITERATION_COUNT, GraphState
-from pred17ator.models.base import Citation, CostBreakdown, TraceMetadata
-from pred17ator.models.research import ResearchBrief, ResearchClaim
-from pred17ator.models.scout import TopicProposal
-from pred17ator.models.tools import MemoryQueryOutput
-from pred17ator.models.writer import WriterOutput, XThreadAdaptation
+from openxagent.agents.writer import Writer, _split_rag_context
+from openxagent.config.models import ModelRoutingEntry, ModelsConfig
+from openxagent.graph.state import DEFAULT_ITERATION_COUNT, GraphState
+from openxagent.models.base import Citation, CostBreakdown, TraceMetadata
+from openxagent.models.research import ResearchBrief, ResearchClaim
+from openxagent.models.scout import TopicProposal
+from openxagent.models.tools import MemoryQueryOutput
+from openxagent.models.writer import WriterOutput, XThreadAdaptation
 
 _DT = datetime(2026, 5, 15, 12, 0, tzinfo=UTC)
 _TRACE = TraceMetadata.unset()
@@ -271,7 +271,7 @@ class TestWriterAgent:
         assert len(draft.x_thread.thread_posts) == 1
 
     def test_p09_prompt_is_x_only(self) -> None:
-        import pred17ator.agents.writer as mod
+        import openxagent.agents.writer as mod
 
         assert mod._P09_PROMPT_ID == "P-09.writer.draft_x"
 
@@ -336,7 +336,7 @@ class TestWriterAsyncConfig:
         assert req.max_tokens == 4096
 
     def test_default_config_matches_models_yaml(self) -> None:
-        import pred17ator.agents.writer as mod
+        import openxagent.agents.writer as mod
 
         cfg = mod._DEFAULT_AGENT_CONFIG
         assert cfg.model == "google/gemini-4-neon"

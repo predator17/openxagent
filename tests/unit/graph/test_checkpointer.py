@@ -49,26 +49,26 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, StateGraph
 from langgraph.types import Command, interrupt
 
-from pred17ator.graph.checkpointer import (
+from openxagent.graph.checkpointer import (
     alist_checkpoint_threads,
     async_sqlite_checkpointer,
     create_sqlite_checkpointer,
     list_checkpoint_threads,
 )
-from pred17ator.graph.state import (
+from openxagent.graph.state import (
     DEFAULT_ITERATION_COUNT,
     EphemeralState,
     GraphState,
 )
-from pred17ator.models.base import Citation, CostBreakdown, TraceMetadata
-from pred17ator.models.critic import CriticOutput, RubricScore
-from pred17ator.models.research import ResearchBrief, ResearchClaim
-from pred17ator.models.routing import RoutingDecision
-from pred17ator.models.safety import SafetyOutput
-from pred17ator.models.scout import TopicProposal
-from pred17ator.models.user import UserFeedback
-from pred17ator.models.visual import VisualAsset, VisualOutput
-from pred17ator.models.writer import (
+from openxagent.models.base import Citation, CostBreakdown, TraceMetadata
+from openxagent.models.critic import CriticOutput, RubricScore
+from openxagent.models.research import ResearchBrief, ResearchClaim
+from openxagent.models.routing import RoutingDecision
+from openxagent.models.safety import SafetyOutput
+from openxagent.models.scout import TopicProposal
+from openxagent.models.user import UserFeedback
+from openxagent.models.visual import VisualAsset, VisualOutput
+from openxagent.models.writer import (
     WriterOutput,
     XThreadAdaptation,
 )
@@ -512,8 +512,8 @@ class TestCreateCheckpointerDispatch:
     """
 
     def test_sqlite_backend_returns_sqlite_saver(self, tmp_path: Path) -> None:
-        from pred17ator.config.models import CheckpointerConfig
-        from pred17ator.graph.checkpointer import create_checkpointer
+        from openxagent.config.models import CheckpointerConfig
+        from openxagent.graph.checkpointer import create_checkpointer
 
         cfg = CheckpointerConfig(backend="sqlite", sqlite_path=str(tmp_path / "dispatch.db"))
         saver = create_checkpointer(cfg)
@@ -522,8 +522,8 @@ class TestCreateCheckpointerDispatch:
 
     def test_postgres_backend_delegates_to_postgres_saver(self) -> None:
         """Postgres delegates to create_postgres_saver (raises ImportError if extra absent)."""
-        from pred17ator.config.models import CheckpointerConfig
-        from pred17ator.graph.checkpointer import create_checkpointer
+        from openxagent.config.models import CheckpointerConfig
+        from openxagent.graph.checkpointer import create_checkpointer
 
         cfg = CheckpointerConfig(backend="postgres", postgres_dsn="postgresql://x")
         with pytest.raises(ImportError, match="langgraph-checkpoint-postgres"):
@@ -562,37 +562,37 @@ class TestAsyncSqliteCheckpointerC01:
 
 
 class TestStrictMsgpackSerialization:
-    """Defect #2: JsonPlusSerializer allowlists all pred17ator.models.* types cleanly."""
+    """Defect #2: JsonPlusSerializer allowlists all openxagent.models.* types cleanly."""
 
     def test_allowlist_covers_all_core_domain_models(self) -> None:
-        from pred17ator.graph.checkpointer import get_allowed_msgpack_modules
+        from openxagent.graph.checkpointer import get_allowed_msgpack_modules
 
         allowed = set(get_allowed_msgpack_modules())
         required = {
-            ("pred17ator.models.activity", "ActivityEvent"),
-            ("pred17ator.models.analyst", "AnalyticsReport"),
-            ("pred17ator.models.base", "Citation"),
-            ("pred17ator.models.base", "CostBreakdown"),
-            ("pred17ator.models.base", "TraceMetadata"),
-            ("pred17ator.models.critic", "CriticOutput"),
-            ("pred17ator.models.critic", "RubricScore"),
-            ("pred17ator.models.errors", "ErrorEnvelope"),
-            ("pred17ator.models.publisher", "PublishReceipt"),
-            ("pred17ator.models.publisher", "PublisherOutput"),
-            ("pred17ator.models.research", "ResearchBrief"),
-            ("pred17ator.models.routing", "RoutingDecision"),
-            ("pred17ator.models.safety", "SafetyFlag"),
-            ("pred17ator.models.safety", "SafetyOutput"),
-            ("pred17ator.models.scout", "ScoutOutput"),
-            ("pred17ator.models.scout", "TopicProposal"),
-            ("pred17ator.models.scout", "TrendSignal"),
-            ("pred17ator.models.user", "HumanCheckpointDecision"),
-            ("pred17ator.models.user", "TopicSelectionDecision"),
-            ("pred17ator.models.user", "UserFeedback"),
-            ("pred17ator.models.visual", "VisualAsset"),
-            ("pred17ator.models.visual", "VisualOutput"),
-            ("pred17ator.models.writer", "WriterOutput"),
-            ("pred17ator.models.writer", "XThreadAdaptation"),
+            ("openxagent.models.activity", "ActivityEvent"),
+            ("openxagent.models.analyst", "AnalyticsReport"),
+            ("openxagent.models.base", "Citation"),
+            ("openxagent.models.base", "CostBreakdown"),
+            ("openxagent.models.base", "TraceMetadata"),
+            ("openxagent.models.critic", "CriticOutput"),
+            ("openxagent.models.critic", "RubricScore"),
+            ("openxagent.models.errors", "ErrorEnvelope"),
+            ("openxagent.models.publisher", "PublishReceipt"),
+            ("openxagent.models.publisher", "PublisherOutput"),
+            ("openxagent.models.research", "ResearchBrief"),
+            ("openxagent.models.routing", "RoutingDecision"),
+            ("openxagent.models.safety", "SafetyFlag"),
+            ("openxagent.models.safety", "SafetyOutput"),
+            ("openxagent.models.scout", "ScoutOutput"),
+            ("openxagent.models.scout", "TopicProposal"),
+            ("openxagent.models.scout", "TrendSignal"),
+            ("openxagent.models.user", "HumanCheckpointDecision"),
+            ("openxagent.models.user", "TopicSelectionDecision"),
+            ("openxagent.models.user", "UserFeedback"),
+            ("openxagent.models.visual", "VisualAsset"),
+            ("openxagent.models.visual", "VisualOutput"),
+            ("openxagent.models.writer", "WriterOutput"),
+            ("openxagent.models.writer", "XThreadAdaptation"),
         }
         missing = required - allowed
         assert not missing, f"Missing allowlisted msgpack models: {missing}"
@@ -695,3 +695,121 @@ class TestStrictMsgpackSerialization:
             or "Blocked deserialization" in rec.getMessage()
         ]
         assert not unregistered_logs, f"Unexpected async serde warnings: {unregistered_logs}"
+
+    def test_legacy_pred17ator_models_msgpack_deserializes_cleanly(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Legacy ``pred17ator.models.*`` msgpack payloads revive into ``openxagent.models.*``."""
+        import logging
+
+        from langgraph.checkpoint.serde import _msgpack, jsonplus
+        import ormsgpack
+
+        from openxagent.graph.checkpointer import build_checkpoint_serializer
+
+        monkeypatch.setattr(_msgpack, "STRICT_MSGPACK_ENABLED", True)
+        jsonplus._warned_unregistered_types.clear()
+        jsonplus._warned_blocked_types.clear()
+
+        serde = build_checkpoint_serializer()
+        writer = _writer_output()
+        topic = _topic_proposal()
+
+        # Construct genuine msgpack EXT_PYDANTIC_V2 (code 5) envelopes tagged with
+        # the pre-rename ``pred17ator.models.*`` module paths, matching live SQLite bytes.
+        _, writer_inner = serde.dumps_typed(
+            (
+                "pred17ator.models.writer",
+                "WriterOutput",
+                writer.model_dump(),
+                "model_validate_json",
+            )
+        )
+        _, topic_inner = serde.dumps_typed(
+            (
+                "pred17ator.models.scout",
+                "TopicProposal",
+                topic.model_dump(),
+                "model_validate_json",
+            )
+        )
+        legacy_blob = ormsgpack.packb(
+            {
+                "current_draft": ormsgpack.Ext(5, writer_inner),
+                "topic_proposal": ormsgpack.Ext(5, topic_inner),
+            },
+            option=ormsgpack.OPT_NON_STR_KEYS,
+        )
+
+        with caplog.at_level(logging.WARNING, logger="langgraph.checkpoint.serde.jsonplus"):
+            restored = serde.loads_typed(("msgpack", legacy_blob))
+
+        assert isinstance(restored["current_draft"], WriterOutput)
+        assert restored["current_draft"].draft_markdown == writer.draft_markdown
+        assert restored["current_draft"].x_thread.thread_posts == ["p"]
+        assert isinstance(restored["topic_proposal"], TopicProposal)
+        assert restored["topic_proposal"].title == topic.title
+
+        blocked_logs = [
+            rec.getMessage()
+            for rec in caplog.records
+            if "Deserializing unregistered type" in rec.getMessage()
+            or "Blocked deserialization" in rec.getMessage()
+        ]
+        assert not blocked_logs, f"Unexpected legacy serde warnings: {blocked_logs}"
+
+    def test_unallowlisted_pred17ator_and_arbitrary_modules_fail_closed(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Unallowlisted ``pred17ator.*`` or arbitrary modules must still be blocked."""
+        import logging
+
+        from langgraph.checkpoint.serde import _msgpack, jsonplus
+        import ormsgpack
+
+        from openxagent.graph.checkpointer import build_checkpoint_serializer
+
+        monkeypatch.setattr(_msgpack, "STRICT_MSGPACK_ENABLED", True)
+        jsonplus._warned_unregistered_types.clear()
+        jsonplus._warned_blocked_types.clear()
+
+        serde = build_checkpoint_serializer()
+
+        # 1. Non-allowlisted class under pred17ator.models.*
+        _, evil_model_inner = serde.dumps_typed(
+            ("pred17ator.models.evil", "PwnModel", {"cmd": "id"}, "model_validate_json")
+        )
+        # 2. Non-models pred17ator.* module
+        _, evil_cli_inner = serde.dumps_typed(("pred17ator.cli", "app", {"x": 1}))
+        # 3. Arbitrary stdlib RCE vector (os.system)
+        _, evil_os_inner = serde.dumps_typed(("os", "system", "echo pwned"))
+
+        adversarial_blob = ormsgpack.packb(
+            {
+                "evil_model": ormsgpack.Ext(5, evil_model_inner),
+                "evil_cli": ormsgpack.Ext(2, evil_cli_inner),
+                "evil_os": ormsgpack.Ext(0, evil_os_inner),
+            },
+            option=ormsgpack.OPT_NON_STR_KEYS,
+        )
+
+        with caplog.at_level(logging.WARNING, logger="langgraph.checkpoint.serde.jsonplus"):
+            restored = serde.loads_typed(("msgpack", adversarial_blob))
+
+        # Strict fail-closed: raw data returned without importing or executing any target.
+        assert restored["evil_model"] == {"cmd": "id"}
+        assert restored["evil_cli"] == {"x": 1}
+        assert restored["evil_os"] == "echo pwned"
+
+        blocked_logs = [
+            rec.getMessage()
+            for rec in caplog.records
+            if "Blocked deserialization" in rec.getMessage()
+        ]
+        assert any("pred17ator.models.evil.PwnModel" in m for m in blocked_logs)
+        assert any("pred17ator.cli.app" in m for m in blocked_logs)
+        assert any("os.system" in m for m in blocked_logs)

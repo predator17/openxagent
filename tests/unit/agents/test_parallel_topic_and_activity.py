@@ -12,29 +12,29 @@ from uuid import UUID
 from langchain_core.messages import AIMessage
 import pytest
 
-from pred17ator.agents._rule_engine import _RuleEngine
-from pred17ator.agents.critic import Critic
-from pred17ator.agents.editor import Editor
-from pred17ator.agents.publisher import Publisher
-from pred17ator.agents.researcher import Researcher
-from pred17ator.agents.safety import SafetyAgent
-from pred17ator.agents.scout import Scout
-from pred17ator.agents.supervisor import Supervisor
-from pred17ator.agents.topic_selector import TopicSelector
-from pred17ator.agents.visual_artist import VisualArtist
-from pred17ator.agents.writer import Writer
-from pred17ator.graph.state import DEFAULT_ITERATION_COUNT, GraphState
-from pred17ator.models.activity import ActivityEvent, activity_scope
-from pred17ator.models.base import Citation, CostBreakdown, TraceMetadata
-from pred17ator.models.critic import CriticOutput, RubricScore
-from pred17ator.models.errors import BudgetExceededError, ErrorEnvelope
-from pred17ator.models.publisher import PublishReceipt
-from pred17ator.models.research import ResearchBrief, ResearchClaim
-from pred17ator.models.safety import SafetyOutput
-from pred17ator.models.scout import ScoutOutput, TopicProposal, TrendSignal
-from pred17ator.models.tools import ImageGenOutput, PublisherOutputEnvelope, ToolEnvelope
-from pred17ator.models.visual import VisualAsset
-from pred17ator.models.writer import WriterOutput, XThreadAdaptation
+from openxagent.agents._rule_engine import _RuleEngine
+from openxagent.agents.critic import Critic
+from openxagent.agents.editor import Editor
+from openxagent.agents.publisher import Publisher
+from openxagent.agents.researcher import Researcher
+from openxagent.agents.safety import SafetyAgent
+from openxagent.agents.scout import Scout
+from openxagent.agents.supervisor import Supervisor
+from openxagent.agents.topic_selector import TopicSelector
+from openxagent.agents.visual_artist import VisualArtist
+from openxagent.agents.writer import Writer
+from openxagent.graph.state import DEFAULT_ITERATION_COUNT, GraphState
+from openxagent.models.activity import ActivityEvent, activity_scope
+from openxagent.models.base import Citation, CostBreakdown, TraceMetadata
+from openxagent.models.critic import CriticOutput, RubricScore
+from openxagent.models.errors import BudgetExceededError, ErrorEnvelope
+from openxagent.models.publisher import PublishReceipt
+from openxagent.models.research import ResearchBrief, ResearchClaim
+from openxagent.models.safety import SafetyOutput
+from openxagent.models.scout import ScoutOutput, TopicProposal, TrendSignal
+from openxagent.models.tools import ImageGenOutput, PublisherOutputEnvelope, ToolEnvelope
+from openxagent.models.visual import VisualAsset
+from openxagent.models.writer import WriterOutput, XThreadAdaptation
 
 _DT = datetime(2026, 12, 22, 12, 0, tzinfo=UTC)
 _TRACE = TraceMetadata.unset()

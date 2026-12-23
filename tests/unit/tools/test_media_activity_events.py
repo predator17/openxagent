@@ -12,11 +12,11 @@ import httpx
 from PIL import Image
 import pytest
 
-from pred17ator.models.activity import ActivityEvent, activity_scope
-from pred17ator.tools.images.gemini_image import GeminiImageAdapter
-from pred17ator.tools.images.openrouter_image import OpenRouterImageAdapter
-from pred17ator.tools.videos.gemini_video import GeminiVideoAdapter
-from pred17ator.tools.videos.openrouter_video import OpenRouterVideoAdapter
+from openxagent.models.activity import ActivityEvent, activity_scope
+from openxagent.tools.images.gemini_image import GeminiImageAdapter
+from openxagent.tools.images.openrouter_image import OpenRouterImageAdapter
+from openxagent.tools.videos.gemini_video import GeminiVideoAdapter
+from openxagent.tools.videos.openrouter_video import OpenRouterVideoAdapter
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -36,7 +36,7 @@ def _mock_public_dns_for_activity_tests(monkeypatch: pytest.MonkeyPatch) -> None
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", int(str(port or 443))))
         ]
 
-    monkeypatch.setattr("pred17ator.tools._url_safety.socket.getaddrinfo", _fake_getaddrinfo)
+    monkeypatch.setattr("openxagent.tools._url_safety.socket.getaddrinfo", _fake_getaddrinfo)
 
 
 def _png_bytes(width: int = 32, height: int = 18) -> bytes:

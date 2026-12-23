@@ -36,17 +36,17 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pydantic
 import pytest
 
-from pred17ator.config.loader import ConfigLoader
-from pred17ator.config.models import ModelsConfig
-from pred17ator.llm._fallback import (
+from openxagent.config.loader import ConfigLoader
+from openxagent.config.models import ModelsConfig
+from openxagent.llm._fallback import (
     FallbackChain,
     FallbackConfig,
     classify_litellm_error,
 )
-from pred17ator.llm._gateway_types import map_finish_reason
-from pred17ator.llm.gateway import LLMGateway, LLMRequest, LLMResponse
-from pred17ator.models.base import CostBreakdown, ModelId, StrictModel
-from pred17ator.models.errors import (
+from openxagent.llm._gateway_types import map_finish_reason
+from openxagent.llm.gateway import LLMGateway, LLMRequest, LLMResponse
+from openxagent.models.base import CostBreakdown, ModelId, StrictModel
+from openxagent.models.errors import (
     ErrorEnvelope,
     LLMError,
     RateLimitError,
@@ -67,8 +67,8 @@ GLM4: ModelId = "z-ai/glm-5.2"
 DEEPSEEK: ModelId = "deepseek/deepseek-v4-pro"
 
 # Patch targets for litellm (Doc #9 section 6 -- no live calls)
-_PATCH_ACOMPLETION = "pred17ator.llm.gateway.litellm.acompletion"
-_PATCH_COST = "pred17ator.llm.gateway.litellm.completion_cost"
+_PATCH_ACOMPLETION = "openxagent.llm.gateway.litellm.acompletion"
+_PATCH_COST = "openxagent.llm.gateway.litellm.completion_cost"
 
 
 # ---------------------------------------------------------------------------
@@ -1310,8 +1310,8 @@ class TestGatewayBudgetAndJsonHardening:
         config_loader: ConfigLoader,
         tmp_path: Path,
     ) -> None:
-        from pred17ator.models.errors import BudgetExceededError
-        from pred17ator.observability.cost import CostTracker
+        from openxagent.models.errors import BudgetExceededError
+        from openxagent.observability.cost import CostTracker
 
         tracker = CostTracker(db_path=tmp_path / "cost.sqlite", global_cap_usd=5.0)
         with pytest.raises(BudgetExceededError):
@@ -1333,7 +1333,7 @@ class TestGatewayBudgetAndJsonHardening:
         config_loader: ConfigLoader,
         tmp_path: Path,
     ) -> None:
-        from pred17ator.observability.cost import CostTracker
+        from openxagent.observability.cost import CostTracker
 
         tracker = CostTracker(db_path=tmp_path / "cost.sqlite", global_cap_usd=5.0)
         gw = LLMGateway(config=config_loader, cost_tracker=tracker, thread_id="t-price")
@@ -1373,7 +1373,7 @@ class TestGatewayBudgetAndJsonHardening:
         config_loader: ConfigLoader,
         tmp_path: Path,
     ) -> None:
-        from pred17ator.observability.cost import CostTracker
+        from openxagent.observability.cost import CostTracker
 
         tracker = CostTracker(db_path=tmp_path / "cost.sqlite", global_cap_usd=5.0)
         gw = LLMGateway(config=config_loader, cost_tracker=tracker, thread_id="t-retry")
@@ -1408,7 +1408,7 @@ class TestGatewayBudgetAndJsonHardening:
         config_loader: ConfigLoader,
         tmp_path: Path,
     ) -> None:
-        from pred17ator.observability.cost import CostTracker
+        from openxagent.observability.cost import CostTracker
 
         tracker = CostTracker(db_path=tmp_path / "cost.sqlite", global_cap_usd=5.0)
         gw = LLMGateway(config=config_loader, cost_tracker=tracker, thread_id="t-fail")
@@ -1471,7 +1471,7 @@ class TestGatewayBudgetAndJsonHardening:
 
     def test_clean_validation_error_strips_raw_pydantic_input_dump_and_url(self) -> None:
         """Defense-in-depth cleaner removes raw input_value dumps and docs URLs."""
-        from pred17ator.llm.gateway import _clean_validation_error
+        from openxagent.llm.gateway import _clean_validation_error
 
         noisy = (
             "Schema validation failed: 2 validation errors for CriticOutput\n"
@@ -1494,15 +1494,15 @@ class TestGatewayBudgetAndJsonHardening:
 
     @patch(_PATCH_COST, return_value=0.001)
     @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
-    async def test_pred17_openrouter_api_key_forwarded_to_litellm(
+    async def test_openxagent_openrouter_api_key_forwarded_to_litellm(
         self,
         mock_acompletion: AsyncMock,
         _mock_cost: MagicMock,
         monkeypatch: pytest.MonkeyPatch,
         gateway: LLMGateway,
     ) -> None:
-        """Wave 2B: PRED17_OPENROUTER_API_KEY is always forwarded in litellm kwargs."""
-        monkeypatch.setenv("PRED17_OPENROUTER_API_KEY", "or-test-key-wave2b")
+        """Wave 2B: OPENXAGENT_OPENROUTER_API_KEY is always forwarded in litellm kwargs."""
+        monkeypatch.setenv("OPENXAGENT_OPENROUTER_API_KEY", "or-test-key-wave2b")
         mock_acompletion.return_value = _make_mock_response(
             content="ok",
             model=GEMINI_NEON,

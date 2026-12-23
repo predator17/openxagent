@@ -1,16 +1,18 @@
 [project]
-name            = "pred17ator"
+name            = "openxagent"
 version         = "0.2.0"
-description     = "Stateful multi-agent X content studio (LangGraph + FastAPI + React)."
+description     = "Local-first multi-agent AI content studio for X (LangGraph) — OpenXAgent."
 requires-python = ">=3.14"
-authors         = [{ name = "pred17ator team" }]
-license         = { text = "Proprietary — All rights reserved." }
+authors         = [{ name = "OpenXAgent Contributors" }]
+license         = "MIT"
+license-files   = ["LICENSE"]
 readme          = "README.md"
 keywords        = ["langgraph", "multi-agent", "ai-agents", "fastapi", "x", "content-studio", "gemini", "openrouter"]
 classifiers     = [
   "Development Status :: 4 - Beta",
   "Framework :: FastAPI",
   "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
   "Operating System :: OS Independent",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.14",
@@ -43,10 +45,10 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage      = "https://github.com/predator17/pred17ator"
-Repository    = "https://github.com/predator17/pred17ator"
-Issues        = "https://github.com/predator17/pred17ator/issues"
-Documentation = "https://github.com/predator17/pred17ator/tree/master/docs"
+Homepage      = "https://github.com/predator17/openxagent"
+Repository    = "https://github.com/predator17/openxagent"
+Issues        = "https://github.com/predator17/openxagent/issues"
+Documentation = "https://github.com/predator17/openxagent/tree/master/docs"
 
 [project.optional-dependencies]
 embeddings = ["sentence-transformers>=2.0"]
@@ -54,19 +56,19 @@ eval       = ["scikit-learn>=1.5", "scipy>=1.14", "pandas>=2.2"]
 obs        = ["langfuse>=2.0", "opentelemetry-sdk>=1.27", "prometheus-client>=0.21"]
 
 [project.scripts]
-pred17ator        = "pred17ator.cli:app"
-pred17ator-replay = "pred17ator.cli:replay_main"
+openxagent        = "openxagent.cli:app"
+openxagent-replay = "openxagent.cli:replay_main"
 
 [build-system]
 requires      = ["hatchling>=1.25"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/pred17ator"]
+packages = ["src/openxagent"]
 
 [tool.hatch.build.targets.wheel.force-include]
-"config"  = "pred17ator/_bundled/config"
-"prompts" = "pred17ator/_bundled/prompts"
+"config"  = "openxagent/_bundled/config"
+"prompts" = "openxagent/_bundled/prompts"
 
 [tool.hatch.build.targets.sdist]
 include = [
@@ -74,6 +76,7 @@ include = [
   "/config",
   "/prompts",
   "/README.md",
+  "/LICENSE",
   "/pyproject.toml",
 ]
 
@@ -125,34 +128,34 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**"    = ["S101", "D", "ANN", "PLR2004", "PLC0415", "PLW0108", "ARG002", "TRY003", "TID251", "SIM117"]
-"src/pred17ator/models/**" = ["TC001", "TC003", "TRY003", "PLR2004", "SIM102", "UP046"]
-"src/pred17ator/llm/_registry.py" = ["PLC0415"]
-"src/pred17ator/memory/chroma_store.py" = ["PLC0415"]
-"src/pred17ator/memory/pii.py" = ["PLC0415"]
-"src/pred17ator/agents/supervisor.py" = ["PLC0415"]
-"src/pred17ator/agents/_llm_fallback.py" = ["PLC0415", "ANN401"]
-"src/pred17ator/graph/cycle_bounds.py" = ["PLR2004"]
-"src/pred17ator/tools/resilience.py" = ["ANN401", "TRY300"]  # retry/circuit-breaker wrapper
-"src/pred17ator/tools/publishing/x.py" = ["PLC0415", "TRY300"]  # ledger record-then-return
-"src/pred17ator/tools/idempotency.py" = ["ANN401", "D107", "N817", "PLC0415", "TRY003", "TID251"]  # env-gated ledger persist path
-"src/pred17ator/agents/analyst.py" = ["PLC0415", "ARG002"]  # analytics adapter lazy import
-"src/pred17ator/memory/writeback.py" = ["PLC0415"]  # memory writeback lazy import
-"src/pred17ator/graph/postgres_checkpointer.py" = ["TID251", "TRY003", "PLC0415", "TRY300"]  # optional Postgres saver
-"src/pred17ator/tools/videos/ffmpeg_video_gen.py" = ["PLC0415", "PLR2004", "TRY003", "ASYNC240"]  # LLM storyboard + PIL slides + ffmpeg mux
-"src/pred17ator/tools/images/llm_image_gen.py" = ["PLC0415", "ASYNC240"]  # lazy LLM gateway import
-"src/pred17ator/tools/search/x_search.py" = ["TID251"]
-"src/pred17ator/tools/search/_query_util.py" = ["PLR0912", "PLW0108"]  # X query sanitiser
-"src/pred17ator/memory/_embedding.py" = ["TID251", "PLR2004"]  # offline embedder env toggle + n-gram size
-"src/pred17ator/llm/_json_fixer.py" = ["PLC0415", "FURB162", "PLR0912"]  # LLM JSON post-processor
-"src/pred17ator/agents/writer.py" = ["PLC0415", "PLR0912", "PLR0915", "E501"]  # LLM JSON post-processing + X adapters
-"src/pred17ator/agents/researcher.py" = ["PLC0415", "PLR0912", "PLR0915", "E501"]  # LLM JSON post-processing (citations/trace)
-"src/pred17ator/agents/critic.py" = ["PLC0415", "PLR0912", "PLR0915", "N806", "PERF401", "PLR2004"]  # Critic rubric post-processor
-"src/pred17ator/agents/topic_selector.py" = ["PLC0415", "PLR0912"]  # TopicProposal post-processor
-"src/pred17ator/llm/gateway.py" = ["TRY300", "ARG002"]  # retry success-return; response_schema_name compat
-"src/pred17ator/agents/scout.py" = ["ARG004"]  # signature stability
+"src/openxagent/models/**" = ["TC001", "TC003", "TRY003", "PLR2004", "SIM102", "UP046"]
+"src/openxagent/llm/_registry.py" = ["PLC0415"]
+"src/openxagent/memory/chroma_store.py" = ["PLC0415"]
+"src/openxagent/memory/pii.py" = ["PLC0415"]
+"src/openxagent/agents/supervisor.py" = ["PLC0415"]
+"src/openxagent/agents/_llm_fallback.py" = ["PLC0415", "ANN401"]
+"src/openxagent/graph/cycle_bounds.py" = ["PLR2004"]
+"src/openxagent/tools/resilience.py" = ["ANN401", "TRY300"]  # retry/circuit-breaker wrapper
+"src/openxagent/tools/publishing/x.py" = ["PLC0415", "TRY300"]  # ledger record-then-return
+"src/openxagent/tools/idempotency.py" = ["ANN401", "D107", "N817", "PLC0415", "TRY003", "TID251"]  # env-gated ledger persist path
+"src/openxagent/agents/analyst.py" = ["PLC0415", "ARG002"]  # analytics adapter lazy import
+"src/openxagent/memory/writeback.py" = ["PLC0415"]  # memory writeback lazy import
+"src/openxagent/graph/postgres_checkpointer.py" = ["TID251", "TRY003", "PLC0415", "TRY300"]  # optional Postgres saver
+"src/openxagent/tools/videos/ffmpeg_video_gen.py" = ["PLC0415", "PLR2004", "TRY003", "ASYNC240"]  # LLM storyboard + PIL slides + ffmpeg mux
+"src/openxagent/tools/images/llm_image_gen.py" = ["PLC0415", "ASYNC240"]  # lazy LLM gateway import
+"src/openxagent/tools/search/x_search.py" = ["TID251"]
+"src/openxagent/tools/search/_query_util.py" = ["PLR0912", "PLW0108"]  # X query sanitiser
+"src/openxagent/memory/_embedding.py" = ["TID251", "PLR2004"]  # offline embedder env toggle + n-gram size
+"src/openxagent/llm/_json_fixer.py" = ["PLC0415", "FURB162", "PLR0912"]  # LLM JSON post-processor
+"src/openxagent/agents/writer.py" = ["PLC0415", "PLR0912", "PLR0915", "E501"]  # LLM JSON post-processing + X adapters
+"src/openxagent/agents/researcher.py" = ["PLC0415", "PLR0912", "PLR0915", "E501"]  # LLM JSON post-processing (citations/trace)
+"src/openxagent/agents/critic.py" = ["PLC0415", "PLR0912", "PLR0915", "N806", "PERF401", "PLR2004"]  # Critic rubric post-processor
+"src/openxagent/agents/topic_selector.py" = ["PLC0415", "PLR0912"]  # TopicProposal post-processor
+"src/openxagent/llm/gateway.py" = ["TRY300", "ARG002"]  # retry success-return; response_schema_name compat
+"src/openxagent/agents/scout.py" = ["ARG004"]  # signature stability
 
 [tool.ruff.lint.isort]
-known-first-party = ["pred17ator"]
+known-first-party = ["openxagent"]
 combine-as-imports = true
 force-sort-within-sections = true
 
@@ -160,7 +163,7 @@ force-sort-within-sections = true
 "pickle".msg              = "Pickle is unsafe — use orjson or msgpack."
 "requests".msg            = "Use httpx (async-first) instead."
 "datetime.datetime.utcnow".msg = "Use datetime.datetime.now(tz=UTC) (DTZ rule)."
-"os.environ".msg          = "Read via pred17ator.settings; never hit os.environ directly."
+"os.environ".msg          = "Read via openxagent.settings; never hit os.environ directly."
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
@@ -185,7 +188,7 @@ mypy_path                = ["src"]
 files                    = ["src", "tests"]
 
 [[tool.mypy.overrides]]
-module = ["pred17ator.graph.cycle_graph"]
+module = ["openxagent.graph.cycle_graph"]
 warn_unused_ignores = false
 
 [[tool.mypy.overrides]]
@@ -226,7 +229,7 @@ filterwarnings       = [
   # flag in addopts removes most of these; this filter catches any
   # remaining from pytest-asyncio's own loop management.
   "ignore::pytest.PytestUnraisableExceptionWarning",
-  # Third-party Python 3.14 deprecations (never silences pred17ator warnings).
+  # Third-party Python 3.14 deprecations (never silences openxagent warnings).
   "ignore:.*asyncio\\.iscoroutinefunction.*:DeprecationWarning:chromadb\\..*",
 ]
 markers = [
@@ -236,7 +239,7 @@ markers = [
 ]
 
 [tool.coverage.run]
-source = ["pred17ator"]
+source = ["openxagent"]
 branch = true
 omit   = ["tests/*"]
 
@@ -245,75 +248,75 @@ fail_under = 85
 show_missing = true
 
 [tool.importlinter]
-root_package = "pred17ator"
+root_package = "openxagent"
 
 [[tool.importlinter.contracts]]
 name = "Layered architecture"
 type = "layers"
 layers = [
-  "pred17ator.web",
-  "pred17ator.graph",
-  "pred17ator.agents",
-  "pred17ator.tools | pred17ator.llm | pred17ator.memory | pred17ator.safety",
-  "pred17ator.models",
+  "openxagent.web",
+  "openxagent.graph",
+  "openxagent.agents",
+  "openxagent.tools | openxagent.llm | openxagent.memory | openxagent.safety",
+  "openxagent.models",
 ]
 ignored_imports = [
   # safety/pii.py is a facade re-export from memory/pii.py
-  "pred17ator.safety.pii -> pred17ator.memory.pii",
+  "openxagent.safety.pii -> openxagent.memory.pii",
   # memory/_llm_moderation.py uses LLMRequest for P-28 moderation
-  "pred17ator.memory._llm_moderation -> pred17ator.llm._gateway_types",
+  "openxagent.memory._llm_moderation -> openxagent.llm._gateway_types",
   # BaseAgent + hub-and-spoke agents consume GraphState by design
-  "pred17ator.agents.base -> pred17ator.graph.state",
-  "pred17ator.agents.supervisor -> pred17ator.graph.state",
+  "openxagent.agents.base -> openxagent.graph.state",
+  "openxagent.agents.supervisor -> openxagent.graph.state",
   # Supervisor delegates cycle-bounds enforcement to graph.cycle_bounds
-  "pred17ator.agents.supervisor -> pred17ator.graph.cycle_bounds",
-  "pred17ator.agents.scout -> pred17ator.graph.state",
-  "pred17ator.agents.topic_selector -> pred17ator.graph.state",
-  "pred17ator.agents.researcher -> pred17ator.graph.state",
-  "pred17ator.agents.writer -> pred17ator.graph.state",
-  "pred17ator.agents.critic -> pred17ator.graph.state",
-  "pred17ator.agents.editor -> pred17ator.graph.state",
-  "pred17ator.agents.publisher -> pred17ator.graph.state",
-  "pred17ator.agents.visual_artist -> pred17ator.graph.state",
-  "pred17ator.agents.safety -> pred17ator.graph.state",
-  "pred17ator.agents.analyst -> pred17ator.graph.state",
+  "openxagent.agents.supervisor -> openxagent.graph.cycle_bounds",
+  "openxagent.agents.scout -> openxagent.graph.state",
+  "openxagent.agents.topic_selector -> openxagent.graph.state",
+  "openxagent.agents.researcher -> openxagent.graph.state",
+  "openxagent.agents.writer -> openxagent.graph.state",
+  "openxagent.agents.critic -> openxagent.graph.state",
+  "openxagent.agents.editor -> openxagent.graph.state",
+  "openxagent.agents.publisher -> openxagent.graph.state",
+  "openxagent.agents.visual_artist -> openxagent.graph.state",
+  "openxagent.agents.safety -> openxagent.graph.state",
+  "openxagent.agents.analyst -> openxagent.graph.state",
   # Supervisor LLM fallback module uses PromptLoader + LLMRequest for P-03
-  "pred17ator.agents._llm_fallback -> pred17ator.graph.state",
-  "pred17ator.agents._llm_fallback -> pred17ator.llm._gateway_types",
-  "pred17ator.agents._llm_fallback -> pred17ator.llm.prompts",
+  "openxagent.agents._llm_fallback -> openxagent.graph.state",
+  "openxagent.agents._llm_fallback -> openxagent.llm._gateway_types",
+  "openxagent.agents._llm_fallback -> openxagent.llm.prompts",
   # safety/injection_guard.py delegates sanitisation to llm._sanitizers
-  "pred17ator.safety.injection_guard -> pred17ator.llm._sanitizers",
+  "openxagent.safety.injection_guard -> openxagent.llm._sanitizers",
   # tools/notifications.py uses PromptLoader for P-27 prompt rendering
-  "pred17ator.tools.notifications -> pred17ator.llm.prompts",
+  "openxagent.tools.notifications -> openxagent.llm.prompts",
   # LLMImageAdapter uses LLMGateway to generate fallback SVG art
-  "pred17ator.tools.images.llm_image_gen -> pred17ator.llm.gateway",
-  "pred17ator.tools.images.llm_image_gen -> pred17ator.llm._gateway_types",
+  "openxagent.tools.images.llm_image_gen -> openxagent.llm.gateway",
+  "openxagent.tools.images.llm_image_gen -> openxagent.llm._gateway_types",
   # FFmpegVideoAdapter uses LLMGateway for storyboard generation
-  "pred17ator.tools.videos.ffmpeg_video_gen -> pred17ator.llm.gateway",
-  "pred17ator.tools.videos.ffmpeg_video_gen -> pred17ator.llm._gateway_types",
+  "openxagent.tools.videos.ffmpeg_video_gen -> openxagent.llm.gateway",
+  "openxagent.tools.videos.ffmpeg_video_gen -> openxagent.llm._gateway_types",
   # observability.cost imports CostConfig, ErrorEnvelope, and Langfuse exporter
-  "pred17ator.observability.cost -> pred17ator.config.models",
-  "pred17ator.observability.cost -> pred17ator.models.errors",
-  "pred17ator.observability.cost -> pred17ator.observability.langfuse_exporter",
+  "openxagent.observability.cost -> openxagent.config.models",
+  "openxagent.observability.cost -> openxagent.models.errors",
+  "openxagent.observability.cost -> openxagent.observability.langfuse_exporter",
   # Supervisor enforces per-run & global budgets via CostTracker
-  "pred17ator.agents.supervisor -> pred17ator.observability.cost",
+  "openxagent.agents.supervisor -> openxagent.observability.cost",
 ]
 
 [[tool.importlinter.contracts]]
 name = "Agents do not import each other"
 type = "independence"
 modules = [
-  "pred17ator.agents.supervisor",
-  "pred17ator.agents.scout",
-  "pred17ator.agents.topic_selector",
-  "pred17ator.agents.researcher",
-  "pred17ator.agents.writer",
-  "pred17ator.agents.visual_artist",
-  "pred17ator.agents.editor",
-  "pred17ator.agents.critic",
-  "pred17ator.agents.safety",
-  "pred17ator.agents.publisher",
-  "pred17ator.agents.analyst",
+  "openxagent.agents.supervisor",
+  "openxagent.agents.scout",
+  "openxagent.agents.topic_selector",
+  "openxagent.agents.researcher",
+  "openxagent.agents.writer",
+  "openxagent.agents.visual_artist",
+  "openxagent.agents.editor",
+  "openxagent.agents.critic",
+  "openxagent.agents.safety",
+  "openxagent.agents.publisher",
+  "openxagent.agents.analyst",
 ]
 
 [tool.bandit]

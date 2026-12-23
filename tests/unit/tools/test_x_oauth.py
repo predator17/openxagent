@@ -12,8 +12,8 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 import pytest
 
-from pred17ator.settings import Settings
-from pred17ator.tools.publishing.x_oauth import (
+from openxagent.settings import Settings
+from openxagent.tools.publishing.x_oauth import (
     DEFAULT_X_OAUTH2_SCOPES,
     DEFAULT_X_OAUTH2_SCOPES_NO_MEDIA,
     X_AUTHORIZE_URL,
@@ -45,30 +45,30 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 _ALL_X_ENV_VARS = (
-    "PRED17_X_BEARER_TOKEN",
+    "OPENXAGENT_X_BEARER_TOKEN",
     "X_BEARER_TOKEN",
-    "PRED17_X_API_KEY",
+    "OPENXAGENT_X_API_KEY",
     "X_API_KEY",
-    "PRED17_X_API_SECRET",
+    "OPENXAGENT_X_API_SECRET",
     "X_API_SECRET",
-    "PRED17_X_ACCESS_TOKEN",
+    "OPENXAGENT_X_ACCESS_TOKEN",
     "X_ACCESS_TOKEN",
-    "PRED17_X_ACCESS_TOKEN_SECRET",
-    "PRED17_X_ACCESS_SECRET",
+    "OPENXAGENT_X_ACCESS_TOKEN_SECRET",
+    "OPENXAGENT_X_ACCESS_SECRET",
     "X_ACCESS_TOKEN_SECRET",
     "X_ACCESS_SECRET",
-    "PRED17_X_OAUTH2_CLIENT_ID",
+    "OPENXAGENT_X_OAUTH2_CLIENT_ID",
     "X_OAUTH2_CLIENT_ID",
-    "PRED17_X_OAUTH2_CLIENT_SECRET",
+    "OPENXAGENT_X_OAUTH2_CLIENT_SECRET",
     "X_OAUTH2_CLIENT_SECRET",
-    "PRED17_X_OAUTH2_ACCESS_TOKEN",
+    "OPENXAGENT_X_OAUTH2_ACCESS_TOKEN",
     "X_OAUTH2_ACCESS_TOKEN",
-    "PRED17_X_OAUTH2_REFRESH_TOKEN",
+    "OPENXAGENT_X_OAUTH2_REFRESH_TOKEN",
     "X_OAUTH2_REFRESH_TOKEN",
-    "PRED17_X_OAUTH2_REDIRECT_URI",
+    "OPENXAGENT_X_OAUTH2_REDIRECT_URI",
     "X_OAUTH2_REDIRECT_URI",
-    "PRED17_X_TOKEN_STORE_PATH",
-    "PRED17_BASE_URL",
+    "OPENXAGENT_X_TOKEN_STORE_PATH",
+    "OPENXAGENT_BASE_URL",
     "HTTPS_PROXY",
     "HTTP_PROXY",
     "https_proxy",
@@ -219,8 +219,8 @@ class TestXTokenStore:
                 expires_at=1_900_000_000.0,
                 scope=DEFAULT_X_OAUTH2_SCOPES,
                 user_id="42",
-                username="pred17_bot",
-                name="Pred17 Studio",
+                username="openxagent_bot",
+                name="OpenXAgent Studio",
             )
         )
         assert db_file.is_file()
@@ -232,8 +232,8 @@ class TestXTokenStore:
         assert loaded.access_token == "tok-abc-123"  # noqa: S105
         assert loaded.refresh_token == "ref-xyz-999"  # noqa: S105
         assert loaded.user_id == "42"
-        assert loaded.username == "pred17_bot"
-        assert loaded.name == "Pred17 Studio"
+        assert loaded.username == "openxagent_bot"
+        assert loaded.name == "OpenXAgent Studio"
 
         # Single-row upsert overwrites cleanly
         store.save(access_token="tok-new-456", refresh_token="ref-new", user_id="99")  # noqa: S106
@@ -470,7 +470,7 @@ class TestCredentialResolutionAndVerify:
     async def test_never_falls_back_to_app_only_bearer_token(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setenv("PRED17_X_BEARER_TOKEN", "app-only-bearer-xyz")
+        monkeypatch.setenv("OPENXAGENT_X_BEARER_TOKEN", "app-only-bearer-xyz")
         assert has_x_write_credentials() is False
         auth = await resolve_x_write_auth()
         assert auth is None
@@ -482,11 +482,11 @@ class TestCredentialResolutionAndVerify:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         # Configure both OAuth 1.0a and OAuth 2.0 client -> OAuth 2.0 store MUST win!
-        monkeypatch.setenv("PRED17_X_API_KEY", "ak")
-        monkeypatch.setenv("PRED17_X_API_SECRET", "as")
-        monkeypatch.setenv("PRED17_X_ACCESS_TOKEN", "at")
-        monkeypatch.setenv("PRED17_X_ACCESS_TOKEN_SECRET", "ats")
-        monkeypatch.setenv("PRED17_X_OAUTH2_CLIENT_ID", "cid-refresh")
+        monkeypatch.setenv("OPENXAGENT_X_API_KEY", "ak")
+        monkeypatch.setenv("OPENXAGENT_X_API_SECRET", "as")
+        monkeypatch.setenv("OPENXAGENT_X_ACCESS_TOKEN", "at")
+        monkeypatch.setenv("OPENXAGENT_X_ACCESS_TOKEN_SECRET", "ats")
+        monkeypatch.setenv("OPENXAGENT_X_OAUTH2_CLIENT_ID", "cid-refresh")
 
         store = XTokenStore(tmp_path / "x_tokens.sqlite")
         now = time.time()
@@ -533,7 +533,7 @@ class TestCredentialResolutionAndVerify:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setenv("PRED17_X_OAUTH2_CLIENT_ID", "cid-fail")
+        monkeypatch.setenv("OPENXAGENT_X_OAUTH2_CLIENT_ID", "cid-fail")
         store = XTokenStore(tmp_path / "x_tokens.sqlite")
         now = time.time()
         store.save(
@@ -571,10 +571,10 @@ class TestCredentialResolutionAndVerify:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         # Set env OAuth 1.0a (priority 3)
-        monkeypatch.setenv("PRED17_X_API_KEY", "env-k")
-        monkeypatch.setenv("PRED17_X_API_SECRET", "env-s")
-        monkeypatch.setenv("PRED17_X_ACCESS_TOKEN", "env-t")
-        monkeypatch.setenv("PRED17_X_ACCESS_TOKEN_SECRET", "env-ts")
+        monkeypatch.setenv("OPENXAGENT_X_API_KEY", "env-k")
+        monkeypatch.setenv("OPENXAGENT_X_API_SECRET", "env-s")
+        monkeypatch.setenv("OPENXAGENT_X_ACCESS_TOKEN", "env-t")
+        monkeypatch.setenv("OPENXAGENT_X_ACCESS_TOKEN_SECRET", "env-ts")
 
         store = XTokenStore(tmp_path / "prio.sqlite")
         # Save stored OAuth 1.0a (priority 2) + stored OAuth 2.0 (priority 1)
@@ -611,7 +611,7 @@ class TestCredentialResolutionAndVerify:
 
         # Explicit 4-key OAuth 1.0a args (token_store=None) take precedence over env OAuth 2.0
         # so pre-save verification always tests the submitted OAuth 1.0a keys!
-        monkeypatch.setenv("PRED17_X_OAUTH2_ACCESS_TOKEN", "unrelated-env-oa2")
+        monkeypatch.setenv("OPENXAGENT_X_OAUTH2_ACCESS_TOKEN", "unrelated-env-oa2")
         auth_explicit = await resolve_x_write_auth(
             api_key="new-k",  # pragma: allowlist secret
             api_secret="new-s",  # noqa: S106  # pragma: allowlist secret
@@ -690,10 +690,10 @@ class TestCredentialResolutionAndVerify:
 
         # 3. OAuth 1.0a -> sends OAuth header
         store.clear()
-        monkeypatch.setenv("PRED17_X_API_KEY", "ak")
-        monkeypatch.setenv("PRED17_X_API_SECRET", "as")
-        monkeypatch.setenv("PRED17_X_ACCESS_TOKEN", "at")
-        monkeypatch.setenv("PRED17_X_ACCESS_TOKEN_SECRET", "ats")
+        monkeypatch.setenv("OPENXAGENT_X_API_KEY", "ak")
+        monkeypatch.setenv("OPENXAGENT_X_API_SECRET", "as")
+        monkeypatch.setenv("OPENXAGENT_X_ACCESS_TOKEN", "at")
+        monkeypatch.setenv("OPENXAGENT_X_ACCESS_TOKEN_SECRET", "ats")
         async with httpx.AsyncClient(transport=httpx.MockTransport(_ok_handler)) as client:
             res1 = await verify_x_credentials(token_store=store, http_client=client)
         assert res1 == (True, "oauth1", "12345", "studio_user", "Studio User", None)
@@ -783,7 +783,7 @@ class TestProxyWiringAndLoopbackValidation:
             return httpx.AsyncClient(transport=httpx.MockTransport(_handler), timeout=timeout)
 
         monkeypatch.setattr(
-            "pred17ator.tools.publishing.x_oauth.build_x_http_client", _fake_builder
+            "openxagent.tools.publishing.x_oauth.build_x_http_client", _fake_builder
         )
 
         rec = await exchange_code_for_tokens(
@@ -804,12 +804,12 @@ class TestProxyWiringAndLoopbackValidation:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        from pred17ator.models.publisher import PublishRequest
-        from pred17ator.models.safety import SafetyOutput
-        from pred17ator.models.tools import PublisherInput
-        from pred17ator.models.writer import WriterOutput, XThreadAdaptation
-        from pred17ator.tools.idempotency import reset_ledger
-        from pred17ator.tools.publishing.x import X_TWEETS_URL, XPublisher
+        from openxagent.models.publisher import PublishRequest
+        from openxagent.models.safety import SafetyOutput
+        from openxagent.models.tools import PublisherInput
+        from openxagent.models.writer import WriterOutput, XThreadAdaptation
+        from openxagent.tools.idempotency import reset_ledger
+        from openxagent.tools.publishing.x import X_TWEETS_URL, XPublisher
 
         reset_ledger()
         calls: list[float] = []
@@ -822,7 +822,7 @@ class TestProxyWiringAndLoopbackValidation:
             calls.append(timeout)
             return httpx.AsyncClient(transport=httpx.MockTransport(_tweet_handler), timeout=timeout)
 
-        monkeypatch.setattr("pred17ator.tools.publishing.x.build_x_http_client", _fake_builder)
+        monkeypatch.setattr("openxagent.tools.publishing.x.build_x_http_client", _fake_builder)
         try:
             pub = XPublisher(oauth2_access_token="proxied-pub-tok")  # noqa: S106
             req = PublishRequest(
@@ -921,7 +921,7 @@ class TestXOAuthWave2BHardening:
         """Two concurrent resolvers on an expiring token share one refresh call."""
         import asyncio
 
-        monkeypatch.setenv("PRED17_X_OAUTH2_CLIENT_ID", "cid-concurrent")
+        monkeypatch.setenv("OPENXAGENT_X_OAUTH2_CLIENT_ID", "cid-concurrent")
         store = XTokenStore(tmp_path / "x_tokens.sqlite")
         now = time.time()
         store.save(
@@ -931,8 +931,8 @@ class TestXOAuthWave2BHardening:
                 expires_at=now + 30.0,  # within 120s preemptive window
                 scope=DEFAULT_X_OAUTH2_SCOPES,
                 user_id="u1",
-                username="pred17ator",
-                name="PRED17",
+                username="openxagent",
+                name="OpenXAgent",
             )
         )
 
@@ -985,12 +985,12 @@ class TestXOAuthWave2BHardening:
         )
 
         # Case 1: missing refresh_token even if client_id is set
-        monkeypatch.setenv("PRED17_X_OAUTH2_CLIENT_ID", "cid-present")
+        monkeypatch.setenv("OPENXAGENT_X_OAUTH2_CLIENT_ID", "cid-present")
         with pytest.raises(XOAuthRefreshError, match="expired and cannot be refreshed"):
             await resolve_x_write_auth(token_store=store, auto_refresh=True, now=now)
 
-        # Case 2: refresh_token present, but PRED17_X_OAUTH2_CLIENT_ID missing
-        monkeypatch.delenv("PRED17_X_OAUTH2_CLIENT_ID", raising=False)
+        # Case 2: refresh_token present, but OPENXAGENT_X_OAUTH2_CLIENT_ID missing
+        monkeypatch.delenv("OPENXAGENT_X_OAUTH2_CLIENT_ID", raising=False)
         store.save(
             XOAuth2TokenRecord(
                 access_token="expired-tok",  # noqa: S106

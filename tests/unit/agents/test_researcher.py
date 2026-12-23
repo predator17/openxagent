@@ -25,13 +25,13 @@ from langchain_core.messages import AIMessage, BaseMessage
 from pydantic import ValidationError
 import pytest
 
-from pred17ator.agents.researcher import Researcher
-from pred17ator.config.models import ModelRoutingEntry, ModelsConfig
-from pred17ator.graph.state import DEFAULT_ITERATION_COUNT, GraphState
-from pred17ator.models.base import Citation, CostBreakdown, TraceMetadata
-from pred17ator.models.research import ResearchBrief, ResearchClaim
-from pred17ator.models.scout import TopicProposal
-from pred17ator.models.tools import MemoryQueryOutput
+from openxagent.agents.researcher import Researcher
+from openxagent.config.models import ModelRoutingEntry, ModelsConfig
+from openxagent.graph.state import DEFAULT_ITERATION_COUNT, GraphState
+from openxagent.models.base import Citation, CostBreakdown, TraceMetadata
+from openxagent.models.research import ResearchBrief, ResearchClaim
+from openxagent.models.scout import TopicProposal
+from openxagent.models.tools import MemoryQueryOutput
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -162,7 +162,7 @@ def _mock_tool_registry(has_x_search: bool = True) -> MagicMock:
     if has_x_search:
         mock_tool = AsyncMock()
         mock_tool.name = "x.search"
-        from pred17ator.models.tools import (
+        from openxagent.models.tools import (
             ToolEnvelope,
             XSearchHit,
             XSearchOutput,
@@ -193,7 +193,7 @@ def _mock_tool_registry(has_x_search: bool = True) -> MagicMock:
             )
         ]
     else:
-        from pred17ator.models.errors import ErrorEnvelope, ToolNotAllowedError
+        from openxagent.models.errors import ErrorEnvelope, ToolNotAllowedError
 
         registry.resolve.side_effect = ToolNotAllowedError(
             ErrorEnvelope(
@@ -509,7 +509,7 @@ class TestResearcherAgent:
 
     def test_no_hardcoded_model_constant(self) -> None:
         """Module should not have _DEFAULT_MODEL after config wiring."""
-        import pred17ator.agents.researcher as mod
+        import openxagent.agents.researcher as mod
 
         msg = "_DEFAULT_MODEL should be removed; use ModelsConfig.agents instead"
         assert not hasattr(mod, "_DEFAULT_MODEL"), msg
@@ -527,7 +527,7 @@ class TestResearcherAgent:
         type(tool_spec).name = "x.search"
         registry.list_tools.return_value = [tool_spec]
         mock_tool = AsyncMock()
-        from pred17ator.models.tools import (
+        from openxagent.models.tools import (
             ToolEnvelope,
             XSearchHit,
             XSearchOutput,
@@ -572,9 +572,9 @@ class TestResearcherAgent:
         self,
     ) -> None:
         """Search context becomes empty when injection_guard.check_clean raises."""
-        from pred17ator.models.errors import InjectionBlockedError
-        from pred17ator.models.guardrails import InjectionVerdict
-        from pred17ator.models.tools import (
+        from openxagent.models.errors import InjectionBlockedError
+        from openxagent.models.guardrails import InjectionVerdict
+        from openxagent.models.tools import (
             ToolEnvelope,
             XSearchHit,
             XSearchOutput,

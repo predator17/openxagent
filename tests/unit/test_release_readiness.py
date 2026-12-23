@@ -82,11 +82,12 @@ class TestReleaseReadinessChecklist:
         [
             ".pre-commit-config.yaml",
             ".github/workflows/pr.yml",
+            "LICENSE",
             "pyproject.toml",
             "uv.lock",
             ".env.example",
             "frontend/package.json",
-            "src/pred17ator/memory/memory_export.schema.json",
+            "src/openxagent/memory/memory_export.schema.json",
             "tests/conftest.py",
             "tests/meta/test_ci_config.py",
             "tests/eval/test_critic_calibration.py",
@@ -96,3 +97,10 @@ class TestReleaseReadinessChecklist:
     )
     def test_required_release_artifact_exists(self, rel_path: str) -> None:
         assert (REPO_ROOT / rel_path).is_file(), f"missing release artifact: {rel_path}"
+
+    def test_root_license_exists_and_is_mit(self) -> None:
+        license_path = REPO_ROOT / "LICENSE"
+        assert license_path.is_file(), "Root LICENSE file missing"
+        text = license_path.read_text(encoding="utf-8")
+        assert "MIT License" in text
+        assert "OpenXAgent Contributors" in text

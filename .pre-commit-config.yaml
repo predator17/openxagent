@@ -7,9 +7,9 @@ repos:
     rev: v5.0.0
     hooks:
       - id: trailing-whitespace
-        exclude: '^src/pred17ator/web/static/'
+        exclude: '^src/openxagent/web/static/'
       - id: end-of-file-fixer
-        exclude: '^src/pred17ator/web/static/'
+        exclude: '^src/openxagent/web/static/'
       - id: check-yaml
         args: ["--unsafe"]
       - id: check-toml
@@ -17,7 +17,7 @@ repos:
         args: ["--maxkb=1024"]
       - id: check-merge-conflict
       - id: mixed-line-ending
-        exclude: '^src/pred17ator/web/static/'
+        exclude: '^src/openxagent/web/static/'
 
   # --- Local toolchain hooks (pinned to uv.lock Python 3.14.11 env) ---
   - repo: local
@@ -64,7 +64,7 @@ repos:
         name: detect-secrets
         entry: uv run --offline detect-secrets-hook --baseline .secrets.baseline
         language: system
-        exclude: '(package-lock\.json|^src/pred17ator/web/static/|^uv\.lock$)'
+        exclude: '(package-lock\.json|^src/openxagent/web/static/|^uv\.lock$)'
 
       - id: commitizen
         name: commitizen (conventional commits)

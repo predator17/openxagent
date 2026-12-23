@@ -17,16 +17,16 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from pred17ator.agents._rule_engine import _RuleEngine
-from pred17ator.agents.supervisor import Supervisor
-from pred17ator.graph.state import (
+from openxagent.agents._rule_engine import _RuleEngine
+from openxagent.agents.supervisor import Supervisor
+from openxagent.graph.state import (
     DEFAULT_ITERATION_COUNT,
     GraphState,
 )
-from pred17ator.models.routing import RoutingDecision
+from openxagent.models.routing import RoutingDecision
 
 if TYPE_CHECKING:
-    from pred17ator.models.base import NextNode
+    from openxagent.models.base import NextNode
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -942,7 +942,7 @@ class TestModelsConfigWiring:
 
     def test_supervisor_reads_model_from_models_config(self) -> None:
         """When models_config is provided, supervisor reads model from it."""
-        from pred17ator.config.models import ModelRoutingEntry, ModelsConfig
+        from openxagent.config.models import ModelRoutingEntry, ModelsConfig
 
         models_config = ModelsConfig(
             defaults=ModelRoutingEntry(
@@ -970,7 +970,7 @@ class TestModelsConfigWiring:
 
     def test_supervisor_reads_temperature_from_models_config(self) -> None:
         """Supervisor reads temperature from models_config."""
-        from pred17ator.config.models import ModelRoutingEntry, ModelsConfig
+        from openxagent.config.models import ModelRoutingEntry, ModelsConfig
 
         models_config = ModelsConfig(
             defaults=ModelRoutingEntry(
@@ -998,7 +998,7 @@ class TestModelsConfigWiring:
 
     def test_supervisor_backward_compat_without_models_config(self) -> None:
         """Without models_config, Supervisor uses _LLM_FALLBACK_MODEL constant."""
-        from pred17ator.agents._llm_fallback import _LLM_FALLBACK_MODEL
+        from openxagent.agents._llm_fallback import _LLM_FALLBACK_MODEL
 
         sup = Supervisor(
             rule_engine=_RuleEngine(ROUTING_YAML),

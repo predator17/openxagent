@@ -11,15 +11,15 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from pred17ator.models.activity import ActivityEvent, activity_scope
-from pred17ator.models.base import CostBreakdown, TraceMetadata
-from pred17ator.models.errors import CredentialsMissingError
-from pred17ator.models.publisher import PublishRequest
-from pred17ator.models.safety import SafetyOutput
-from pred17ator.models.tools import PublisherInput
-from pred17ator.models.visual import VisualAsset, VisualOutput
-from pred17ator.models.writer import WriterOutput, XThreadAdaptation
-from pred17ator.tools.publishing.x import (
+from openxagent.models.activity import ActivityEvent, activity_scope
+from openxagent.models.base import CostBreakdown, TraceMetadata
+from openxagent.models.errors import CredentialsMissingError
+from openxagent.models.publisher import PublishRequest
+from openxagent.models.safety import SafetyOutput
+from openxagent.models.tools import PublisherInput
+from openxagent.models.visual import VisualAsset, VisualOutput
+from openxagent.models.writer import WriterOutput, XThreadAdaptation
+from openxagent.tools.publishing.x import (
     X_MEDIA_INIT_URL,
     X_MEDIA_UPLOAD_URL,
     X_TWEETS_URL,
@@ -28,40 +28,40 @@ from pred17ator.tools.publishing.x import (
     build_media_append_url,
     build_media_finalize_url,
 )
-from pred17ator.tools.publishing.x_oauth import XTokenStore, build_oauth1_header
+from openxagent.tools.publishing.x_oauth import XTokenStore, build_oauth1_header
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 _ALL_X_ENV = (
-    "PRED17_X_BEARER_TOKEN",
+    "OPENXAGENT_X_BEARER_TOKEN",
     "X_BEARER_TOKEN",
-    "PRED17_X_API_KEY",
+    "OPENXAGENT_X_API_KEY",
     "X_API_KEY",
-    "PRED17_X_API_SECRET",
+    "OPENXAGENT_X_API_SECRET",
     "X_API_SECRET",
-    "PRED17_X_ACCESS_TOKEN",
+    "OPENXAGENT_X_ACCESS_TOKEN",
     "X_ACCESS_TOKEN",
-    "PRED17_X_ACCESS_TOKEN_SECRET",
-    "PRED17_X_ACCESS_SECRET",
+    "OPENXAGENT_X_ACCESS_TOKEN_SECRET",
+    "OPENXAGENT_X_ACCESS_SECRET",
     "X_ACCESS_TOKEN_SECRET",
     "X_ACCESS_SECRET",
-    "PRED17_X_OAUTH2_ACCESS_TOKEN",
+    "OPENXAGENT_X_OAUTH2_ACCESS_TOKEN",
     "X_OAUTH2_ACCESS_TOKEN",
-    "PRED17_X_OAUTH2_REFRESH_TOKEN",
+    "OPENXAGENT_X_OAUTH2_REFRESH_TOKEN",
     "X_OAUTH2_REFRESH_TOKEN",
-    "PRED17_X_OAUTH2_CLIENT_ID",
+    "OPENXAGENT_X_OAUTH2_CLIENT_ID",
 )
 
 
 @pytest.fixture(autouse=True)
 def _isolate_env_and_ledger(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     """Clear X env vars, isolate token store path, and reset SideEffectLedger."""
-    from pred17ator.tools.idempotency import reset_ledger
+    from openxagent.tools.idempotency import reset_ledger
 
     for var in _ALL_X_ENV:
         monkeypatch.delenv(var, raising=False)
-    monkeypatch.setenv("PRED17_X_TOKEN_STORE_PATH", str(tmp_path / "isolated_x_tokens.sqlite"))
+    monkeypatch.setenv("OPENXAGENT_X_TOKEN_STORE_PATH", str(tmp_path / "isolated_x_tokens.sqlite"))
     reset_ledger()
     yield
     reset_ledger()
@@ -413,8 +413,8 @@ class TestXPublisherV2Live:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setattr("pred17ator.tools.publishing.x._VIDEO_CHUNK_BYTES", 10)
-        monkeypatch.setattr("pred17ator.tools.publishing.x.asyncio.sleep", AsyncMock())
+        monkeypatch.setattr("openxagent.tools.publishing.x._VIDEO_CHUNK_BYTES", 10)
+        monkeypatch.setattr("openxagent.tools.publishing.x.asyncio.sleep", AsyncMock())
 
         vid_file = tmp_path / "promo.mp4"
         vid_file.write_bytes(b"0123456789abcdefghij12345")  # 25 bytes -> 3 chunks
@@ -487,7 +487,7 @@ class TestXPublisherV2Live:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         # App-only bearer alone MUST fail closed
-        monkeypatch.setenv("PRED17_X_BEARER_TOKEN", "app-only-bearer")
+        monkeypatch.setenv("OPENXAGENT_X_BEARER_TOKEN", "app-only-bearer")
         pub_no_user = XPublisher()
         with pytest.raises(CredentialsMissingError):
             await pub_no_user(
@@ -559,7 +559,7 @@ class TestXPublisherV2Live:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setattr("pred17ator.tools.publishing.x.asyncio.sleep", AsyncMock())
+        monkeypatch.setattr("openxagent.tools.publishing.x.asyncio.sleep", AsyncMock())
         vid = tmp_path / "broken.mp4"
         vid.write_bytes(b"mp4bytes")
 
@@ -621,8 +621,8 @@ class TestXPublisherV2Live:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setattr("pred17ator.tools.publishing.x._VIDEO_CHUNK_BYTES", 8)
-        monkeypatch.setattr("pred17ator.tools.publishing.x.asyncio.sleep", AsyncMock())
+        monkeypatch.setattr("openxagent.tools.publishing.x._VIDEO_CHUNK_BYTES", 8)
+        monkeypatch.setattr("openxagent.tools.publishing.x.asyncio.sleep", AsyncMock())
 
         vid_file = tmp_path / "launch.mp4"
         vid_file.write_bytes(b"abcdefgh12345678xy")  # 18 bytes -> 3 chunks
@@ -843,7 +843,7 @@ class TestXPublisherWave2BResumeAndEdgeCases:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """0-byte video rejected, missing INIT media_id errors, STATUS timeout returns error."""
-        monkeypatch.setattr("pred17ator.tools.publishing.x.asyncio.sleep", AsyncMock())
+        monkeypatch.setattr("openxagent.tools.publishing.x.asyncio.sleep", AsyncMock())
 
         # 1. 0-byte video file
         empty_vid = tmp_path / "empty.mp4"
@@ -886,7 +886,7 @@ class TestXPublisherWave2BResumeAndEdgeCases:
         assert "no media_id" in env_noid.error.message
 
         # 3. STATUS polling timeout
-        monkeypatch.setattr("pred17ator.tools.publishing.x._VIDEO_POLL_TIMEOUT_S", 0.0)
+        monkeypatch.setattr("openxagent.tools.publishing.x._VIDEO_POLL_TIMEOUT_S", 0.0)
 
         def _timeout_handler(request: httpx.Request) -> httpx.Response:
             url_str = str(request.url)
@@ -937,7 +937,7 @@ class TestXPublisherWave2BResumeAndEdgeCases:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Wave 2B: relative 'drafts/...' checkpoint URIs resolve under 'data/drafts/...'."""
-        from pred17ator.tools.publishing.x import _file_uri_to_path
+        from openxagent.tools.publishing.x import _file_uri_to_path
 
         monkeypatch.chdir(tmp_path)
         migrated = tmp_path / "data" / "drafts" / "images" / "legacy.png"

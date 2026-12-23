@@ -13,7 +13,7 @@ References:
 
 from __future__ import annotations
 
-from pred17ator.memory.chunking import (
+from openxagent.memory.chunking import (
     DEFAULT_CHUNK_OVERLAP,
     DEFAULT_CHUNK_SIZE,
     chunk_text,

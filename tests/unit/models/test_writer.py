@@ -10,8 +10,8 @@ from __future__ import annotations
 from pydantic import ValidationError
 import pytest
 
-from pred17ator.models.base import TraceMetadata
-from pred17ator.models.writer import (
+from openxagent.models.base import TraceMetadata
+from openxagent.models.writer import (
     WriterOutput,
     XThreadAdaptation,
 )

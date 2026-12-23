@@ -22,14 +22,14 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from pred17ator.memory.chroma_store import (
+from openxagent.memory.chroma_store import (
     COLLECTION_PREFIX,
     CURRENT_SCHEMA_VERSION,
     EMBEDDING_DIMENSION,
     ChromaStore,
     MemoryStore,
 )
-from pred17ator.models.tools import (
+from openxagent.models.tools import (
     MemoryQueryInput,
     MemoryQueryOutput,
     MemoryUpsertInput,
@@ -86,7 +86,7 @@ class TestConstants:
     """Verify constants match PRD §Memory Layer specification."""
 
     def test_collection_prefix(self) -> None:
-        assert COLLECTION_PREFIX == "pred17ator"
+        assert COLLECTION_PREFIX == "openxagent"
 
     def test_schema_version_is_1(self) -> None:
         assert CURRENT_SCHEMA_VERSION == 1
@@ -210,9 +210,9 @@ class TestEmbeddingDimension:
 
     def test_embedding_produces_384_dims(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Verify prod default_embedding_fn outputs deterministic unit-norm 384-dim vectors."""
-        from pred17ator.memory._embedding import default_embedding_fn
+        from openxagent.memory._embedding import default_embedding_fn
 
-        monkeypatch.delenv("PRED17_MEMORY_EMBEDDING", raising=False)
+        monkeypatch.delenv("OPENXAGENT_MEMORY_EMBEDDING", raising=False)
         vectors = default_embedding_fn(["test sentence about AI", "completely different topic"])
         assert len(vectors) == 2
         assert len(vectors[0]) == EMBEDDING_DIMENSION == 384
@@ -277,7 +277,7 @@ class TestPIIRedactionBeforeWrite:
 
 
 class TestSchemaVersioning:
-    """Schema versioning with pred17ator_v{N} collection names."""
+    """Schema versioning with openxagent_v{N} collection names."""
 
     def test_get_version_returns_current(self, store: ChromaStore) -> None:
         """get_version() returns the current schema version."""
@@ -285,7 +285,7 @@ class TestSchemaVersioning:
         assert version == CURRENT_SCHEMA_VERSION
 
     def test_collection_name_format(self, store: ChromaStore) -> None:
-        """Collection name follows pred17ator_v{N} pattern."""
+        """Collection name follows openxagent_v{N} pattern."""
         # Trigger collection creation
         store.upsert(
             MemoryUpsertInput(

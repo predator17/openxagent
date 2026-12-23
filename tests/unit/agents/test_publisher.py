@@ -17,18 +17,18 @@ from unittest.mock import AsyncMock, MagicMock
 from langchain_core.messages import AIMessage
 import pytest
 
-from pred17ator.agents.publisher import Publisher
-from pred17ator.graph.state import DEFAULT_ITERATION_COUNT, GraphState
-from pred17ator.models.base import CostBreakdown, TraceMetadata
-from pred17ator.models.errors import (
+from openxagent.agents.publisher import Publisher
+from openxagent.graph.state import DEFAULT_ITERATION_COUNT, GraphState
+from openxagent.models.base import CostBreakdown, TraceMetadata
+from openxagent.models.errors import (
     CredentialsMissingError,
     ErrorEnvelope,
     HumanGateBypassError,
 )
-from pred17ator.models.publisher import PublisherOutput, PublishReceipt
-from pred17ator.models.safety import SafetyOutput
-from pred17ator.models.tools import PublisherOutputEnvelope, ToolEnvelope
-from pred17ator.models.writer import WriterOutput, XThreadAdaptation
+from openxagent.models.publisher import PublisherOutput, PublishReceipt
+from openxagent.models.safety import SafetyOutput
+from openxagent.models.tools import PublisherOutputEnvelope, ToolEnvelope
+from openxagent.models.writer import WriterOutput, XThreadAdaptation
 
 _TRACE = TraceMetadata.unset()
 

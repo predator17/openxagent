@@ -26,15 +26,15 @@ from langchain_core.messages import AIMessage
 from pydantic import ValidationError
 import pytest
 
-from pred17ator.agents.topic_selector import TopicSelector
-from pred17ator.config.models import (
+from openxagent.agents.topic_selector import TopicSelector
+from openxagent.config.models import (
     ModelRoutingEntry,
     ModelsConfig,
     TopicSelectorThresholdsConfig,
 )
-from pred17ator.graph.state import DEFAULT_ITERATION_COUNT, GraphState, merge_state
-from pred17ator.models.base import Citation, CostBreakdown, TraceMetadata
-from pred17ator.models.scout import ScoutOutput, TopicProposal, TrendSignal
+from openxagent.graph.state import DEFAULT_ITERATION_COUNT, GraphState, merge_state
+from openxagent.models.base import Citation, CostBreakdown, TraceMetadata
+from openxagent.models.scout import ScoutOutput, TopicProposal, TrendSignal
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -616,7 +616,7 @@ class TestTopicSelectorAsyncConfig:
 
     def test_no_hardcoded_model_constant(self) -> None:
         """Module should not have _DEFAULT_MODEL after config wiring."""
-        import pred17ator.agents.topic_selector as mod
+        import openxagent.agents.topic_selector as mod
 
         msg = "_DEFAULT_MODEL should be removed; use ModelsConfig.agents instead"
         assert not hasattr(mod, "_DEFAULT_MODEL"), msg

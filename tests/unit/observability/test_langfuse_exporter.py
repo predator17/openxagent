@@ -26,13 +26,13 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from pred17ator.observability.langfuse_exporter import (
+from openxagent.observability.langfuse_exporter import (
     LangfuseExporter,
     NullExporter,
     TraceSampler,
     validate_cost_tags,
 )
-from pred17ator.observability.redaction import PIIScrubber
+from openxagent.observability.redaction import PIIScrubber
 
 # ===========================================================================
 # TraceSampler tests
@@ -334,14 +334,14 @@ class TestLangfuseExporter:
         assert "[REDACTED:EMAIL]" in call_kwargs["name"]
         assert "[REDACTED:EMAIL]" in call_kwargs["metadata"]["detail"]
 
-    def test_pred17_langfuse_env_precedence(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Wave 2B: PRED17_LANGFUSE_* env vars take precedence over generic LANGFUSE_*."""
-        import pred17ator.observability.langfuse_exporter as mod
+    def test_openxagent_langfuse_env_precedence(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Wave 2B: OPENXAGENT_LANGFUSE_* env vars take precedence over generic LANGFUSE_*."""
+        import openxagent.observability.langfuse_exporter as mod
 
         monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-generic")
-        monkeypatch.setenv("PRED17_LANGFUSE_PUBLIC_KEY", "pk-pred17")
-        monkeypatch.setenv("PRED17_LANGFUSE_SECRET_KEY", "sk-pred17")
-        monkeypatch.setenv("PRED17_LANGFUSE_HOST", "https://lf.example.com")
+        monkeypatch.setenv("OPENXAGENT_LANGFUSE_PUBLIC_KEY", "pk-openxagent")
+        monkeypatch.setenv("OPENXAGENT_LANGFUSE_SECRET_KEY", "sk-openxagent")
+        monkeypatch.setenv("OPENXAGENT_LANGFUSE_HOST", "https://lf.example.com")
 
         fake_langfuse_mod = MagicMock()
         fake_client = MagicMock()
@@ -353,8 +353,8 @@ class TestLangfuseExporter:
         exporter = mod.LangfuseExporter()
         assert exporter._client is fake_client
         fake_langfuse_mod.Langfuse.assert_called_once_with(
-            public_key="pk-pred17",
-            secret_key="sk-pred17",  # noqa: S106  # pragma: allowlist secret
+            public_key="pk-openxagent",
+            secret_key="sk-openxagent",  # noqa: S106  # pragma: allowlist secret
             host="https://lf.example.com",
         )
 

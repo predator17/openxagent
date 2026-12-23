@@ -12,11 +12,11 @@ from typing import Any
 from pydantic import ValidationError
 import pytest
 
-from pred17ator.models.base import (
+from openxagent.models.base import (
     CostBreakdown,
 )
-from pred17ator.models.errors import ErrorEnvelope
-from pred17ator.models.tools import (
+from openxagent.models.errors import ErrorEnvelope
+from openxagent.models.tools import (
     ClipSimilarityInput,
     ClipSimilarityOutput,
     GrokImagineInput,

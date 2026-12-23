@@ -1,6 +1,6 @@
-# System Architecture — `pred17ator`
+# System Architecture — `OpenXAgent`
 
-> **Scope:** Authoritative living architecture for **`pred17ator` v0.2.0** — a self-hosted, 100% X-only multi-agent AI content studio running on **Python 3.14.11**, **LangGraph (`>=1.1,<2.0`)**, **FastAPI + React 19**, and a **Dual-Provider LLM & Media Gateway** (**OpenRouter** + **Direct Google Gemini API**).
+> **Scope:** Authoritative living architecture for **`OpenXAgent` (`openxagent`) v0.2.0** — a self-hosted, 100% X-only multi-agent AI content studio running on **Python 3.14.11**, **LangGraph (`>=1.1,<2.0`)**, **FastAPI + React 19**, and a **Dual-Provider LLM & Media Gateway** (**OpenRouter** + **Direct Google Gemini API**).
 >
 > For UI/REST/WS/X-v2 contracts see [studio-and-api.md](studio-and-api.md). For setup & operations see [operations.md](operations.md). For implemented security controls see [security.md](security.md).
 
@@ -8,7 +8,7 @@
 
 ## 1. LangGraph Hub-and-Spoke Topology
 
-The pipeline is a single compiled `StateGraph(GraphState)` built by `src/pred17ator/graph/builder.py::build_graph()`. Every campaign enters through `guard` (`InjectionGuard`) and routes through a deterministic hub-and-spoke **Supervisor** coordinating **11 agent classes** (`Supervisor` + 10 spoke agent classes — **10** wired into the active Studio graph by `web/graph_wiring.py`, with `analyst` optional/on-demand when `phase3_enabled=True`) and **2 LangGraph `interrupt()` checkpoints** (`topic_checkpoint` and `human`). All spoke agents return control exclusively to `Supervisor`; agents never import or invoke one another.
+The pipeline is a single compiled `StateGraph(GraphState)` built by `src/openxagent/graph/builder.py::build_graph()`. Every campaign enters through `guard` (`InjectionGuard`) and routes through a deterministic hub-and-spoke **Supervisor** coordinating **11 agent classes** (`Supervisor` + 10 spoke agent classes — **10** wired into the active Studio graph by `web/graph_wiring.py`, with `analyst` optional/on-demand when `phase3_enabled=True`) and **2 LangGraph `interrupt()` checkpoints** (`topic_checkpoint` and `human`). All spoke agents return control exclusively to `Supervisor`; agents never import or invoke one another.
 
 ```mermaid
 flowchart TD
@@ -36,7 +36,7 @@ flowchart TD
 
 ### 1.1 Deterministic Routing & Cycle Bounds
 
-`Supervisor` (`src/pred17ator/agents/supervisor.py`) evaluates strictly prioritized rules in `config/routing-v1.0.yaml` (priority `100` down to `5`, with `P-03.supervisor.route` as optional LLM fallback when no rule matches) using an **AST-safe boolean expression evaluator** (`src/pred17ator/agents/_rule_engine.py` — strict `ast.parse(..., mode="eval")` whitelist permitting only `BoolOp`, `Compare`, `UnaryOp(Not)`, `Name`, and `Constant`, with zero `eval()`). Every `RoutingDecision` is checked by `CycleBoundsGuard` (`src/pred17ator/graph/cycle_bounds.py`, configured by `config/cycle-policy-v1.0.yaml` and `config/default.yaml`):
+`Supervisor` (`src/openxagent/agents/supervisor.py`) evaluates strictly prioritized rules in `config/routing-v1.0.yaml` (priority `100` down to `5`, with `P-03.supervisor.route` as optional LLM fallback when no rule matches) using an **AST-safe boolean expression evaluator** (`src/openxagent/agents/_rule_engine.py` — strict `ast.parse(..., mode="eval")` whitelist permitting only `BoolOp`, `Compare`, `UnaryOp(Not)`, `Name`, and `Constant`, with zero `eval()`). Every `RoutingDecision` is checked by `CycleBoundsGuard` (`src/openxagent/graph/cycle_bounds.py`, configured by `config/cycle-policy-v1.0.yaml` and `config/default.yaml`):
 
 | Counter Key | Guarded Nodes | Hard Limit | Exhaustion Target | Notes |
 | :--- | :--- | :---: | :--- | :--- |
@@ -47,7 +47,7 @@ flowchart TD
 
 - **Delta-Critic Early Escalation:** If consecutive Critic `overall_score` improvement is `< 5.0` points (`delta_critic_threshold`), `CycleBoundsGuard` stops looping and routes directly to `human` while preserving the highest-scoring draft (`derive_last_best_draft`).
 - **Forward-Node Exemption:** Once approved, forward post-approval and terminal nodes (`publisher`, `analyst`, `end`) are never hijacked by earlier exhausted refinement counters.
-- **Quality Gate:** Critic scores drafts across **7 frozen weighted dimensions** (`src/pred17ator/models/critic.py`): `engagement_potential` (`0.25`), `clarity_readability` (`0.20`), `emotional_resonance` (`0.20`), `trend_mood_alignment` (`0.15`), `factual_accuracy` (`0.10`), `platform_optimization` (`0.05`), `visual_synergy` (`0.05`). Green quality band is **`>= 85.0`** (amber `70–84.99`, red `< 70`).
+- **Quality Gate:** Critic scores drafts across **7 frozen weighted dimensions** (`src/openxagent/models/critic.py`): `engagement_potential` (`0.25`), `clarity_readability` (`0.20`), `emotional_resonance` (`0.20`), `trend_mood_alignment` (`0.15`), `factual_accuracy` (`0.10`), `platform_optimization` (`0.05`), `visual_synergy` (`0.05`). Green quality band is **`>= 85.0`** (amber `70–84.99`, red `< 70`).
 
 ---
 
@@ -57,11 +57,11 @@ All model calls route through a unified dual-provider architecture supporting **
 
 | Capability | Primary Model (OpenRouter / Direct Gemini) | Adapter & Transport | Fallbacks |
 | :--- | :--- | :--- | :--- |
-| **Reasoning & Writing** | `google/gemini-4-neon` / `gemini-4-neon` | `LLMGateway` (`src/pred17ator/llm/gateway.py` via `litellm`) | Configurable `fallback_chain` (`config/models.yaml`) |
+| **Reasoning & Writing** | `google/gemini-4-neon` / `gemini-4-neon` | `LLMGateway` (`src/openxagent/llm/gateway.py` via `litellm`) | Configurable `fallback_chain` (`config/models.yaml`) |
 | **Live X Trend Search** | `x-ai/grok-4.7` | `GrokXSearchClient` (`POST /api/v1/responses` + native `openrouter:web_search` `x_search`) | Auto failover between `XSearchTool` (X API v2) & Grok 4.7; graceful LLM degradation (`x_search_degraded`) |
 | **Image Generation** | `google/gemini-nano-banana-3` / `gemini-nano-banana-3` | `OpenRouterImageAdapter` (`POST /api/v1/images`) & `GeminiImageAdapter` (`:generateContent`) | Pillow-verified; offline `LLMImageAdapter` (SVG) |
 | **Video Generation** | `google/gemini-omni-1.2-flash` / `gemini-omni-1.2-flash` | `OpenRouterVideoAdapter` (`POST /api/v1/videos` + poll) & `GeminiVideoAdapter` (Interactions API `POST /v1beta/interactions` + poll) | `google/veo-3.1-lite` **only** when OpenRouter video storage is disabled; local `FFmpegVideoAdapter` |
-| **Live Model Catalog** | Dynamic catalog across reasoning, image & video | `ModelCatalogService` (`src/pred17ator/llm/catalog.py`, 5-min TTL) | Offline curated defaults |
+| **Live Model Catalog** | Dynamic catalog across reasoning, image & video | `ModelCatalogService` (`src/openxagent/llm/catalog.py`, 5-min TTL) | Offline curated defaults |
 
 ### 2.1 Thinking Level (`"max"` Default) & Truncation Recovery
 - **Default:** `thinking_level = "max"` across both OpenRouter and Direct Google Gemini API (`minimal | low | medium | high | xhigh | max`).
@@ -70,8 +70,8 @@ All model calls route through a unified dual-provider architecture supporting **
 - **Truncation Retry & Cleanup:** If reasoning consumes `>= 80%` of `max_tokens` or finishes with `finish_reason == "length"`, `LLMGateway` steps effort down one notch (`max/xhigh -> high -> medium -> low`) and retries up to 2 times with a concise-JSON nudge. All `<thinking>` / `<thought>` blocks are stripped server-side before structured Pydantic validation.
 
 ### 2.2 Grok 4.7 Live X Search & Failover
-- Controlled by `PRED17_X_SEARCH_BACKEND=auto|grok|x_api` (default `auto`) and `PRED17_GROK_X_SEARCH_MODEL=x-ai/grok-4.7`.
-- `GrokXSearchClient` (`src/pred17ator/tools/search/grok_x_search.py`) invokes OpenRouter's Responses API with native `x_search`, parsing live X posts and `url_citation` annotations into validated `XSearchHit` objects and recording authoritative `usage.cost`.
+- Controlled by `OPENXAGENT_X_SEARCH_BACKEND=auto|grok|x_api` (default `auto`) and `OPENXAGENT_GROK_X_SEARCH_MODEL=x-ai/grok-4.7` (legacy `PRED17_*` aliases remain supported automatically).
+- `GrokXSearchClient` (`src/openxagent/tools/search/grok_x_search.py`) invokes OpenRouter's Responses API with native `x_search`, parsing live X posts and `url_citation` annotations into validated `XSearchHit` objects and recording authoritative `usage.cost`.
 - When configured for `x_api` and X API v2 returns `401`/`403` or times out, `Scout` and `Researcher` automatically fail over to Grok 4.7 (when OpenRouter is available) or degrade cleanly to model-estimated signals (`x_search_degraded = True`).
 
 ### 2.3 Media Adapters (Nano Banana 3 & Omni 1.2 Flash)
@@ -82,7 +82,7 @@ All model calls route through a unified dual-provider architecture supporting **
 
 ## 3. `GraphState`, Activity Bus & Checkpoint Persistence
 
-### 3.1 38-Field `GraphState` (`src/pred17ator/graph/state.py`)
+### 3.1 38-Field `GraphState` (`src/openxagent/graph/state.py`)
 
 Every channel written by any node is declared on `GraphState(TypedDict, total=False)` so LangGraph never drops state across checkpoints:
 
@@ -95,27 +95,27 @@ Every channel written by any node is declared on `GraphState(TypedDict, total=Fa
 
 Transient caches (`tool_cache`, `prompt_render_buffer`) live separately in `EphemeralState` and are rebuilt on resume.
 
-### 3.2 Real-Time `ActivityEvent` ContextVar Bus (`src/pred17ator/models/activity.py`)
-- Lives in the bottom `pred17ator.models` layer so `llm`, `tools`, `agents`, `graph`, and `web` emit live events with **zero `import-linter` layer violations**.
+### 3.2 Real-Time `ActivityEvent` ContextVar Bus (`src/openxagent/models/activity.py`)
+- Lives in the bottom `openxagent.models` layer so `llm`, `tools`, `agents`, `graph`, and `web` emit live events with **zero `import-linter` layer violations**.
 - Binds per-task callbacks via `ContextVar` (`activity_scope(callback)` and `activity_node(node)`). Listener errors are swallowed so telemetry never crashes a pipeline run.
 - Typed `ActivityKind` stream: `thinking_delta`, `token_delta`, `llm_start`, `llm_done`, `retry_notice`, `tool_call`, `tool_progress`, `tool_result`, `activity`.
 
 ### 3.3 Universal Checkpoint Resume & 53-Class Strict Msgpack Serializer
-- **Async SQLite Checkpointer (`src/pred17ator/graph/checkpointer.py`):** Uses `AsyncSqliteSaver` (`aiosqlite`) backed by `data/checkpoints.sqlite`. On Studio startup, any campaign previously marked `running` transitions cleanly to `interrupted` (`resumable = True`).
-- **53-Class Strict Msgpack Allowlist:** `get_allowed_msgpack_modules()` introspects every public `BaseModel` and `Enum` across `pred17ator.models.*` (**53 classes**) and injects them into `JsonPlusSerializer(allowed_msgpack_modules=...)` across both SQLite (`checkpointer.py`) and Postgres (`postgres_checkpointer.py`), ensuring zero unregistered-type deserialization warnings and full `LANGGRAPH_STRICT_MSGPACK=true` compatibility.
+- **Async SQLite Checkpointer (`src/openxagent/graph/checkpointer.py`):** Uses `AsyncSqliteSaver` (`aiosqlite`) backed by `data/checkpoints.sqlite`. On Studio startup, any campaign previously marked `running` transitions cleanly to `interrupted` (`resumable = True`).
+- **53-Class Strict Msgpack Allowlist:** `get_allowed_msgpack_modules()` introspects every public `BaseModel` and `Enum` across `openxagent.models.*` (**53 classes**, plus backwards-compatible serializer resolution for legacy `pred17ator.models.*` checkpoints) and injects them into `JsonPlusSerializer(allowed_msgpack_modules=...)` across both SQLite (`checkpointer.py`) and Postgres (`postgres_checkpointer.py`), ensuring zero unregistered-type deserialization warnings and full `LANGGRAPH_STRICT_MSGPACK=true` compatibility.
 - **Universal Resume (`POST /api/campaigns/{thread_id}/resume`):** Resumes any `interrupted`, `failed`, or `capped` campaign directly from its latest saved LangGraph checkpoint (optionally raising `global_cap_usd` / `budget_cap_usd` or overriding provider/model/thinking) without re-executing completed upstream nodes.
-- **Crash-Replay Idempotency:** `SideEffectLedger` (`src/pred17ator/tools/idempotency.py`) persists publish receipts alongside `data/checkpoints.sqlite` (`{sqlite_path}.ledger.json`) so replaying a checkpoint never posts duplicate tweets.
+- **Crash-Replay Idempotency:** `SideEffectLedger` (`src/openxagent/tools/idempotency.py`) persists publish receipts alongside `data/checkpoints.sqlite` (`{sqlite_path}.ledger.json`) so replaying a checkpoint never posts duplicate tweets.
 
 ---
 
 ## 4. Modular Web Backend & Unified `data/` Runtime Storage
 
-### 4.1 Modular `src/pred17ator/web/` Architecture
-The Studio backend separates HTTP transport, persistence, X OAuth, real-time streaming, and LangGraph wiring cleanly within the top `pred17ator.web` layer:
+### 4.1 Modular `src/openxagent/web/` Architecture
+The Studio backend separates HTTP transport, persistence, X OAuth, real-time streaming, and LangGraph wiring cleanly within the top `openxagent.web` layer:
 
 | Module | Responsibility |
 | :--- | :--- |
-| `app.py` | FastAPI factory (`create_app()`), lifespan hooks, CORS allowlist, ASGI security headers, cross-site `Origin` CSRF guard, optional `PRED17_STUDIO_API_TOKEN` bearer auth, static SPA asset serving (`src/pred17ator/web/static/`) |
+| `app.py` | FastAPI factory (`create_app()`), lifespan hooks, CORS allowlist, ASGI security headers, cross-site `Origin` CSRF guard, optional `OPENXAGENT_STUDIO_API_TOKEN` bearer auth, static SPA asset serving (`src/openxagent/web/static/`) |
 | `routes.py` | Thin REST, HMAC confirmation/execution callbacks (`GET`/`POST`), allowlisted HTTP `Range` media streaming, and `Origin`-validated WebSocket route handlers |
 | `schemas.py` | Strict Pydantic v2 API request/response and stream frame schemas (`extra="forbid"`) |
 | `manager.py` | `CampaignManager` orchestrator coordinating campaign lifecycle, LangGraph execution, and review/publish gates while delegating to 6 companion modules (`store.py`, `x_service.py`, `stream_hub.py`, `graph_wiring.py`, `projections.py`, `errors.py`) |
@@ -127,7 +127,7 @@ The Studio backend separates HTTP transport, persistence, X OAuth, real-time str
 | `errors.py` | Typed web domain exceptions (`CampaignNotFoundError`, `CampaignBudgetError`, `HmacVerificationError`, etc.) & DI protocols |
 
 ### 4.2 Unified `data/` Runtime Storage Layout
-All mutable local runtime state lives under a single gitignored `data/` directory (controlled by `PRED17_DATA_DIR=data` in `src/pred17ator/settings.py`, with automatic legacy-root read fallback if an older clone still has root files):
+All mutable local runtime state lives under a single gitignored `data/` directory (controlled by `OPENXAGENT_DATA_DIR=data` in `src/openxagent/settings.py`, with automatic legacy `PRED17_*` env var fallback and automatic legacy-root read fallback if an older clone still has root files):
 
 | Path | Engine / Owner | Purpose |
 | :--- | :--- | :--- |
@@ -135,17 +135,17 @@ All mutable local runtime state lives under a single gitignored `data/` director
 | `data/checkpoints.sqlite` | `AsyncSqliteSaver` (WAL) | LangGraph node checkpoints + `.ledger.json` side-effect idempotency log |
 | `data/cost_ledger.sqlite` | `sqlite3` (WAL) | Durable `CostTracker` `cost_calls` log + `budget_settings` global/thread caps |
 | `data/x_tokens.sqlite` | `sqlite3` (`chmod 0o600`, `journal_mode=MEMORY`) | Active X OAuth 2.0 User-Context tokens & optional stored OAuth 1.0a keys |
-| `data/chroma/` | Embedded ChromaDB (`1.5.x`) | Persistent vector RAG memory (`ChromaStore`, offline 384-d deterministic embedder by default; export schema at `src/pred17ator/memory/memory_export.schema.json`) |
+| `data/chroma/` | Embedded ChromaDB (`1.5.x`) | Persistent vector RAG memory (`ChromaStore`, offline 384-d deterministic embedder by default; export schema at `src/openxagent/memory/memory_export.schema.json`) |
 | `data/drafts/{images,videos}/` | Local filesystem | Generated PNG/JPEG/WebP/SVG images and MP4 videos served via `/api/media/{kind}/{filename}` |
 
 ### 4.3 Wheel Packaging & Bundled Resource Resolution (`_paths.py`)
-`pred17ator` ships as a self-contained PEP 561 typed Python wheel (`src/pred17ator/py.typed`) via Hatch `force-include`, bundling `config/*.yaml` and `prompts/v1.0/**/*.yaml` into `pred17ator/_bundled/{config,prompts}` while preserving the canonical top-level `config/` and `prompts/` directories in Git checkouts. All runtime config and prompt consumers resolve assets through `src/pred17ator/_paths.py` (`resolve_config_dir()`, `resolve_prompts_dir()`), which prefers an editable repository checkout when present and transparently falls back to `importlib.resources.files("pred17ator") / "_bundled"` in installed wheels.
+`openxagent` ships as a self-contained PEP 561 typed Python wheel (`src/openxagent/py.typed`, MIT-licensed with bundled `LICENSE` metadata) via Hatch `force-include`, bundling `config/*.yaml` and `prompts/v1.0/**/*.yaml` into `openxagent/_bundled/{config,prompts}` while preserving the canonical top-level `config/` and `prompts/` directories in Git checkouts. All runtime config and prompt consumers resolve assets through `src/openxagent/_paths.py` (`resolve_config_dir()`, `resolve_prompts_dir()`), which prefers an editable repository checkout when present and transparently falls back to `importlib.resources.files("openxagent") / "_bundled"` in installed wheels.
 
 ---
 
 ## 5. Active Prompt Library Index (`prompts/v1.0/`)
 
-All **16 active prompts** are Git-tracked YAML + Jinja2 templates pinned by version and `sha256:` digest in `config/prompts.lock.yaml`. `PromptLoader` (`src/pred17ator/llm/prompts.py`) fails closed on any unpinned or modified file (`PromptNotPinnedError`). *(Legacy `P-30.guardrails.injection_check` was removed because `InjectionGuard` is 100% deterministic.)*
+All **16 active prompts** are Git-tracked YAML + Jinja2 templates pinned by version and `sha256:` digest in `config/prompts.lock.yaml`. `PromptLoader` (`src/openxagent/llm/prompts.py`) fails closed on any unpinned or modified file (`PromptNotPinnedError`). *(Legacy `P-30.guardrails.injection_check` was removed because `InjectionGuard` is 100% deterministic.)*
 
 | ID | File (`prompts/v1.0/...`) | Agent / Consumer | Purpose |
 | :--- | :--- | :--- | :--- |
@@ -174,11 +174,11 @@ Two hard contracts in `pyproject.toml` (`[tool.importlinter]`) are verified in C
 
 1. **Strict Layered Architecture:**
    ```text
-   pred17ator.web
-     └── pred17ator.graph
-           └── pred17ator.agents
-                 └── pred17ator.tools | pred17ator.llm | pred17ator.memory | pred17ator.safety
-                       └── pred17ator.models   (bottom SSOT + ActivityEvent bus)
+   openxagent.web
+     └── openxagent.graph
+           └── openxagent.agents
+                 └── openxagent.tools | openxagent.llm | openxagent.memory | openxagent.safety
+                       └── openxagent.models   (bottom SSOT + ActivityEvent bus)
    ```
    *(Documented cross-layer allowances are explicitly enumerated in `pyproject.toml` — e.g., spoke agents reading `GraphState`, `safety/pii.py` re-exporting `memory/pii.py`, offline media adapters calling `LLMGateway`, and `Supervisor` checking `CostTracker`.)*
 2. **Mutual Agent Independence:** All 11 agent modules (`supervisor`, `scout`, `topic_selector`, `researcher`, `writer`, `visual_artist`, `editor`, `critic`, `safety`, `publisher`, and optional on-demand `analyst`) are strictly prohibited from importing one another.
@@ -197,5 +197,5 @@ Two hard contracts in `pyproject.toml` (`[tool.importlinter]`) are verified in C
 | **D6** | **X Publishing** | Native async `httpx` X API v2 + OAuth 2.0 PKCE (`127.0.0.1`) + `$0` manual fallback | Eliminates third-party X SDK / v1.1 dependencies, complies with Dec 2026+ `console.x.com` OAuth 2.0 requirements, and honors `HTTPS_PROXY` natively. |
 | **D7** | **Budget Guard** | Persistent WAL SQLite `cost_ledger.sqlite` with `$5.00` global pre-flight cap | Survives restarts without an external proxy service; live-adjustable via `PATCH /api/budget/cap` and `ResumeBanner`. |
 | **D8** | **State & Checkpoints** | Unified `data/` SQLite WAL + 53-class strict-msgpack `AsyncSqliteSaver` | Keeps repo root clean, enables zero-warning `LANGGRAPH_STRICT_MSGPACK=true` resume, and isolates `data/x_tokens.sqlite` (`0o600`). |
-| **D9** | **Studio Frontend** | Flattened `frontend/` React 19 + TS + Tailwind v4 SPA (Dark-Only Obsidian & Gold) | Compiled into `src/pred17ator/web/static/` for single-command `pred17ator serve` hosting with WebSocket live streaming and zero polling storms. |
+| **D9** | **Studio Frontend** | Flattened `frontend/` React 19 + TS + Tailwind v4 SPA (Dark-Only Obsidian & Gold) | Compiled into `src/openxagent/web/static/` for single-command `openxagent serve` hosting with WebSocket live streaming and zero polling storms. |
 | **D10** | **Quality & Safety** | Frozen 7-dim Critic rubric (`>= 85`), fail-closed `SafetyAgent`, mandatory human approval | Zero auto-publish invariant; inline edits/polish automatically invalidate prior safety and approval gates. |

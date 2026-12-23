@@ -18,15 +18,15 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from pred17ator.agents.visual_artist import VisualArtist
-from pred17ator.models.base import CostBreakdown
-from pred17ator.models.errors import BudgetExceededError, ErrorEnvelope
-from pred17ator.models.visual import VisualAsset, VisualOutput
-from pred17ator.models.writer import WriterOutput, XThreadAdaptation
-from pred17ator.safety.injection_guard import InjectionGuard
+from openxagent.agents.visual_artist import VisualArtist
+from openxagent.models.base import CostBreakdown
+from openxagent.models.errors import BudgetExceededError, ErrorEnvelope
+from openxagent.models.visual import VisualAsset, VisualOutput
+from openxagent.models.writer import WriterOutput, XThreadAdaptation
+from openxagent.safety.injection_guard import InjectionGuard
 
 if TYPE_CHECKING:
-    from pred17ator.graph.state import GraphState
+    from openxagent.graph.state import GraphState
 
 
 def _writer_output(markdown: str = "# AI Agents\n\n## Intro\n\nBody.\n") -> WriterOutput:
@@ -340,15 +340,15 @@ class TestVisualArtistDualProviderAndPlacement:
     async def test_selects_gemini_tool_uses_deterministic_key_and_honors_clip_gate(self) -> None:
         from typing import ClassVar
 
-        from pred17ator.llm._gateway_types import LLMResponse
-        from pred17ator.models.tools import (
+        from openxagent.llm._gateway_types import LLMResponse
+        from openxagent.models.tools import (
             ClipSimilarityInput,
             ClipSimilarityOutput,
             ImageGenInput,
             ImageGenOutput,
             ToolEnvelope,
         )
-        from pred17ator.tools.registry import ToolRegistry
+        from openxagent.tools.registry import ToolRegistry
 
         class _StubImageToolBase:
             name: ClassVar[str] = "stub.image"

@@ -11,7 +11,7 @@ References:
     - HLD §13.1 (same table)
     - ADR-0017 (frozen weights 25/20/20/15/10/5/5)
     - Doc #13 §5.1 GS-Q, Appendix B (schema shape, superseded names)
-    - `src/pred17ator/models/critic.py` `_FROZEN_WEIGHTS` (implemented names)
+    - `src/openxagent/models/critic.py` `_FROZEN_WEIGHTS` (implemented names)
 """
 
 from __future__ import annotations

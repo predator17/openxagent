@@ -16,7 +16,7 @@ import pytest
 # ---------------------------------------------------------------------------
 # Import guard — all tests should fail on import at RED phase
 # ---------------------------------------------------------------------------
-from pred17ator.observability.redaction import (
+from openxagent.observability.redaction import (
     NullScrubber,
     PIIScrubber,
 )
@@ -208,7 +208,7 @@ class TestPIIScrubberCombined:
 
     def test_safety_agent_scan_pii_does_not_block_localhost_or_iso_timestamp(self) -> None:
         """Wave 2B: SafetyAgent._scan_pii allows technical posts with localhost/RFC1918/ISO."""
-        from pred17ator.agents.safety import SafetyAgent
+        from openxagent.agents.safety import SafetyAgent
 
         technical_post = (
             "Shipped at 2026-12-23 14:30 UTC: run FastAPI on 127.0.0.1:8000 "

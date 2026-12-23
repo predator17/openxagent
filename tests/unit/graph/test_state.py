@@ -20,27 +20,27 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.graph.message import add_messages
 import pytest
 
-from pred17ator.graph.reducers import REDUCERS
-from pred17ator.graph.state import (
+from openxagent.graph.reducers import REDUCERS
+from openxagent.graph.state import (
     DEFAULT_ITERATION_COUNT,
     EphemeralState,
     GraphState,
     merge_state,
 )
-from pred17ator.models.base import (
+from openxagent.models.base import (
     _ITERATION_KEY_VALUES,
     Citation,
     CostBreakdown,
     TraceMetadata,
 )
-from pred17ator.models.critic import CriticOutput, RubricScore
-from pred17ator.models.research import ResearchBrief, ResearchClaim
-from pred17ator.models.routing import RoutingDecision
-from pred17ator.models.safety import SafetyOutput
-from pred17ator.models.scout import TopicProposal
-from pred17ator.models.user import UserFeedback
-from pred17ator.models.visual import VisualAsset, VisualOutput
-from pred17ator.models.writer import (
+from openxagent.models.critic import CriticOutput, RubricScore
+from openxagent.models.research import ResearchBrief, ResearchClaim
+from openxagent.models.routing import RoutingDecision
+from openxagent.models.safety import SafetyOutput
+from openxagent.models.scout import TopicProposal
+from openxagent.models.user import UserFeedback
+from openxagent.models.visual import VisualAsset, VisualOutput
+from openxagent.models.writer import (
     WriterOutput,
     XThreadAdaptation,
 )

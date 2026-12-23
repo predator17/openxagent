@@ -1,7 +1,7 @@
 """Comprehensive unit tests for CLI commands and checkpoint replay utility.
 
 Covers:
-    - ``pred17ator.cli``: ``serve``, ``status``, ``budget``, ``doctor`` success
+    - ``openxagent.cli``: ``serve``, ``status``, ``budget``, ``doctor`` success
       and failure modes, ``run`` option validation, ``_build_cli_tool_registry``,
       full mocked graph execution, and ``inspect_thread`` / ``replay_main``.
 """
@@ -17,8 +17,8 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 import pytest
 from typer.testing import CliRunner
 
-from pred17ator import cli
-from pred17ator.cli import inspect_thread, replay_main
+from openxagent import cli
+from openxagent.cli import inspect_thread, replay_main
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -59,7 +59,7 @@ class TestCliServeAndStatus:
             )
         assert result.exit_code == 0, result.output
         mock_run.assert_called_once_with(
-            "pred17ator.web.app:create_app",
+            "openxagent.web.app:create_app",
             factory=True,
             host="127.0.0.1",
             port=9001,
@@ -105,7 +105,7 @@ class TestCliServeAndStatus:
 
 
 class TestCliDoctorFailurePaths:
-    """Cover every failure branch in ``pred17ator doctor``."""
+    """Cover every failure branch in ``openxagent doctor``."""
 
     def test_doctor_reports_config_changelog_and_missing_prompts(self) -> None:
         def _failing_get_config(domain: str) -> object:
@@ -117,7 +117,7 @@ class TestCliDoctorFailurePaths:
             patch.object(cli, "get_config", side_effect=_failing_get_config),
             patch.object(cli, "validate_changelog", return_value=["routing-v1.0.yaml"]),
             patch(
-                "pred17ator.llm.prompts.PromptLoader.validate_lockfile",
+                "openxagent.llm.prompts.PromptLoader.validate_lockfile",
                 return_value=["P-99.missing"],
             ),
         ):
@@ -135,15 +135,15 @@ class TestCliDoctorFailurePaths:
             patch.object(cli, "get_config", return_value=MagicMock()),
             patch.object(cli, "validate_changelog", return_value=[]),
             patch(
-                "pred17ator.llm.prompts.PromptLoader.validate_lockfile",
+                "openxagent.llm.prompts.PromptLoader.validate_lockfile",
                 return_value=[],
             ),
             patch(
-                "pred17ator.llm.prompts.PromptLoader._load_lockfile",
+                "openxagent.llm.prompts.PromptLoader._load_lockfile",
                 return_value={"P-01.broken": "deadbeef"},
             ),
             patch(
-                "pred17ator.llm.prompts.PromptLoader.load",
+                "openxagent.llm.prompts.PromptLoader.load",
                 side_effect=ValueError("sha256 mismatch"),
             ),
         ):
@@ -156,7 +156,7 @@ class TestCliDoctorFailurePaths:
 
 
 class TestCliRunAndToolRegistry:
-    """Cover ``_build_cli_tool_registry`` and ``pred17ator run`` branches."""
+    """Cover ``_build_cli_tool_registry`` and ``openxagent run`` branches."""
 
     def test_build_cli_tool_registry_registers_all_tools(self) -> None:
         gateway = MagicMock()
@@ -206,8 +206,8 @@ class TestCliRunAndToolRegistry:
         async def _fake_async_sqlite(_path: object) -> AsyncIterator[MagicMock]:
             yield MagicMock()
 
-        from pred17ator.config.models import CheckpointerConfig
-        from pred17ator.settings import Settings
+        from openxagent.config.models import CheckpointerConfig
+        from openxagent.settings import Settings
 
         fake_settings = Settings(
             _env_file=None,
@@ -225,9 +225,9 @@ class TestCliRunAndToolRegistry:
 
         with (
             patch.object(cli, "get_settings", return_value=fake_settings),
-            patch("pred17ator.graph.checkpointer.async_sqlite_checkpointer", _fake_async_sqlite),
-            patch("pred17ator.graph.builder.build_graph", return_value=fake_graph) as mock_build,
-            patch("pred17ator.memory.chroma_store.ChromaStore", return_value=MagicMock()),
+            patch("openxagent.graph.checkpointer.async_sqlite_checkpointer", _fake_async_sqlite),
+            patch("openxagent.graph.builder.build_graph", return_value=fake_graph) as mock_build,
+            patch("openxagent.memory.chroma_store.ChromaStore", return_value=MagicMock()),
         ):
             result = runner.invoke(
                 cli.app,
@@ -265,7 +265,7 @@ class TestCliRunAndToolRegistry:
 
 
 class TestReplayRunUtility:
-    """Cover ``pred17ator.cli`` replay helpers (``inspect_thread`` / ``replay_main``)."""
+    """Cover ``openxagent.cli`` replay helpers (``inspect_thread`` / ``replay_main``)."""
 
     def test_replay_missing_db_lists_empty(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]

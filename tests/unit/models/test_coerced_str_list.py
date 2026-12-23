@@ -8,13 +8,13 @@ from uuid import uuid4
 from pydantic import ValidationError
 import pytest
 
-from pred17ator.models.base import Citation, coerce_str_list
-from pred17ator.models.critic import CriticOutput, RubricScore
-from pred17ator.models.research import ResearchBrief, ResearchClaim
-from pred17ator.models.routing import RoutingDecision
-from pred17ator.models.safety import SafetyOutput
-from pred17ator.models.scout import TrendSignal
-from pred17ator.models.writer import WriterOutput, XThreadAdaptation
+from openxagent.models.base import Citation, coerce_str_list
+from openxagent.models.critic import CriticOutput, RubricScore
+from openxagent.models.research import ResearchBrief, ResearchClaim
+from openxagent.models.routing import RoutingDecision
+from openxagent.models.safety import SafetyOutput
+from openxagent.models.scout import TrendSignal
+from openxagent.models.writer import WriterOutput, XThreadAdaptation
 
 _FROZEN_DIMENSIONS = [
     ("engagement_potential", 0.25),

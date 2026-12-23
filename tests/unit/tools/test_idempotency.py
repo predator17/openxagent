@@ -6,7 +6,7 @@ Covers:
     - Durable atomic persistence (parent dir creation, temp-file replace, reload).
     - Partial progress persistence (``set_progress`` / ``get_progress`` / ``clear_progress``)
       automatically cleared on ``record()``.
-    - Global ledger resolution via ``PRED17_CHECKPOINTER__SQLITE_PATH`` and ``:memory:``.
+    - Global ledger resolution via ``OPENXAGENT_CHECKPOINTER__SQLITE_PATH`` and ``:memory:``.
 """
 
 from __future__ import annotations
@@ -16,8 +16,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from pred17ator.models.tools import make_idempotency_key
-from pred17ator.tools.idempotency import (
+from openxagent.models.tools import make_idempotency_key
+from openxagent.tools.idempotency import (
     DuplicateSideEffectError,
     MissingIdempotencyKeyError,
     SideEffectLedger,
@@ -153,7 +153,7 @@ class TestGlobalLedger:
         assert l1 is l2
 
     def test_reset_clears_in_memory_ledger(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.delenv("PRED17_CHECKPOINTER__SQLITE_PATH", raising=False)
+        monkeypatch.delenv("OPENXAGENT_CHECKPOINTER__SQLITE_PATH", raising=False)
         reset_ledger(in_memory=True)
         ledger = get_ledger()
         assert ledger.persist_path is None
@@ -167,9 +167,9 @@ class TestGlobalLedger:
     def test_default_ledger_persists_next_to_checkpointer_sqlite_path(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Wave 2B: PRED17_CHECKPOINTER__SQLITE_PATH enables durable sidecar ledger."""
+        """Wave 2B: OPENXAGENT_CHECKPOINTER__SQLITE_PATH enables durable sidecar ledger."""
         cp_path = tmp_path / "cp" / "checkpoints.sqlite"
-        monkeypatch.setenv("PRED17_CHECKPOINTER__SQLITE_PATH", str(cp_path))
+        monkeypatch.setenv("OPENXAGENT_CHECKPOINTER__SQLITE_PATH", str(cp_path))
         reset_ledger()
 
         ledger = get_ledger()
@@ -184,6 +184,6 @@ class TestGlobalLedger:
     def test_memory_checkpointer_keeps_global_ledger_in_memory(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setenv("PRED17_CHECKPOINTER__SQLITE_PATH", ":memory:")
+        monkeypatch.setenv("OPENXAGENT_CHECKPOINTER__SQLITE_PATH", ":memory:")
         reset_ledger()
         assert get_ledger().persist_path is None

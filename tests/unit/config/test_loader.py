@@ -27,7 +27,7 @@ from pydantic import ValidationError as PydanticValidationError
 import pytest
 import yaml
 
-from pred17ator.config import (
+from openxagent.config import (
     ConfigLoader,
     ConfigNotFoundError,
     ConfigValidationError,

@@ -1,4 +1,4 @@
-"""Comprehensive offline tests for the pred17ator FastAPI Web Backend & API.
+"""Comprehensive offline tests for the openxagent FastAPI Web Backend & API.
 
 Covers every REST endpoint, real LangGraph interrupt()/Command(resume=...) flow,
 WebSocket live event streaming, inline tweet edits, AI polish, media regeneration,
@@ -21,16 +21,16 @@ from langgraph.graph import END, StateGraph
 from langgraph.types import interrupt
 import pytest
 
-from pred17ator.config.models import CostConfig
-from pred17ator.models.activity import emit_activity
-from pred17ator.models.base import CostBreakdown, TraceMetadata
-from pred17ator.models.errors import BudgetExceededError
-from pred17ator.models.safety import SafetyOutput
-from pred17ator.observability.cost import CostTracker
-from pred17ator.tools.notifications import generate_hmac_token, verify_hmac_token
-from pred17ator.web.app import create_app
-from pred17ator.web.manager import CampaignManager, PublishExecutionError
-from pred17ator.web.schemas import (
+from openxagent.config.models import CostConfig
+from openxagent.models.activity import emit_activity
+from openxagent.models.base import CostBreakdown, TraceMetadata
+from openxagent.models.errors import BudgetExceededError
+from openxagent.models.safety import SafetyOutput
+from openxagent.observability.cost import CostTracker
+from openxagent.tools.notifications import generate_hmac_token, verify_hmac_token
+from openxagent.web.app import create_app
+from openxagent.web.manager import CampaignManager, PublishExecutionError
+from openxagent.web.schemas import (
     DEFAULT_IMAGE_MODEL,
     DEFAULT_REASONING_MODEL,
     DEFAULT_VIDEO_MODEL,
@@ -521,7 +521,7 @@ def _make_manager(
             )
         status = "dry_run_ok" if dry_run else "published"
         ext_id = f"dry_{campaign.thread_id}" if dry_run else f"189000{campaign.thread_id[-4:]}"
-        url = None if dry_run else f"https://x.com/pred17ator/status/{ext_id}"
+        url = None if dry_run else f"https://x.com/openxagent/status/{ext_id}"
         return PublishReceiptItem(
             platform="x",
             external_id=ext_id,
@@ -581,7 +581,7 @@ def test_health_and_spa_routing(tmp_path: Any) -> None:
     """Verify /api/health payload, SPA fallback to index.html, and 404 on unknown /api."""
     static_dir = tmp_path / "static"
     (static_dir / "assets").mkdir(parents=True)
-    (static_dir / "index.html").write_text("<html><body>pred17ator SPA</body></html>")
+    (static_dir / "index.html").write_text("<html><body>openxagent SPA</body></html>")
     (static_dir / "assets" / "studio.js").write_text("console.log('ok');")
 
     app = create_app(manager=_make_manager(tmp_path), static_dir=static_dir)
@@ -610,11 +610,11 @@ def test_health_and_spa_routing(tmp_path: Any) -> None:
         # SPA root and deep client route serve index.html
         root_resp = client.get("/")
         assert root_resp.status_code == 200
-        assert "pred17ator SPA" in root_resp.text
+        assert "openxagent SPA" in root_resp.text
 
         deep_resp = client.get("/campaigns/camp_abc123")
         assert deep_resp.status_code == 200
-        assert "pred17ator SPA" in deep_resp.text
+        assert "openxagent SPA" in deep_resp.text
 
         # Static asset serves directly
         js_resp = client.get("/assets/studio.js")
@@ -1185,11 +1185,11 @@ def test_real_x_publisher_dry_run_and_fail_closed_without_creds(
 ) -> None:
     """Exercise CampaignManager._default_publish_x against real XPublisher (no mock)."""
     for env_var in (
-        "PRED17_X_API_KEY",
-        "PRED17_X_API_SECRET",
-        "PRED17_X_ACCESS_TOKEN",
-        "PRED17_X_ACCESS_TOKEN_SECRET",
-        "PRED17_X_BEARER_TOKEN",
+        "OPENXAGENT_X_API_KEY",
+        "OPENXAGENT_X_API_SECRET",
+        "OPENXAGENT_X_ACCESS_TOKEN",
+        "OPENXAGENT_X_ACCESS_TOKEN_SECRET",
+        "OPENXAGENT_X_BEARER_TOKEN",
     ):
         monkeypatch.delenv(env_var, raising=False)
 
@@ -1582,7 +1582,7 @@ def test_real_model_catalog_service_and_placeholder_html(tmp_path: Any) -> None:
     """Verify /api/providers/models with real ModelCatalogService (mock HTTP) + fallback HTML."""
     import httpx
 
-    from pred17ator.llm.catalog import ModelCatalogService
+    from openxagent.llm.catalog import ModelCatalogService
 
     def _mock_handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
@@ -1829,9 +1829,9 @@ def test_default_polish_and_media_dispatch_dual_provider(
                 "cost_usd": 0.0927,
             }
 
-    import pred17ator.llm.gateway as gw_mod
-    import pred17ator.tools.images.gemini_image as gi_mod
-    import pred17ator.tools.videos.gemini_video as gv_mod
+    import openxagent.llm.gateway as gw_mod
+    import openxagent.tools.images.gemini_image as gi_mod
+    import openxagent.tools.videos.gemini_video as gv_mod
 
     monkeypatch.setattr(gw_mod, "LLMGateway", _StubGateway)
     monkeypatch.setattr(gi_mod, "GeminiImageAdapter", _StubGeminiImage)
@@ -2098,7 +2098,7 @@ def _build_hub_checkpoint_graph(
 
 def _mark_row_running_in_sqlite(db_path: Any, thread_id: str, active_node: str) -> None:
     """Simulate a crashed server leaving ``status='running'`` on disk in SQLite."""
-    from pred17ator.web.schemas import CampaignDetail as _CampDetail
+    from openxagent.web.schemas import CampaignDetail as _CampDetail
 
     with sqlite3.connect(db_path) as conn:
         raw_payload = conn.execute(
@@ -2605,17 +2605,17 @@ def test_create_app_honors_settings_global_cost_cap_usd(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify create_app() wires Settings.global_cost_cap_usd & isolated data/ paths."""
-    from pred17ator.settings import get_settings
+    from openxagent.settings import get_settings
 
-    monkeypatch.setattr("pred17ator.web.app.load_dotenv", lambda **_kw: False)
-    monkeypatch.setenv("PRED17_GLOBAL_COST_CAP_USD", "18.5")
-    monkeypatch.setenv("PRED17_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("PRED17_CAMPAIGNS_DB_PATH", str(tmp_path / "campaigns.sqlite"))
-    monkeypatch.setenv("PRED17_CHECKPOINTER__SQLITE_PATH", str(tmp_path / "checkpoints.sqlite"))
-    monkeypatch.setenv("PRED17_COST_LEDGER_PATH", str(tmp_path / "cost_ledger.sqlite"))
-    monkeypatch.setenv("PRED17_DRAFTS_DIR", str(tmp_path / "drafts"))
-    monkeypatch.setenv("PRED17_CHROMA_PATH", str(tmp_path / "chroma"))
-    monkeypatch.setenv("PRED17_X_TOKEN_STORE_PATH", str(tmp_path / "x_tokens.sqlite"))
+    monkeypatch.setattr("openxagent.web.app.load_dotenv", lambda **_kw: False)
+    monkeypatch.setenv("OPENXAGENT_GLOBAL_COST_CAP_USD", "18.5")
+    monkeypatch.setenv("OPENXAGENT_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("OPENXAGENT_CAMPAIGNS_DB_PATH", str(tmp_path / "campaigns.sqlite"))
+    monkeypatch.setenv("OPENXAGENT_CHECKPOINTER__SQLITE_PATH", str(tmp_path / "checkpoints.sqlite"))
+    monkeypatch.setenv("OPENXAGENT_COST_LEDGER_PATH", str(tmp_path / "cost_ledger.sqlite"))
+    monkeypatch.setenv("OPENXAGENT_DRAFTS_DIR", str(tmp_path / "drafts"))
+    monkeypatch.setenv("OPENXAGENT_CHROMA_PATH", str(tmp_path / "chroma"))
+    monkeypatch.setenv("OPENXAGENT_X_TOKEN_STORE_PATH", str(tmp_path / "x_tokens.sqlite"))
     get_settings.cache_clear()
     try:
         app = create_app()
@@ -3141,7 +3141,7 @@ class TestStudioStaticBundle:
         from pathlib import Path
 
         repo_root = Path(__file__).resolve().parents[3]
-        static_dir = repo_root / "src" / "pred17ator" / "web" / "static"
+        static_dir = repo_root / "src" / "openxagent" / "web" / "static"
         index_html = static_dir / "index.html"
         assert index_html.is_file(), "Run `npm run build` in frontend/ first"
 
@@ -3150,7 +3150,7 @@ class TestStudioStaticBundle:
             resp = client.get("/")
             assert resp.status_code == 200
             assert '<div id="root"></div>' in resp.text
-            assert "pred17ator" in resp.text
+            assert "openxagent" in resp.text.lower()
 
             health = client.get("/api/health")
             assert health.status_code == 200
@@ -3244,8 +3244,8 @@ def test_p0_2_hmac_deep_links_signed_and_gated(tmp_path: Any) -> None:
     """P0 #2: interrupts._build_payload emits signed URLs & handle_hmac_decision enforces gates."""
     from urllib.parse import parse_qs, urlparse
 
-    from pred17ator.graph.interrupts import _build_payload
-    from pred17ator.graph.state import DEFAULT_ITERATION_COUNT
+    from openxagent.graph.interrupts import _build_payload
+    from openxagent.graph.state import DEFAULT_ITERATION_COUNT
 
     # 1. graph/interrupts.py:_build_payload emits signed &token= approve/reject URLs
     idem_key = "camp_hmac_signed:human:1"
@@ -3389,7 +3389,7 @@ def test_create_app_forwards_all_settings_data_paths(
     """Verify create_app() forwards every Settings data/ path into CampaignManager."""
     from pathlib import Path
 
-    from pred17ator.settings import get_settings
+    from openxagent.settings import get_settings
 
     root = Path(tmp_path) / "custom_data"
     campaigns_db = root / "campaigns.sqlite"
@@ -3399,14 +3399,14 @@ def test_create_app_forwards_all_settings_data_paths(
     chroma_dir = root / "chroma"
     x_tokens_db = root / "x_tokens.sqlite"
 
-    monkeypatch.setattr("pred17ator.web.app.load_dotenv", lambda **_kw: False)
-    monkeypatch.setenv("PRED17_DATA_DIR", str(root))
-    monkeypatch.setenv("PRED17_CAMPAIGNS_DB_PATH", str(campaigns_db))
-    monkeypatch.setenv("PRED17_CHECKPOINTER__SQLITE_PATH", str(checkpoints_db))
-    monkeypatch.setenv("PRED17_COST_LEDGER_PATH", str(cost_db))
-    monkeypatch.setenv("PRED17_DRAFTS_DIR", str(drafts_dir))
-    monkeypatch.setenv("PRED17_CHROMA_PATH", str(chroma_dir))
-    monkeypatch.setenv("PRED17_X_TOKEN_STORE_PATH", str(x_tokens_db))
+    monkeypatch.setattr("openxagent.web.app.load_dotenv", lambda **_kw: False)
+    monkeypatch.setenv("OPENXAGENT_DATA_DIR", str(root))
+    monkeypatch.setenv("OPENXAGENT_CAMPAIGNS_DB_PATH", str(campaigns_db))
+    monkeypatch.setenv("OPENXAGENT_CHECKPOINTER__SQLITE_PATH", str(checkpoints_db))
+    monkeypatch.setenv("OPENXAGENT_COST_LEDGER_PATH", str(cost_db))
+    monkeypatch.setenv("OPENXAGENT_DRAFTS_DIR", str(drafts_dir))
+    monkeypatch.setenv("OPENXAGENT_CHROMA_PATH", str(chroma_dir))
+    monkeypatch.setenv("OPENXAGENT_X_TOKEN_STORE_PATH", str(x_tokens_db))
     get_settings.cache_clear()
     try:
         app = create_app()
@@ -3476,15 +3476,15 @@ def test_get_health_returns_configured_settings_models(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify GET /api/health reports configured Settings reasoning/image/video models."""
-    from pred17ator.settings import get_settings
+    from openxagent.settings import get_settings
 
     mgr = _make_manager(tmp_path)
     with TestClient(create_app(manager=mgr)) as client:
         # Custom OpenRouter model overrides
-        monkeypatch.setenv("PRED17_LLM_PROVIDER", "openrouter")
-        monkeypatch.setenv("PRED17_REASONING_MODEL", "anthropic/claude-opus-4.6")
-        monkeypatch.setenv("PRED17_IMAGE_MODEL", "openai/gpt-image-1")
-        monkeypatch.setenv("PRED17_VIDEO_MODEL", "google/veo-3.1-lite")
+        monkeypatch.setenv("OPENXAGENT_LLM_PROVIDER", "openrouter")
+        monkeypatch.setenv("OPENXAGENT_REASONING_MODEL", "anthropic/claude-opus-4.6")
+        monkeypatch.setenv("OPENXAGENT_IMAGE_MODEL", "openai/gpt-image-1")
+        monkeypatch.setenv("OPENXAGENT_VIDEO_MODEL", "google/veo-3.1-lite")
         get_settings.cache_clear()
         try:
             body = client.get("/api/health").json()
@@ -3496,10 +3496,10 @@ def test_get_health_returns_configured_settings_models(
             }
 
             # Direct Gemini provider resolves Gemini defaults when OpenRouter defaults are set
-            monkeypatch.setenv("PRED17_LLM_PROVIDER", "gemini")
-            monkeypatch.setenv("PRED17_REASONING_MODEL", DEFAULT_REASONING_MODEL)
-            monkeypatch.setenv("PRED17_IMAGE_MODEL", DEFAULT_IMAGE_MODEL)
-            monkeypatch.setenv("PRED17_VIDEO_MODEL", DEFAULT_VIDEO_MODEL)
+            monkeypatch.setenv("OPENXAGENT_LLM_PROVIDER", "gemini")
+            monkeypatch.setenv("OPENXAGENT_REASONING_MODEL", DEFAULT_REASONING_MODEL)
+            monkeypatch.setenv("OPENXAGENT_IMAGE_MODEL", DEFAULT_IMAGE_MODEL)
+            monkeypatch.setenv("OPENXAGENT_VIDEO_MODEL", DEFAULT_VIDEO_MODEL)
             get_settings.cache_clear()
             gem_body = client.get("/api/health").json()
             assert gem_body["default_provider"] == "gemini"
@@ -3671,7 +3671,7 @@ def test_web_error_paths_range_416_negative_cap_and_502_failures(tmp_path: Any) 
 @pytest.mark.asyncio
 async def test_concurrent_resume_conflict_409_and_manager_cap_validation(tmp_path: Any) -> None:
     """Per-campaign lock enforces 409 on concurrent resume & manager rejects negative/NaN caps."""
-    from pred17ator.web.errors import CampaignConflictError, CampaignValidationError
+    from openxagent.web.errors import CampaignConflictError, CampaignValidationError
 
     gate = asyncio.Event()
 

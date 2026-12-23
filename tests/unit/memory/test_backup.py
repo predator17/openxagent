@@ -25,7 +25,7 @@ from unittest.mock import MagicMock, patch
 import jsonschema
 import pytest
 
-from pred17ator.memory.backup import (
+from openxagent.memory.backup import (
     create_snapshot,
     export_json,
     restore_snapshot,
@@ -38,7 +38,7 @@ from pred17ator.memory.backup import (
 SCHEMA_PATH = (
     Path(__file__).resolve().parents[3]
     / "src"
-    / "pred17ator"
+    / "openxagent"
     / "memory"
     / "memory_export.schema.json"
 )
@@ -67,7 +67,7 @@ def _sample_documents() -> list[dict[str, Any]]:
     """Create sample documents for testing."""
     return [
         {
-            "collection_name": "pred17ator_v1_draft_text",
+            "collection_name": "openxagent_v1_draft_text",
             "field": "draft_text",
             "schema_version": 1,
             "id": "doc-001",
@@ -76,7 +76,7 @@ def _sample_documents() -> list[dict[str, Any]]:
             "embedding": [0.1] * 384,
         },
         {
-            "collection_name": "pred17ator_v1_user_feedback_history",
+            "collection_name": "openxagent_v1_user_feedback_history",
             "field": "user_feedback_history",
             "schema_version": 1,
             "id": "fb-001",
@@ -108,7 +108,7 @@ class TestCreateSnapshot:
         backup_dir.mkdir()
 
         with patch(
-            "pred17ator.memory.backup.datetime",
+            "openxagent.memory.backup.datetime",
         ) as mock_dt:
             mock_dt.now.return_value = datetime(
                 2026,
@@ -138,7 +138,7 @@ class TestCreateSnapshot:
         backup_dir.mkdir()
 
         with patch(
-            "pred17ator.memory.backup.datetime",
+            "openxagent.memory.backup.datetime",
         ) as mock_dt:
             mock_dt.now.return_value = datetime(
                 2026,
@@ -168,7 +168,7 @@ class TestCreateSnapshot:
         backup_dir.mkdir()
 
         with patch(
-            "pred17ator.memory.backup.datetime",
+            "openxagent.memory.backup.datetime",
         ) as mock_dt:
             mock_dt.now.return_value = datetime(
                 2026,
@@ -220,7 +220,7 @@ class TestRestoreSnapshot:
         backup_dir.mkdir()
 
         with patch(
-            "pred17ator.memory.backup.datetime",
+            "openxagent.memory.backup.datetime",
         ) as mock_dt:
             mock_dt.now.return_value = datetime(
                 2026,
@@ -245,7 +245,7 @@ class TestRestoreSnapshot:
         """Round-trip preserves document metadata."""
         docs = [
             {
-                "collection_name": "pred17ator_v1_draft_text",
+                "collection_name": "openxagent_v1_draft_text",
                 "field": "draft_text",
                 "schema_version": 1,
                 "id": "doc-001",
@@ -262,7 +262,7 @@ class TestRestoreSnapshot:
         backup_dir.mkdir()
 
         with patch(
-            "pred17ator.memory.backup.datetime",
+            "openxagent.memory.backup.datetime",
         ) as mock_dt:
             mock_dt.now.return_value = datetime(
                 2026,
@@ -314,7 +314,7 @@ class TestExportJson:
         output_path = tmp_path / "export.json"
 
         with patch(
-            "pred17ator.memory.backup.datetime",
+            "openxagent.memory.backup.datetime",
         ) as mock_dt:
             mock_dt.now.return_value = datetime(
                 2026,
@@ -348,7 +348,7 @@ class TestExportJson:
         output_path = tmp_path / "export.json"
 
         with patch(
-            "pred17ator.memory.backup.datetime",
+            "openxagent.memory.backup.datetime",
         ) as mock_dt:
             mock_dt.now.return_value = datetime(
                 2026,
@@ -380,7 +380,7 @@ class TestExportJson:
         output_path = tmp_path / "export.json"
 
         with patch(
-            "pred17ator.memory.backup.datetime",
+            "openxagent.memory.backup.datetime",
         ) as mock_dt:
             mock_dt.now.return_value = datetime(
                 2026,
@@ -422,7 +422,7 @@ class TestBackupNaming:
         output_path = tmp_path / "nested" / "weekly" / "chroma_weekly_20260511.json"
 
         with patch(
-            "pred17ator.memory.backup.datetime",
+            "openxagent.memory.backup.datetime",
         ) as mock_dt:
             mock_dt.now.return_value = datetime(
                 2026,
@@ -470,7 +470,7 @@ class TestDefenseInDepth:
         ]
         docs = [
             {
-                "collection_name": ("pred17ator_v1_user_feedback_history"),
+                "collection_name": ("openxagent_v1_user_feedback_history"),
                 "field": "user_feedback_history",
                 "schema_version": 1,
                 "id": "fb-pii",
@@ -493,7 +493,7 @@ class TestDefenseInDepth:
         backup_dir.mkdir()
 
         with patch(
-            "pred17ator.memory.backup.datetime",
+            "openxagent.memory.backup.datetime",
         ) as mock_dt:
             mock_dt.now.return_value = datetime(
                 2026,
@@ -531,7 +531,7 @@ class TestRestoreIdempotent:
         """Restoring to empty store loads all data."""
         docs = [
             {
-                "collection_name": "pred17ator_v1_draft_text",
+                "collection_name": "openxagent_v1_draft_text",
                 "field": "draft_text",
                 "schema_version": 1,
                 "id": "doc-001",
@@ -548,7 +548,7 @@ class TestRestoreIdempotent:
         backup_dir.mkdir()
 
         with patch(
-            "pred17ator.memory.backup.datetime",
+            "openxagent.memory.backup.datetime",
         ) as mock_dt:
             mock_dt.now.return_value = datetime(
                 2026,
@@ -573,8 +573,8 @@ class TestRestoreIdempotent:
         tmp_path: Path,
     ) -> None:
         """Restoring the same snapshot twice into one real ChromaStore produces no duplicates."""
-        from pred17ator.memory.chroma_store import ChromaStore
-        from pred17ator.models.tools import MemoryUpsertInput
+        from openxagent.memory.chroma_store import ChromaStore
+        from openxagent.models.tools import MemoryUpsertInput
 
         src_store = ChromaStore(persist_directory=str(tmp_path / "src_idem"))
         src_store.upsert(
@@ -609,7 +609,7 @@ class TestGroupByCollection:
 
     def test_raises_on_missing_collection_name(self) -> None:
         """ValueError raised when document lacks collection_name."""
-        from pred17ator.memory.backup import _group_by_collection
+        from openxagent.memory.backup import _group_by_collection
 
         docs = [
             {
@@ -626,8 +626,8 @@ class TestRealChromaStoreBackupRoundTrip:
     """Real ChromaStore <-> backup.py snapshot + export_json + restore round-trip."""
 
     def test_real_chroma_snapshot_export_and_restore(self, tmp_path: Path) -> None:
-        from pred17ator.memory.chroma_store import ChromaStore
-        from pred17ator.models.tools import MemoryQueryInput, MemoryUpsertInput
+        from openxagent.memory.chroma_store import ChromaStore
+        from openxagent.models.tools import MemoryQueryInput, MemoryUpsertInput
 
         src_store = ChromaStore(persist_directory=str(tmp_path / "src_chroma"))
         src_store.upsert(

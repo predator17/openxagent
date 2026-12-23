@@ -1,5 +1,5 @@
 name: Bug Report
-description: Report a reproducible defect in pred17ator (Studio, CLI, pipeline, or publishing).
+description: Report a reproducible defect in OpenXAgent (Studio, CLI, pipeline, or publishing).
 title: "[Bug]: "
 labels: ["bug", "triage"]
 body:
@@ -7,7 +7,7 @@ body:
     attributes:
       value: >-
         **Security vulnerabilities:** Do **not** file a public bug report. Use
-        [GitHub Security Advisories](https://github.com/predator17/pred17ator/security/advisories/new)
+        [GitHub Security Advisories](https://github.com/predator17/openxagent/security/advisories/new)
         (see `SECURITY.md`). Please redact all API keys, OAuth tokens, and personal data before submitting.
 
   - type: textarea
@@ -25,7 +25,7 @@ body:
       label: Steps to Reproduce
       description: Minimal steps to reproduce the issue reliably.
       placeholder: |
-        1. Start Studio with `uv run pred17ator serve`
+        1. Start Studio with `uv run openxagent serve`
         2. ...
         3. Observe error ...
     validations:
@@ -82,7 +82,7 @@ body:
       label: Affected Surface
       options:
         - Hybrid X Studio (Web UI)
-        - CLI (`pred17ator`)
+        - CLI (`openxagent`)
         - REST / WebSocket API
         - LangGraph Pipeline / Agents
         - X OAuth / Publishing

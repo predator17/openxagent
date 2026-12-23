@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
-from pred17ator.tools.scheduler import SCAN_INTERVALS, TrendScheduler
+from openxagent.tools.scheduler import SCAN_INTERVALS, TrendScheduler
 
 if TYPE_CHECKING:
     from collections.abc import Callable

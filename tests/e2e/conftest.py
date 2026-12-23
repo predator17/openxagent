@@ -18,7 +18,7 @@ from uuid import UUID, uuid4
 from langgraph.checkpoint.memory import MemorySaver
 import pytest
 
-from pred17ator.agents import (
+from openxagent.agents import (
     Critic,
     Editor,
     Publisher,
@@ -29,25 +29,25 @@ from pred17ator.agents import (
     TopicSelector,
     Writer,
 )
-from pred17ator.agents._rule_engine import _RuleEngine
-from pred17ator.graph.builder import build_graph
-from pred17ator.graph.interrupts import human_checkpoint
-from pred17ator.graph.state import DEFAULT_ITERATION_COUNT, GraphState
-from pred17ator.llm._gateway_types import LLMResponse
-from pred17ator.models.base import Citation, CostBreakdown, TraceMetadata
-from pred17ator.models.critic import CriticOutput, RubricScore
-from pred17ator.models.publisher import PublishReceipt
-from pred17ator.models.research import ResearchBrief, ResearchClaim
-from pred17ator.models.scout import ScoutOutput, TopicProposal, TrendSignal
-from pred17ator.models.tools import ToolEnvelope, make_idempotency_key
-from pred17ator.models.writer import WriterOutput, XThreadAdaptation
-from pred17ator.safety.injection_guard import InjectionGuard
-from pred17ator.tools.notifications import (
+from openxagent.agents._rule_engine import _RuleEngine
+from openxagent.graph.builder import build_graph
+from openxagent.graph.interrupts import human_checkpoint
+from openxagent.graph.state import DEFAULT_ITERATION_COUNT, GraphState
+from openxagent.llm._gateway_types import LLMResponse
+from openxagent.models.base import Citation, CostBreakdown, TraceMetadata
+from openxagent.models.critic import CriticOutput, RubricScore
+from openxagent.models.publisher import PublishReceipt
+from openxagent.models.research import ResearchBrief, ResearchClaim
+from openxagent.models.scout import ScoutOutput, TopicProposal, TrendSignal
+from openxagent.models.tools import ToolEnvelope, make_idempotency_key
+from openxagent.models.writer import WriterOutput, XThreadAdaptation
+from openxagent.safety.injection_guard import InjectionGuard
+from openxagent.tools.notifications import (
     ChannelRegistry,
     NotificationReceipt,
     generate_hmac_token,
 )
-from pred17ator.tools.registry import ToolRegistry
+from openxagent.tools.registry import ToolRegistry
 
 if TYPE_CHECKING:
     from collections.abc import Callable

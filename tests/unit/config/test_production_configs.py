@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from pred17ator.config import (
+from openxagent.config import (
     ConfigNotFoundError,
     DefaultConfig,
     FullThresholdsConfig,
@@ -57,7 +57,7 @@ class TestProductionDefaultConfig:
         assert config.cost.expected_per_run_max_usd == 2.00
 
     def test_default_human_checkpoint(self) -> None:
-        from pred17ator.config.models import HumanCheckpointConfig
+        from openxagent.config.models import HumanCheckpointConfig
 
         config = get_config("default")
         assert isinstance(config, DefaultConfig)
@@ -227,7 +227,7 @@ class TestLegacyRemovedAndSchemaIntegrity:
             get_config("safety-cn")
 
     def test_memory_export_schema_allows_null_embedding(self) -> None:
-        schema_path = REPO_ROOT / "src" / "pred17ator" / "memory" / "memory_export.schema.json"
+        schema_path = REPO_ROOT / "src" / "openxagent" / "memory" / "memory_export.schema.json"
         data = json.loads(schema_path.read_text(encoding="utf-8"))
         doc_props = data["$defs"]["document"]["properties"]
         assert doc_props["embedding"]["type"] == ["array", "null"]

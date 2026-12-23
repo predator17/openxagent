@@ -17,13 +17,13 @@ from uuid import UUID
 from langchain_core.messages import AIMessage, BaseMessage
 import pytest
 
-from pred17ator.agents.analyst import AnalyticsAdapter, PerformanceAnalyst
-from pred17ator.models.analyst import AnalyticsReport, EngagementMetrics
-from pred17ator.models.base import CostBreakdown, TraceMetadata
-from pred17ator.models.publisher import PublisherOutput, PublishReceipt
+from openxagent.agents.analyst import AnalyticsAdapter, PerformanceAnalyst
+from openxagent.models.analyst import AnalyticsReport, EngagementMetrics
+from openxagent.models.base import CostBreakdown, TraceMetadata
+from openxagent.models.publisher import PublisherOutput, PublishReceipt
 
 if TYPE_CHECKING:
-    from pred17ator.graph.state import GraphState
+    from openxagent.graph.state import GraphState
 
 
 def _receipt() -> PublishReceipt:

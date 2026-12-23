@@ -12,8 +12,8 @@ from uuid import UUID, uuid4
 from pydantic import ValidationError
 import pytest
 
-from pred17ator.models.base import Citation, CostBreakdown, TraceMetadata
-from pred17ator.models.research import (
+from openxagent.models.base import Citation, CostBreakdown, TraceMetadata
+from openxagent.models.research import (
     ResearchBrief,
     ResearchClaim,
 )

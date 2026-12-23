@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 from pydantic import Field, ValidationError
 import pytest
 
-from pred17ator.models.base import (
+from openxagent.models.base import (
     Citation,
     CostBreakdown,
     StrictModel,
@@ -24,13 +24,13 @@ from pred17ator.models.base import (
     VersionedModel,
     evolve,
 )
-from pred17ator.models.enums import (
+from openxagent.models.enums import (
     CampaignStatus,
     PlatformEnum,
     PostMode,
     SafetyActionEnum,
 )
-from pred17ator.models.writer import (
+from openxagent.models.writer import (
     WriterOutput,
     XThreadAdaptation,
 )

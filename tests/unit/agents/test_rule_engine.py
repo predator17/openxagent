@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from pred17ator.agents._rule_engine import RuleMatch, _RuleEngine
+from openxagent.agents._rule_engine import RuleMatch, _RuleEngine
 
 
 def _find_repo_root() -> Path:

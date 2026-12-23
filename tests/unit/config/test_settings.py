@@ -14,8 +14,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from pred17ator.config.models import CheckpointerConfig
-from pred17ator.settings import (
+from openxagent.config.models import CheckpointerConfig
+from openxagent.settings import (
     Settings,
     get_settings,
     resolve_data_path,
@@ -28,6 +28,25 @@ if TYPE_CHECKING:
     import pytest
 
 _DEFAULT_ENV_VARS = (
+    "OPENXAGENT_DATA_DIR",
+    "OPENXAGENT_CAMPAIGNS_DB_PATH",
+    "OPENXAGENT_DRAFTS_DIR",
+    "OPENXAGENT_X_TOKEN_STORE_PATH",
+    "OPENXAGENT_CHROMA_PATH",
+    "OPENXAGENT_COST_LEDGER_PATH",
+    "OPENXAGENT_CHECKPOINTER__BACKEND",
+    "OPENXAGENT_CHECKPOINTER__SQLITE_PATH",
+    "OPENXAGENT_LLM_PROVIDER",
+    "OPENXAGENT_THINKING_LEVEL",
+    "OPENXAGENT_COST_CAP_USD",
+    "OPENXAGENT_GLOBAL_COST_CAP_USD",
+    "OPENXAGENT_REASONING_MODEL",
+    "OPENXAGENT_IMAGE_MODEL",
+    "OPENXAGENT_VIDEO_MODEL",
+    "OPENXAGENT_VISUAL_PROVIDER",
+    "OPENXAGENT_VIDEO_PROVIDER",
+    "OPENXAGENT_GROK_X_SEARCH_MODEL",
+    "OPENXAGENT_X_SEARCH_BACKEND",
     "PRED17_DATA_DIR",
     "PRED17_CAMPAIGNS_DB_PATH",
     "PRED17_DRAFTS_DIR",
@@ -81,9 +100,9 @@ class TestApplicationSettings:
         assert not hasattr(s, "publisher_drafts_dir")
 
     def test_env_overrides_checkpointer_and_search(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("PRED17_CHECKPOINTER__SQLITE_PATH", "var/checkpoints/from_env.db")
-        monkeypatch.setenv("PRED17_GROK_X_SEARCH_MODEL", "x-ai/grok-4.7-beta")
-        monkeypatch.setenv("PRED17_X_SEARCH_BACKEND", "grok")
+        monkeypatch.setenv("OPENXAGENT_CHECKPOINTER__SQLITE_PATH", "var/checkpoints/from_env.db")
+        monkeypatch.setenv("OPENXAGENT_GROK_X_SEARCH_MODEL", "x-ai/grok-4.7-beta")
+        monkeypatch.setenv("OPENXAGENT_X_SEARCH_BACKEND", "grok")
 
         s = Settings(_env_file=None)
         assert s.checkpointer.sqlite_path == "var/checkpoints/from_env.db"
@@ -159,14 +178,14 @@ class TestCredentialResolvers:
     """Wave 2B: centralized API key & bearer token resolution precedence."""
 
     def test_resolve_openrouter_api_key_precedence(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.delenv("PRED17_OPENROUTER_API_KEY", raising=False)
+        monkeypatch.delenv("OPENXAGENT_OPENROUTER_API_KEY", raising=False)
         monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
         assert resolve_openrouter_api_key() is None
 
         monkeypatch.setenv("OPENROUTER_API_KEY", "generic-or-key")
         assert resolve_openrouter_api_key() == "generic-or-key"
 
-        monkeypatch.setenv("PRED17_OPENROUTER_API_KEY", "prefixed-or-key")
+        monkeypatch.setenv("OPENXAGENT_OPENROUTER_API_KEY", "prefixed-or-key")
         assert resolve_openrouter_api_key() == "prefixed-or-key"
 
         s = Settings(_env_file=None, openrouter_api_key="settings-or-key")
@@ -174,7 +193,7 @@ class TestCredentialResolvers:
         assert resolve_openrouter_api_key(s, explicit="explicit-or-key") == "explicit-or-key"
 
     def test_resolve_gemini_api_key_precedence(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        for var in ("PRED17_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        for var in ("OPENXAGENT_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
             monkeypatch.delenv(var, raising=False)
         assert resolve_gemini_api_key() is None
 
@@ -184,14 +203,15 @@ class TestCredentialResolvers:
         monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
         assert resolve_gemini_api_key() == "gemini-key"
 
-        monkeypatch.setenv("PRED17_GEMINI_API_KEY", "pred17-gemini-key")
-        assert resolve_gemini_api_key() == "pred17-gemini-key"
+        monkeypatch.setenv("OPENXAGENT_GEMINI_API_KEY", "openxagent-gemini-key")
+        assert resolve_gemini_api_key() == "openxagent-gemini-key"
 
         s = Settings(_env_file=None, gemini_api_key="settings-gemini-key")
         assert resolve_gemini_api_key(s) == "settings-gemini-key"
         assert resolve_gemini_api_key(s, explicit="explicit-gemini-key") == "explicit-gemini-key"
 
     def test_resolve_x_bearer_token_precedence(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("OPENXAGENT_X_BEARER_TOKEN", raising=False)
         monkeypatch.delenv("PRED17_X_BEARER_TOKEN", raising=False)
         monkeypatch.delenv("X_BEARER_TOKEN", raising=False)
         assert resolve_x_bearer_token() is None
@@ -199,9 +219,81 @@ class TestCredentialResolvers:
         monkeypatch.setenv("X_BEARER_TOKEN", "raw-bearer")
         assert resolve_x_bearer_token() == "raw-bearer"
 
-        monkeypatch.setenv("PRED17_X_BEARER_TOKEN", "pred17-bearer")
-        assert resolve_x_bearer_token() == "pred17-bearer"
+        monkeypatch.setenv("PRED17_X_BEARER_TOKEN", "legacy-pred17-bearer")
+        assert resolve_x_bearer_token() == "legacy-pred17-bearer"
+
+        monkeypatch.setenv("OPENXAGENT_X_BEARER_TOKEN", "openxagent-bearer")
+        assert resolve_x_bearer_token() == "openxagent-bearer"
 
         s = Settings(_env_file=None, x_bearer_token="settings-bearer")  # noqa: S106
         assert resolve_x_bearer_token(s) == "settings-bearer"
         assert resolve_x_bearer_token(s, explicit="explicit-bearer") == "explicit-bearer"
+
+
+class TestLegacyPred17EnvBackwardsCompat:
+    """Verify seamless PRED17_* fallback and OPENXAGENT_* primary precedence."""
+
+    def test_settings_loads_legacy_pred17_flat_and_nested_env_vars(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for var in _DEFAULT_ENV_VARS:
+            monkeypatch.delenv(var, raising=False)
+
+        monkeypatch.setenv("PRED17_LLM_PROVIDER", "gemini")
+        monkeypatch.setenv("PRED17_OPENROUTER_API_KEY", "legacy-or-key")
+        monkeypatch.setenv("PRED17_CHECKPOINTER__SQLITE_PATH", "legacy/checkpoints.sqlite")
+
+        s = Settings(_env_file=None)
+        assert s.llm_provider == "gemini"
+        assert s.openrouter_api_key == "legacy-or-key"  # pragma: allowlist secret
+        assert s.checkpointer.sqlite_path == "legacy/checkpoints.sqlite"
+
+        # Primary OPENXAGENT_* overrides legacy PRED17_* for both flat and nested fields.
+        monkeypatch.setenv("OPENXAGENT_OPENROUTER_API_KEY", "primary-or-key")
+        monkeypatch.setenv("OPENXAGENT_CHECKPOINTER__SQLITE_PATH", "primary/checkpoints.sqlite")
+        s2 = Settings(_env_file=None)
+        assert s2.llm_provider == "gemini"
+        assert s2.openrouter_api_key == "primary-or-key"  # pragma: allowlist secret
+        assert s2.checkpointer.sqlite_path == "primary/checkpoints.sqlite"
+
+    def test_settings_loads_legacy_pred17_from_dotenv_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for var in _DEFAULT_ENV_VARS:
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.delenv("OPENXAGENT_OPENROUTER_API_KEY", raising=False)
+        monkeypatch.delenv("PRED17_OPENROUTER_API_KEY", raising=False)
+
+        env_file = tmp_path / ".env"
+        env_file.write_text(
+            "PRED17_OPENROUTER_API_KEY=dotenv-legacy-val\n"  # pragma: allowlist secret
+            "PRED17_CHECKPOINTER__SQLITE_PATH=dotenv/legacy.sqlite\n",
+            encoding="utf-8",
+        )
+        s = Settings(_env_file=env_file)
+        assert s.openrouter_api_key == "dotenv-legacy-val"  # pragma: allowlist secret
+        assert s.checkpointer.sqlite_path == "dotenv/legacy.sqlite"
+
+    def test_credential_resolvers_prefer_openxagent_over_legacy_pred17(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for var in (
+            "OPENXAGENT_OPENROUTER_API_KEY",
+            "PRED17_OPENROUTER_API_KEY",
+            "OPENROUTER_API_KEY",
+            "OPENXAGENT_GEMINI_API_KEY",
+            "PRED17_GEMINI_API_KEY",
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+        ):
+            monkeypatch.delenv(var, raising=False)
+
+        monkeypatch.setenv("PRED17_OPENROUTER_API_KEY", "legacy-or")
+        assert resolve_openrouter_api_key() == "legacy-or"
+        monkeypatch.setenv("OPENXAGENT_OPENROUTER_API_KEY", "primary-or")
+        assert resolve_openrouter_api_key() == "primary-or"
+
+        monkeypatch.setenv("PRED17_GEMINI_API_KEY", "legacy-gem")
+        assert resolve_gemini_api_key() == "legacy-gem"
+        monkeypatch.setenv("OPENXAGENT_GEMINI_API_KEY", "primary-gem")
+        assert resolve_gemini_api_key() == "primary-gem"

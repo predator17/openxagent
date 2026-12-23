@@ -18,10 +18,10 @@ from unittest.mock import AsyncMock, MagicMock
 from langchain_core.messages import AIMessage
 import pytest
 
-from pred17ator.agents.topic_selector import TopicSelector
-from pred17ator.graph.state import DEFAULT_ITERATION_COUNT, GraphState
-from pred17ator.models.base import Citation, CostBreakdown, TraceMetadata
-from pred17ator.models.scout import ScoutOutput, TopicProposal, TrendSignal
+from openxagent.agents.topic_selector import TopicSelector
+from openxagent.graph.state import DEFAULT_ITERATION_COUNT, GraphState
+from openxagent.models.base import Citation, CostBreakdown, TraceMetadata
+from openxagent.models.scout import ScoutOutput, TopicProposal, TrendSignal
 
 # ---------------------------------------------------------------------------
 # Helpers (minimal subset for ranking tests)

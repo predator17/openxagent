@@ -1187,13 +1187,13 @@ export function ZenLauncher({
             {modelPrefs.provider === 'gemini' ? (
               <>
                 Google Gemini API key is not configured in <code className="font-mono">.env</code>.
-                Add <code className="font-mono">PRED17_GEMINI_API_KEY</code> or switch to
+                Add <code className="font-mono">OPENXAGENT_GEMINI_API_KEY</code> or switch to
                 OpenRouter.
               </>
             ) : (
               <>
                 OpenRouter API key is not configured in <code className="font-mono">.env</code>. Add{' '}
-                <code className="font-mono">PRED17_OPENROUTER_API_KEY</code> to generate live posts.
+                <code className="font-mono">OPENXAGENT_OPENROUTER_API_KEY</code> to generate live posts.
               </>
             )}
           </div>

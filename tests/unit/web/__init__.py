@@ -1,1 +1,1 @@
-"""Unit tests for pred17ator FastAPI web backend."""
+"""Unit tests for openxagent FastAPI web backend."""

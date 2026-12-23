@@ -15,7 +15,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from pred17ator.graph.cycle_bounds import (
+from openxagent.graph.cycle_bounds import (
     CYCLE_EXHAUSTION_BEHAVIORS,
     CYCLE_LIMITS,
     NODE_TO_COUNTER,
@@ -24,7 +24,7 @@ from pred17ator.graph.cycle_bounds import (
     compute_critic_delta,
     load_cycle_policy,
 )
-from pred17ator.models.routing import RoutingDecision
+from openxagent.models.routing import RoutingDecision
 
 # ---------------------------------------------------------------------------
 # Helpers

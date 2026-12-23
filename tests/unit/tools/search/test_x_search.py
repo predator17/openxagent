@@ -23,16 +23,16 @@ import httpx
 from pydantic import ValidationError
 import pytest
 
-from pred17ator.models.base import CostBreakdown
-from pred17ator.models.errors import ErrorEnvelope
-from pred17ator.models.tools import (
+from openxagent.models.base import CostBreakdown
+from openxagent.models.errors import ErrorEnvelope
+from openxagent.models.tools import (
     Tool,
     XSearchHit,
     XSearchInput,
     XSearchOutput,
     make_idempotency_key,
 )
-from pred17ator.tools.search.x_search import XSearchTool
+from openxagent.tools.search.x_search import XSearchTool
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -462,7 +462,7 @@ class TestXSearchV2APIContractAndQuerySanitizer:
         assert sent_params["user.fields"] == "username"
 
     def test_sanitise_x_query_strips_operators_before_colons(self) -> None:
-        from pred17ator.tools.search._query_util import sanitise_x_query
+        from openxagent.tools.search._query_util import sanitise_x_query
 
         cleaned = sanitise_x_query("from:elonmusk is:retweet AI AND ML OR LLM NOT spam")
         assert "from" not in cleaned
@@ -475,7 +475,7 @@ class TestXSearchV2APIContractAndQuerySanitizer:
         assert "ML" in cleaned
 
     def test_compact_x_query_distils_long_sentence_to_keywords(self) -> None:
-        from pred17ator.tools.search._query_util import compact_x_query
+        from openxagent.tools.search._query_util import compact_x_query
 
         long_sentence = (
             "Trending: How Autonomous AI Agents Are Quietly Reshaping the Future "
@@ -494,8 +494,8 @@ class TestXSearchV2APIContractAndQuerySanitizer:
 
     @pytest.mark.asyncio
     async def test_401_trips_per_token_circuit_and_emits_degraded_activity(self) -> None:
-        from pred17ator.models.activity import ActivityEvent, activity_scope
-        from pred17ator.tools.search.x_search import reset_x_auth_circuit
+        from openxagent.models.activity import ActivityEvent, activity_scope
+        from openxagent.tools.search.x_search import reset_x_auth_circuit
 
         def _tool_for(token: str) -> XSearchTool:
             t = XSearchTool.__new__(XSearchTool)
@@ -565,13 +565,13 @@ class TestXSearchV2APIContractAndQuerySanitizer:
             reset_x_auth_circuit()
 
     @pytest.mark.asyncio
-    async def test_x_search_tool_resolves_pred17_x_bearer_token(
+    async def test_x_search_tool_resolves_openxagent_x_bearer_token(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Wave 2B: XSearchTool prefers PRED17_X_BEARER_TOKEN over X_BEARER_TOKEN."""
+        """Wave 2B: XSearchTool prefers OPENXAGENT_X_BEARER_TOKEN over X_BEARER_TOKEN."""
         monkeypatch.setenv("X_BEARER_TOKEN", "legacy-bearer")
-        monkeypatch.setenv("PRED17_X_BEARER_TOKEN", "pred17-primary-bearer")
-        monkeypatch.setenv("PRED17_X_SEARCH_BACKEND", "x_api")
+        monkeypatch.setenv("OPENXAGENT_X_BEARER_TOKEN", "openxagent-primary-bearer")
+        monkeypatch.setenv("OPENXAGENT_X_SEARCH_BACKEND", "x_api")
 
         captured_auth: list[str] = []
 
@@ -587,9 +587,9 @@ class TestXSearchV2APIContractAndQuerySanitizer:
             headers={"Authorization": f"Bearer {tool._bearer_token}"},
         )
         try:
-            assert tool._bearer_token == "pred17-primary-bearer"  # noqa: S105
+            assert tool._bearer_token == "openxagent-primary-bearer"  # noqa: S105
             env = await tool(XSearchInput(query="AI agents"), idempotency_key="t:x:bearer")
             assert env.ok is True
-            assert captured_auth == ["Bearer pred17-primary-bearer"]
+            assert captured_auth == ["Bearer openxagent-primary-bearer"]
         finally:
             await tool.aclose()

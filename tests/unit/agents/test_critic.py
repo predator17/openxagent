@@ -36,17 +36,17 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from pred17ator.agents.critic import Critic
-from pred17ator.config.models import ModelRoutingEntry, ModelsConfig
-from pred17ator.graph.state import DEFAULT_ITERATION_COUNT, GraphState
-from pred17ator.models.base import (
+from openxagent.agents.critic import Critic
+from openxagent.config.models import ModelRoutingEntry, ModelsConfig
+from openxagent.graph.state import DEFAULT_ITERATION_COUNT, GraphState
+from openxagent.models.base import (
     Citation,
     CostBreakdown,
     TraceMetadata,
 )
-from pred17ator.models.critic import CriticOutput, RubricScore
-from pred17ator.models.research import ResearchBrief, ResearchClaim
-from pred17ator.models.writer import (
+from openxagent.models.critic import CriticOutput, RubricScore
+from openxagent.models.research import ResearchBrief, ResearchClaim
+from openxagent.models.writer import (
     WriterOutput,
     XThreadAdaptation,
 )
@@ -1206,7 +1206,7 @@ class TestCriticConfig:
 
     def test_frozen_rubric_weights_match_model_contract(self) -> None:
         """Frozen rubric weights in models.critic match all 7 dimensions and sum to 1.0."""
-        from pred17ator.models.critic import _FROZEN_WEIGHTS as MODEL_WEIGHTS
+        from openxagent.models.critic import _FROZEN_WEIGHTS as MODEL_WEIGHTS
 
         assert MODEL_WEIGHTS == _WEIGHTS
         assert sum(MODEL_WEIGHTS.values()) == pytest.approx(1.0)
@@ -1299,9 +1299,9 @@ class TestCriticAsyncConfig:
         self,
     ) -> None:
         """Default agent config matches config/models.yaml critic entry."""
-        import pred17ator.agents.critic as mod
-        from pred17ator.config import get_config
-        from pred17ator.config.models import ModelsConfig
+        import openxagent.agents.critic as mod
+        from openxagent.config import get_config
+        from openxagent.config.models import ModelsConfig
 
         models_cfg = get_config("models")
         assert isinstance(models_cfg, ModelsConfig)
@@ -1401,7 +1401,7 @@ class TestCriticAsyncConfig:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """critic_p14_exception warning includes error=str(exc)."""
-        import pred17ator.agents.critic as mod
+        import openxagent.agents.critic as mod
 
         mock_logger = MagicMock()
         monkeypatch.setattr(mod, "logger", mock_logger)
@@ -1421,9 +1421,9 @@ class TestCriticAsyncConfig:
         """Real P-14 and P-05 prompts load under lockfile and embed valid JSON skeletons."""
         from pathlib import Path
 
-        from pred17ator.agents.base import parse_llm_json
-        from pred17ator.llm.prompts import PromptLoader
-        from pred17ator.models.scout import TopicProposal
+        from openxagent.agents.base import parse_llm_json
+        from openxagent.llm.prompts import PromptLoader
+        from openxagent.models.scout import TopicProposal
 
         repo_root = Path(__file__).resolve().parents[3]
         loader = PromptLoader(

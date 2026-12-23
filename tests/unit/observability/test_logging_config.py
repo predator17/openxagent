@@ -27,7 +27,7 @@ import structlog
 if TYPE_CHECKING:
     from collections.abc import Generator
 
-from pred17ator.observability.logging_config import (
+from openxagent.observability.logging_config import (
     bind_context,
     configure_logging,
 )
@@ -91,7 +91,7 @@ class TestConfigureLoggingProd:
         capture_stream: io.StringIO,
     ) -> None:
         _patch_and_configure(capture_stream, level="INFO", dev=False)
-        log = structlog.get_logger("pred17ator.test_logging")
+        log = structlog.get_logger("openxagent.test_logging")
         log.info("hello_prod")
         output = capture_stream.getvalue().strip()
         parsed = json.loads(output)
@@ -103,7 +103,7 @@ class TestConfigureLoggingProd:
         capture_stream: io.StringIO,
     ) -> None:
         _patch_and_configure(capture_stream, level="INFO", dev=False)
-        log = structlog.get_logger("pred17ator.test_logging")
+        log = structlog.get_logger("openxagent.test_logging")
         log.info("level_test")
         output = capture_stream.getvalue().strip()
         parsed = _parse_last_json(output)
@@ -118,7 +118,7 @@ class TestConfigureLoggingDev:
         capture_stream: io.StringIO,
     ) -> None:
         _patch_and_configure(capture_stream, level="DEBUG", dev=True)
-        log = structlog.get_logger("pred17ator.test_logging")
+        log = structlog.get_logger("openxagent.test_logging")
         log.info("hello_dev")
         output = capture_stream.getvalue().strip()
         assert "hello_dev" in output
@@ -133,7 +133,7 @@ class TestBindContext:
     ) -> None:
         _patch_and_configure(capture_stream, level="INFO", dev=False)
         bind_context(correlation_id="abc-123")
-        log = structlog.get_logger("pred17ator.test_logging")
+        log = structlog.get_logger("openxagent.test_logging")
         log.info("with_corr_id")
         output = capture_stream.getvalue().strip()
         parsed = _parse_last_json(output)
@@ -145,7 +145,7 @@ class TestBindContext:
     ) -> None:
         _patch_and_configure(capture_stream, level="INFO", dev=False)
         bind_context(node_name="writer")
-        log = structlog.get_logger("pred17ator.test_logging")
+        log = structlog.get_logger("openxagent.test_logging")
         log.info("with_node")
         output = capture_stream.getvalue().strip()
         parsed = _parse_last_json(output)
@@ -157,7 +157,7 @@ class TestBindContext:
     ) -> None:
         _patch_and_configure(capture_stream, level="INFO", dev=False)
         bind_context(iteration=3)
-        log = structlog.get_logger("pred17ator.test_logging")
+        log = structlog.get_logger("openxagent.test_logging")
         log.info("with_iter")
         output = capture_stream.getvalue().strip()
         parsed = _parse_last_json(output)
@@ -173,7 +173,7 @@ class TestConfigureLoggingIdempotent:
     ) -> None:
         _patch_and_configure(capture_stream, level="INFO", dev=False)
         _patch_and_configure(capture_stream, level="INFO", dev=False)
-        log = structlog.get_logger("pred17ator.test_logging")
+        log = structlog.get_logger("openxagent.test_logging")
         log.info("idempotent_test")
         output = capture_stream.getvalue().strip()
         parsed = _parse_last_json(output)

@@ -10,19 +10,19 @@ from fastapi.testclient import TestClient
 import httpx
 import pytest
 
-from pred17ator.config.models import CostConfig
-from pred17ator.observability.cost import CostTracker
-from pred17ator.tools.publishing.x import X_TWEETS_URL
-from pred17ator.tools.publishing.x_oauth import (
+from openxagent.config.models import CostConfig
+from openxagent.observability.cost import CostTracker
+from openxagent.tools.publishing.x import X_TWEETS_URL
+from openxagent.tools.publishing.x_oauth import (
     DEFAULT_X_OAUTH2_SCOPES,
     DEFAULT_X_OAUTH2_SCOPES_NO_MEDIA,
     X_TOKEN_URL,
     X_USERS_ME_URL,
     XTokenStore,
 )
-from pred17ator.web.app import _DEFAULT_CORS_ORIGINS, create_app
-from pred17ator.web.manager import CampaignManager
-from pred17ator.web.schemas import (
+from openxagent.web.app import _DEFAULT_CORS_ORIGINS, create_app
+from openxagent.web.manager import CampaignManager
+from openxagent.web.schemas import (
     CampaignDetail,
     SafetyDetail,
     XSaveCredentialsRequest,
@@ -34,30 +34,30 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 _X_ENV_VARS = (
-    "PRED17_X_BEARER_TOKEN",
+    "OPENXAGENT_X_BEARER_TOKEN",
     "X_BEARER_TOKEN",
-    "PRED17_X_API_KEY",
+    "OPENXAGENT_X_API_KEY",
     "X_API_KEY",
-    "PRED17_X_API_SECRET",
+    "OPENXAGENT_X_API_SECRET",
     "X_API_SECRET",
-    "PRED17_X_ACCESS_TOKEN",
+    "OPENXAGENT_X_ACCESS_TOKEN",
     "X_ACCESS_TOKEN",
-    "PRED17_X_ACCESS_TOKEN_SECRET",
-    "PRED17_X_ACCESS_SECRET",
+    "OPENXAGENT_X_ACCESS_TOKEN_SECRET",
+    "OPENXAGENT_X_ACCESS_SECRET",
     "X_ACCESS_TOKEN_SECRET",
     "X_ACCESS_SECRET",
-    "PRED17_X_OAUTH2_CLIENT_ID",
+    "OPENXAGENT_X_OAUTH2_CLIENT_ID",
     "X_OAUTH2_CLIENT_ID",
-    "PRED17_X_OAUTH2_CLIENT_SECRET",
+    "OPENXAGENT_X_OAUTH2_CLIENT_SECRET",
     "X_OAUTH2_CLIENT_SECRET",
-    "PRED17_X_OAUTH2_ACCESS_TOKEN",
+    "OPENXAGENT_X_OAUTH2_ACCESS_TOKEN",
     "X_OAUTH2_ACCESS_TOKEN",
-    "PRED17_X_OAUTH2_REFRESH_TOKEN",
+    "OPENXAGENT_X_OAUTH2_REFRESH_TOKEN",
     "X_OAUTH2_REFRESH_TOKEN",
-    "PRED17_X_OAUTH2_REDIRECT_URI",
+    "OPENXAGENT_X_OAUTH2_REDIRECT_URI",
     "X_OAUTH2_REDIRECT_URI",
-    "PRED17_X_TOKEN_STORE_PATH",
-    "PRED17_BASE_URL",
+    "OPENXAGENT_X_TOKEN_STORE_PATH",
+    "OPENXAGENT_BASE_URL",
     "HTTPS_PROXY",
     "HTTP_PROXY",
     "https_proxy",
@@ -72,7 +72,7 @@ _X_ENV_VARS = (
 @pytest.fixture(autouse=True)
 def _clean_env_and_ledger(monkeypatch: pytest.MonkeyPatch) -> Any:
     """Clear X env vars and reset SideEffectLedger for every test."""
-    from pred17ator.tools.idempotency import reset_ledger
+    from openxagent.tools.idempotency import reset_ledger
 
     for var in _X_ENV_VARS:
         monkeypatch.delenv(var, raising=False)
@@ -129,8 +129,8 @@ def _mock_oauth2_x_handler(request: httpx.Request) -> httpx.Response:
             json={
                 "data": {
                     "id": "424242",
-                    "username": "pred17_studio",
-                    "name": "Pred17 Studio",
+                    "username": "openxagent_studio",
+                    "name": "OpenXAgent Studio",
                 }
             },
         )
@@ -146,7 +146,7 @@ class TestXOAuthWebEndpoints:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         # App-only bearer token must NEVER make x_configured=True or connected=True
-        monkeypatch.setenv("PRED17_X_BEARER_TOKEN", "app-only-search-token")
+        monkeypatch.setenv("OPENXAGENT_X_BEARER_TOKEN", "app-only-search-token")
         mgr = _make_manager(tmp_path)
         app = create_app(manager=mgr)
 
@@ -163,12 +163,12 @@ class TestXOAuthWebEndpoints:
             assert body["oauth2_client_configured"] is False
             assert body["oauth1_configured"] is False
             assert body["callback_url"].endswith("/api/x/oauth/callback")
-            assert "PRED17_X_OAUTH2_CLIENT_ID" in body["missing_env_vars"]
-            assert "PRED17_X_API_KEY" in body["missing_env_vars"]
+            assert "OPENXAGENT_X_OAUTH2_CLIENT_ID" in body["missing_env_vars"]
+            assert "OPENXAGENT_X_API_KEY" in body["missing_env_vars"]
 
             start = client.get("/api/x/oauth/start")
             assert start.status_code == 400
-            assert "PRED17_X_OAUTH2_CLIENT_ID" in start.json()["detail"]
+            assert "OPENXAGENT_X_OAUTH2_CLIENT_ID" in start.json()["detail"]
 
             verify = client.post("/api/x/verify")
             assert verify.status_code == 200
@@ -182,8 +182,8 @@ class TestXOAuthWebEndpoints:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setenv("PRED17_X_OAUTH2_CLIENT_ID", "studio-cid-123")
-        monkeypatch.setenv("PRED17_X_OAUTH2_CLIENT_SECRET", "studio-csec-456")
+        monkeypatch.setenv("OPENXAGENT_X_OAUTH2_CLIENT_ID", "studio-cid-123")
+        monkeypatch.setenv("OPENXAGENT_X_OAUTH2_CLIENT_SECRET", "studio-csec-456")
 
         x_client = httpx.AsyncClient(transport=httpx.MockTransport(_mock_oauth2_x_handler))
         mgr = _make_manager(tmp_path, x_http_client=x_client)
@@ -212,7 +212,7 @@ class TestXOAuthWebEndpoints:
             assert status["connected"] is True
             assert status["auth_mode"] == "oauth2"
             assert status["stored_in_db"] is True
-            assert status["username"] == "pred17_studio"
+            assert status["username"] == "openxagent_studio"
             assert status["user_id"] == "424242"
             assert status["oauth2_client_configured"] is True
             assert client.get("/api/health").json()["x_configured"] is True
@@ -220,8 +220,8 @@ class TestXOAuthWebEndpoints:
             assert client.post("/api/x/verify").json() == {
                 "ok": True,
                 "auth_mode": "oauth2",
-                "username": "pred17_studio",
-                "name": "Pred17 Studio",
+                "username": "openxagent_studio",
+                "name": "OpenXAgent Studio",
                 "user_id": "424242",
                 "error": None,
             }
@@ -247,10 +247,10 @@ class TestXOAuthWebEndpoints:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setenv("PRED17_X_API_KEY", "ak")
-        monkeypatch.setenv("PRED17_X_API_SECRET", "as")
-        monkeypatch.setenv("PRED17_X_ACCESS_TOKEN", "at")
-        monkeypatch.setenv("PRED17_X_ACCESS_TOKEN_SECRET", "ats")
+        monkeypatch.setenv("OPENXAGENT_X_API_KEY", "ak")
+        monkeypatch.setenv("OPENXAGENT_X_API_SECRET", "as")
+        monkeypatch.setenv("OPENXAGENT_X_ACCESS_TOKEN", "at")
+        monkeypatch.setenv("OPENXAGENT_X_ACCESS_TOKEN_SECRET", "ats")
 
         def _handler(request: httpx.Request) -> httpx.Response:
             assert request.headers.get("Authorization", "").startswith("OAuth ")
@@ -270,7 +270,7 @@ class TestXOAuthWebEndpoints:
             assert pre["auth_mode"] == "oauth1"
             assert pre["oauth1_configured"] is True
             assert pre["stored_in_db"] is False
-            assert "PRED17_X_API_KEY" not in pre["missing_env_vars"]
+            assert "OPENXAGENT_X_API_KEY" not in pre["missing_env_vars"]
 
             verified = client.post("/api/x/verify").json()
             assert verified["ok"] is True
@@ -315,7 +315,7 @@ class TestXOAuthWebEndpoints:
                 )
                 await mgr._persist_campaign(camp)
 
-                from pred17ator.web.schemas import PublishCampaignRequest
+                from openxagent.web.schemas import PublishCampaignRequest
 
                 result = await mgr.publish_campaign(
                     "camp_live_urls",
@@ -358,7 +358,7 @@ class TestXOAuthWebEndpoints:
 
             monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:7890")
             monkeypatch.setenv(
-                "PRED17_X_OAUTH2_REDIRECT_URI",
+                "OPENXAGENT_X_OAUTH2_REDIRECT_URI",
                 "https://studio.example.com/api/x/oauth/callback",
             )
             status_proxy = client.get("/api/x/status").json()
@@ -374,7 +374,7 @@ class TestXOAuthWebEndpoints:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setenv("PRED17_X_OAUTH2_CLIENT_ID", "studio-cid-flex")
+        monkeypatch.setenv("OPENXAGENT_X_OAUTH2_CLIENT_ID", "studio-cid-flex")
         mgr = _make_manager(tmp_path)
         app = create_app(manager=mgr)
 
@@ -427,8 +427,8 @@ class TestXOAuthWebEndpoints:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setenv("PRED17_X_OAUTH2_CLIENT_ID", "studio-cid-manual")
-        monkeypatch.setenv("PRED17_X_OAUTH2_CLIENT_SECRET", "studio-csec-manual")
+        monkeypatch.setenv("OPENXAGENT_X_OAUTH2_CLIENT_ID", "studio-cid-manual")
+        monkeypatch.setenv("OPENXAGENT_X_OAUTH2_CLIENT_SECRET", "studio-csec-manual")
 
         seen_token_bodies: list[str] = []
 
@@ -457,7 +457,7 @@ class TestXOAuthWebEndpoints:
             assert body1["connected"] is True
             assert body1["auth_mode"] == "oauth2"
             assert body1["stored_in_db"] is True
-            assert body1["username"] == "pred17_studio"
+            assert body1["username"] == "openxagent_studio"
             assert body1["user_id"] == "424242"
             assert "localhost" in seen_token_bodies[0]
             assert "code=manual-auth-code-1" in seen_token_bodies[0]
@@ -503,7 +503,7 @@ class TestXOAuthWebEndpoints:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setenv("PRED17_X_OAUTH2_CLIENT_ID", "studio-cid-err")
+        monkeypatch.setenv("OPENXAGENT_X_OAUTH2_CLIENT_ID", "studio-cid-err")
 
         def _err_handler(_req: httpx.Request) -> httpx.Response:
             return httpx.Response(400, json={"error_description": "Invalid authorization code"})
@@ -536,24 +536,24 @@ class TestXOAuthWebEndpoints:
             dotenv_calls.append({"override": override})
             return True
 
-        monkeypatch.setattr("pred17ator.web.app.load_dotenv", _fake_load_dotenv)
-        monkeypatch.setenv("PRED17_DATA_DIR", str(tmp_path / "default_app"))
+        monkeypatch.setattr("openxagent.web.app.load_dotenv", _fake_load_dotenv)
+        monkeypatch.setenv("OPENXAGENT_DATA_DIR", str(tmp_path / "default_app"))
         monkeypatch.setenv(
-            "PRED17_CAMPAIGNS_DB_PATH", str(tmp_path / "default_app" / "campaigns.sqlite")
+            "OPENXAGENT_CAMPAIGNS_DB_PATH", str(tmp_path / "default_app" / "campaigns.sqlite")
         )
         monkeypatch.setenv(
-            "PRED17_CHECKPOINTER__SQLITE_PATH",
+            "OPENXAGENT_CHECKPOINTER__SQLITE_PATH",
             str(tmp_path / "default_app" / "checkpoints.sqlite"),
         )
         monkeypatch.setenv(
-            "PRED17_COST_LEDGER_PATH", str(tmp_path / "default_app" / "cost_ledger.sqlite")
+            "OPENXAGENT_COST_LEDGER_PATH", str(tmp_path / "default_app" / "cost_ledger.sqlite")
         )
-        monkeypatch.setenv("PRED17_DRAFTS_DIR", str(tmp_path / "default_app" / "drafts"))
-        monkeypatch.setenv("PRED17_CHROMA_PATH", str(tmp_path / "default_app" / "chroma"))
+        monkeypatch.setenv("OPENXAGENT_DRAFTS_DIR", str(tmp_path / "default_app" / "drafts"))
+        monkeypatch.setenv("OPENXAGENT_CHROMA_PATH", str(tmp_path / "default_app" / "chroma"))
         monkeypatch.setenv(
-            "PRED17_X_TOKEN_STORE_PATH", str(tmp_path / "default_app" / "x_tokens.sqlite")
+            "OPENXAGENT_X_TOKEN_STORE_PATH", str(tmp_path / "default_app" / "x_tokens.sqlite")
         )
-        from pred17ator.settings import get_settings
+        from openxagent.settings import get_settings
 
         get_settings.cache_clear()
         try:
@@ -593,8 +593,8 @@ class TestXOAuthWebEndpoints:
     ) -> None:
         import structlog.testing
 
-        monkeypatch.setenv("PRED17_X_OAUTH2_CLIENT_ID", "secret-client-id-xyz")
-        monkeypatch.setenv("PRED17_X_OAUTH2_CLIENT_SECRET", "secret-client-sec-xyz")
+        monkeypatch.setenv("OPENXAGENT_X_OAUTH2_CLIENT_ID", "secret-client-id-xyz")
+        monkeypatch.setenv("OPENXAGENT_X_OAUTH2_CLIENT_SECRET", "secret-client-sec-xyz")
         x_client = httpx.AsyncClient(transport=httpx.MockTransport(_mock_oauth2_x_handler))
         mgr = _make_manager(tmp_path, x_http_client=x_client)
         app = create_app(manager=mgr)
@@ -686,7 +686,7 @@ class TestXOAuthWebEndpoints:
             assert body["username"] == "direct_oa1_handle"
             assert body["name"] == "Direct OA1 User"
             assert body["user_id"] == "9090"
-            assert "PRED17_X_API_KEY" not in body["missing_env_vars"]
+            assert "OPENXAGENT_X_API_KEY" not in body["missing_env_vars"]
 
             # Secrets MUST NEVER appear in HTTP response or structured logs
             rendered_body = json.dumps(body)
@@ -800,7 +800,7 @@ class TestXOAuthWebEndpoints:
             return httpx.AsyncClient(transport=httpx.MockTransport(_handler), timeout=timeout)
 
         monkeypatch.setattr(
-            "pred17ator.tools.publishing.x_oauth.build_x_http_client",
+            "openxagent.tools.publishing.x_oauth.build_x_http_client",
             _fake_builder,
         )
         # Do NOT inject x_http_client -> forces build_x_http_client() path (proxy-aware!)
@@ -899,7 +899,7 @@ class TestXOAuthWebEndpoints:
                 )
                 await mgr._persist_campaign(camp)
 
-                from pred17ator.web.schemas import PublishCampaignRequest
+                from openxagent.web.schemas import PublishCampaignRequest
 
                 result = await mgr.publish_campaign(
                     "camp_oa1_live",

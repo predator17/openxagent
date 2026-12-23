@@ -28,18 +28,18 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from pred17ator.agents._rule_engine import _RuleEngine
-from pred17ator.agents.critic import Critic
-from pred17ator.agents.editor import Editor
-from pred17ator.agents.supervisor import Supervisor
-from pred17ator.graph.cycle_bounds import derive_last_best_draft
-from pred17ator.graph.cycle_graph import build_cycle_graph
-from pred17ator.graph.state import DEFAULT_ITERATION_COUNT, GraphState
-from pred17ator.models.base import CostBreakdown, TraceMetadata
-from pred17ator.models.critic import CriticOutput, RubricScore
-from pred17ator.models.routing import RoutingDecision
-from pred17ator.models.user import UserFeedback
-from pred17ator.models.writer import (
+from openxagent.agents._rule_engine import _RuleEngine
+from openxagent.agents.critic import Critic
+from openxagent.agents.editor import Editor
+from openxagent.agents.supervisor import Supervisor
+from openxagent.graph.cycle_bounds import derive_last_best_draft
+from openxagent.graph.cycle_graph import build_cycle_graph
+from openxagent.graph.state import DEFAULT_ITERATION_COUNT, GraphState
+from openxagent.models.base import CostBreakdown, TraceMetadata
+from openxagent.models.critic import CriticOutput, RubricScore
+from openxagent.models.routing import RoutingDecision
+from openxagent.models.user import UserFeedback
+from openxagent.models.writer import (
     WriterOutput,
     XThreadAdaptation,
 )

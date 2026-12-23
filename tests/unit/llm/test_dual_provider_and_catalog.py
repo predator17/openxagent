@@ -8,9 +8,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
-from pred17ator.config.loader import ConfigLoader
-from pred17ator.llm._json_fixer import parse_llm_json, strip_thinking_tags
-from pred17ator.llm.catalog import (
+from openxagent.config.loader import ConfigLoader
+from openxagent.llm._json_fixer import parse_llm_json, strip_thinking_tags
+from openxagent.llm.catalog import (
     DEFAULT_GEMINI_IMAGE,
     DEFAULT_GEMINI_REASONING,
     DEFAULT_GEMINI_VIDEO,
@@ -20,13 +20,13 @@ from pred17ator.llm.catalog import (
     ModelCatalogService,
     resolve_effective_thinking_level,
 )
-from pred17ator.llm.gateway import LLMGateway, LLMRequest
-from pred17ator.models.base import StrictModel
-from pred17ator.observability.cost import CostTracker
+from openxagent.llm.gateway import LLMGateway, LLMRequest
+from openxagent.models.base import StrictModel
+from openxagent.observability.cost import CostTracker
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-_PATCH_ACOMPLETION = "pred17ator.llm.gateway.litellm.acompletion"
-_PATCH_COST = "pred17ator.llm.gateway.litellm.completion_cost"
+_PATCH_ACOMPLETION = "openxagent.llm.gateway.litellm.acompletion"
+_PATCH_COST = "openxagent.llm.gateway.litellm.completion_cost"
 
 
 class _SampleOut(StrictModel):
@@ -388,7 +388,7 @@ class TestModelCatalogService:
 
     @pytest.mark.asyncio
     async def test_offline_fallback_on_network_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.delenv("PRED17_GEMINI_API_KEY", raising=False)
+        monkeypatch.delenv("OPENXAGENT_GEMINI_API_KEY", raising=False)
         monkeypatch.delenv("GEMINI_API_KEY", raising=False)
         monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
 

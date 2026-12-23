@@ -15,20 +15,20 @@ import pytest
 if TYPE_CHECKING:
     from pathlib import Path
 
-from pred17ator.memory.chroma_store import ChromaStore
-from pred17ator.models.errors import (
+from openxagent.memory.chroma_store import ChromaStore
+from openxagent.models.errors import (
     BudgetExceededError,
     CredentialsMissingError,
     ErrorEnvelope,
 )
-from pred17ator.models.publisher import PublishRequest
-from pred17ator.models.safety import SafetyOutput
-from pred17ator.models.tools import MemoryQueryInput, PublisherInput
-from pred17ator.models.writer import WriterOutput, XThreadAdaptation
-from pred17ator.observability.cost import CostTracker
-from pred17ator.tools.idempotency import reset_ledger
-from pred17ator.tools.publishing import XPublisher
-from pred17ator.tools.resilience import (
+from openxagent.models.publisher import PublishRequest
+from openxagent.models.safety import SafetyOutput
+from openxagent.models.tools import MemoryQueryInput, PublisherInput
+from openxagent.models.writer import WriterOutput, XThreadAdaptation
+from openxagent.observability.cost import CostTracker
+from openxagent.tools.idempotency import reset_ledger
+from openxagent.tools.publishing import XPublisher
+from openxagent.tools.resilience import (
     CircuitBreakerConfig,
     CircuitOpenError,
     Resilient,
@@ -146,16 +146,16 @@ class TestPublisherChaos:
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         reset_ledger()
-        monkeypatch.setenv("PRED17_X_TOKEN_STORE_PATH", str(tmp_path / "empty_x_tokens.sqlite"))
+        monkeypatch.setenv("OPENXAGENT_X_TOKEN_STORE_PATH", str(tmp_path / "empty_x_tokens.sqlite"))
         for var in (
-            "PRED17_X_OAUTH2_ACCESS_TOKEN",
+            "OPENXAGENT_X_OAUTH2_ACCESS_TOKEN",
             "X_OAUTH2_ACCESS_TOKEN",
-            "PRED17_X_OAUTH2_REFRESH_TOKEN",
+            "OPENXAGENT_X_OAUTH2_REFRESH_TOKEN",
             "X_OAUTH2_REFRESH_TOKEN",
-            "PRED17_X_API_KEY",
-            "PRED17_X_API_SECRET",
-            "PRED17_X_ACCESS_TOKEN",
-            "PRED17_X_ACCESS_TOKEN_SECRET",
+            "OPENXAGENT_X_API_KEY",
+            "OPENXAGENT_X_API_SECRET",
+            "OPENXAGENT_X_ACCESS_TOKEN",
+            "OPENXAGENT_X_ACCESS_TOKEN_SECRET",
         ):
             monkeypatch.delenv(var, raising=False)
 

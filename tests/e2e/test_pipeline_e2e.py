@@ -20,14 +20,14 @@ from unittest.mock import MagicMock
 from langgraph.types import Command
 import pytest
 
-from pred17ator.models.user import HumanCheckpointDecision, UserFeedback
-from pred17ator.models.writer import WriterOutput, XThreadAdaptation
+from openxagent.models.user import HumanCheckpointDecision, UserFeedback
+from openxagent.models.writer import WriterOutput, XThreadAdaptation
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from pred17ator.graph.state import GraphState
-    from pred17ator.models.scout import TopicProposal
+    from openxagent.graph.state import GraphState
+    from openxagent.models.scout import TopicProposal
 
 pytestmark = pytest.mark.e2e
 

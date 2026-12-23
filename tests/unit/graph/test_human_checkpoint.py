@@ -15,17 +15,17 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from pred17ator.graph.state import DEFAULT_ITERATION_COUNT, GraphState
-from pred17ator.models.base import CostBreakdown, TraceMetadata
-from pred17ator.models.critic import CriticOutput, RubricScore
-from pred17ator.models.safety import SafetyOutput
-from pred17ator.models.scout import TopicProposal
-from pred17ator.models.user import (
+from openxagent.graph.state import DEFAULT_ITERATION_COUNT, GraphState
+from openxagent.models.base import CostBreakdown, TraceMetadata
+from openxagent.models.critic import CriticOutput, RubricScore
+from openxagent.models.safety import SafetyOutput
+from openxagent.models.scout import TopicProposal
+from openxagent.models.user import (
     HumanCheckpointDecision,
     TopicSelectionDecision,
     UserFeedback,
 )
-from pred17ator.models.writer import (
+from openxagent.models.writer import (
     WriterOutput,
     XThreadAdaptation,
 )
@@ -134,8 +134,8 @@ def _valid_token(state: GraphState | None = None) -> str:
     Used by existing tests that exercise approval to satisfy E-2 HMAC
     verification without changing what they actually assert.
     """
-    from pred17ator.models.tools import make_idempotency_key
-    from pred17ator.tools.notifications import generate_hmac_token
+    from openxagent.models.tools import make_idempotency_key
+    from openxagent.tools.notifications import generate_hmac_token
 
     s = state if state is not None else _base_state()
     tid = s.get("thread_id")
@@ -148,8 +148,8 @@ def _valid_token(state: GraphState | None = None) -> str:
 
 def _mock_registry(ok: bool = True) -> MagicMock:
     """Create a mock ChannelRegistry."""
-    from pred17ator.models.tools import ToolEnvelope
-    from pred17ator.tools.notifications import NotificationReceipt
+    from openxagent.models.tools import ToolEnvelope
+    from openxagent.tools.notifications import NotificationReceipt
 
     registry = MagicMock()
     envelope: ToolEnvelope[NotificationReceipt] = ToolEnvelope(
@@ -176,7 +176,7 @@ class TestHumanCheckpointNode:
     @pytest.mark.asyncio
     async def test_dispatches_notification_within_sla(self) -> None:
         """Test 19: Notification sent within 30 s (virtual clock)."""
-        from pred17ator.graph.interrupts import human_checkpoint
+        from openxagent.graph.interrupts import human_checkpoint
 
         state = _base_state()
         registry = _mock_registry()
@@ -187,7 +187,7 @@ class TestHumanCheckpointNode:
             return next(times)
 
         with patch(
-            "pred17ator.graph.interrupts.interrupt",
+            "openxagent.graph.interrupts.interrupt",
             return_value=HumanCheckpointDecision(
                 approved=True,
                 hmac_token=_valid_token(),
@@ -208,13 +208,13 @@ class TestHumanCheckpointNode:
     @pytest.mark.asyncio
     async def test_appends_feedback_on_approval(self) -> None:
         """Test 20: feedback_history gets UserFeedback(sentiment='approve')."""
-        from pred17ator.graph.interrupts import human_checkpoint
+        from openxagent.graph.interrupts import human_checkpoint
 
         state = _base_state()
         registry = _mock_registry()
 
         with patch(
-            "pred17ator.graph.interrupts.interrupt",
+            "openxagent.graph.interrupts.interrupt",
             return_value=HumanCheckpointDecision(
                 approved=True,
                 hmac_token=_valid_token(),
@@ -245,14 +245,14 @@ class TestHumanCheckpointNode:
         Source: TASK-023 L-01 carry-over, now unblocked by TASK-027's
         SqliteSaver checkpoint persistence.
         """
-        from pred17ator.graph.interrupts import human_checkpoint
+        from openxagent.graph.interrupts import human_checkpoint
 
         state = _base_state()
         state["current_draft"] = _writer_output(markdown="# Fresh draft\n")
         registry = _mock_registry()
 
         with patch(
-            "pred17ator.graph.interrupts.interrupt",
+            "openxagent.graph.interrupts.interrupt",
             return_value=HumanCheckpointDecision(
                 approved=True,
                 hmac_token=_valid_token(),
@@ -269,7 +269,7 @@ class TestHumanCheckpointNode:
         assert "last_notified_draft_hash" in result, hash_msg
         written_hash = result["last_notified_draft_hash"]
         assert written_hash, "hash must be non-empty for a non-empty draft"
-        from pred17ator.graph.interrupts import _compute_draft_hash
+        from openxagent.graph.interrupts import _compute_draft_hash
 
         assert state["current_draft"] is not None
         expected = _compute_draft_hash(state["current_draft"].draft_markdown)
@@ -278,13 +278,13 @@ class TestHumanCheckpointNode:
     @pytest.mark.asyncio
     async def test_appends_feedback_on_revision(self) -> None:
         """Test 21: feedback_history gets UserFeedback(sentiment='revise')."""
-        from pred17ator.graph.interrupts import human_checkpoint
+        from openxagent.graph.interrupts import human_checkpoint
 
         state = _base_state()
         registry = _mock_registry()
 
         with patch(
-            "pred17ator.graph.interrupts.interrupt",
+            "openxagent.graph.interrupts.interrupt",
             return_value=HumanCheckpointDecision(
                 approved=False,
                 feedback=UserFeedback(
@@ -311,14 +311,14 @@ class TestHumanCheckpointNode:
     @pytest.mark.asyncio
     async def test_no_auto_publish_on_timeout(self) -> None:
         """Test 22: 120-min timeout → auto_pause, never routes to publisher."""
-        from pred17ator.graph.interrupts import human_checkpoint
+        from openxagent.graph.interrupts import human_checkpoint
 
         state = _base_state()
         registry = _mock_registry()
 
         # Simulate 120 min timeout by setting escalation tier 3
         with patch(
-            "pred17ator.graph.interrupts.interrupt",
+            "openxagent.graph.interrupts.interrupt",
             return_value=HumanCheckpointDecision(
                 approved=False,
                 auto_paused=True,
@@ -346,8 +346,8 @@ class TestHumanCheckpointNode:
     @pytest.mark.asyncio
     async def test_x_auto_pause_never_approves(self) -> None:
         """X draft + timeout tier 3 → auto-pause, never auto-approves."""
-        from pred17ator.graph.interrupts import human_checkpoint
-        from pred17ator.models.routing import RoutingDecision
+        from openxagent.graph.interrupts import human_checkpoint
+        from openxagent.models.routing import RoutingDecision
 
         state = _base_state()
         state["routing_decision"] = RoutingDecision(
@@ -358,7 +358,7 @@ class TestHumanCheckpointNode:
         registry = _mock_registry()
 
         with patch(
-            "pred17ator.graph.interrupts.interrupt",
+            "openxagent.graph.interrupts.interrupt",
             return_value=HumanCheckpointDecision(
                 approved=False,
                 auto_paused=True,
@@ -384,8 +384,8 @@ class TestHumanCheckpointNode:
     @pytest.mark.asyncio
     async def test_idempotency_no_duplicate(self) -> None:
         """Test 24: Re-invoke with same state → notification sent only once."""
-        from pred17ator.graph.interrupts import human_checkpoint
-        from pred17ator.tools.notifications import ChannelRegistry, NotificationPayload
+        from openxagent.graph.interrupts import human_checkpoint
+        from openxagent.tools.notifications import ChannelRegistry, NotificationPayload
 
         # Use a real adapter mock with call counting
         call_count = 0
@@ -396,8 +396,8 @@ class TestHumanCheckpointNode:
             async def send(self, _payload: NotificationPayload, **kw: Any) -> Any:
                 nonlocal call_count
                 call_count += 1
-                from pred17ator.models.tools import ToolEnvelope
-                from pred17ator.tools.notifications import NotificationReceipt
+                from openxagent.models.tools import ToolEnvelope
+                from openxagent.tools.notifications import NotificationReceipt
 
                 return ToolEnvelope(
                     ok=True,
@@ -422,7 +422,7 @@ class TestHumanCheckpointNode:
         )
 
         with patch(
-            "pred17ator.graph.interrupts.interrupt",
+            "openxagent.graph.interrupts.interrupt",
             return_value=decision,
         ):
             await human_checkpoint(
@@ -434,7 +434,7 @@ class TestHumanCheckpointNode:
 
         # Second invocation with same key
         with patch(
-            "pred17ator.graph.interrupts.interrupt",
+            "openxagent.graph.interrupts.interrupt",
             return_value=decision,
         ):
             await human_checkpoint(
@@ -450,7 +450,7 @@ class TestHumanCheckpointNode:
     @pytest.mark.asyncio
     async def test_stale_draft_rejected(self) -> None:
         """Test 25: Hash mismatch on approval → reject, ask refresh."""
-        from pred17ator.graph.interrupts import human_checkpoint
+        from openxagent.graph.interrupts import human_checkpoint
 
         state = _base_state()
         # Set the declared draft hash tracker
@@ -460,7 +460,7 @@ class TestHumanCheckpointNode:
         registry = _mock_registry()
 
         with patch(
-            "pred17ator.graph.interrupts.interrupt",
+            "openxagent.graph.interrupts.interrupt",
             return_value=HumanCheckpointDecision(
                 approved=True,
                 hmac_token=_valid_token(),
@@ -490,14 +490,14 @@ class TestHumanCheckpointNode:
         interrupts.py:96 checks ``decision.approved and
         decision.feedback is not None``.
         """
-        from pred17ator.graph.interrupts import human_checkpoint
+        from openxagent.graph.interrupts import human_checkpoint
 
         state = _base_state()
         registry = _mock_registry()
 
         # User sends both approval AND feedback — exercises EC-08d branch
         with patch(
-            "pred17ator.graph.interrupts.interrupt",
+            "openxagent.graph.interrupts.interrupt",
             return_value=HumanCheckpointDecision(
                 approved=True,
                 feedback=UserFeedback(
@@ -527,14 +527,14 @@ class TestCriticTargetScale:
     """Verify _get_critic_target returns the unified 0-100 quality target (85.0)."""
 
     def test_critic_target_scaled_to_hundred(self) -> None:
-        from pred17ator.graph.interrupts import _DEFAULT_CRITIC_QUALITY_MIN, _get_critic_target
+        from openxagent.graph.interrupts import _DEFAULT_CRITIC_QUALITY_MIN, _get_critic_target
 
         result = _get_critic_target()
         assert result == _DEFAULT_CRITIC_QUALITY_MIN
         assert result == pytest.approx(85.0)
 
     def test_critic_target_notification_body_scaled(self) -> None:
-        from pred17ator.graph.interrupts import _build_payload
+        from openxagent.graph.interrupts import _build_payload
 
         state = _base_state()
         payload = _build_payload(state, "# Test draft", "sha256:abc", "t:human:0", "x")
@@ -545,8 +545,8 @@ class TestCriticTargetScale:
         """Wave 2B: approve_url and reject_url include valid &token=<hmac> signatures."""
         from urllib.parse import parse_qs, urlparse
 
-        from pred17ator.graph.interrupts import _build_payload
-        from pred17ator.tools.notifications import verify_hmac_token
+        from openxagent.graph.interrupts import _build_payload
+        from openxagent.tools.notifications import verify_hmac_token
 
         state = _base_state(thread_id="camp-hmac-99")
         idem_key = "camp-hmac-99:human:0"
@@ -599,8 +599,8 @@ class TestHumanCheckpointHmacVerification:
     @pytest.mark.asyncio
     async def test_valid_hmac_token_accepted(self) -> None:
         """A resume decision with a valid HMAC token is honoured."""
-        from pred17ator.graph.interrupts import human_checkpoint
-        from pred17ator.tools.notifications import generate_hmac_token
+        from openxagent.graph.interrupts import human_checkpoint
+        from openxagent.tools.notifications import generate_hmac_token
 
         state = _base_state()
         state["current_draft"] = _writer_output(markdown="# Draft\n")
@@ -611,7 +611,7 @@ class TestHumanCheckpointHmacVerification:
         # We let human_checkpoint compute its own key, so we sign the
         # same key here. To keep the test deterministic, set a fixed
         # iteration_count so make_idempotency_key is stable.
-        from pred17ator.models.tools import make_idempotency_key
+        from openxagent.models.tools import make_idempotency_key
 
         raw_demand = state.get("user_demand", "unknown") or "unknown"
         expected_key = make_idempotency_key(raw_demand[:50], "human", 0)
@@ -622,7 +622,7 @@ class TestHumanCheckpointHmacVerification:
         )
 
         with patch(
-            "pred17ator.graph.interrupts.interrupt",
+            "openxagent.graph.interrupts.interrupt",
             return_value=HumanCheckpointDecision(
                 approved=True,
                 channel="telegram",
@@ -642,14 +642,14 @@ class TestHumanCheckpointHmacVerification:
     async def test_invalid_hmac_token_rejected(self) -> None:
         """A resume decision with a tampered/invalid HMAC token is
         rejected — human_approved must NOT be set True."""
-        from pred17ator.graph.interrupts import human_checkpoint
+        from openxagent.graph.interrupts import human_checkpoint
 
         state = _base_state()
         state["current_draft"] = _writer_output(markdown="# Draft\n")
         registry = _mock_registry()
 
         with patch(
-            "pred17ator.graph.interrupts.interrupt",
+            "openxagent.graph.interrupts.interrupt",
             return_value=HumanCheckpointDecision(
                 approved=True,
                 channel="telegram",
@@ -668,14 +668,14 @@ class TestHumanCheckpointHmacVerification:
     @pytest.mark.asyncio
     async def test_missing_hmac_token_rejected(self) -> None:
         """A resume decision with NO token is rejected (tamper resistance)."""
-        from pred17ator.graph.interrupts import human_checkpoint
+        from openxagent.graph.interrupts import human_checkpoint
 
         state = _base_state()
         state["current_draft"] = _writer_output(markdown="# Draft\n")
         registry = _mock_registry()
 
         with patch(
-            "pred17ator.graph.interrupts.interrupt",
+            "openxagent.graph.interrupts.interrupt",
             return_value=HumanCheckpointDecision(
                 approved=True,
                 channel="telegram",
@@ -695,7 +695,7 @@ class TestHumanCheckpointHmacVerification:
         self,
     ) -> None:
         """Audit C-08: interrupt exposes kind+idempotency_key and applies inline edited_posts."""
-        from pred17ator.graph.interrupts import human_checkpoint
+        from openxagent.graph.interrupts import human_checkpoint
 
         state = _base_state(thread_id="camp-123")
         captured: dict[str, Any] = {}
@@ -709,7 +709,7 @@ class TestHumanCheckpointHmacVerification:
                 channel="ui",
             )
 
-        with patch("pred17ator.graph.interrupts.interrupt", side_effect=_fake_interrupt):
+        with patch("openxagent.graph.interrupts.interrupt", side_effect=_fake_interrupt):
             result = await human_checkpoint(state, now_fn=lambda: _T0)
 
         assert captured["value"]["kind"] == "human_review"
@@ -727,8 +727,8 @@ class TestTopicCheckpointNode:
 
     @pytest.mark.asyncio
     async def test_topic_checkpoint_selects_and_refines_angle(self) -> None:
-        from pred17ator.graph.interrupts import topic_checkpoint
-        from pred17ator.models.base import Citation
+        from openxagent.graph.interrupts import topic_checkpoint
+        from openxagent.models.base import Citation
 
         cit = Citation(url="https://x.com/test", title="X signal")
         alt0 = TopicProposal(
@@ -765,7 +765,7 @@ class TestTopicCheckpointNode:
                 custom_title="Sharper Contrarian Title",
             )
 
-        with patch("pred17ator.graph.interrupts.interrupt", side_effect=_fake_interrupt):
+        with patch("openxagent.graph.interrupts.interrupt", side_effect=_fake_interrupt):
             result = await topic_checkpoint(state)
 
         assert captured["value"]["kind"] == "topic_selection"

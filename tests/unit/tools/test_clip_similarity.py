@@ -18,8 +18,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from pred17ator.models.tools import ClipSimilarityInput
-from pred17ator.tools.images.clip_similarity import (
+from openxagent.models.tools import ClipSimilarityInput
+from openxagent.tools.images.clip_similarity import (
     ClipSimilarityTool,
     StyleConsistencyGate,
     assert_no_generator_self_eval,
@@ -191,7 +191,7 @@ class TestThresholdFromConfig:
 
     def test_config_threshold_is_085(self) -> None:
         """config/thresholds.yaml has visual.clip_min = 0.85 (ground truth)."""
-        from pred17ator.config.loader import get_config
+        from openxagent.config.loader import get_config
 
         config = get_config("thresholds")
         assert hasattr(config, "visual")

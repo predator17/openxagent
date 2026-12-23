@@ -16,7 +16,7 @@ Covers:
       ``_file_uri_to_path``, native X API v2 media upload, missing
       tweet_id, empty ledger entry replay error).
     - ``tools/resilience.py`` (missing YAML defaults, half-open transition /
-      max-calls / re-close, non-retryable ``Pred17atorError``,
+      max-calls / re-close, non-retryable ``OpenXAgentError``,
       ``make_resilient_node``).
 """
 
@@ -35,29 +35,29 @@ import httpx
 from PIL import Image
 import pytest
 
-from pred17ator.models.base import CostBreakdown, TraceMetadata
-from pred17ator.models.errors import (
+from openxagent.models.base import CostBreakdown, TraceMetadata
+from openxagent.models.errors import (
     BudgetExceededError,
     ErrorEnvelope,
-    Pred17atorError,
+    OpenXAgentError,
 )
-from pred17ator.models.publisher import PublishRequest
-from pred17ator.models.safety import SafetyOutput
-from pred17ator.models.tools import ImageGenInput, PublisherInput
-from pred17ator.models.visual import VisualAsset, VisualOutput
-from pred17ator.models.writer import WriterOutput, XThreadAdaptation
-from pred17ator.tools.images.gemini_image import (
+from openxagent.models.publisher import PublishRequest
+from openxagent.models.safety import SafetyOutput
+from openxagent.models.tools import ImageGenInput, PublisherInput
+from openxagent.models.visual import VisualAsset, VisualOutput
+from openxagent.models.writer import WriterOutput, XThreadAdaptation
+from openxagent.tools.images.gemini_image import (
     GeminiImageAdapter,
     _estimate_cost_from_usage,
     _extract_inline_image_bytes,
 )
-from pred17ator.tools.images.openrouter_image import (
+from openxagent.tools.images.openrouter_image import (
     OpenRouterImageAdapter,
     _detect_image_mime,
     _inspect_and_save_image,
 )
-from pred17ator.tools.publishing.x import XPublisher, _file_uri_to_path
-from pred17ator.tools.resilience import (
+from openxagent.tools.publishing.x import XPublisher, _file_uri_to_path
+from openxagent.tools.resilience import (
     CircuitBreakerConfig,
     CircuitOpenError,
     Resilient,
@@ -65,14 +65,14 @@ from pred17ator.tools.resilience import (
     load_resilience_config,
     make_resilient_node,
 )
-from pred17ator.tools.videos.ffmpeg_video_gen import FFmpegVideoAdapter, _find_font
-from pred17ator.tools.videos.gemini_video import (
+from openxagent.tools.videos.ffmpeg_video_gen import FFmpegVideoAdapter, _find_font
+from openxagent.tools.videos.gemini_video import (
     GeminiVideoAdapter,
     _build_poll_url,
     _extract_video_from_items,
     _extract_video_source,
 )
-from pred17ator.tools.videos.openrouter_video import (
+from openxagent.tools.videos.openrouter_video import (
     OpenRouterVideoAdapter,
     _estimate_video_cost_usd,
     _extract_download_url,
@@ -132,7 +132,7 @@ class TestFFmpegVideoAdapterCoverage:
     async def test_missing_ffmpeg_binary_returns_error_envelope(self, tmp_path: Path) -> None:
         gw = MagicMock()
         adapter = FFmpegVideoAdapter(gw, output_dir=tmp_path)
-        with patch("pred17ator.tools.videos.ffmpeg_video_gen.shutil.which", return_value=None):
+        with patch("openxagent.tools.videos.ffmpeg_video_gen.shutil.which", return_value=None):
             env = await adapter(
                 ImageGenInput(prompt="Promo video"),
                 idempotency_key="t1:ffmpeg:0",
@@ -169,11 +169,11 @@ class TestFFmpegVideoAdapterCoverage:
 
         with (
             patch(
-                "pred17ator.tools.videos.ffmpeg_video_gen.shutil.which",
+                "openxagent.tools.videos.ffmpeg_video_gen.shutil.which",
                 return_value="/usr/bin/ffmpeg",
             ),
             patch(
-                "pred17ator.tools.videos.ffmpeg_video_gen.subprocess.run",
+                "openxagent.tools.videos.ffmpeg_video_gen.subprocess.run",
                 side_effect=_fake_subprocess_run,
             ),
         ):
@@ -203,14 +203,14 @@ class TestFFmpegVideoAdapterCoverage:
 
         with (
             patch(
-                "pred17ator.tools.videos.ffmpeg_video_gen.shutil.which",
+                "openxagent.tools.videos.ffmpeg_video_gen.shutil.which",
                 return_value="/usr/bin/ffmpeg",
             ),
             patch(
-                "pred17ator.tools.videos.ffmpeg_video_gen.subprocess.run",
+                "openxagent.tools.videos.ffmpeg_video_gen.subprocess.run",
                 return_value=SimpleNamespace(returncode=1, stderr="codec error"),
             ),
-            patch("pred17ator.tools.videos.ffmpeg_video_gen._find_font", return_value=""),
+            patch("openxagent.tools.videos.ffmpeg_video_gen._find_font", return_value=""),
         ):
             env = await adapter(
                 ImageGenInput(prompt="Fallback slide title"),
@@ -227,7 +227,7 @@ class TestFFmpegVideoAdapterCoverage:
         gw.complete = AsyncMock(side_effect=RuntimeError("llm boom"))
         adapter = FFmpegVideoAdapter(gw, output_dir=tmp_path)
         slides, cost = await adapter._storyboard("Title line\nsecond line")
-        assert slides == [("Title line", "Generated by pred17ator")]
+        assert slides == [("Title line", "Generated by openxagent")]
         assert cost == 0.0
 
         # JSON extraction helper branches
@@ -238,7 +238,7 @@ class TestFFmpegVideoAdapterCoverage:
         gw.complete = AsyncMock(side_effect=_budget_error())
         with (
             patch(
-                "pred17ator.tools.videos.ffmpeg_video_gen.shutil.which",
+                "openxagent.tools.videos.ffmpeg_video_gen.shutil.which",
                 return_value="/usr/bin/ffmpeg",
             ),
             pytest.raises(BudgetExceededError),
@@ -247,7 +247,7 @@ class TestFFmpegVideoAdapterCoverage:
 
     def test_find_font_and_draw_wrapped_fallback_branches(self) -> None:
         # _find_font returns "" when no candidate exists
-        with patch("pred17ator.tools.videos.ffmpeg_video_gen._FONT_CANDIDATES", ["/no/such.ttf"]):
+        with patch("openxagent.tools.videos.ffmpeg_video_gen._FONT_CANDIDATES", ["/no/such.ttf"]):
             assert _find_font() == ""
 
         # _draw_wrapped fallback when font lacks getbbox (AttributeError branch)
@@ -473,7 +473,7 @@ class TestVideoAdaptersCoverage:
     async def test_openrouter_video_missing_key_veo_timeout_and_http_errors(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.delenv("PRED17_OPENROUTER_API_KEY", raising=False)
+        monkeypatch.delenv("OPENXAGENT_OPENROUTER_API_KEY", raising=False)
         monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
         no_key = OpenRouterVideoAdapter(output_dir=tmp_path)
         env_key = await no_key(ImageGenInput(prompt="clip"), idempotency_key="t:vid:0")
@@ -507,7 +507,7 @@ class TestVideoAdaptersCoverage:
         with (
             patch("httpx.AsyncClient", return_value=fake_client),
             patch(
-                "pred17ator.tools._url_safety.socket.getaddrinfo",
+                "openxagent.tools._url_safety.socket.getaddrinfo",
                 return_value=[(2, 1, 6, "", ("93.184.216.34", 443))],
             ),
         ):
@@ -574,7 +574,7 @@ class TestVideoAdaptersCoverage:
         )
         assert uri is None and raw is not None and len(raw) >= 16
 
-        for env_key in ("PRED17_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        for env_key in ("OPENXAGENT_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
             monkeypatch.delenv(env_key, raising=False)
         no_key = GeminiVideoAdapter(output_dir=tmp_path)
         env_no_key = await no_key(ImageGenInput(prompt="clip"), idempotency_key="g:v:0")
@@ -823,8 +823,8 @@ class TestResilienceCoverage:
         assert cb.failure_threshold == 5
 
     @pytest.mark.asyncio
-    async def test_non_retryable_pred17ator_error_and_half_open_lifecycle(self) -> None:
-        non_retry_err = Pred17atorError(
+    async def test_non_retryable_openxagent_error_and_half_open_lifecycle(self) -> None:
+        non_retry_err = OpenXAgentError(
             ErrorEnvelope(
                 code="tool.bad_input",
                 message="nope",
@@ -853,7 +853,7 @@ class TestResilienceCoverage:
             raise non_retry_err
 
         wrapped_fail = res.wrap(_always_fail)
-        with pytest.raises(Pred17atorError):
+        with pytest.raises(OpenXAgentError):
             await wrapped_fail()
         # Non-retryable error must NOT retry (calls == 1) and must trip circuit (threshold=1)
         assert calls == 1

@@ -8,7 +8,7 @@ from datetime import datetime
 from pydantic import ValidationError
 import pytest
 
-from pred17ator.models import (
+from openxagent.models import (
     ActivityEvent,
     activity_node,
     activity_scope,

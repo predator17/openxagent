@@ -12,12 +12,12 @@ import httpx
 from PIL import Image
 import pytest
 
-from pred17ator.models.errors import BudgetExceededError
-from pred17ator.models.tools import ImageGenInput, VideoGenInput
-from pred17ator.observability.cost import CostTracker
-from pred17ator.tools.images.gemini_image import GeminiImageAdapter
-from pred17ator.tools.videos.gemini_video import GeminiVideoAdapter
-from pred17ator.tools.videos.openrouter_video import OpenRouterVideoAdapter
+from openxagent.models.errors import BudgetExceededError
+from openxagent.models.tools import ImageGenInput, VideoGenInput
+from openxagent.observability.cost import CostTracker
+from openxagent.tools.images.gemini_image import GeminiImageAdapter
+from openxagent.tools.videos.gemini_video import GeminiVideoAdapter
+from openxagent.tools.videos.openrouter_video import OpenRouterVideoAdapter
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -37,7 +37,7 @@ def _mock_public_dns_for_gemini_media_tests(monkeypatch: pytest.MonkeyPatch) -> 
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", int(str(port or 443))))
         ]
 
-    monkeypatch.setattr("pred17ator.tools._url_safety.socket.getaddrinfo", _fake_getaddrinfo)
+    monkeypatch.setattr("openxagent.tools._url_safety.socket.getaddrinfo", _fake_getaddrinfo)
 
 
 def _make_png(width: int = 48, height: int = 27) -> bytes:
@@ -129,7 +129,7 @@ class TestGeminiImageAdapter:
     async def test_preflight_budget_and_missing_key(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        for var in ("PRED17_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        for var in ("OPENXAGENT_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
             monkeypatch.delenv(var, raising=False)
         adapter_nokey = GeminiImageAdapter(output_dir=tmp_path / "images")
         env = await adapter_nokey(
@@ -450,7 +450,7 @@ class TestGeminiVideoAdapter:
         self, tmp_path: Path
     ) -> None:
         """Wave 2B: x-goog-api-key header is sent ONLY to trusted HTTPS Gemini netlocs."""
-        from pred17ator.tools.videos.gemini_video import _is_trusted_gemini_download_url
+        from openxagent.tools.videos.gemini_video import _is_trusted_gemini_download_url
 
         base = "https://generativelanguage.googleapis.com/v1beta"
         assert (

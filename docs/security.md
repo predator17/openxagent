@@ -1,6 +1,6 @@
-# Security Controls & Hardening — `pred17ator`
+# Security Controls & Hardening — `OpenXAgent`
 
-> **Scope:** Strictly **implemented security controls** verified in the **`pred17ator` v0.2.0** codebase (self-hosted, 100% X-only Hybrid X Studio). Zero unbuilt roadmap or enterprise compliance theater is documented here. For vulnerability reporting and SLAs, see [SECURITY.md](../SECURITY.md).
+> **Scope:** Strictly **implemented security controls** verified in the **`OpenXAgent` (`openxagent`) v0.2.0** codebase (self-hosted, 100% X-only Hybrid X Studio). Zero unbuilt roadmap or enterprise compliance theater is documented here. For vulnerability reporting and SLAs, see [SECURITY.md](../SECURITY.md).
 
 ---
 
@@ -8,21 +8,21 @@
 
 | Threat Area | Implemented Control | Primary Code & Tests |
 | :--- | :--- | :--- |
-| **Prompt Injection & Tag Breakout** | 5-layer deterministic `InjectionGuard` + `sanitise_pipeline` + per-prompt `allowed_tools` | `src/pred17ator/safety/injection_guard.py`, `llm/_sanitizers.py`, `tests/unit/safety/test_injection_guard.py` |
-| **Unsafe or Tampered X Drafts** | Fail-closed `SafetyAgent` (`P-21`) + automatic safety/approval invalidation on inline edit/polish | `src/pred17ator/agents/safety.py`, `web/`, `tests/security/test_red_team_battery.py` |
-| **Unauthorized / Auto-Publish** | Mandatory `SafetyOutput.passed && human_approved` gate + decision- & thread-bound HMAC-SHA256 approvals (`GET` confirm / `POST` execute) + fail-closed prod secret + timeout auto-pause | `src/pred17ator/graph/interrupts.py`, `tools/notifications.py`, `web/routes.py`, `tests/integration/test_human_checkpoint.py` |
-| **CSWSH, CSRF, Clickjacking & LAN Exposure** | WebSocket `Origin` validation (`1008` close), cross-site `Origin` / `Sec-Fetch-Site` CSRF guard, ASGI security headers & CSP, optional `PRED17_STUDIO_API_TOKEN` bearer auth (fail-closed on non-loopback `--host`) | `src/pred17ator/web/app.py`, `web/routes.py`, `cli.py`, `settings.py` |
-| **SSRF & Arbitrary Local File Read** | Shared `validate_egress_url()` (HTTPS-only + DNS global-IP check) + `drafts_dir` confinement for local `reference_image_uris` + `follow_redirects=False` on catalog fetches | `src/pred17ator/tools/_url_safety.py`, `tools/{images,videos}/`, `llm/catalog.py` |
-| **Rule Execution & Deserialization** | AST-whitelisted YAML routing evaluator (zero `eval()`), 53-class strict msgpack allowlist on SQLite & Postgres checkpointers, bounded/schema-validated tar backup restore | `src/pred17ator/agents/_rule_engine.py`, `graph/{checkpointer,postgres_checkpointer}.py`, `memory/backup.py` |
-| **X Credential & OAuth Abuse** | `XTokenStore` atomic `chmod 0o600` + `PRAGMA journal_mode=MEMORY` (`data/x_tokens.sqlite`), PKCE `S256` + strict loopback lock, RFC 5849 OAuth 1.0a, no App-Only write fallback, sanitized error responses | `src/pred17ator/tools/publishing/x_oauth.py`, `x.py`, `web/routes.py`, `tests/unit/tools/test_x_oauth.py` |
-| **PII, Secret & Reasoning Leakage** | Expanded `PIIScrubber` (pre-export drop-on-failure), `MemoryPIIRedactor`, server-side `<thinking>` tag stripping, `repr=False` secrets, SMTP TLS `ssl.create_default_context()` | `src/pred17ator/observability/redaction.py`, `config/pii-rules-v1.0.yaml`, `tools/notifications.py`, `llm/_gateway_types.py` |
-| **Path Traversal, XSS & Unsafe Links** | Media/static `is_relative_to()` confinement, extension allowlist, `Cache-Control: private, no-store`, `nosniff` + `defusedxml` SVG sanitizer + `CSP: sandbox`, frontend `safeExternalUrl` (`http:`/`https:`) | `src/pred17ator/web/routes.py`, `tools/images/llm_image_gen.py`, `frontend/src/utils/urlSafety.ts` |
-| **Cost Bomb / Infinite Loops** | `$5.00` global WAL SQLite pre-flight budget guard + deterministic cycle bounds (`3 / 2 / 5 / 2`) | `src/pred17ator/observability/cost.py`, `graph/cycle_bounds.py` |
+| **Prompt Injection & Tag Breakout** | 5-layer deterministic `InjectionGuard` + `sanitise_pipeline` + per-prompt `allowed_tools` | `src/openxagent/safety/injection_guard.py`, `llm/_sanitizers.py`, `tests/unit/safety/test_injection_guard.py` |
+| **Unsafe or Tampered X Drafts** | Fail-closed `SafetyAgent` (`P-21`) + automatic safety/approval invalidation on inline edit/polish | `src/openxagent/agents/safety.py`, `web/`, `tests/security/test_red_team_battery.py` |
+| **Unauthorized / Auto-Publish** | Mandatory `SafetyOutput.passed && human_approved` gate + decision- & thread-bound HMAC-SHA256 approvals (`GET` confirm / `POST` execute) + fail-closed prod secret + timeout auto-pause | `src/openxagent/graph/interrupts.py`, `tools/notifications.py`, `web/routes.py`, `tests/integration/test_human_checkpoint.py` |
+| **CSWSH, CSRF, Clickjacking & LAN Exposure** | WebSocket `Origin` validation (`1008` close), cross-site `Origin` / `Sec-Fetch-Site` CSRF guard, ASGI security headers & CSP, optional `OPENXAGENT_STUDIO_API_TOKEN` bearer auth (fail-closed on non-loopback `--host`) | `src/openxagent/web/app.py`, `web/routes.py`, `cli.py`, `settings.py` |
+| **SSRF & Arbitrary Local File Read** | Shared `validate_egress_url()` (HTTPS-only + DNS global-IP check) + `drafts_dir` confinement for local `reference_image_uris` + `follow_redirects=False` on catalog fetches | `src/openxagent/tools/_url_safety.py`, `tools/{images,videos}/`, `llm/catalog.py` |
+| **Rule Execution & Deserialization** | AST-whitelisted YAML routing evaluator (zero `eval()`), 53-class strict msgpack allowlist on SQLite & Postgres checkpointers, bounded/schema-validated tar backup restore | `src/openxagent/agents/_rule_engine.py`, `graph/{checkpointer,postgres_checkpointer}.py`, `memory/backup.py` |
+| **X Credential & OAuth Abuse** | `XTokenStore` atomic `chmod 0o600` + `PRAGMA journal_mode=MEMORY` (`data/x_tokens.sqlite`), PKCE `S256` + strict loopback lock, RFC 5849 OAuth 1.0a, no App-Only write fallback, sanitized error responses | `src/openxagent/tools/publishing/x_oauth.py`, `x.py`, `web/routes.py`, `tests/unit/tools/test_x_oauth.py` |
+| **PII, Secret & Reasoning Leakage** | Expanded `PIIScrubber` (pre-export drop-on-failure), `MemoryPIIRedactor`, server-side `<thinking>` tag stripping, `repr=False` secrets, SMTP TLS `ssl.create_default_context()` | `src/openxagent/observability/redaction.py`, `config/pii-rules-v1.0.yaml`, `tools/notifications.py`, `llm/_gateway_types.py` |
+| **Path Traversal, XSS & Unsafe Links** | Media/static `is_relative_to()` confinement, extension allowlist, `Cache-Control: private, no-store`, `nosniff` + `defusedxml` SVG sanitizer + `CSP: sandbox`, frontend `safeExternalUrl` (`http:`/`https:`) | `src/openxagent/web/routes.py`, `tools/images/llm_image_gen.py`, `frontend/src/utils/urlSafety.ts` |
+| **Cost Bomb / Infinite Loops** | `$5.00` global WAL SQLite pre-flight budget guard + deterministic cycle bounds (`3 / 2 / 5 / 2`) | `src/openxagent/observability/cost.py`, `graph/cycle_bounds.py` |
 | **Supply Chain & Prompt Tampering** | SHA-256 `config/prompts.lock.yaml`, `uv.lock`, least-privilege CI (`permissions: { contents: read }`), `bandit` (with `B105` enabled), `detect-secrets`, `pip-audit`, `ruff` banned APIs | `.pre-commit-config.yaml`, `.github/workflows/pr.yml`, `pyproject.toml` |
 
 ---
 
-## 2. 5-Layer `InjectionGuard` (`src/pred17ator/safety/injection_guard.py`)
+## 2. 5-Layer `InjectionGuard` (`src/openxagent/safety/injection_guard.py`)
 
 Every untrusted user demand enters LangGraph through the `guard` node before `Supervisor` sees it, and agents re-sanitize untrusted external inputs via `guard.check_clean()`:
 
@@ -36,7 +36,7 @@ Every untrusted user demand enters LangGraph through the `guard` node before `Su
 
 ## 3. Fail-Closed `SafetyAgent` & Mutation Invalidation
 
-Implemented in `src/pred17ator/agents/safety.py` (`P-21.safety.safety_eval`) and the Studio campaign lifecycle:
+Implemented in `src/openxagent/agents/safety.py` (`P-21.safety.safety_eval`) and the Studio campaign lifecycle:
 
 - **Deterministic Checks First:** Runs `InjectionGuard` and regex `PIIScrubber` against combined `draft_markdown` + `x_thread.thread_posts` before invoking the LLM evaluator.
 - **Evaluated X Categories:** `toxicity`, `bias`, `policy_risk`, `misinformation`, `x_policy`, `pii_leak`, `prompt_injection`.
@@ -51,10 +51,10 @@ Implemented in `src/pred17ator/agents/safety.py` (`P-21.safety.safety_eval`) and
 
 ## 4. Decision-Bound HMAC Approvals, SMTP TLS & No-Auto-Publish
 
-- **Tamper-Resistant, Decision-Bound Signing (`src/pred17ator/tools/notifications.py`, `graph/interrupts.py`, `web/routes.py`):**
+- **Tamper-Resistant, Decision-Bound Signing (`src/openxagent/tools/notifications.py`, `graph/interrupts.py`, `web/routes.py`):**
   - `generate_hmac_token(idempotency_key, *, thread_id="", decision="")` binds `thread_id`, `decision` (`approve` / `reject`), and `idempotency_key` into the HMAC-SHA256 payload so a `reject` link token can **never** be replayed against `/approve` or another campaign.
   - `verify_hmac_token(...)` validates signatures using constant-time `hmac.compare_digest`; missing or forged tokens fail closed (`403 Forbidden`).
-  - **Fail-Closed Production Secret:** When `PRED17_HMAC_SECRET` is unset, `PRED17_ENV` outside `{"dev", "test", "ci", ""}` raises `RuntimeError` immediately (zero hardcoded fallback string). In `dev`/`test`/`ci`, a process-local ephemeral `secrets.token_hex(32)` is generated automatically.
+  - **Fail-Closed Production Secret:** When `OPENXAGENT_HMAC_SECRET` (or legacy `PRED17_HMAC_SECRET` fallback) is unset, `OPENXAGENT_ENV` outside `{"dev", "test", "ci", ""}` raises `RuntimeError` immediately (zero hardcoded fallback string). In `dev`/`test`/`ci`, a process-local ephemeral `secrets.token_hex(32)` is generated automatically.
   - **Prefetch-Safe `GET` Confirmation / `POST` Execution:** `GET /api/campaigns/{id}/approve` and `GET /api/campaigns/{id}/reject` validate the HMAC token and render an HTML-escaped, zero-script confirmation form that submits `POST /api/campaigns/{id}/approve|reject` — preventing email, Slack, or Telegram link prefetchers from accidentally approving a live X post.
 - **SMTP TLS Certificate & Hostname Verification (`tools/notifications.py`):** `EmailAdapter` passes `context=ssl.create_default_context()` to both `smtplib.SMTP_SSL` and `smtp.starttls()`, enforcing strict certificate and hostname verification on outbound approval emails.
 - **No-Auto-Publish Invariant:**
@@ -74,15 +74,15 @@ Implemented in `src/pred17ator/agents/safety.py` (`P-21.safety.safety_eval`) and
   - Rejects any callback URI whose scheme is not `http`, whose hostname is not strictly in `{"localhost", "127.0.0.1"}`, whose path is not strictly `/api/x/oauth/callback`, or that contains userinfo, backslashes, query parameters, or fragments (preventing open-redirect token theft).
   - Concurrent refresh calls serialize safely to protect X's single-use rotated refresh tokens, and expired tokens without refresh credentials fail closed instead of sending stale bearer tokens.
 - **RFC 5849 OAuth 1.0a Signing (`build_oauth1_header`):** Pure-stdlib `HMAC-SHA1` signer strictly implementing §3.6 percent-encoding and §3.4.1.3.1 (excluding JSON and `multipart/form-data` bodies from signature base strings).
-- **Zero App-Only Write Fallback & Sanitized Error Reflection:** `PRED17_X_BEARER_TOKEN` is strictly search-only; `XPublisher` never falls back to App-Only bearer tokens for posting tweets or uploading media. Unexpected internal exceptions in `x_oauth_callback` and `_raise_http` are logged server-side and sanitized into generic client messages (preserving explicit domain errors).
+- **Zero App-Only Write Fallback & Sanitized Error Reflection:** `OPENXAGENT_X_BEARER_TOKEN` is strictly search-only; `XPublisher` never falls back to App-Only bearer tokens for posting tweets or uploading media. Unexpected internal exceptions in `x_oauth_callback` and `_raise_http` are logged server-side and sanitized into generic client messages (preserving explicit domain errors).
 
 ---
 
 ## 6. PII Scrubbing & `<thinking>` Tag Stripping
 
-- **Expanded Secret & PII Scrubber (`src/pred17ator/observability/redaction.py`, `config/pii-rules-v1.0.yaml`):** Compiles regex rules for API keys and tokens (`[REDACTED:API_KEY]`, covering OpenRouter/OpenAI `sk-`, Google Gemini `AIzaSy...`, X Bearer `AAAAAAAA...`, GitHub `ghp_`/`gho_`/`github_pat_`, AWS `AKIA...`, Langfuse `sk-lf-`/`pk-lf-`, and `Bearer <token>`), emails (`[REDACTED:EMAIL]`), Luhn-verified credit cards (`[REDACTED:CC]`), IPv4/IPv6/MAC (`[REDACTED:IP]`), and phone numbers (`[REDACTED:PHONE]`), tuned so normal technical posts (ISO dates, Python versions, `::`, loopback IPs) do not trigger false-positive publish blocks.
+- **Expanded Secret & PII Scrubber (`src/openxagent/observability/redaction.py`, `config/pii-rules-v1.0.yaml`):** Compiles regex rules for API keys and tokens (`[REDACTED:API_KEY]`, covering OpenRouter/OpenAI `sk-`, Google Gemini `AIzaSy...`, X Bearer `AAAAAAAA...`, GitHub `ghp_`/`gho_`/`github_pat_`, AWS `AKIA...`, Langfuse `sk-lf-`/`pk-lf-`, and `Bearer <token>`), emails (`[REDACTED:EMAIL]`), Luhn-verified credit cards (`[REDACTED:CC]`), IPv4/IPv6/MAC (`[REDACTED:IP]`), and phone numbers (`[REDACTED:PHONE]`), tuned so normal technical posts (ISO dates, Python versions, `::`, loopback IPs) do not trigger false-positive publish blocks.
 - **Fail-Closed Trace Export (`observability/langfuse_exporter.py`):** Every optional Langfuse span is recursively scrubbed before export; any scrubber exception drops the span rather than exporting raw text.
-- **Memory Persistence Redaction (`src/pred17ator/memory/pii.py`):** Runs `RegexPass` (`config/pii-rules-v1.0.yaml`) → heuristic `NERPass` → optional `LLMModerationPass` (`P-28`) before storing text in Chroma.
+- **Memory Persistence Redaction (`src/openxagent/memory/pii.py`):** Runs `RegexPass` (`config/pii-rules-v1.0.yaml`) → heuristic `NERPass` → optional `LLMModerationPass` (`P-28`) before storing text in Chroma.
 - **Server-Side `<thinking>` Stripping (`llm/_gateway_types.py::strip_thinking_tags`):** Strips `<thinking>...</thinking>` and `<thought>...</thought>` reasoning blocks inside `LLMGateway` before JSON parsing, checkpoint persistence, or X publishing.
 
 ---
@@ -93,9 +93,9 @@ Implemented in `src/pred17ator/agents/safety.py` (`P-21.safety.safety_eval`) and
 - **ASGI Security Headers & Cross-Site `Origin` CSRF Guard (`web/app.py`):**
   - Every HTTP response includes `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and a strict `Content-Security-Policy` (`default-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; ...`) without overriding the stricter `Content-Security-Policy: sandbox` on SVG media.
   - Mutating HTTP requests (`POST`, `PUT`, `PATCH`, `DELETE`) carrying an untrusted `Origin` header return `403 Forbidden`, and `GET /api/x/oauth/start` enforces `Origin` / `Sec-Fetch-Site` validation.
-- **Optional `PRED17_STUDIO_API_TOKEN` Bearer Auth (`settings.py`, `web/app.py`, `cli.py`):**
-  - When `PRED17_STUDIO_API_TOKEN` is set, `/api/*` requires `Authorization: Bearer <token>` (verified with `hmac.compare_digest`), and WebSockets require `?token=<token>` or `Authorization` header (exempting `/api/health`, `/api/x/oauth/callback`, and HMAC-authenticated `/api/campaigns/{id}/approve|reject`).
-  - `pred17ator serve --host <addr>` fails closed whenever `<addr>` is non-loopback and `PRED17_STUDIO_API_TOKEN` is unset (unless `--allow-unauthenticated-lan` is explicitly passed).
+- **Optional `OPENXAGENT_STUDIO_API_TOKEN` Bearer Auth (`settings.py`, `web/app.py`, `cli.py`):**
+  - When `OPENXAGENT_STUDIO_API_TOKEN` (or legacy `PRED17_STUDIO_API_TOKEN` fallback) is set, `/api/*` requires `Authorization: Bearer <token>` (verified with `hmac.compare_digest`), and WebSockets require `?token=<token>` or `Authorization` header (exempting `/api/health`, `/api/x/oauth/callback`, and HMAC-authenticated `/api/campaigns/{id}/approve|reject`).
+  - `openxagent serve --host <addr>` fails closed whenever `<addr>` is non-loopback and `OPENXAGENT_STUDIO_API_TOKEN` is unset (unless `--allow-unauthenticated-lan` is explicitly passed).
 - **SSRF Egress Guard & Local Reference Image Confinement (`tools/_url_safety.py`, `tools/{images,videos}/`, `llm/catalog.py`):**
   - `validate_egress_url()` enforces `https://` only, rejects embedded credentials, resolves hostnames via `socket.getaddrinfo()`, and requires every resolved IP to satisfy `ip.is_global` (blocking loopback, RFC 1918, link-local, and cloud metadata `169.254.169.254`) before remote media downloads in OpenRouter and Gemini adapters.
   - Local `reference_image_uris` passed to image adapters are strictly confined inside `drafts_dir` via `Path.resolve().is_relative_to()`.
@@ -106,7 +106,7 @@ Implemented in `src/pred17ator/agents/safety.py` (`P-21.safety.safety_eval`) and
   - `sanitize_svg()` parses SVG payloads with `defusedxml` against a strict element/attribute allowlist, stripping `<script>`, `<foreignObject>`, `<animate>`, event handlers, and non-safe `href` schemes.
 - **Frontend External URL Validation (`frontend/src/utils/urlSafety.ts`):** `safeExternalUrl()` parses URLs via `new URL()` and permits only `https:` or `http:` schemes before rendering external `<a href>` links (`AnglePicker`, `CompanionRail`, `TopBar`) or navigating to OAuth authorize URLs (`XConnectModal`).
 - **Safe Deserialization & Backup Restore (`graph/postgres_checkpointer.py`, `memory/backup.py`):**
-  - Both SQLite (`AsyncSqliteSaver`) and Postgres (`PostgresSaver` / `AsyncPostgresSaver`) wire `serde=build_checkpoint_serializer()` enforcing the 53-class strict msgpack allowlist.
+  - Both SQLite (`AsyncSqliteSaver`) and Postgres (`PostgresSaver` / `AsyncPostgresSaver`) wire `serde=build_checkpoint_serializer()` enforcing the 53-class strict msgpack allowlist (preserving backwards-compatible deserialization of legacy `pred17ator.models.*` checkpoints).
   - `restore_snapshot()` validates `member.isfile()` and exact `data.json` member names, enforces a 50 MB decompression limit to block tar/gzip bombs, and runs `_validate_export(data)` against `memory_export.schema.json`.
 - **Authoritative Egress Allowlist & Supply-Chain Scanners:**
   - Egress endpoints: `openrouter.ai` (HTTPS 443), `generativelanguage.googleapis.com` (HTTPS 443), `api.x.com` (HTTPS 443, optional `HTTPS_PROXY`), plus optional operator-configured Langfuse/Telegram/Discord/SMTP endpoints.

@@ -3,8 +3,8 @@
 All notable changes to active YAML configuration files in `config/` are tracked here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-This file is validated at runtime by `pred17ator.config.loader.validate_changelog()`
-(`uv run pred17ator doctor`): every active `config/*.yaml` identifier must have a
+This file is validated at runtime by `openxagent.config.loader.validate_changelog()`
+(`uv run openxagent doctor`): every active `config/*.yaml` identifier must have a
 matching `## [<config-id>]` heading below.
 
 ---

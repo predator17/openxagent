@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from pydantic import ValidationError
 import pytest
 
-from pred17ator.models.user import (
+from openxagent.models.user import (
     HumanCheckpointDecision,
     TopicSelectionDecision,
     UserFeedback,

@@ -36,7 +36,7 @@ import pydantic
 import pytest
 import yaml
 
-from pred17ator.llm.prompts import (
+from openxagent.llm.prompts import (
     MessageSpec,
     PromptFile,
     PromptLoader,

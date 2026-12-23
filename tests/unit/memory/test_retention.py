@@ -14,7 +14,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from pred17ator.memory.retention import (
+from openxagent.memory.retention import (
     DEFAULT_RETENTION_DAYS,
     PROTECTED_FIELDS,
     archive_expired_documents,

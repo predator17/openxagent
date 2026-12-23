@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import pytest
 
-from pred17ator.tools.resilience import (
+from openxagent.tools.resilience import (
     CircuitBreakerConfig,
     CircuitOpenError,
     Resilient,

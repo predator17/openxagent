@@ -21,7 +21,7 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: fileURLToPath(new URL('../src/pred17ator/web/static', import.meta.url)),
+    outDir: fileURLToPath(new URL('../src/openxagent/web/static', import.meta.url)),
     emptyOutDir: true,
     sourcemap: false,
     target: 'es2022',

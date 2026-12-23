@@ -5,7 +5,7 @@ Covers:
            safe GET confirmation form vs POST mutation.
     - H-2: CSWSH WebSocket Origin rejection (1008), cross-site CSRF Origin/Sec-Fetch-Site
            blocks, baseline security headers (preserving SVG sandbox CSP), optional
-           PRED17_STUDIO_API_TOKEN Bearer/WS auth, non-loopback CLI serve guard,
+           OPENXAGENT_STUDIO_API_TOKEN Bearer/WS auth, non-loopback CLI serve guard,
            and unified 127.0.0.1 base_url default.
     - H-3: SSRF egress URL validation (HTTPS-only, credentials, loopback/metadata/RFC1918/
            ULA/multicast/unspecified/DNS rebinding/gaierror) & local reference_image_uris
@@ -44,34 +44,34 @@ import pytest
 from starlette.websockets import WebSocketDisconnect
 from typer.testing import CliRunner
 
-from pred17ator import _paths, cli
-from pred17ator.agents._rule_engine import (
+from openxagent import _paths, cli
+from openxagent.agents._rule_engine import (
     _RuleEngine,
     compile_rule_condition,
     evaluate_rule_condition,
 )
-from pred17ator.llm.catalog import ModelCatalogService
-from pred17ator.memory.backup import restore_snapshot
-from pred17ator.memory.pii import RegexPass
-from pred17ator.observability.redaction import PIIScrubber
-from pred17ator.settings import Settings, get_settings
-from pred17ator.tools._url_safety import resolve_safe_local_reference, validate_egress_url
-from pred17ator.tools.images.gemini_image import GeminiImageAdapter
-from pred17ator.tools.images.llm_image_gen import sanitize_svg
-from pred17ator.tools.images.openrouter_image import OpenRouterImageAdapter
-from pred17ator.tools.notifications import (
+from openxagent.llm.catalog import ModelCatalogService
+from openxagent.memory.backup import restore_snapshot
+from openxagent.memory.pii import RegexPass
+from openxagent.observability.redaction import PIIScrubber
+from openxagent.settings import Settings, get_settings
+from openxagent.tools._url_safety import resolve_safe_local_reference, validate_egress_url
+from openxagent.tools.images.gemini_image import GeminiImageAdapter
+from openxagent.tools.images.llm_image_gen import sanitize_svg
+from openxagent.tools.images.openrouter_image import OpenRouterImageAdapter
+from openxagent.tools.notifications import (
     EmailAdapter,
     NotificationPayload,
     _get_hmac_secret,
     generate_hmac_token,
     verify_hmac_token,
 )
-from pred17ator.tools.publishing.x_oauth import XTokenStore
-from pred17ator.tools.videos.gemini_video import GeminiVideoAdapter
-from pred17ator.tools.videos.openrouter_video import OpenRouterVideoAdapter
-from pred17ator.web.app import create_app
-from pred17ator.web.manager import CampaignManager
-from pred17ator.web.schemas import (
+from openxagent.tools.publishing.x_oauth import XTokenStore
+from openxagent.tools.videos.gemini_video import GeminiVideoAdapter
+from openxagent.tools.videos.openrouter_video import OpenRouterVideoAdapter
+from openxagent.web.app import create_app
+from openxagent.web.manager import CampaignManager
+from openxagent.web.schemas import (
     CampaignDetail,
     InterruptDetail,
     SafetyDetail,
@@ -222,7 +222,7 @@ class TestUrlSafetyAndLocalConfinement:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(
-            "pred17ator.tools._url_safety.socket.getaddrinfo",
+            "openxagent.tools._url_safety.socket.getaddrinfo",
             lambda *_a, **_kw: [
                 (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", 443))
             ],
@@ -236,13 +236,13 @@ class TestUrlSafetyAndLocalConfinement:
         def _fail_dns(*_a: Any, **_kw: Any) -> Any:
             raise socket.gaierror("Name or service not known")
 
-        monkeypatch.setattr("pred17ator.tools._url_safety.socket.getaddrinfo", _fail_dns)
+        monkeypatch.setattr("openxagent.tools._url_safety.socket.getaddrinfo", _fail_dns)
         with pytest.raises(ValueError, match="failed DNS resolution"):
             validate_egress_url("https://unresolvable.example.invalid/media.png")
 
     def test_validate_egress_url_allows_public_https(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(
-            "pred17ator.tools._url_safety.socket.getaddrinfo",
+            "openxagent.tools._url_safety.socket.getaddrinfo",
             lambda *_a, **_kw: [
                 (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))
             ],
@@ -364,16 +364,16 @@ class TestHmacHardening:
     def test_prod_staging_fail_closed_when_secret_unset(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.delenv("PRED17_HMAC_SECRET", raising=False)
+        monkeypatch.delenv("OPENXAGENT_HMAC_SECRET", raising=False)
         for env_name in ("production", "prod", "staging"):
-            monkeypatch.setenv("PRED17_ENV", env_name)
-            with pytest.raises(RuntimeError, match="PRED17_HMAC_SECRET"):
+            monkeypatch.setenv("OPENXAGENT_ENV", env_name)
+            with pytest.raises(RuntimeError, match="OPENXAGENT_HMAC_SECRET"):
                 _get_hmac_secret()
 
     def test_decision_and_thread_binding_prevents_replay(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setenv("PRED17_HMAC_SECRET", "unit-test-hmac-secret-0123456789abcdef")
+        monkeypatch.setenv("OPENXAGENT_HMAC_SECRET", "unit-test-hmac-secret-0123456789abcdef")
         approve_tok = generate_hmac_token("k:1", thread_id="camp-A", decision="approve")
         reject_tok = generate_hmac_token("k:1", thread_id="camp-A", decision="reject")
         other_thread_tok = generate_hmac_token("k:1", thread_id="camp-B", decision="approve")
@@ -390,7 +390,7 @@ class TestHmacHardening:
     def test_get_confirmation_form_escapes_html_and_does_not_mutate(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setenv("PRED17_HMAC_SECRET", "unit-test-hmac-secret-0123456789abcdef")
+        monkeypatch.setenv("OPENXAGENT_HMAC_SECRET", "unit-test-hmac-secret-0123456789abcdef")
         mgr = _offline_manager(tmp_path)
         tid = "camp_safe_1"
         ikey = _seed_review_campaign(mgr, tid)
@@ -535,7 +535,7 @@ class TestWebSecurityHeadersCsrfCswshAndAuth:
     def test_studio_api_token_protects_api_and_ws_with_exemptions(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setenv("PRED17_HMAC_SECRET", "unit-test-hmac-secret-0123456789abcdef")
+        monkeypatch.setenv("OPENXAGENT_HMAC_SECRET", "unit-test-hmac-secret-0123456789abcdef")
         secret_token = "studio-secret-token-xyz-987654"  # noqa: S105  # pragma: allowlist secret
         mgr = _offline_manager(tmp_path)
         ikey = _seed_review_campaign(mgr, "auth-camp")
@@ -596,8 +596,8 @@ class TestWebSecurityHeadersCsrfCswshAndAuth:
     def test_cli_serve_non_loopback_guard_and_base_url_default(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.delenv("PRED17_BASE_URL", raising=False)
-        monkeypatch.delenv("PRED17_STUDIO_API_TOKEN", raising=False)
+        monkeypatch.delenv("OPENXAGENT_BASE_URL", raising=False)
+        monkeypatch.delenv("OPENXAGENT_STUDIO_API_TOKEN", raising=False)
         s = Settings(_env_file=None)
         assert s.base_url == "http://127.0.0.1:8000"
         assert s.resolved_x_oauth2_redirect_uri == "http://127.0.0.1:8000/api/x/oauth/callback"
@@ -611,7 +611,7 @@ class TestWebSecurityHeadersCsrfCswshAndAuth:
             ):
                 res_blocked = runner.invoke(cli.app, ["serve", "--host", "0.0.0.0"])  # noqa: S104
                 assert res_blocked.exit_code == 2
-                assert "PRED17_STUDIO_API_TOKEN" in res_blocked.output
+                assert "OPENXAGENT_STUDIO_API_TOKEN" in res_blocked.output
                 mock_run.assert_not_called()
 
                 res_override = runner.invoke(
@@ -728,12 +728,12 @@ class TestAdditionalHardeningControls:
             info = tarfile.TarInfo(name="data.json")
             info.size = len(payload)
             tar.addfile(info, io.BytesIO(payload))
-        monkeypatch.setattr("pred17ator.memory.backup._MAX_RESTORE_BYTES", 512)
+        monkeypatch.setattr("openxagent.memory.backup._MAX_RESTORE_BYTES", 512)
         with pytest.raises(ValueError, match="exceeds maximum allowed size"):
             restore_snapshot(store, bomb_tar)
 
         # 4. Schema validation runs before store.load_collections
-        monkeypatch.setattr("pred17ator.memory.backup._MAX_RESTORE_BYTES", 50 * 1024 * 1024)
+        monkeypatch.setattr("openxagent.memory.backup._MAX_RESTORE_BYTES", 50 * 1024 * 1024)
         bad_schema_tar = tmp_path / "bad_schema.tar.gz"
         with tarfile.open(bad_schema_tar, "w:gz") as tar:
             payload = json.dumps({"version": 999, "collections": "not-a-list"}).encode("utf-8")
@@ -748,11 +748,11 @@ class TestAdditionalHardeningControls:
     async def test_postgres_checkpointers_pass_strict_serde(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from pred17ator.graph import postgres_checkpointer as pg_mod
+        from openxagent.graph import postgres_checkpointer as pg_mod
 
         fake_serde = object()
         monkeypatch.setattr(
-            "pred17ator.graph.checkpointer.build_checkpoint_serializer",
+            "openxagent.graph.checkpointer.build_checkpoint_serializer",
             lambda: fake_serde,
         )
 
@@ -810,7 +810,7 @@ class TestAdditionalHardeningControls:
             async def aclose(self) -> None:
                 pass
 
-        monkeypatch.setattr("pred17ator.llm.catalog.httpx.AsyncClient", _RecordingClient)
+        monkeypatch.setattr("openxagent.llm.catalog.httpx.AsyncClient", _RecordingClient)
         svc = ModelCatalogService(gemini_api_key="gem-test-key")  # pragma: allowlist secret
         await svc.get_catalog("openrouter", refresh=True)
         await svc.get_catalog("gemini", refresh=True)
@@ -885,7 +885,7 @@ class TestAdditionalHardeningControls:
         )
         mock_ctx = MagicMock()
         with patch(
-            "pred17ator.tools.notifications.smtplib.SMTP_SSL", return_value=mock_ctx
+            "openxagent.tools.notifications.smtplib.SMTP_SSL", return_value=mock_ctx
         ) as ssl_cls:
             res = await EmailAdapter("smtp.example.com", 465, "u", "p", "a@b.com", "c@d.com").send(
                 payload
@@ -903,7 +903,7 @@ class TestAdditionalHardeningControls:
         # When repo-root dirs are absent (wheel install outside git checkout),
         # resolve_config_dir & resolve_prompts_dir fall back to _bundled/.
         fake_root = tmp_path / "no_git_checkout"
-        fake_bundled = tmp_path / "site_packages" / "pred17ator" / "_bundled"
+        fake_bundled = tmp_path / "site_packages" / "openxagent" / "_bundled"
         (fake_bundled / "config").mkdir(parents=True)
         (fake_bundled / "prompts" / "v1.0").mkdir(parents=True)
 

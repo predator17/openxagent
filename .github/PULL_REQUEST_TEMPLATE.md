@@ -26,6 +26,6 @@ Closes #<!-- issue number, or N/A -->
 
 - [ ] `uv run ruff format --check .`, `uv run black --check --target-version py314 .`, and `uv run ruff check .` pass.
 - [ ] `uv run mypy --strict --explicit-package-bases src tests` and `uv run lint-imports` pass.
-- [ ] Offline tests pass with `>= 85%` branch coverage (`uv run pytest --ignore=tests/meta -m "not slow and not live_llm and not ui" --cov=pred17ator --cov-branch`).
-- [ ] If `frontend/` changed: `cd frontend && npx tsc --noEmit && npm run build` ran cleanly, `src/pred17ator/web/static/` is updated with no stale assets, and Playwright UI E2E (`uv run pytest tests/ui/test_studio_human_e2e.py -q`) passes.
+- [ ] Offline tests pass with `>= 85%` branch coverage (`uv run pytest --ignore=tests/meta -m "not slow and not live_llm and not ui" --cov=openxagent --cov-branch`).
+- [ ] If `frontend/` changed: `cd frontend && npx tsc --noEmit && npm run build` ran cleanly, `src/openxagent/web/static/` is updated with no stale assets, and Playwright UI E2E (`uv run pytest tests/ui/test_studio_human_e2e.py -q`) passes.
 - [ ] If behavior, security controls, configs, or prompts changed: living `docs/*.md`, `config/prompts.lock.yaml`, and/or `config/CHANGELOG-config.md` are updated accordingly.

@@ -8,7 +8,8 @@ import type {
   VideoResolution,
 } from './types';
 
-export const MEDIA_PREFS_STORAGE_KEY = 'pred17ator-media-prefs';
+export const MEDIA_PREFS_STORAGE_KEY = 'openxagent-media-prefs';
+const LEGACY_MEDIA_PREFS_STORAGE_KEY = 'pred17ator-media-prefs';
 
 export const IMAGE_RESOLUTIONS: readonly ImageResolution[] = ['1K', '2K', '4K', '8K'];
 
@@ -124,7 +125,9 @@ const VALID_VIDEO_FPS = new Set<number>([24, 30, 60]);
 
 export function readInitialMediaPrefs(): StudioMediaPreferences {
   try {
-    const raw = window.localStorage.getItem(MEDIA_PREFS_STORAGE_KEY);
+    const raw =
+      window.localStorage.getItem(MEDIA_PREFS_STORAGE_KEY) ??
+      window.localStorage.getItem(LEGACY_MEDIA_PREFS_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_MEDIA_PREFS };
     const parsed = JSON.parse(raw) as Partial<StudioMediaPreferences>;
     return {

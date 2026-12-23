@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from pred17ator.graph.escalation_timer import EscalationTimer
+from openxagent.graph.escalation_timer import EscalationTimer
 
 _T0 = datetime(2026, 5, 17, 10, 0, 0, tzinfo=UTC)
 

@@ -15,9 +15,9 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from pred17ator.agents._citation_ledger import CitationLedger
-from pred17ator.models.base import Citation
-from pred17ator.models.research import ResearchClaim
+from openxagent.agents._citation_ledger import CitationLedger
+from openxagent.models.base import Citation
+from openxagent.models.research import ResearchClaim
 
 # ---------------------------------------------------------------------------
 # Helpers

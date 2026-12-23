@@ -146,7 +146,7 @@ export function TopBar({
             𝕏
           </span>
           <span className="text-[14px] font-semibold tracking-tight text-[var(--text-primary)]">
-            pred17ator
+            openxagent
           </span>
         </div>
       </div>

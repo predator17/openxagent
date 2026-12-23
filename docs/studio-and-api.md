@@ -1,6 +1,6 @@
 # Hybrid X Studio, REST/WS API & X v2 Publishing Contract
 
-> **Scope:** Complete living specification for the **Obsidian & Brushed Gold** dark-only **Hybrid X Studio** (`frontend/` → prebuilt into `src/pred17ator/web/static/`), the **FastAPI REST & WebSocket API** (`src/pred17ator/web/`), and the **native async `httpx` X API v2 publishing & OAuth 2.0 PKCE contract** (`src/pred17ator/tools/publishing/`).
+> **Scope:** Complete living specification for the **Obsidian & Brushed Gold** dark-only **Hybrid X Studio** (`frontend/` → prebuilt into `src/openxagent/web/static/`), the **FastAPI REST & WebSocket API** (`src/openxagent/web/`), and the **native async `httpx` X API v2 publishing & OAuth 2.0 PKCE contract** (`src/openxagent/tools/publishing/`).
 >
 > Live OpenAPI schema is served at `GET /openapi.json` (interactive Swagger UI at `/docs`).
 
@@ -60,9 +60,9 @@ flowchart LR
 
 ## 2. FastAPI REST & WebSocket API Reference
 
-All endpoints live under `/api` (`src/pred17ator/web/routes.py`) and serve the prebuilt SPA on all non-`/api` paths (`src/pred17ator/web/app.py`).
+All endpoints live under `/api` (`src/openxagent/web/routes.py`) and serve the prebuilt SPA on all non-`/api` paths (`src/openxagent/web/app.py`).
 
-- **Optional Bearer Token Authentication:** When `PRED17_STUDIO_API_TOKEN` is configured (required automatically for non-loopback `pred17ator serve --host`), all `/api/*` requests must include `Authorization: Bearer <token>` and WebSocket clients must pass `?token=<token>` or the `Authorization` header (`/api/health`, `/api/x/oauth/callback`, and HMAC-verified `/api/campaigns/{id}/approve|reject` remain exempt).
+- **Optional Bearer Token Authentication:** When `OPENXAGENT_STUDIO_API_TOKEN` is configured (required automatically for non-loopback `openxagent serve --host`; legacy `PRED17_*` env vars remain supported as automatic fallbacks), all `/api/*` requests must include `Authorization: Bearer <token>` and WebSocket clients must pass `?token=<token>` or the `Authorization` header (`/api/health`, `/api/x/oauth/callback`, and HMAC-verified `/api/campaigns/{id}/approve|reject` remain exempt).
 - **Origin & Security Headers:** Mutating HTTP routes enforce same-origin `Origin` checks against configured `cors_origins` (`403` on cross-site mismatch), and every response sets `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and a strict `Content-Security-Policy`.
 - **Frontend External URL Safety:** All external `<a href>` links (`AnglePicker`, `CompanionRail`, `TopBar`) and OAuth redirects (`XConnectModal`) are validated through `safeExternalUrl()` (`frontend/src/utils/urlSafety.ts`), permitting only `http:` and `https:` schemes.
 
@@ -105,22 +105,22 @@ All endpoints live under `/api` (`src/pred17ator/web/routes.py`) and serve the p
 | `POST /api/campaigns/{thread_id}/approve` / `/reject` | `?key=<idempotency_key>&token=<hmac_sha256>` (or form fields) | Executes the decision- and thread-bound HMAC-SHA256-verified review decision (`403` on tamper or cross-decision replay); returns `HmacDecisionResponse`. |
 | `POST /api/campaigns/{thread_id}/publish` | `{ "dry_run": true \| false }` | Runs honest Dry-Run validation (`status="dry_run_ok"`) or Live X API v2 publish after verifying Safety + Human Approval gates. |
 | `GET /api/media/{kind}/{filename}` | Optional `Range: bytes=...` (`kind ∈ {images, videos}`) | Path-confined & extension-allowlisted (`png|webp|jpg|jpeg|svg|mp4|webm`) `64 KiB` streaming (`200` / `206 Partial Content` / `416`), `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`, `Content-Security-Policy: sandbox` on SVG. |
-| **`WS /api/campaigns/{thread_id}/stream`** | Path param `thread_id`; validates `Origin` header (`1008` on mismatch) and optional `PRED17_STUDIO_API_TOKEN` (`?token=` or header); closes `4404` if missing | Immediately sends a `snapshot` frame followed by live JSON frames: `node_start`, `node_end`, `state_update`, `cost_tick`, `interrupt`, `done`, `error`, `thinking_delta`, `token_delta`, `llm_start`, `llm_done`, `retry_notice`, `tool_call`, `tool_progress`, `tool_result`, `activity`. |
+| **`WS /api/campaigns/{thread_id}/stream`** | Path param `thread_id`; validates `Origin` header (`1008` on mismatch) and optional `OPENXAGENT_STUDIO_API_TOKEN` (`?token=` or header); closes `4404` if missing | Immediately sends a `snapshot` frame followed by live JSON frames: `node_start`, `node_end`, `state_update`, `cost_tick`, `interrupt`, `done`, `error`, `thinking_delta`, `token_delta`, `llm_start`, `llm_done`, `retry_notice`, `tool_call`, `tool_progress`, `tool_result`, `activity`. |
 
-**HTTP Error Mapping (`_raise_http`):** `400` bad input / missing X credentials / invalid OAuth config · `401` missing/invalid `PRED17_STUDIO_API_TOKEN` · `402` budget cap exceeded · `403` invalid HMAC token or untrusted `Origin` · `404` campaign/media not found · `409` state conflict · `422` validation failure · `502` upstream media/X API failure.
+**HTTP Error Mapping (`_raise_http`):** `400` bad input / missing X credentials / invalid OAuth config · `401` missing/invalid `OPENXAGENT_STUDIO_API_TOKEN` · `402` budget cap exceeded · `403` invalid HMAC token or untrusted `Origin` · `404` campaign/media not found · `409` state conflict · `422` validation failure · `502` upstream media/X API failure.
 
 ---
 
 ## 3. Native Async `httpx` X API v2 Publishing Contract
 
-`XPublisher` (`src/pred17ator/tools/publishing/x.py`) uses pure `httpx.AsyncClient` against `https://api.x.com` (zero third-party X SDKs; automatically honors `HTTPS_PROXY` / `HTTP_PROXY`).
+`XPublisher` (`src/openxagent/tools/publishing/x.py`) uses pure `httpx.AsyncClient` against `https://api.x.com` (zero third-party X SDKs; automatically honors `HTTPS_PROXY` / `HTTP_PROXY`).
 
 ### 3.1 Credential Resolution Priority (User-Context Only)
-1. **OAuth 2.0 User-Context token** from `data/x_tokens.sqlite` (or `PRED17_X_OAUTH2_ACCESS_TOKEN`), auto-refreshing within `120s` of expiry via `POST https://api.x.com/2/oauth2/token` when `refresh_token` + `PRED17_X_OAUTH2_CLIENT_ID` are available.
+1. **OAuth 2.0 User-Context token** from `data/x_tokens.sqlite` (or `OPENXAGENT_X_OAUTH2_ACCESS_TOKEN`), auto-refreshing within `120s` of expiry via `POST https://api.x.com/2/oauth2/token` when `refresh_token` + `OPENXAGENT_X_OAUTH2_CLIENT_ID` are available.
 2. **Stored OAuth 1.0a 4-key record** in `data/x_tokens.sqlite` (`x_oauth1_credentials`).
-3. **Environment OAuth 1.0a keys** (`PRED17_X_API_KEY`, `PRED17_X_API_SECRET`, `PRED17_X_ACCESS_TOKEN`, `PRED17_X_ACCESS_TOKEN_SECRET`).
+3. **Environment OAuth 1.0a keys** (`OPENXAGENT_X_API_KEY`, `OPENXAGENT_X_API_SECRET`, `OPENXAGENT_X_ACCESS_TOKEN`, `OPENXAGENT_X_ACCESS_TOKEN_SECRET`).
 
-App-Only `PRED17_X_BEARER_TOKEN` is **never** used for write endpoints; missing User-Context credentials raise `CredentialsMissingError` (`tool.publisher.x.credentials_missing`).
+App-Only `OPENXAGENT_X_BEARER_TOKEN` is **never** used for write endpoints; missing User-Context credentials raise `CredentialsMissingError` (`tool.publisher.x.credentials_missing`).
 
 ### 3.2 Media Upload & Thread Chaining Protocol
 

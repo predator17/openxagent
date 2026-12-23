@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from pydantic import ValidationError
 import pytest
 
-from pred17ator.models.errors import (
+from openxagent.models.errors import (
     ERROR_CODES,
     BudgetExceededError,
     CheckpointReplayError,
@@ -22,8 +22,8 @@ from pred17ator.models.errors import (
     ErrorEnvelope,
     HumanGateBypassError,
     LLMError,
+    OpenXAgentError,
     PhaseNotImplementedError,
-    Pred17atorError,
     RateLimitError,
     SafetyBlockError,
     ToolError,
@@ -228,14 +228,14 @@ class TestErrorEnvelope:
 
 
 class TestExceptionHierarchy:
-    def test_pred17ator_error_is_base(self) -> None:
-        assert issubclass(Pred17atorError, Exception)
+    def test_openxagent_error_is_base(self) -> None:
+        assert issubclass(OpenXAgentError, Exception)
 
     def test_contract_violation_inherits(self) -> None:
-        assert issubclass(ContractViolation, Pred17atorError)
+        assert issubclass(ContractViolation, OpenXAgentError)
 
     def test_tool_error_inherits(self) -> None:
-        assert issubclass(ToolError, Pred17atorError)
+        assert issubclass(ToolError, OpenXAgentError)
 
     def test_tool_not_allowed_inherits_tool_error(self) -> None:
         assert issubclass(ToolNotAllowedError, ToolError)
@@ -243,8 +243,8 @@ class TestExceptionHierarchy:
     def test_credentials_missing_inherits_tool_error(self) -> None:
         assert issubclass(CredentialsMissingError, ToolError)
 
-    def test_phase_not_implemented_inherits_pred17ator_error(self) -> None:
-        assert issubclass(PhaseNotImplementedError, Pred17atorError)
+    def test_phase_not_implemented_inherits_openxagent_error(self) -> None:
+        assert issubclass(PhaseNotImplementedError, OpenXAgentError)
         exc = PhaseNotImplementedError("visual")
         assert exc.node == "visual"
         assert exc.envelope.code == "graph.phase_not_implemented"
@@ -256,19 +256,19 @@ class TestExceptionHierarchy:
         assert issubclass(RateLimitError, LLMError)
 
     def test_safety_block_error_inherits(self) -> None:
-        assert issubclass(SafetyBlockError, Pred17atorError)
+        assert issubclass(SafetyBlockError, OpenXAgentError)
 
     def test_cycle_exhausted_error_inherits(self) -> None:
-        assert issubclass(CycleExhaustedError, Pred17atorError)
+        assert issubclass(CycleExhaustedError, OpenXAgentError)
 
     def test_budget_exceeded_error_inherits(self) -> None:
-        assert issubclass(BudgetExceededError, Pred17atorError)
+        assert issubclass(BudgetExceededError, OpenXAgentError)
 
     def test_human_gate_bypass_inherits_contract(self) -> None:
         assert issubclass(HumanGateBypassError, ContractViolation)
 
     def test_checkpoint_replay_inherits(self) -> None:
-        assert issubclass(CheckpointReplayError, Pred17atorError)
+        assert issubclass(CheckpointReplayError, OpenXAgentError)
 
     def test_all_exceptions_are_instantiable(self) -> None:
         env = ErrorEnvelope(
@@ -279,7 +279,7 @@ class TestExceptionHierarchy:
             occurred_at=_utc_now(),
         )
         for cls in (
-            Pred17atorError,
+            OpenXAgentError,
             ContractViolation,
             ToolError,
             ToolNotAllowedError,

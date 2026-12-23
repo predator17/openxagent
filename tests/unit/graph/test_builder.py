@@ -35,16 +35,16 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from pred17ator.graph.builder import (
+from openxagent.graph.builder import (
     PHASE1_SPOKE_NODES,
     PHASE2_3_NODES,
     build_graph,
 )
-from pred17ator.models.errors import PhaseNotImplementedError
-from pred17ator.models.routing import RoutingDecision
+from openxagent.models.errors import PhaseNotImplementedError
+from openxagent.models.routing import RoutingDecision
 
 if TYPE_CHECKING:
-    from pred17ator.graph.state import GraphState
+    from openxagent.graph.state import GraphState
 
 # ---------------------------------------------------------------------------
 # Fakes — lightweight node callables
@@ -261,7 +261,7 @@ class TestPhase23RoutingRaises:
 
     @pytest.mark.parametrize("node", list(PHASE2_3_NODES))
     def test_routing_to_unwired_node_raises(self, node: str) -> None:
-        from pred17ator.graph import builder as builder_mod
+        from openxagent.graph import builder as builder_mod
 
         route_fn = builder_mod._route_after_supervisor
         state: GraphState = {
@@ -277,7 +277,7 @@ class TestPhase23RoutingRaises:
     @pytest.mark.parametrize("node", list(PHASE1_SPOKE_NODES))
     def test_routing_to_phase1_spoke_does_not_raise(self, node: str) -> None:
         """Sanity: Phase-1 spokes route normally (return node name, not raise)."""
-        from pred17ator.graph import builder as builder_mod
+        from openxagent.graph import builder as builder_mod
 
         route_fn = builder_mod._route_after_supervisor
         state: GraphState = {

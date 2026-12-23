@@ -1,6 +1,6 @@
 """Tests for tools/registry.py — ToolRegistry.
 
-TDD RED phase: these tests import from pred17ator.tools.registry which
+TDD RED phase: these tests import from openxagent.tools.registry which
 does not yet exist. They MUST fail until implementation is complete.
 
 References:
@@ -16,12 +16,12 @@ from typing import ClassVar
 
 import pytest
 
-from pred17ator.models.base import CostBreakdown, StrictModel
-from pred17ator.models.errors import ToolNotAllowedError
-from pred17ator.models.tools import (
+from openxagent.models.base import CostBreakdown, StrictModel
+from openxagent.models.errors import ToolNotAllowedError
+from openxagent.models.tools import (
     ToolEnvelope,
 )
-from pred17ator.tools.registry import ToolRegistry
+from openxagent.tools.registry import ToolRegistry
 
 # ---------------------------------------------------------------------------
 # Helpers — concrete tool impl for testing

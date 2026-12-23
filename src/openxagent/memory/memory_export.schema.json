@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "memory_export.schema.json",
+  "title": "OpenXAgent Memory Export",
+  "description": "Schema for weekly Chroma full JSON export per PRD Memory Layer and Doc #11 section 10.",
+  "type": "object",
+  "required": ["version", "exported_at", "collections"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "type": "integer",
+      "description": "Schema version of the export format.",
+      "minimum": 1
+    },
+    "exported_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ISO 8601 timestamp of when the export was created."
+    },
+    "source": {
+      "type": "string",
+      "description": "Identifier of the memory backend (e.g., 'chroma', 'pinecone').",
+      "default": "chroma"
+    },
+    "collections": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/collection"
+      },
+      "description": "List of exported Chroma collections."
+    }
+  },
+  "$defs": {
+    "collection": {
+      "type": "object",
+      "required": ["name", "field", "schema_version", "document_count", "documents"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Collection name following openxagent_v{N}_{field} pattern.",
+          "pattern": "^openxagent_v\\d+_\\w+$"
+        },
+        "field": {
+          "type": "string",
+          "description": "Memory field name (e.g., draft_text, user_feedback_history).",
+          "enum": [
+            "draft_text",
+            "visual_references",
+            "performance_metrics",
+            "user_feedback_history",
+            "style_keywords"
+          ]
+        },
+        "schema_version": {
+          "type": "integer",
+          "description": "Schema version of this collection.",
+          "minimum": 1
+        },
+        "document_count": {
+          "type": "integer",
+          "description": "Number of documents in the collection.",
+          "minimum": 0
+        },
+        "documents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/document"
+          },
+          "description": "All documents in the collection."
+        }
+      }
+    },
+    "document": {
+      "type": "object",
+      "required": ["id", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique content identifier."
+        },
+        "text": {
+          "type": "string",
+          "description": "Document text (PII-redacted for user_feedback_history)."
+        },
+        "metadata": {
+          "type": "object",
+          "description": "Document metadata.",
+          "additionalProperties": true,
+          "properties": {
+            "field": {
+              "type": "string"
+            },
+            "schema_version": {
+              "type": "integer"
+            }
+          }
+        },
+        "embedding": {
+          "type": ["array", "null"],
+          "description": "Optional 384-dim embedding vector (null when omitted).",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 384,
+          "maxItems": 384
+        }
+      }
+    }
+  }
+}

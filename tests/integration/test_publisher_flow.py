@@ -16,15 +16,15 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from pred17ator.agents.publisher import Publisher
-from pred17ator.graph.state import DEFAULT_ITERATION_COUNT, GraphState, merge_state
-from pred17ator.models.base import TraceMetadata
-from pred17ator.models.errors import HumanGateBypassError
-from pred17ator.models.publisher import PublisherOutput
-from pred17ator.models.safety import SafetyFlag, SafetyOutput
-from pred17ator.models.writer import WriterOutput, XThreadAdaptation
-from pred17ator.tools.idempotency import get_ledger, reset_ledger
-from pred17ator.tools.publishing.x import XPublisher
+from openxagent.agents.publisher import Publisher
+from openxagent.graph.state import DEFAULT_ITERATION_COUNT, GraphState, merge_state
+from openxagent.models.base import TraceMetadata
+from openxagent.models.errors import HumanGateBypassError
+from openxagent.models.publisher import PublisherOutput
+from openxagent.models.safety import SafetyFlag, SafetyOutput
+from openxagent.models.writer import WriterOutput, XThreadAdaptation
+from openxagent.tools.idempotency import get_ledger, reset_ledger
+from openxagent.tools.publishing.x import XPublisher
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -40,7 +40,7 @@ def _isolated_side_effect_ledger(
 ) -> Iterator[Path]:
     """Bind SideEffectLedger to an isolated per-test temp path and reset cleanly."""
     cp_path = tmp_path / "checkpoints.sqlite"
-    monkeypatch.setenv("PRED17_CHECKPOINTER__SQLITE_PATH", str(cp_path))
+    monkeypatch.setenv("OPENXAGENT_CHECKPOINTER__SQLITE_PATH", str(cp_path))
     reset_ledger(in_memory=False)
     try:
         yield cp_path

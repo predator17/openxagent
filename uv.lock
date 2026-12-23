@@ -2832,6 +2832,134 @@ wheels = [
 ]
 
 [[package]]
+name = "openxagent"
+version = "0.2.0"
+source = { editable = "." }
+dependencies = [
+    { name = "aiosqlite" },
+    { name = "chromadb" },
+    { name = "defusedxml" },
+    { name = "fastapi" },
+    { name = "httpx", extra = ["http2"] },
+    { name = "jinja2" },
+    { name = "langchain-text-splitters" },
+    { name = "langgraph" },
+    { name = "langgraph-checkpoint-sqlite" },
+    { name = "litellm" },
+    { name = "orjson" },
+    { name = "pillow" },
+    { name = "pydantic" },
+    { name = "pydantic-settings" },
+    { name = "python-dotenv" },
+    { name = "python-multipart" },
+    { name = "pyyaml" },
+    { name = "structlog" },
+    { name = "tenacity" },
+    { name = "typer" },
+    { name = "uvicorn", extra = ["standard"] },
+    { name = "websockets" },
+]
+
+[package.optional-dependencies]
+embeddings = [
+    { name = "sentence-transformers" },
+]
+eval = [
+    { name = "pandas" },
+    { name = "scikit-learn" },
+    { name = "scipy" },
+]
+obs = [
+    { name = "langfuse" },
+    { name = "opentelemetry-sdk" },
+    { name = "prometheus-client" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "bandit" },
+    { name = "black" },
+    { name = "commitizen" },
+    { name = "detect-secrets" },
+    { name = "freezegun" },
+    { name = "hypothesis" },
+    { name = "import-linter" },
+    { name = "mypy" },
+    { name = "pip-audit" },
+    { name = "playwright" },
+    { name = "pre-commit" },
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+    { name = "pytest-benchmark" },
+    { name = "pytest-cov" },
+    { name = "pytest-playwright" },
+    { name = "pytest-xdist" },
+    { name = "ruff" },
+    { name = "syrupy" },
+    { name = "types-pyyaml" },
+    { name = "yamllint" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "aiosqlite", specifier = ">=0.20" },
+    { name = "chromadb", specifier = ">=0.5" },
+    { name = "defusedxml", specifier = ">=0.7" },
+    { name = "fastapi", specifier = ">=0.115" },
+    { name = "httpx", extras = ["http2"], specifier = ">=0.27" },
+    { name = "jinja2", specifier = ">=3.1" },
+    { name = "langchain-text-splitters", specifier = ">=0.3" },
+    { name = "langfuse", marker = "extra == 'obs'", specifier = ">=2.0" },
+    { name = "langgraph", specifier = ">=1.1,<2.0" },
+    { name = "langgraph-checkpoint-sqlite", specifier = ">=3.0.1" },
+    { name = "litellm", specifier = ">=1.40" },
+    { name = "opentelemetry-sdk", marker = "extra == 'obs'", specifier = ">=1.27" },
+    { name = "orjson", specifier = ">=3.10" },
+    { name = "pandas", marker = "extra == 'eval'", specifier = ">=2.2" },
+    { name = "pillow", specifier = ">=11.0" },
+    { name = "prometheus-client", marker = "extra == 'obs'", specifier = ">=0.21" },
+    { name = "pydantic", specifier = ">=2.10" },
+    { name = "pydantic-settings", specifier = ">=2.6" },
+    { name = "python-dotenv", specifier = ">=1.0" },
+    { name = "python-multipart", specifier = ">=0.0.18" },
+    { name = "pyyaml", specifier = ">=6.0" },
+    { name = "scikit-learn", marker = "extra == 'eval'", specifier = ">=1.5" },
+    { name = "scipy", marker = "extra == 'eval'", specifier = ">=1.14" },
+    { name = "sentence-transformers", marker = "extra == 'embeddings'", specifier = ">=2.0" },
+    { name = "structlog", specifier = ">=24.4" },
+    { name = "tenacity", specifier = ">=9.0" },
+    { name = "typer", specifier = ">=0.12" },
+    { name = "uvicorn", extras = ["standard"], specifier = ">=0.32" },
+    { name = "websockets", specifier = ">=13.0" },
+]
+provides-extras = ["embeddings", "eval", "obs"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "bandit", specifier = ">=1.8" },
+    { name = "black", specifier = ">=25.1" },
+    { name = "commitizen", specifier = ">=3.29" },
+    { name = "detect-secrets", specifier = ">=1.5" },
+    { name = "freezegun", specifier = ">=1.5" },
+    { name = "hypothesis", specifier = ">=6.115" },
+    { name = "import-linter", specifier = ">=2.0" },
+    { name = "mypy", specifier = ">=1.13" },
+    { name = "pip-audit", specifier = ">=2.7" },
+    { name = "playwright", specifier = ">=1.48" },
+    { name = "pre-commit", specifier = ">=4.0" },
+    { name = "pytest", specifier = ">=8.3" },
+    { name = "pytest-asyncio", specifier = ">=0.24" },
+    { name = "pytest-benchmark", specifier = ">=4.0" },
+    { name = "pytest-cov", specifier = ">=5.0" },
+    { name = "pytest-playwright", specifier = ">=0.5" },
+    { name = "pytest-xdist", specifier = ">=3.6" },
+    { name = "ruff", specifier = ">=0.7" },
+    { name = "syrupy", specifier = ">=4.7" },
+    { name = "types-pyyaml", specifier = ">=6.0" },
+    { name = "yamllint", specifier = ">=1.35" },
+]
+
+[[package]]
 name = "orjson"
 version = "3.13.0"
 source = { registry = "https://pypi.org/simple" }
@@ -3128,134 +3256,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/3a/c3/6965c2690ddce885ec75121572d065a5b94c5a5d8d3e657927ecda9fd715/pre_commit-4.7.0.tar.gz", hash = "sha256:1f3deee12b914c8fa184bd2b5953391c2e4f36763e403d4a23dc9983fa7c6e86", size = 198120, upload-time = "2026-10-12T20:45:40.32Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/eb/83/ce0a196e4f7b20b11ce3aa1fc72fb973f64b7628d51c1b8aebad37fb7f81/pre_commit-4.7.0-py2.py3-none-any.whl", hash = "sha256:2e229038ad3656081b70c27913157e4b636ef306f643f024a8a8e3f0f7b2f877", size = 226261, upload-time = "2026-10-12T20:45:38.858Z" },
-]
-
-[[package]]
-name = "pred17ator"
-version = "0.2.0"
-source = { editable = "." }
-dependencies = [
-    { name = "aiosqlite" },
-    { name = "chromadb" },
-    { name = "defusedxml" },
-    { name = "fastapi" },
-    { name = "httpx", extra = ["http2"] },
-    { name = "jinja2" },
-    { name = "langchain-text-splitters" },
-    { name = "langgraph" },
-    { name = "langgraph-checkpoint-sqlite" },
-    { name = "litellm" },
-    { name = "orjson" },
-    { name = "pillow" },
-    { name = "pydantic" },
-    { name = "pydantic-settings" },
-    { name = "python-dotenv" },
-    { name = "python-multipart" },
-    { name = "pyyaml" },
-    { name = "structlog" },
-    { name = "tenacity" },
-    { name = "typer" },
-    { name = "uvicorn", extra = ["standard"] },
-    { name = "websockets" },
-]
-
-[package.optional-dependencies]
-embeddings = [
-    { name = "sentence-transformers" },
-]
-eval = [
-    { name = "pandas" },
-    { name = "scikit-learn" },
-    { name = "scipy" },
-]
-obs = [
-    { name = "langfuse" },
-    { name = "opentelemetry-sdk" },
-    { name = "prometheus-client" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "bandit" },
-    { name = "black" },
-    { name = "commitizen" },
-    { name = "detect-secrets" },
-    { name = "freezegun" },
-    { name = "hypothesis" },
-    { name = "import-linter" },
-    { name = "mypy" },
-    { name = "pip-audit" },
-    { name = "playwright" },
-    { name = "pre-commit" },
-    { name = "pytest" },
-    { name = "pytest-asyncio" },
-    { name = "pytest-benchmark" },
-    { name = "pytest-cov" },
-    { name = "pytest-playwright" },
-    { name = "pytest-xdist" },
-    { name = "ruff" },
-    { name = "syrupy" },
-    { name = "types-pyyaml" },
-    { name = "yamllint" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "aiosqlite", specifier = ">=0.20" },
-    { name = "chromadb", specifier = ">=0.5" },
-    { name = "defusedxml", specifier = ">=0.7" },
-    { name = "fastapi", specifier = ">=0.115" },
-    { name = "httpx", extras = ["http2"], specifier = ">=0.27" },
-    { name = "jinja2", specifier = ">=3.1" },
-    { name = "langchain-text-splitters", specifier = ">=0.3" },
-    { name = "langfuse", marker = "extra == 'obs'", specifier = ">=2.0" },
-    { name = "langgraph", specifier = ">=1.1,<2.0" },
-    { name = "langgraph-checkpoint-sqlite", specifier = ">=3.0.1" },
-    { name = "litellm", specifier = ">=1.40" },
-    { name = "opentelemetry-sdk", marker = "extra == 'obs'", specifier = ">=1.27" },
-    { name = "orjson", specifier = ">=3.10" },
-    { name = "pandas", marker = "extra == 'eval'", specifier = ">=2.2" },
-    { name = "pillow", specifier = ">=11.0" },
-    { name = "prometheus-client", marker = "extra == 'obs'", specifier = ">=0.21" },
-    { name = "pydantic", specifier = ">=2.10" },
-    { name = "pydantic-settings", specifier = ">=2.6" },
-    { name = "python-dotenv", specifier = ">=1.0" },
-    { name = "python-multipart", specifier = ">=0.0.18" },
-    { name = "pyyaml", specifier = ">=6.0" },
-    { name = "scikit-learn", marker = "extra == 'eval'", specifier = ">=1.5" },
-    { name = "scipy", marker = "extra == 'eval'", specifier = ">=1.14" },
-    { name = "sentence-transformers", marker = "extra == 'embeddings'", specifier = ">=2.0" },
-    { name = "structlog", specifier = ">=24.4" },
-    { name = "tenacity", specifier = ">=9.0" },
-    { name = "typer", specifier = ">=0.12" },
-    { name = "uvicorn", extras = ["standard"], specifier = ">=0.32" },
-    { name = "websockets", specifier = ">=13.0" },
-]
-provides-extras = ["embeddings", "eval", "obs"]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "bandit", specifier = ">=1.8" },
-    { name = "black", specifier = ">=25.1" },
-    { name = "commitizen", specifier = ">=3.29" },
-    { name = "detect-secrets", specifier = ">=1.5" },
-    { name = "freezegun", specifier = ">=1.5" },
-    { name = "hypothesis", specifier = ">=6.115" },
-    { name = "import-linter", specifier = ">=2.0" },
-    { name = "mypy", specifier = ">=1.13" },
-    { name = "pip-audit", specifier = ">=2.7" },
-    { name = "playwright", specifier = ">=1.48" },
-    { name = "pre-commit", specifier = ">=4.0" },
-    { name = "pytest", specifier = ">=8.3" },
-    { name = "pytest-asyncio", specifier = ">=0.24" },
-    { name = "pytest-benchmark", specifier = ">=4.0" },
-    { name = "pytest-cov", specifier = ">=5.0" },
-    { name = "pytest-playwright", specifier = ">=0.5" },
-    { name = "pytest-xdist", specifier = ">=3.6" },
-    { name = "ruff", specifier = ">=0.7" },
-    { name = "syrupy", specifier = ">=4.7" },
-    { name = "types-pyyaml", specifier = ">=6.0" },
-    { name = "yamllint", specifier = ">=1.35" },
 ]
 
 [[package]]

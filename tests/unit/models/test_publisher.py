@@ -13,16 +13,16 @@ from uuid import UUID
 from pydantic import ValidationError
 import pytest
 
-from pred17ator.models.base import CostBreakdown, TraceMetadata
-from pred17ator.models.errors import ErrorEnvelope
-from pred17ator.models.publisher import (
+from openxagent.models.base import CostBreakdown, TraceMetadata
+from openxagent.models.errors import ErrorEnvelope
+from openxagent.models.publisher import (
     PublisherOutput,
     PublishReceipt,
     PublishRequest,
 )
-from pred17ator.models.safety import SafetyOutput
-from pred17ator.models.visual import VisualAsset, VisualOutput
-from pred17ator.models.writer import WriterOutput, XThreadAdaptation
+from openxagent.models.safety import SafetyOutput
+from openxagent.models.visual import VisualAsset, VisualOutput
+from openxagent.models.writer import WriterOutput, XThreadAdaptation
 
 
 def _utc_now() -> datetime:

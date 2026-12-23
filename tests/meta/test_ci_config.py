@@ -124,7 +124,7 @@ class TestTestAndE2EJobs:
         assert step is not None, "No pytest step found in test job"
         run_cmd = str(step["run"])
         assert step.get("continue-on-error") is False
-        assert "--cov" in run_cmd
+        assert "--cov=openxagent" in run_cmd
         assert "--ignore=tests/meta" in run_cmd
         assert "not live_llm" in run_cmd
         assert "not ui" in run_cmd

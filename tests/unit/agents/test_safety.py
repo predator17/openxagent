@@ -17,13 +17,13 @@ from uuid import UUID
 
 import pytest
 
-from pred17ator.agents.safety import SafetyAgent
-from pred17ator.models.base import CostBreakdown
-from pred17ator.models.writer import WriterOutput, XThreadAdaptation
-from pred17ator.safety.injection_guard import InjectionGuard
+from openxagent.agents.safety import SafetyAgent
+from openxagent.models.base import CostBreakdown
+from openxagent.models.writer import WriterOutput, XThreadAdaptation
+from openxagent.safety.injection_guard import InjectionGuard
 
 if TYPE_CHECKING:
-    from pred17ator.graph.state import GraphState
+    from openxagent.graph.state import GraphState
 
 _TRACE_RUN = UUID("00000000-0000-0000-0000-000000000033")
 

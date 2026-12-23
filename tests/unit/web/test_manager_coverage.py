@@ -30,22 +30,22 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 import pytest
 
-from pred17ator.config.models import CostConfig
-from pred17ator.models.activity import ActivityEvent
-from pred17ator.models.base import CostBreakdown, TraceMetadata
-from pred17ator.models.errors import (
+from openxagent.config.models import CostConfig
+from openxagent.models.activity import ActivityEvent
+from openxagent.models.base import CostBreakdown, TraceMetadata
+from openxagent.models.errors import (
     BudgetExceededError,
     CredentialsMissingError,
     ErrorEnvelope,
 )
-from pred17ator.models.publisher import PublishReceipt
-from pred17ator.models.safety import SafetyOutput
-from pred17ator.models.tools import ImageGenOutput, PublisherOutputEnvelope, ToolEnvelope
-from pred17ator.models.visual import VisualAsset
-from pred17ator.observability.cost import CostTracker
-from pred17ator.web.app import _resolve_static_asset, create_app
-from pred17ator.web.graph_wiring import default_env_status as _default_env_status
-from pred17ator.web.manager import (
+from openxagent.models.publisher import PublishReceipt
+from openxagent.models.safety import SafetyOutput
+from openxagent.models.tools import ImageGenOutput, PublisherOutputEnvelope, ToolEnvelope
+from openxagent.models.visual import VisualAsset
+from openxagent.observability.cost import CostTracker
+from openxagent.web.app import _resolve_static_asset, create_app
+from openxagent.web.graph_wiring import default_env_status as _default_env_status
+from openxagent.web.manager import (
     _MAX_ACTIVITY_LOG_ITEMS,
     _MAX_LIVE_THINKING_CHARS,
     _MAX_STORED_EVENTS,
@@ -69,8 +69,8 @@ from pred17ator.web.manager import (
     _parse_topic_item,
     _render_thread_markdown,
 )
-from pred17ator.web.routes import _detect_mime_type, _parse_byte_range, _raise_http
-from pred17ator.web.schemas import (
+from openxagent.web.routes import _detect_mime_type, _parse_byte_range, _raise_http
+from openxagent.web.schemas import (
     CampaignDetail,
     InterruptDetail,
     PatchThreadRequest,
@@ -155,7 +155,7 @@ class TestManagerHelpersAndParsers:
     def test_env_status_and_numeric_coercions(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("OPENROUTER_API_KEY", "or-test")
         monkeypatch.setenv("GEMINI_API_KEY", "gem-test")
-        monkeypatch.setenv("PRED17_X_OAUTH2_ACCESS_TOKEN", "x-tok")
+        monkeypatch.setenv("OPENXAGENT_X_OAUTH2_ACCESS_TOKEN", "x-tok")
         assert _default_env_status() == (True, True, True)
 
         assert _as_float("3.14") == pytest.approx(3.14)
@@ -318,7 +318,7 @@ class TestManagerLifecycleAndDefaultGraph:
         await manager.startup()
         camp = _seed_campaign(manager, thread_id="t-default-graph")
         try:
-            with patch("pred17ator.memory.chroma_store.ChromaStore", return_value=MagicMock()):
+            with patch("openxagent.memory.chroma_store.ChromaStore", return_value=MagicMock()):
                 compiled = manager._build_default_graph(camp, checkpointer=None)
             assert compiled is not None
             assert hasattr(compiled, "astream")
@@ -328,15 +328,15 @@ class TestManagerLifecycleAndDefaultGraph:
             assert g is compiled
 
             # Verify _build_x_search_tool wires cost_tracker, thread_id, backend, grok_model
-            from pred17ator.tools.search.x_search import XSearchTool
+            from openxagent.tools.search.x_search import XSearchTool
 
             x_tool: Any = manager._build_x_search_tool(XSearchTool, camp.thread_id)
             assert getattr(x_tool, "_thread_id", None) == camp.thread_id
             assert getattr(x_tool, "_cost_tracker", None) is manager.cost_tracker
 
             # Verify _build_supervisor forwards campaign budget_cap_usd
-            from pred17ator.agents._rule_engine import _RuleEngine
-            from pred17ator.agents.supervisor import Supervisor
+            from openxagent.agents._rule_engine import _RuleEngine
+            from openxagent.agents.supervisor import Supervisor
 
             camp.config.budget_cap_usd = 12.5
             sup: Any = manager._build_supervisor(
@@ -788,7 +788,7 @@ class TestManagerPipelineAndWorkflowErrors:
                 )
             )
             with (
-                patch("pred17ator.tools.publishing.x.XPublisher", lambda: _FakeXPub(cred_err)),
+                patch("openxagent.tools.publishing.x.XPublisher", lambda: _FakeXPub(cred_err)),
                 pytest.raises(PublishExecutionError) as exc_cred,
             ):
                 await manager._default_publish_x(camp, False, "k-live")
@@ -796,7 +796,7 @@ class TestManagerPipelineAndWorkflowErrors:
 
             with (
                 patch(
-                    "pred17ator.tools.publishing.x.XPublisher",
+                    "openxagent.tools.publishing.x.XPublisher",
                     lambda: _FakeXPub(RuntimeError("network down")),
                 ),
                 pytest.raises(PublishExecutionError, match="network down"),
@@ -819,7 +819,7 @@ class TestManagerPipelineAndWorkflowErrors:
                 tool_version="1.0",
             )
             with (
-                patch("pred17ator.tools.publishing.x.XPublisher", lambda: _FakeXPub(non_ok_auth)),
+                patch("openxagent.tools.publishing.x.XPublisher", lambda: _FakeXPub(non_ok_auth)),
                 pytest.raises(PublishExecutionError) as exc_auth,
             ):
                 await manager._default_publish_x(camp, False, "k-live")
@@ -844,8 +844,8 @@ class TestManagerPipelineAndWorkflowErrors:
                 tool_version="1.0",
             )
             with (
-                patch("pred17ator.tools.publishing.x.XPublisher", lambda: _FakeXPub(ok_pub_env)),
-                patch("pred17ator.web.manager._parse_publish_receipt", return_value=None),
+                patch("openxagent.tools.publishing.x.XPublisher", lambda: _FakeXPub(ok_pub_env)),
+                patch("openxagent.web.manager._parse_publish_receipt", return_value=None),
                 pytest.raises(PublishExecutionError, match="invalid receipt"),
             ):
                 await manager._default_publish_x(camp, True, "k-dry")
@@ -860,15 +860,15 @@ class TestManagerPipelineAndWorkflowErrors:
 
 def _isolate_default_data_env(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
     """Point all Settings runtime storage env vars at *root* and disable dotenv."""
-    monkeypatch.setattr("pred17ator.web.app.load_dotenv", lambda **_kw: False)
+    monkeypatch.setattr("openxagent.web.app.load_dotenv", lambda **_kw: False)
     for var, target in (
-        ("PRED17_DATA_DIR", root),
-        ("PRED17_CAMPAIGNS_DB_PATH", root / "campaigns.sqlite"),
-        ("PRED17_CHECKPOINTER__SQLITE_PATH", root / "checkpoints.sqlite"),
-        ("PRED17_COST_LEDGER_PATH", root / "cost_ledger.sqlite"),
-        ("PRED17_DRAFTS_DIR", root / "drafts"),
-        ("PRED17_CHROMA_PATH", root / "chroma"),
-        ("PRED17_X_TOKEN_STORE_PATH", root / "x_tokens.sqlite"),
+        ("OPENXAGENT_DATA_DIR", root),
+        ("OPENXAGENT_CAMPAIGNS_DB_PATH", root / "campaigns.sqlite"),
+        ("OPENXAGENT_CHECKPOINTER__SQLITE_PATH", root / "checkpoints.sqlite"),
+        ("OPENXAGENT_COST_LEDGER_PATH", root / "cost_ledger.sqlite"),
+        ("OPENXAGENT_DRAFTS_DIR", root / "drafts"),
+        ("OPENXAGENT_CHROMA_PATH", root / "chroma"),
+        ("OPENXAGENT_X_TOKEN_STORE_PATH", root / "x_tokens.sqlite"),
     ):
         monkeypatch.setenv(var, str(target))
 
@@ -906,7 +906,7 @@ class TestRoutesAndAppEdgeCases:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Verify create_app(manager=None) initializes cleanly against isolated Settings paths."""
-        from pred17ator.settings import get_settings
+        from openxagent.settings import get_settings
 
         static_dir = tmp_path / "static"
         static_dir.mkdir()
@@ -943,7 +943,7 @@ class TestRoutesAndAppEdgeCases:
             # Missing index.html serves placeholder HTML
             resp_root = client.get("/")
             assert resp_root.status_code == 200
-            assert "pred17ator X Studio API" in resp_root.text
+            assert "openxagent X Studio API" in resp_root.text
 
             # Static traversal rejected with 400
             assert client.get("/%2e%2e/secret.txt").status_code == 400
@@ -1066,7 +1066,7 @@ class TestOnDemandSafetyCoverage:
 
             with (
                 patch.object(manager, "_build_llm_gateway", side_effect=_capture_gateway),
-                patch("pred17ator.agents.safety.SafetyAgent", _FakeSafetyAgent),
+                patch("openxagent.agents.safety.SafetyAgent", _FakeSafetyAgent),
             ):
                 approved = await manager.submit_review(
                     "t-default-safe", ReviewRequest(decision="approve")
@@ -1097,7 +1097,7 @@ class TestOnDemandSafetyCoverage:
 
             with (
                 patch.object(manager, "_build_llm_gateway", return_value=fake_gateway),
-                patch("pred17ator.agents.safety.SafetyAgent", _BudgetFailSafetyAgent),
+                patch("openxagent.agents.safety.SafetyAgent", _BudgetFailSafetyAgent),
                 pytest.raises(CampaignBudgetError, match="safety verification"),
             ):
                 await manager.submit_review("t-global-cap", ReviewRequest(decision="approve"))

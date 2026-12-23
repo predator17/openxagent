@@ -16,11 +16,11 @@ from typing import Any
 
 import pytest
 
-from pred17ator.agents._rule_engine import _RuleEngine
-from pred17ator.agents.supervisor import Supervisor
-from pred17ator.config.models import CostConfig
-from pred17ator.graph.state import DEFAULT_ITERATION_COUNT, GraphState
-from pred17ator.models.errors import BudgetExceededError
+from openxagent.agents._rule_engine import _RuleEngine
+from openxagent.agents.supervisor import Supervisor
+from openxagent.config.models import CostConfig
+from openxagent.graph.state import DEFAULT_ITERATION_COUNT, GraphState
+from openxagent.models.errors import BudgetExceededError
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -60,6 +60,8 @@ def _make_state(**overrides: Any) -> GraphState:
 @pytest.fixture(autouse=True)
 def _isolate_budget_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Isolate Supervisor cost-cap integration tests from .env global caps."""
+    monkeypatch.delenv("OPENXAGENT_GLOBAL_COST_CAP_USD", raising=False)
+    monkeypatch.delenv("OPENXAGENT_COST_CAP_USD", raising=False)
     monkeypatch.delenv("PRED17_GLOBAL_COST_CAP_USD", raising=False)
     monkeypatch.delenv("PRED17_COST_CAP_USD", raising=False)
 
@@ -89,7 +91,7 @@ class TestCostCapIntegration:
     @pytest.mark.asyncio
     async def test_supervisor_integration_cost_accumulates(self) -> None:
         """CostTracker records cost and supervisor routes to human at cap."""
-        from pred17ator.observability.cost import CostTracker
+        from openxagent.observability.cost import CostTracker
 
         cfg = _cost_config(cap_usd=20.0)
         tracker = CostTracker(cfg)
@@ -119,7 +121,7 @@ class TestCostCapIntegration:
     @pytest.mark.asyncio
     async def test_supervisor_under_cap_normal_routing(self) -> None:
         """Supervisor routes normally when CostTracker reports under cap."""
-        from pred17ator.observability.cost import CostTracker
+        from openxagent.observability.cost import CostTracker
 
         cfg = _cost_config(cap_usd=20.0)
         tracker = CostTracker(cfg)
@@ -184,7 +186,7 @@ class TestCostCapIntegration:
         the model constructs successfully even when the tracker reports
         over-budget.
         """
-        from pred17ator.observability.cost import CostTracker
+        from openxagent.observability.cost import CostTracker
 
         cfg = _cost_config(cap_usd=20.0)
         tracker = CostTracker(cfg)
@@ -218,7 +220,7 @@ class TestCostCapIntegration:
         ``RoutingDecision`` (clamped by ``_safe_cost_pair``) and
         that ``next_node`` is ``"human"``.
         """
-        from pred17ator.observability.cost import CostTracker
+        from openxagent.observability.cost import CostTracker
 
         cfg = _cost_config(cap_usd=20.0)
         tracker = CostTracker(cfg)

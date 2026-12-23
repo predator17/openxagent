@@ -30,17 +30,17 @@ from langgraph.graph import END, StateGraph
 from langgraph.types import Command
 import pytest
 
-from pred17ator.graph.state import DEFAULT_ITERATION_COUNT, GraphState
-from pred17ator.models.base import CostBreakdown, TraceMetadata
-from pred17ator.models.critic import CriticOutput, RubricScore
-from pred17ator.models.routing import RoutingDecision
-from pred17ator.models.safety import SafetyOutput
-from pred17ator.models.user import HumanCheckpointDecision, UserFeedback
-from pred17ator.models.writer import (
+from openxagent.graph.state import DEFAULT_ITERATION_COUNT, GraphState
+from openxagent.models.base import CostBreakdown, TraceMetadata
+from openxagent.models.critic import CriticOutput, RubricScore
+from openxagent.models.routing import RoutingDecision
+from openxagent.models.safety import SafetyOutput
+from openxagent.models.user import HumanCheckpointDecision, UserFeedback
+from openxagent.models.writer import (
     WriterOutput,
     XThreadAdaptation,
 )
-from pred17ator.tools.notifications import ChannelRegistry
+from openxagent.tools.notifications import ChannelRegistry
 
 # ---------------------------------------------------------------------------
 # Paths
@@ -129,8 +129,8 @@ def _safety_output(passed: bool = True) -> SafetyOutput:
 
 def _valid_token(state: GraphState | None = None) -> str:
     """Valid HMAC token for the given state's idempotency key (E-2)."""
-    from pred17ator.models.tools import make_idempotency_key
-    from pred17ator.tools.notifications import generate_hmac_token
+    from openxagent.models.tools import make_idempotency_key
+    from openxagent.tools.notifications import generate_hmac_token
 
     s = state if state is not None else _base_state()
     raw_demand = s.get("user_demand", "unknown") or "unknown"
@@ -166,8 +166,8 @@ def _base_state(**overrides: Any) -> GraphState:
 
 def _mock_registry() -> MagicMock:
     """Create a mock ChannelRegistry that tracks dispatch calls."""
-    from pred17ator.models.tools import ToolEnvelope
-    from pred17ator.tools.notifications import NotificationReceipt
+    from openxagent.models.tools import ToolEnvelope
+    from openxagent.tools.notifications import NotificationReceipt
 
     registry = MagicMock()
     envelope: ToolEnvelope[NotificationReceipt] = ToolEnvelope(
@@ -217,7 +217,7 @@ def _build_checkpoint_graph(
     Audit F-22/F-37: *checkpointer* is injectable so AT-057 can resume
     on the SAME thread with the SAME saver across two compiled graphs.
     """
-    from pred17ator.graph.interrupts import human_checkpoint
+    from openxagent.graph.interrupts import human_checkpoint
 
     if now_fn is None:
 
@@ -340,7 +340,7 @@ class TestFullCheckpointFlow:
 
     def test_tg3_escalation_30_60_120(self) -> None:
         """TG-3 (AT-055): Escalation through tiers 0→1→2→3."""
-        from pred17ator.graph.escalation_timer import EscalationTimer
+        from openxagent.graph.escalation_timer import EscalationTimer
 
         timer = EscalationTimer(
             escalation_minutes=[30, 60, 120],
@@ -493,8 +493,8 @@ class TestFullCheckpointFlow:
             async def send(self, _payload: Any, **kw: Any) -> Any:
                 nonlocal call_count
                 call_count += 1
-                from pred17ator.models.tools import ToolEnvelope
-                from pred17ator.tools.notifications import NotificationReceipt
+                from openxagent.models.tools import ToolEnvelope
+                from openxagent.tools.notifications import NotificationReceipt
 
                 return ToolEnvelope(
                     ok=True,

@@ -18,10 +18,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pydantic
 import pytest
 
-from pred17ator.models.base import CostBreakdown
-from pred17ator.models.errors import ErrorEnvelope
-from pred17ator.models.tools import ToolEnvelope
-from pred17ator.tools.notifications import (
+from openxagent.models.base import CostBreakdown
+from openxagent.models.errors import ErrorEnvelope
+from openxagent.models.tools import ToolEnvelope
+from openxagent.tools.notifications import (
     ChannelRegistry,
     DiscordAdapter,
     EmailAdapter,
@@ -195,7 +195,7 @@ class TestPushChannelAdapters:
         mock_client.__aenter__ = AsyncMock(return_value=mock_client)
         mock_client.__aexit__ = AsyncMock(return_value=False)
 
-        with patch("pred17ator.tools.notifications.httpx.AsyncClient", return_value=mock_client):
+        with patch("openxagent.tools.notifications.httpx.AsyncClient", return_value=mock_client):
             adapter = TelegramAdapter(
                 bot_token="123456:ABC-DEF",  # noqa: S106
                 chat_id="987654321",
@@ -220,7 +220,7 @@ class TestPushChannelAdapters:
         mock_client.__aenter__ = AsyncMock(return_value=mock_client)
         mock_client.__aexit__ = AsyncMock(return_value=False)
 
-        with patch("pred17ator.tools.notifications.httpx.AsyncClient", return_value=mock_client):
+        with patch("openxagent.tools.notifications.httpx.AsyncClient", return_value=mock_client):
             adapter = DiscordAdapter(webhook_url="https://discord.com/api/webhooks/test")
             result = await adapter.send(payload)
 
@@ -237,7 +237,7 @@ class TestPushChannelAdapters:
         mock_client.__aenter__ = AsyncMock(return_value=mock_client)
         mock_client.__aexit__ = AsyncMock(return_value=False)
 
-        with patch("pred17ator.tools.notifications.httpx.AsyncClient", return_value=mock_client):
+        with patch("openxagent.tools.notifications.httpx.AsyncClient", return_value=mock_client):
             adapter = SlackAdapter(webhook_url="https://hooks.slack.com/services/test")
             result = await adapter.send(payload)
 
@@ -263,7 +263,7 @@ class TestEmailAdapterTLS:
             email_from="from@example.com",
             email_to="to@example.com",
         )
-        with patch("pred17ator.tools.notifications.smtplib.SMTP", mock_plain_cls):
+        with patch("openxagent.tools.notifications.smtplib.SMTP", mock_plain_cls):
             env = await adapter.send(payload)
 
         assert env.ok is True
@@ -298,8 +298,8 @@ class TestEmailAdapterTLS:
             email_to="to@example.com",
         )
         with (
-            patch("pred17ator.tools.notifications.smtplib.SMTP_SSL", mock_ssl_cls),
-            patch("pred17ator.tools.notifications.smtplib.SMTP", mock_plain_cls),
+            patch("openxagent.tools.notifications.smtplib.SMTP_SSL", mock_ssl_cls),
+            patch("openxagent.tools.notifications.smtplib.SMTP", mock_plain_cls),
         ):
             res = await adapter.send(payload)
 
@@ -328,7 +328,7 @@ class TestEmailAdapterTLS:
             email_to="to@test.com",
             use_starttls=False,
         )
-        with patch("pred17ator.tools.notifications.smtplib.SMTP", mock_plain_cls):
+        with patch("openxagent.tools.notifications.smtplib.SMTP", mock_plain_cls):
             res = await adapter.send(payload)
 
         assert res.ok is True
@@ -343,8 +343,8 @@ class TestHmacSecretFallback:
     def test_dev_fallback_returns_ephemeral_secret_in_dev(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.delenv("PRED17_HMAC_SECRET", raising=False)
-        monkeypatch.setenv("PRED17_ENV", "dev")
+        monkeypatch.delenv("OPENXAGENT_HMAC_SECRET", raising=False)
+        monkeypatch.setenv("OPENXAGENT_ENV", "dev")
         secret = _get_hmac_secret()
         assert len(secret) >= 64
         legacy_default = "dev-only-hmac-secret-change-in-prod"  # pragma: allowlist secret
@@ -354,9 +354,9 @@ class TestHmacSecretFallback:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.delenv("PRED17_HMAC_SECRET", raising=False)
-        monkeypatch.setenv("PRED17_ENV", "production")
-        with pytest.raises(RuntimeError, match="PRED17_HMAC_SECRET"):
+        monkeypatch.delenv("OPENXAGENT_HMAC_SECRET", raising=False)
+        monkeypatch.setenv("OPENXAGENT_ENV", "production")
+        with pytest.raises(RuntimeError, match="OPENXAGENT_HMAC_SECRET"):
             _get_hmac_secret()
 
 

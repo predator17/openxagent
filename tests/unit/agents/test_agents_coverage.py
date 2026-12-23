@@ -31,26 +31,26 @@ from uuid import uuid4
 from langchain_core.messages import AIMessage
 import pytest
 
-from pred17ator.agents import _llm_fallback
-from pred17ator.agents.analyst import PerformanceAnalyst
-from pred17ator.agents.base import (
+from openxagent.agents import _llm_fallback
+from openxagent.agents.analyst import PerformanceAnalyst
+from openxagent.agents.base import (
     build_trace_from_response,
     complete_with_schema,
     parse_llm_json,
 )
-from pred17ator.agents.safety import SafetyAgent
-from pred17ator.agents.scout import Scout, _normalise_scout_payload
-from pred17ator.agents.visual_artist import VisualArtist
-from pred17ator.agents.writer import Writer, _build_platform_output
-from pred17ator.config.models import ModelRoutingEntry, ModelsConfig
-from pred17ator.models.base import Citation, CostBreakdown, TraceMetadata
-from pred17ator.models.errors import BudgetExceededError, ErrorEnvelope
-from pred17ator.models.publisher import PublishReceipt
-from pred17ator.models.research import ResearchBrief, ResearchClaim
-from pred17ator.models.scout import ScoutOutput, TopicProposal
-from pred17ator.models.tools import ImageGenOutput, ToolEnvelope
-from pred17ator.models.visual import VisualAsset
-from pred17ator.models.writer import WriterOutput, XThreadAdaptation
+from openxagent.agents.safety import SafetyAgent
+from openxagent.agents.scout import Scout, _normalise_scout_payload
+from openxagent.agents.visual_artist import VisualArtist
+from openxagent.agents.writer import Writer, _build_platform_output
+from openxagent.config.models import ModelRoutingEntry, ModelsConfig
+from openxagent.models.base import Citation, CostBreakdown, TraceMetadata
+from openxagent.models.errors import BudgetExceededError, ErrorEnvelope
+from openxagent.models.publisher import PublishReceipt
+from openxagent.models.research import ResearchBrief, ResearchClaim
+from openxagent.models.scout import ScoutOutput, TopicProposal
+from openxagent.models.tools import ImageGenOutput, ToolEnvelope
+from openxagent.models.visual import VisualAsset
+from openxagent.models.writer import WriterOutput, XThreadAdaptation
 
 
 def _budget_err() -> BudgetExceededError:
@@ -149,7 +149,7 @@ class TestBaseAndLlmFallbackCoverage:
         )
 
         # Inline fallback when PromptLoader raises
-        with patch("pred17ator.llm.prompts.PromptLoader.render", side_effect=RuntimeError("no")):
+        with patch("openxagent.llm.prompts.PromptLoader.render", side_effect=RuntimeError("no")):
             msgs = _llm_fallback._render_fallback_prompt("writer", {"writer": 1}, {})
         assert len(msgs) == 2
         assert msgs[0]["role"] == "system"
@@ -409,7 +409,7 @@ class TestVisualArtistCoverage:
 
         tools.resolve.side_effect = lambda _name, **_kw: MagicMock()
         with patch(
-            "pred17ator.tools.images.clip_similarity.StyleConsistencyGate.evaluate",
+            "openxagent.tools.images.clip_similarity.StyleConsistencyGate.evaluate",
             AsyncMock(side_effect=RuntimeError("clip err")),
         ):
             assert await artist._clip_self_check("a.png", ["ref.png"], "t1", 0, 0) == (
@@ -419,7 +419,7 @@ class TestVisualArtistCoverage:
             )
 
         with patch(
-            "pred17ator.tools.images.clip_similarity.StyleConsistencyGate.evaluate",
+            "openxagent.tools.images.clip_similarity.StyleConsistencyGate.evaluate",
             AsyncMock(return_value=(False, 0.85, 0.55, True)),
         ):
             assert await artist._clip_self_check("a.png", ["ref.png"], "t1", 0, 0) == (
@@ -585,7 +585,7 @@ class TestWriterSafetyAndAnalystCoverage:
 
         # PII scan exception is swallowed cleanly & BudgetExceededError propagates
         with patch(
-            "pred17ator.observability.redaction.PIIScrubber.scrub",
+            "openxagent.observability.redaction.PIIScrubber.scrub",
             side_effect=RuntimeError("scrubber crash"),
         ):
             assert SafetyAgent._scan_pii("text") == []
@@ -621,7 +621,7 @@ class TestWriterSafetyAndAnalystCoverage:
             content='{"receipts": [' + receipt.model_dump_json() + "]}",
         )
         with patch(
-            "pred17ator.memory.writeback.writeback_to_memory",
+            "openxagent.memory.writeback.writeback_to_memory",
             AsyncMock(side_effect=RuntimeError("writeback err")),
         ):
             res = await analyst({"published": True, "messages": [msg_ok, msg_bad]})

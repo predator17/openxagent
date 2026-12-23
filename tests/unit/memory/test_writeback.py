@@ -8,16 +8,16 @@ from uuid import UUID
 
 import pytest
 
-from pred17ator.memory.chroma_store import ChromaStore
-from pred17ator.memory.writeback import (
+from openxagent.memory.chroma_store import ChromaStore
+from openxagent.memory.writeback import (
     MemoryFeedbackEvent,
     extract_feedback_event,
     writeback_to_memory,
 )
-from pred17ator.models.analyst import AnalyticsReport, EngagementMetrics
-from pred17ator.models.base import CostBreakdown, TraceMetadata
-from pred17ator.models.publisher import PublishReceipt
-from pred17ator.models.tools import MemoryQueryInput
+from openxagent.models.analyst import AnalyticsReport, EngagementMetrics
+from openxagent.models.base import CostBreakdown, TraceMetadata
+from openxagent.models.publisher import PublishReceipt
+from openxagent.models.tools import MemoryQueryInput
 
 
 def _trace() -> TraceMetadata:

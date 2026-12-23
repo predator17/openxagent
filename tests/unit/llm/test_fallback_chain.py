@@ -7,8 +7,8 @@ from datetime import UTC, datetime
 
 import pytest
 
-from pred17ator.llm._fallback import FallbackChain, FallbackConfig
-from pred17ator.models.errors import BudgetExceededError, ErrorEnvelope
+from openxagent.llm._fallback import FallbackChain, FallbackConfig
+from openxagent.models.errors import BudgetExceededError, ErrorEnvelope
 
 _MULTI_MODEL_CHAIN = [
     "google/gemini-4-neon",

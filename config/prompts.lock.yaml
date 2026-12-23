@@ -19,7 +19,7 @@ locks:
   P-12.writer.partial_regen: "1.0"
 hashes:
   P-15.critic.delta_explain: "sha256:ca98d2db18d62c83c308b69a54a5ae3d8b259183475fb520f4d612b5ff2f3c15"
-  P-14.critic.rubric_eval: "sha256:6e9f56db7d0906405a3d978eddda6fc2d6f4a31184449032c2c63c3db8183ef9"
+  P-14.critic.rubric_eval: "sha256:bbcb0047598a1849a9c665e50c9dfaba65cb796f992c6aa0194b309167848243"
   P-08b.editor.apply_feedback: "sha256:33d3deaffd02a84094e496fe94212ee350c9b62c66879261c5e11d44f7d66114"
   P-08.editor.refine: "sha256:3bb508dde24565aec6f5ff8ecd049480f9c7175685da4e21f0ba2730c5c3092f"
   P-27.human_checkpoint.notification: "sha256:ef67237ce0ef0bff6ca9dfef7e557be71157db0767b75524f60ecda864893a44"

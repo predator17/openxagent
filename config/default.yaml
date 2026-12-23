@@ -1,6 +1,6 @@
 ---
 # config/default.yaml
-# Baseline runtime configuration for the pred17ator system (X-only, Gemini Neon).
+# Baseline runtime configuration for the OpenXAgent system (X-only, Gemini Neon).
 # Validated at startup against Pydantic StrictModel (R-CFG-02).
 
 cycle_bounds:             # PRD High-Level Architecture; Doc #7 §12.2

@@ -12,12 +12,12 @@ from uuid import UUID
 from pydantic import ValidationError
 import pytest
 
-from pred17ator.models.analyst import (
+from openxagent.models.analyst import (
     AnalyticsReport,
     EngagementMetrics,
 )
-from pred17ator.models.base import CostBreakdown, TraceMetadata
-from pred17ator.models.publisher import PublishReceipt
+from openxagent.models.base import CostBreakdown, TraceMetadata
+from openxagent.models.publisher import PublishReceipt
 
 # ---------------------------------------------------------------------------
 # Helpers

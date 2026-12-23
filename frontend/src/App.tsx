@@ -54,12 +54,15 @@ import type {
 } from './types';
 import { computePublishGates } from './utils/publishGates';
 
-const PREFS_STORAGE_KEY = 'pred17ator-model-prefs';
+const PREFS_STORAGE_KEY = 'openxagent-model-prefs';
+const LEGACY_PREFS_STORAGE_KEY = 'pred17ator-model-prefs';
 
 function readInitialModelPrefs(): StudioModelPreferences {
   const validLevels = new Set<string>(THINKING_LEVEL_OPTIONS.map((o) => o.value));
   try {
-    const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
+    const raw =
+      window.localStorage.getItem(PREFS_STORAGE_KEY) ??
+      window.localStorage.getItem(LEGACY_PREFS_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<StudioModelPreferences>;
       const provider: ProviderName = parsed.provider === 'gemini' ? 'gemini' : 'openrouter';

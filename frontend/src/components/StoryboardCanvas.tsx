@@ -497,7 +497,7 @@ export function StoryboardCanvas({
                 href={activeAsset.url}
                 download={
                   activeAsset.filename ||
-                  `pred17ator-${activeAsset.asset_id}.${
+                  `openxagent-${activeAsset.asset_id}.${
                     activeAsset.kind === 'video' ? 'mp4' : activeAsset.output_format || 'png'
                   }`
                 }

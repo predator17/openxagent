@@ -8,14 +8,14 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from pred17ator.agents.scout import Scout
-from pred17ator.models.base import CostBreakdown
-from pred17ator.models.errors import BudgetExceededError, ErrorEnvelope
-from pred17ator.models.tools import ToolEnvelope, XSearchHit, XSearchOutput
-from pred17ator.observability.cost import CostTracker
-from pred17ator.safety.injection_guard import InjectionGuard
-from pred17ator.tools.registry import ToolRegistry
-from pred17ator.tools.search.x_search import XSearchTool
+from openxagent.agents.scout import Scout
+from openxagent.models.base import CostBreakdown
+from openxagent.models.errors import BudgetExceededError, ErrorEnvelope
+from openxagent.models.tools import ToolEnvelope, XSearchHit, XSearchOutput
+from openxagent.observability.cost import CostTracker
+from openxagent.safety.injection_guard import InjectionGuard
+from openxagent.tools.registry import ToolRegistry
+from openxagent.tools.search.x_search import XSearchTool
 
 
 class _StubGateway:

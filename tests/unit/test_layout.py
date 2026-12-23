@@ -12,29 +12,29 @@ import sys
 
 import pytest
 
-import pred17ator
+import openxagent
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC_ROOT = REPO_ROOT / "src"
-PKG_ROOT = SRC_ROOT / "pred17ator"
+PKG_ROOT = SRC_ROOT / "openxagent"
 
 REQUIRED_TOP_DIRS = [
-    "src/pred17ator",
-    "src/pred17ator/config",
-    "src/pred17ator/models",
-    "src/pred17ator/graph",
-    "src/pred17ator/agents",
-    "src/pred17ator/tools",
-    "src/pred17ator/tools/search",
-    "src/pred17ator/tools/images",
-    "src/pred17ator/tools/videos",
-    "src/pred17ator/tools/publishing",
-    "src/pred17ator/llm",
-    "src/pred17ator/memory",
-    "src/pred17ator/safety",
-    "src/pred17ator/observability",
-    "src/pred17ator/web",
-    "src/pred17ator/web/static",
+    "src/openxagent",
+    "src/openxagent/config",
+    "src/openxagent/models",
+    "src/openxagent/graph",
+    "src/openxagent/agents",
+    "src/openxagent/tools",
+    "src/openxagent/tools/search",
+    "src/openxagent/tools/images",
+    "src/openxagent/tools/videos",
+    "src/openxagent/tools/publishing",
+    "src/openxagent/llm",
+    "src/openxagent/memory",
+    "src/openxagent/safety",
+    "src/openxagent/observability",
+    "src/openxagent/web",
+    "src/openxagent/web/static",
     "frontend",
     "frontend/src",
     "config",
@@ -56,31 +56,31 @@ RETIRED_DIRS = [
     "eval",
     "schemas",
     "docs/notes",
-    "src/pred17ator/scripts",
-    "src/pred17ator/llm/providers",
-    "src/pred17ator/tools/memory",
-    "src/pred17ator/tools/analytics",
+    "src/openxagent/scripts",
+    "src/openxagent/llm/providers",
+    "src/openxagent/tools/memory",
+    "src/openxagent/tools/analytics",
     "tests/unit/tools/publishing",
     "tests/acceptance",
     "tests/perf",
 ]
 
 REQUIRED_INIT_PACKAGES = [
-    "pred17ator",
-    "pred17ator.config",
-    "pred17ator.models",
-    "pred17ator.graph",
-    "pred17ator.agents",
-    "pred17ator.tools",
-    "pred17ator.tools.search",
-    "pred17ator.tools.images",
-    "pred17ator.tools.videos",
-    "pred17ator.tools.publishing",
-    "pred17ator.llm",
-    "pred17ator.memory",
-    "pred17ator.safety",
-    "pred17ator.observability",
-    "pred17ator.web",
+    "openxagent",
+    "openxagent.config",
+    "openxagent.models",
+    "openxagent.graph",
+    "openxagent.agents",
+    "openxagent.tools",
+    "openxagent.tools.search",
+    "openxagent.tools.images",
+    "openxagent.tools.videos",
+    "openxagent.tools.publishing",
+    "openxagent.llm",
+    "openxagent.memory",
+    "openxagent.safety",
+    "openxagent.observability",
+    "openxagent.web",
 ]
 
 REQUIRED_CORE_MODULES = [
@@ -149,6 +149,7 @@ REQUIRED_ROOT_FILES = [
     ".gitignore",
     ".editorconfig",
     ".env.example",
+    "LICENSE",
     "pyproject.toml",
     "README.md",
     "tests/conftest.py",
@@ -218,7 +219,7 @@ class TestPackageVersion:
     """Assert the top-level package exposes a valid __version__."""
 
     def test_version_is_semver(self) -> None:
-        version = pred17ator.__version__
+        version = openxagent.__version__
         parts = version.split(".")
         assert len(parts) >= 2, f"Version '{version}' is not semver-like"
         for p in parts[:3]:

@@ -25,14 +25,14 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from pred17ator.memory.pii import (
+from openxagent.memory.pii import (
     AuditEntry,
     LLMModerationPass,
     MemoryPIIRedactor,
     NERPass,
     RegexPass,
 )
-from pred17ator.memory.pii_rules import (
+from openxagent.memory.pii_rules import (
     TOKEN_ADDR,
     TOKEN_API_KEY,
     TOKEN_CC,
@@ -546,7 +546,7 @@ class TestRedactionTokens:
             "[REDACTED:ID]",
             "[REDACTED:DOB]",
         }
-        from pred17ator.memory import pii as pii_module
+        from openxagent.memory import pii as pii_module
 
         actual = {
             pii_module.TOKEN_EMAIL,
@@ -562,7 +562,7 @@ class TestRedactionTokens:
 
     def test_no_token_collisions(self) -> None:
         """All redaction tokens are unique."""
-        from pred17ator.memory import pii as pii_module
+        from openxagent.memory import pii as pii_module
 
         tokens = [
             pii_module.TOKEN_EMAIL,
@@ -640,8 +640,8 @@ class TestSafetyPiiReExport:
 
     def test_re_exports_match(self) -> None:
         """safety/pii.py re-exports all memory/pii.py public names."""
-        import pred17ator.memory.pii as memory_pii
-        import pred17ator.safety.pii as safety_pii
+        import openxagent.memory.pii as memory_pii
+        import openxagent.safety.pii as safety_pii
 
         public_names = [
             "MemoryPIIRedactor",

@@ -6,8 +6,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from pred17ator.models.errors import BudgetExceededError
-from pred17ator.observability.cost import CostTracker
+from openxagent.models.errors import BudgetExceededError
+from openxagent.observability.cost import CostTracker
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -15,6 +15,8 @@ if TYPE_CHECKING:
 
 @pytest.fixture(autouse=True)
 def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OPENXAGENT_GLOBAL_COST_CAP_USD", raising=False)
+    monkeypatch.delenv("OPENXAGENT_COST_CAP_USD", raising=False)
     monkeypatch.delenv("PRED17_GLOBAL_COST_CAP_USD", raising=False)
     monkeypatch.delenv("PRED17_COST_CAP_USD", raising=False)
 

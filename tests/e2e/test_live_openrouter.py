@@ -29,7 +29,7 @@ from langgraph.types import Command
 from PIL import Image
 import pytest
 
-from pred17ator.agents import (
+from openxagent.agents import (
     Critic,
     Editor,
     Publisher,
@@ -41,27 +41,27 @@ from pred17ator.agents import (
     VisualArtist,
     Writer,
 )
-from pred17ator.agents._rule_engine import _RuleEngine
-from pred17ator.config.loader import get_config
-from pred17ator.config.models import CostConfig, ModelsConfig
-from pred17ator.graph.builder import build_graph
-from pred17ator.graph.checkpointer import async_sqlite_checkpointer
-from pred17ator.graph.interrupts import human_checkpoint, topic_checkpoint
-from pred17ator.llm.gateway import LLMGateway
-from pred17ator.llm.prompts import PromptLoader
-from pred17ator.memory.chroma_store import ChromaStore
-from pred17ator.models.publisher import PublishReceipt
-from pred17ator.models.user import HumanCheckpointDecision, TopicSelectionDecision
-from pred17ator.observability.cost import CostTracker
-from pred17ator.safety.injection_guard import InjectionGuard
-from pred17ator.tools.images.openrouter_image import OpenRouterImageAdapter
-from pred17ator.tools.notifications import ChannelRegistry, generate_hmac_token
-from pred17ator.tools.publishing.x import XPublisher
-from pred17ator.tools.registry import ToolRegistry
-from pred17ator.tools.videos.openrouter_video import OpenRouterVideoAdapter
+from openxagent.agents._rule_engine import _RuleEngine
+from openxagent.config.loader import get_config
+from openxagent.config.models import CostConfig, ModelsConfig
+from openxagent.graph.builder import build_graph
+from openxagent.graph.checkpointer import async_sqlite_checkpointer
+from openxagent.graph.interrupts import human_checkpoint, topic_checkpoint
+from openxagent.llm.gateway import LLMGateway
+from openxagent.llm.prompts import PromptLoader
+from openxagent.memory.chroma_store import ChromaStore
+from openxagent.models.publisher import PublishReceipt
+from openxagent.models.user import HumanCheckpointDecision, TopicSelectionDecision
+from openxagent.observability.cost import CostTracker
+from openxagent.safety.injection_guard import InjectionGuard
+from openxagent.tools.images.openrouter_image import OpenRouterImageAdapter
+from openxagent.tools.notifications import ChannelRegistry, generate_hmac_token
+from openxagent.tools.publishing.x import XPublisher
+from openxagent.tools.registry import ToolRegistry
+from openxagent.tools.videos.openrouter_video import OpenRouterVideoAdapter
 
 if TYPE_CHECKING:
-    from pred17ator.models.visual import VisualAsset
+    from openxagent.models.visual import VisualAsset
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MAX_LIVE_BUDGET_USD = 5.0
@@ -428,15 +428,18 @@ async def test_live_openrouter_full_x_pipeline(
     """Run the complete X-only async LangGraph pipeline against live OpenRouter (< $5.00)."""
     load_dotenv()
     api_key = (
-        os.environ.get("PRED17_OPENROUTER_API_KEY") or os.environ.get("OPENROUTER_API_KEY") or ""
+        os.environ.get("OPENXAGENT_OPENROUTER_API_KEY")
+        or os.environ.get("PRED17_OPENROUTER_API_KEY")
+        or os.environ.get("OPENROUTER_API_KEY")
+        or ""
     ).strip()
     if not api_key:
-        pytest.skip("OPENROUTER_API_KEY / PRED17_OPENROUTER_API_KEY not configured")
+        pytest.skip("OPENROUTER_API_KEY / OPENXAGENT_OPENROUTER_API_KEY not configured")
 
     monkeypatch.setenv("OPENROUTER_API_KEY", api_key)
-    monkeypatch.setenv("PRED17_OPENROUTER_API_KEY", api_key)
-    monkeypatch.setenv("PRED17_COST_CAP_USD", str(MAX_LIVE_BUDGET_USD))
-    monkeypatch.setenv("PRED17_GLOBAL_COST_CAP_USD", str(MAX_LIVE_BUDGET_USD))
+    monkeypatch.setenv("OPENXAGENT_OPENROUTER_API_KEY", api_key)
+    monkeypatch.setenv("OPENXAGENT_COST_CAP_USD", str(MAX_LIVE_BUDGET_USD))
+    monkeypatch.setenv("OPENXAGENT_GLOBAL_COST_CAP_USD", str(MAX_LIVE_BUDGET_USD))
 
     thread_id = f"live-e2e-{uuid4().hex[:10]}"
     demand = (
@@ -534,7 +537,7 @@ async def test_live_openrouter_full_x_pipeline(
     reloaded = CostTracker(config=cost_cfg, db_path=cost_db, global_cap_usd=MAX_LIVE_BUDGET_USD)
     assert abs(reloaded.get_global_spend() - total_usd) < 1e-6
 
-    capture_env = os.environ.get("PRED17_LIVE_CAPTURE_DIR", "").strip()
+    capture_env = os.environ.get("OPENXAGENT_LIVE_CAPTURE_DIR", "").strip()
     if capture_env:
         _capture_live_artifacts(
             Path(capture_env),

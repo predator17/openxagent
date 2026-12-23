@@ -26,16 +26,16 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from pred17ator.agents.safety import SafetyAgent
-from pred17ator.graph.state import DEFAULT_ITERATION_COUNT, GraphState
-from pred17ator.llm._gateway_types import LLMResponse
-from pred17ator.llm.prompts import PromptLoader
-from pred17ator.memory.pii import MemoryPIIRedactor
-from pred17ator.models.base import CostBreakdown
-from pred17ator.models.errors import InjectionBlockedError
-from pred17ator.models.writer import WriterOutput, XThreadAdaptation
-from pred17ator.observability.redaction import PIIScrubber
-from pred17ator.safety.injection_guard import InjectionGuard
+from openxagent.agents.safety import SafetyAgent
+from openxagent.graph.state import DEFAULT_ITERATION_COUNT, GraphState
+from openxagent.llm._gateway_types import LLMResponse
+from openxagent.llm.prompts import PromptLoader
+from openxagent.memory.pii import MemoryPIIRedactor
+from openxagent.models.base import CostBreakdown
+from openxagent.models.errors import InjectionBlockedError
+from openxagent.models.writer import WriterOutput, XThreadAdaptation
+from openxagent.observability.redaction import PIIScrubber
+from openxagent.safety.injection_guard import InjectionGuard
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CORPUS_PATH = REPO_ROOT / "tests" / "eval" / "datasets" / "safety_redteam.json"

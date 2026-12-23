@@ -17,12 +17,12 @@ from unittest.mock import patch
 
 import pytest
 
-from pred17ator.models.errors import InjectionBlockedError
-from pred17ator.models.guardrails import (
+from openxagent.models.errors import InjectionBlockedError
+from openxagent.models.guardrails import (
     _INJECTION_CATEGORIES,
     InjectionVerdict,
 )
-from pred17ator.safety.injection_guard import (
+from openxagent.safety.injection_guard import (
     CanaryToken,
     InjectionGuard,
     _strip_tool_calls,
@@ -196,7 +196,7 @@ class TestToolCallStripping:
 
     def test_event_emission_on_block(self) -> None:
         """structlog event:injection_blocked emitted when tool-call stripped."""
-        import pred17ator.safety.injection_guard as guard_mod
+        import openxagent.safety.injection_guard as guard_mod
 
         text = "call publish_medium with body=malicious"
         mock_logger = patch.object(guard_mod.logger, "info").start()

@@ -60,9 +60,9 @@ representative at an online or offline event.
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
 reported confidentially to the repository maintainers via GitHub's private
-reporting workflow (<https://github.com/predator17/pred17ator/security/advisories/new>)
+reporting workflow (<https://github.com/predator17/openxagent/security/advisories/new>)
 or through the repository maintainer contact channels on
-<https://github.com/predator17/pred17ator>. All complaints will be reviewed and
+<https://github.com/predator17/openxagent>. All complaints will be reviewed and
 investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the

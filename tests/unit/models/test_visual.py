@@ -11,8 +11,8 @@ from uuid import UUID, uuid4
 from pydantic import ValidationError
 import pytest
 
-from pred17ator.models.base import CostBreakdown, TraceMetadata
-from pred17ator.models.visual import VisualAsset, VisualOutput
+from openxagent.models.base import CostBreakdown, TraceMetadata
+from openxagent.models.visual import VisualAsset, VisualOutput
 
 # ---------------------------------------------------------------------------
 # Helpers

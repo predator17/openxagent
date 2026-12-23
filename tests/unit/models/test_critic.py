@@ -13,8 +13,8 @@ from uuid import UUID
 from pydantic import ValidationError
 import pytest
 
-from pred17ator.models.base import CostBreakdown, TraceMetadata
-from pred17ator.models.critic import CriticOutput, RubricScore
+from openxagent.models.base import CostBreakdown, TraceMetadata
+from openxagent.models.critic import CriticOutput, RubricScore
 
 # ---------------------------------------------------------------------------
 # Helpers

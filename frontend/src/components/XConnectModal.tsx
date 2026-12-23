@@ -629,7 +629,7 @@ export function XConnectModal({
                   Stored locally in{' '}
                   <code className="font-mono text-[#E8C96D]">data/x_tokens.sqlite</code> (chmod
                   0600, gitignored) — never logged or returned to the browser. You can also set{' '}
-                  <code className="font-mono text-[#E8C96D]">PRED17_X_*</code> in{' '}
+                  <code className="font-mono text-[#E8C96D]">OPENXAGENT_X_*</code> in{' '}
                   <code className="font-mono text-[#E8C96D]">.env</code>.
                 </p>
               </form>
@@ -802,9 +802,9 @@ export function XConnectModal({
                     Studio:
                   </p>
                   <pre className="mt-2.5 overflow-x-auto rounded-lg border border-[var(--border-subtle)] bg-[#08080A] p-2.5 font-mono text-[11px] leading-relaxed text-[#E8C96D]">
-                    {'PRED17_X_OAUTH2_CLIENT_ID=<your-client-id>\n'}
+                    {'OPENXAGENT_X_OAUTH2_CLIENT_ID=<your-client-id>\n'}
                     {'# Optional for confidential web apps:\n'}
-                    {'PRED17_X_OAUTH2_CLIENT_SECRET'}
+                    {'OPENXAGENT_X_OAUTH2_CLIENT_SECRET'}
                     {'=<your-client-secret>'}
                   </pre>
                 </div>

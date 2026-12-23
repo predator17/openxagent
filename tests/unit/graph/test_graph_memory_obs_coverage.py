@@ -29,17 +29,17 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from pred17ator.config.models import CheckpointerConfig, ModelRoutingEntry, ModelsConfig
-from pred17ator.graph import (
+from openxagent.config.models import CheckpointerConfig, ModelRoutingEntry, ModelsConfig
+from openxagent.graph import (
     checkpointer as cp_mod,
     interrupts as intr_mod,
     postgres_checkpointer as pg_mod,
 )
-from pred17ator.memory import _embedding as emb_mod, pii_rules
-from pred17ator.memory._llm_moderation import LLMModerationPass
-from pred17ator.models.base import Citation, TraceMetadata
-from pred17ator.models.scout import TopicProposal
-from pred17ator.observability import langfuse_exporter as lf_mod
+from openxagent.memory import _embedding as emb_mod, pii_rules
+from openxagent.memory._llm_moderation import LLMModerationPass
+from openxagent.models.base import Citation, TraceMetadata
+from openxagent.models.scout import TopicProposal
+from openxagent.observability import langfuse_exporter as lf_mod
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -58,15 +58,15 @@ class TestCheckpointersCoverage:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         db_file = tmp_path / "async_prod.sqlite"
-        monkeypatch.setenv("PRED17_CHECKPOINTER__BACKEND", "sqlite")
-        monkeypatch.delenv("PRED17_CHECKPOINTER__POSTGRES_DSN", raising=False)
-        monkeypatch.setenv("PRED17_CHECKPOINTER__SQLITE_PATH", str(db_file))
+        monkeypatch.setenv("OPENXAGENT_CHECKPOINTER__BACKEND", "sqlite")
+        monkeypatch.delenv("OPENXAGENT_CHECKPOINTER__POSTGRES_DSN", raising=False)
+        monkeypatch.setenv("OPENXAGENT_CHECKPOINTER__SQLITE_PATH", str(db_file))
 
         saver = await pg_mod.create_async_prod_checkpointer()
         await saver.conn.close()  # type: ignore[attr-defined]
 
         # Postgres backend without DSN raises ValueError
-        monkeypatch.setenv("PRED17_CHECKPOINTER__BACKEND", "postgres")
+        monkeypatch.setenv("OPENXAGENT_CHECKPOINTER__BACKEND", "postgres")
         with pytest.raises(ValueError, match="no DSN provided"):
             await pg_mod.create_async_prod_checkpointer()
 
@@ -135,7 +135,7 @@ class TestCheckpointersCoverage:
         pg_cfg = CheckpointerConfig(backend="postgres", postgres_dsn="postgresql://h/db")
         mock_pg = MagicMock()
         with patch(
-            "pred17ator.graph.postgres_checkpointer.create_async_postgres_saver",
+            "openxagent.graph.postgres_checkpointer.create_async_postgres_saver",
             AsyncMock(return_value=mock_pg),
         ):
             assert await cp_mod.create_async_checkpointer(pg_cfg) is mock_pg
@@ -215,7 +215,7 @@ class TestInterruptsCoverage:
         assert res["feedback_history"][0].free_text == "Rejected"
 
         # Default reject feedback branch in _process_decision when feedback is None
-        from pred17ator.models.user import HumanCheckpointDecision
+        from openxagent.models.user import HumanCheckpointDecision
 
         default_rej = intr_mod._process_decision(
             HumanCheckpointDecision.model_construct(
@@ -305,7 +305,7 @@ class TestMemoryModulesCoverage:
         fake_st_mod.SentenceTransformer = fake_st_cls  # type: ignore[attr-defined]
 
         monkeypatch.setattr(emb_mod, "_ST_MODEL", None)
-        monkeypatch.setenv("PRED17_MEMORY_EMBEDDING", "sentence_transformers")
+        monkeypatch.setenv("OPENXAGENT_MEMORY_EMBEDDING", "sentence_transformers")
         with patch.dict(sys.modules, {"sentence_transformers": fake_st_mod}):
             vecs = emb_mod.default_embedding_fn(["hello world"])
             # Second call reuses cached singleton

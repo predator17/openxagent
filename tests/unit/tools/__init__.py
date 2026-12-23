@@ -1,1 +1,1 @@
-"""Tests for pred17ator.tools package."""
+"""Tests for openxagent.tools package."""
