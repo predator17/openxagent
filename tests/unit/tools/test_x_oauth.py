@@ -120,7 +120,7 @@ class TestXSettingsFields:
         assert (
             settings.resolved_x_oauth2_redirect_uri == "http://127.0.0.1:8000/api/x/oauth/callback"
         )
-        assert settings.x_token_store_path == "x_tokens.sqlite"  # noqa: S105
+        assert settings.x_token_store_path == "data/x_tokens.sqlite"  # noqa: S105
 
         explicit = Settings(
             _env_file=None,
@@ -885,12 +885,12 @@ class TestProxyWiringAndLoopbackValidation:
         custom = "https://studio.example.com/api/x/oauth/callback"
         assert validate_loopback_redirect_uri(custom, allowed_configured=custom) == custom
 
-        # Reject third-party wildcard DNS domains (lvh.me / localtest.me) plus open redirects
+        # Reject third-party wildcard DNS domains and open redirects
         for invalid in (
             "",
             "   ",
-            "http://lvh.me:8000/api/x/oauth/callback",
-            "http://localtest.me:8000/api/x/oauth/callback",
+            "http://wildcard-dns.example:8000/api/x/oauth/callback",
+            "http://127.0.0.1.nip.io:8000/api/x/oauth/callback",
             "https://studio.example.com/api/x/oauth/callback",
             "https://localhost:8000/api/x/oauth/callback",
             "http://evil.com/api/x/oauth/callback",
@@ -909,3 +909,114 @@ class TestProxyWiringAndLoopbackValidation:
                     invalid,
                     allowed_configured="http://localhost:8000/api/x/oauth/callback",
                 )
+
+
+class TestXOAuthWave2BHardening:
+    """Wave 2B: concurrent refresh lock, expired-no-refresh fail-fast, and atomic 0o600 store."""
+
+    @pytest.mark.asyncio
+    async def test_concurrent_refresh_lock_issues_single_token_request(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Two concurrent resolvers on an expiring token share one refresh call."""
+        import asyncio
+
+        monkeypatch.setenv("PRED17_X_OAUTH2_CLIENT_ID", "cid-concurrent")
+        store = XTokenStore(tmp_path / "x_tokens.sqlite")
+        now = time.time()
+        store.save(
+            XOAuth2TokenRecord(
+                access_token="expiring-access",  # noqa: S106
+                refresh_token="single-use-refresh-1",  # noqa: S106
+                expires_at=now + 30.0,  # within 120s preemptive window
+                scope=DEFAULT_X_OAUTH2_SCOPES,
+                user_id="u1",
+                username="pred17ator",
+                name="PRED17",
+            )
+        )
+
+        refresh_calls = 0
+
+        async def _handler(request: httpx.Request) -> httpx.Response:
+            nonlocal refresh_calls
+            assert str(request.url) == X_TOKEN_URL
+            refresh_calls += 1
+            await asyncio.sleep(0.03)
+            return httpx.Response(
+                200,
+                json={
+                    "access_token": "fresh-rotated-access",
+                    "refresh_token": "fresh-rotated-refresh",
+                    "expires_in": 7200,
+                    "scope": DEFAULT_X_OAUTH2_SCOPES,
+                },
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
+            auth1, auth2 = await asyncio.gather(
+                resolve_x_write_auth(token_store=store, http_client=client, now=now),
+                resolve_x_write_auth(token_store=store, http_client=client, now=now),
+            )
+
+        assert refresh_calls == 1
+        assert auth1 is not None
+        assert auth1.oauth2_access_token == "fresh-rotated-access"  # noqa: S105
+        assert auth2 is not None
+        assert auth2.oauth2_access_token == "fresh-rotated-access"  # noqa: S105
+        persisted = store.load()
+        assert persisted is not None
+        assert persisted.refresh_token == "fresh-rotated-refresh"  # noqa: S105
+
+    @pytest.mark.asyncio
+    async def test_expired_token_without_refresh_token_or_client_id_raises_refresh_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Expired stored OAuth2 token without refresh_token or client_id fails fast."""
+        store = XTokenStore(tmp_path / "expired.sqlite")
+        now = time.time()
+        store.save(
+            XOAuth2TokenRecord(
+                access_token="expired-tok",  # noqa: S106
+                refresh_token="",
+                expires_at=now - 60.0,
+                scope=DEFAULT_X_OAUTH2_SCOPES,
+            )
+        )
+
+        # Case 1: missing refresh_token even if client_id is set
+        monkeypatch.setenv("PRED17_X_OAUTH2_CLIENT_ID", "cid-present")
+        with pytest.raises(XOAuthRefreshError, match="expired and cannot be refreshed"):
+            await resolve_x_write_auth(token_store=store, auto_refresh=True, now=now)
+
+        # Case 2: refresh_token present, but PRED17_X_OAUTH2_CLIENT_ID missing
+        monkeypatch.delenv("PRED17_X_OAUTH2_CLIENT_ID", raising=False)
+        store.save(
+            XOAuth2TokenRecord(
+                access_token="expired-tok",  # noqa: S106
+                refresh_token="has-refresh",  # noqa: S106
+                expires_at=now - 60.0,
+                scope=DEFAULT_X_OAUTH2_SCOPES,
+            )
+        )
+        with pytest.raises(XOAuthRefreshError, match="expired and cannot be refreshed"):
+            await resolve_x_write_auth(token_store=store, auto_refresh=True, now=now)
+
+    def test_token_store_creates_new_sqlite_file_with_atomic_0600_mode(
+        self, tmp_path: Path
+    ) -> None:
+        """Wave 2B: new XTokenStore SQLite file is created atomically with 0o600 permissions."""
+        db_path = tmp_path / "nested_tokens" / "x_tokens.sqlite"
+        assert not db_path.exists()
+        store = XTokenStore(db_path)
+        store.save(
+            XOAuth2TokenRecord(
+                access_token="secret-tok",  # noqa: S106
+                refresh_token="secret-ref",  # noqa: S106
+                expires_at=time.time() + 3600,
+                scope=DEFAULT_X_OAUTH2_SCOPES,
+            )
+        )
+        assert db_path.is_file()
+        mode = db_path.stat().st_mode & 0o777
+        assert mode == 0o600

@@ -14,15 +14,22 @@ References:
 
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from datetime import UTC, datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import tempfile
+import threading
+from typing import Any
 
 import structlog
 
-if TYPE_CHECKING:
-    from pathlib import Path
-
 logger = structlog.get_logger(__name__)
+
+_PROGRESS_KEY = "__progress__"
 
 
 @dataclass
@@ -40,30 +47,34 @@ class LedgerEntry:
 
 
 class SideEffectLedger:
-    """In-memory (or persisted) ledger of executed side effects.
+    """Thread-safe, crash-durable ledger of executed side effects.
 
     When a tool is called with an idempotency key that's already in the
     ledger, the stored result is returned (no duplicate side effect).
-    This ensures crash-replay safety (BR-11, BR-16).
+    Also supports durable partial-progress tracking (e.g. mid-thread X
+    publish resume) keyed by ``idempotency_key``.
 
-    The ledger can be persisted to disk alongside the checkpointer
-    (``persist_to`` method) for crash recovery.
-
-    Audit F-54: when *persist_path* is provided, the ledger loads any
-    persisted state at construction and appends-and-flushes on every
-    ``record()`` — without persistence it is just a second in-memory
-    cache and crash-replay still duplicates side effects.
+    All persistence writes create missing parent directories and flush
+    atomically via temp-file + ``os.replace()`` under ``threading.Lock``.
     """
 
     def __init__(self, persist_path: str | Path | None = None) -> None:
+        self._lock = threading.Lock()
         self._entries: dict[str, LedgerEntry] = {}
-        self._persist_path: str | Path | None = persist_path
-        if persist_path is not None:
-            self.load_from(persist_path)
+        self._progress: dict[str, dict[str, Any]] = {}
+        self._persist_path: Path | None = Path(persist_path) if persist_path is not None else None
+        if self._persist_path is not None:
+            self.load_from(self._persist_path)
+
+    @property
+    def persist_path(self) -> Path | None:
+        """Return the configured persistence file path, or ``None`` if in-memory."""
+        return self._persist_path
 
     def has(self, idempotency_key: str) -> bool:
         """Check if a key has already been executed."""
-        return idempotency_key in self._entries
+        with self._lock:
+            return idempotency_key in self._entries
 
     def record(
         self,
@@ -71,53 +82,75 @@ class SideEffectLedger:
         tool_name: str,
         result: Any,
     ) -> None:
-        """Record a side-effect execution."""
-        from datetime import UTC, datetime
-        import hashlib
-        import json
-
+        """Record a completed side-effect execution and clear any partial progress."""
         result_str = (
             json.dumps(result, default=str, sort_keys=True)
             if isinstance(result, dict | list)
             else str(result)
         )
         result_hash = hashlib.sha256(result_str.encode()).hexdigest()[:16]
-        self._entries[idempotency_key] = LedgerEntry(
+        entry = LedgerEntry(
             idempotency_key=idempotency_key,
             tool_name=tool_name,
             result_hash=result_hash,
             timestamp=datetime.now(UTC).isoformat(),
             result_json=result_str,
         )
+        with self._lock:
+            self._entries[idempotency_key] = entry
+            self._progress.pop(idempotency_key, None)
+            if self._persist_path is not None:
+                self._persist_to_unlocked(self._persist_path)
         logger.debug(
             "ledger_recorded",
             key=idempotency_key,
             tool=tool_name,
         )
-        # Audit F-54: append-and-flush so the record survives a crash
-        # between the side effect and the next checkpoint commit.
-        if self._persist_path is not None:
-            self.persist_to(self._persist_path)
 
     def get(self, idempotency_key: str) -> LedgerEntry | None:
         """Retrieve a recorded entry."""
-        return self._entries.get(idempotency_key)
+        with self._lock:
+            return self._entries.get(idempotency_key)
+
+    def get_progress(self, idempotency_key: str) -> dict[str, Any] | None:
+        """Retrieve durable in-progress state for *idempotency_key*, if any."""
+        with self._lock:
+            raw = self._progress.get(idempotency_key)
+            return dict(raw) if raw is not None else None
+
+    def set_progress(self, idempotency_key: str, progress: dict[str, Any]) -> None:
+        """Persist intermediate progress for *idempotency_key* atomically."""
+        with self._lock:
+            self._progress[idempotency_key] = dict(progress)
+            if self._persist_path is not None:
+                self._persist_to_unlocked(self._persist_path)
+
+    def clear_progress(self, idempotency_key: str) -> None:
+        """Remove any stored intermediate progress for *idempotency_key*."""
+        with self._lock:
+            removed = self._progress.pop(idempotency_key, None)
+            if removed is not None and self._persist_path is not None:
+                self._persist_to_unlocked(self._persist_path)
 
     def clear(self) -> None:
-        """Clear all entries (for testing)."""
-        self._entries.clear()
+        """Clear all entries and progress records (for testing)."""
+        with self._lock:
+            self._entries.clear()
+            self._progress.clear()
+            if self._persist_path is not None:
+                self._persist_to_unlocked(self._persist_path)
 
     @property
     def size(self) -> int:
-        """Number of recorded entries."""
-        return len(self._entries)
+        """Number of recorded completed entries."""
+        with self._lock:
+            return len(self._entries)
 
-    def persist_to(self, path: str | Path) -> None:
-        """Persist the ledger to a JSON file (for crash recovery)."""
-        import json
-        from pathlib import Path as P
-
-        data = {
+    def _persist_to_unlocked(self, path: str | Path) -> None:
+        """Atomically persist the ledger JSON to *path* (caller must hold ``_lock``)."""
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        data: dict[str, Any] = {
             k: {
                 "idempotency_key": v.idempotency_key,
                 "tool_name": v.tool_name,
@@ -127,54 +160,104 @@ class SideEffectLedger:
             }
             for k, v in self._entries.items()
         }
-        P(path).write_text(json.dumps(data, indent=2))
+        if self._progress:
+            data[_PROGRESS_KEY] = self._progress
+
+        payload = json.dumps(data, indent=2)
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(target.parent),
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+        )
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            tmp_path.replace(target)
+        except Exception:
+            with suppress(OSError):
+                tmp_path.unlink()
+            raise
+
+    def persist_to(self, path: str | Path) -> None:
+        """Persist the ledger atomically to a JSON file (for crash recovery)."""
+        with self._lock:
+            self._persist_to_unlocked(path)
 
     def load_from(self, path: str | Path) -> None:
         """Load the ledger from a JSON file."""
-        import json
-        from pathlib import Path as P
-
-        p = P(path)
+        p = Path(path)
         if not p.exists():
             return
-        data = json.loads(p.read_text())
-        for key, entry_data in data.items():
-            self._entries[key] = LedgerEntry(**entry_data)
+        raw_data = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(raw_data, dict):
+            return
+        with self._lock:
+            for key, entry_data in raw_data.items():
+                if key == _PROGRESS_KEY:
+                    if isinstance(entry_data, dict):
+                        for prog_key, prog_val in entry_data.items():
+                            if isinstance(prog_val, dict):
+                                self._progress[str(prog_key)] = dict(prog_val)
+                    continue
+                if isinstance(entry_data, dict):
+                    self._entries[str(key)] = LedgerEntry(**entry_data)
 
 
 # Global singleton ledger (one per process; persisted alongside checkpointer).
 _ledger: SideEffectLedger | None = None
+_reset_in_memory: bool = False
+
+
+def _resolve_default_ledger_path() -> Path | None:
+    """Resolve the default durable sidecar path next to the SQLite checkpointer."""
+    env_sqlite = os.environ.get("PRED17_CHECKPOINTER__SQLITE_PATH", "").strip()
+    if env_sqlite:
+        if env_sqlite == ":memory:":
+            return None
+        return Path(f"{env_sqlite}.ledger.json")
+    if _reset_in_memory:
+        return None
+    from pred17ator.settings import Settings, resolve_data_path
+
+    cfg_sqlite = Settings().checkpointer.sqlite_path.strip()
+    if not cfg_sqlite or cfg_sqlite == ":memory:":
+        return None
+    resolved_cp = resolve_data_path(cfg_sqlite, "checkpoints.sqlite")
+    return Path(f"{resolved_cp}.ledger.json")
 
 
 def get_ledger(persist_path: str | Path | None = None) -> SideEffectLedger:
     """Get the global side-effect ledger singleton.
 
-    Audit F-54: the ledger is the durable idempotency authority for the
-    publishers. When *persist_path* is omitted, a sidecar file next to
-    the sqlite checkpointer is used if ``PRED17_CHECKPOINTER__SQLITE_PATH``
-    is configured (production wiring, ADR-0008 — same volume/backup
-    policy per Doc #11 §11); otherwise the ledger stays in-memory
-    (CI/test default).
+    When *persist_path* is omitted, resolves a durable sidecar file next to
+    the SQLite checkpointer from ``PRED17_CHECKPOINTER__SQLITE_PATH`` or
+    ``Settings().checkpointer.sqlite_path`` (unless set to ``:memory:`` or
+    reset in-memory for tests via :func:`reset_ledger`).
 
     Args:
         persist_path: Optional explicit persistence path override.
     """
     global _ledger  # noqa: PLW0603
     if _ledger is None:
-        if persist_path is None:
-            import os
-
-            sqlite_path = os.environ.get("PRED17_CHECKPOINTER__SQLITE_PATH")
-            if sqlite_path:
-                persist_path = f"{sqlite_path}.ledger.json"
-        _ledger = SideEffectLedger(persist_path=persist_path)
+        resolved = persist_path if persist_path is not None else _resolve_default_ledger_path()
+        _ledger = SideEffectLedger(persist_path=resolved)
     return _ledger
 
 
-def reset_ledger() -> None:
-    """Reset the global ledger (for testing)."""
-    global _ledger  # noqa: PLW0603
+def reset_ledger(*, in_memory: bool = True) -> None:
+    """Reset the global ledger (for testing).
+
+    Args:
+        in_memory: When ``True`` (default), keeps subsequent ``get_ledger()``
+            calls in-memory unless ``persist_path`` or
+            ``PRED17_CHECKPOINTER__SQLITE_PATH`` is explicitly provided.
+    """
+    global _ledger, _reset_in_memory  # noqa: PLW0603
     _ledger = None
+    _reset_in_memory = in_memory
 
 
 class DuplicateSideEffectError(Exception):

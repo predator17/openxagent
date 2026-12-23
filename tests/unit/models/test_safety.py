@@ -1,12 +1,4 @@
-"""Tests for SafetyOutput and SafetyFlag.
-
-TDD Red phase — tests define expected behaviour; implementation follows in Step 2.
-
-References:
-    - Doc #7 §11 (SafetyFlag, SafetyOutput)
-    - Doc #9 CT-safety-001..002 (action values, PRD anchor)
-    - PRD §Content Safety lines 250-256
-"""
+"""Tests for SafetyOutput and SafetyFlag contracts."""
 
 from __future__ import annotations
 

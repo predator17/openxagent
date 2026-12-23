@@ -679,6 +679,8 @@ async def stream_campaign(websocket: WebSocket, thread_id: str) -> None:
             PipelineEventItem(
                 type="error",
                 message=str(exc),
+                error=str(exc),
+                data={"error": str(exc), "message": str(exc)},
                 timestamp=utc_now_iso(),
             ).model_dump(mode="json")
         )

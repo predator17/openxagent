@@ -115,13 +115,25 @@ def _trace(latency_ms: int = 1) -> TraceMetadata:
 
 
 def _file_uri_to_path(uri: str) -> Path | None:
-    """Convert a ``file://`` URI or local path string to a ``Path``, else ``None``."""
+    """Convert a ``file://`` URI or local path string to a ``Path``, else ``None``.
+
+    Supports legacy checkpoint URIs pointing to relative ``drafts/...`` by
+    falling back to ``data/drafts/...`` when the root ``drafts/...`` file does
+    not exist on disk.
+    """
+    path: Path | None = None
     if uri.startswith("file://"):
         parsed = urlparse(uri)
-        return Path(unquote(parsed.path))
-    if "://" not in uri and uri.strip():
-        return Path(uri)
-    return None
+        path = Path(unquote(parsed.path))
+    elif "://" not in uri and uri.strip():
+        path = Path(uri)
+    if path is None:
+        return None
+    if not path.is_file() and not path.is_absolute() and path.parts and path.parts[0] == "drafts":
+        migrated = Path("data") / path
+        if migrated.is_file():
+            return migrated
+    return path
 
 
 def _read_file_bytes(path: Path) -> bytes:
@@ -521,7 +533,10 @@ class XPublisher:
             if self._post_fn is not None:
                 result = await self._post_fn(request)
             else:
-                result = await self._post_via_x_api_v2(request)
+                result = await self._post_via_x_api_v2(
+                    request,
+                    idempotency_key=idempotency_key,
+                )
         except CredentialsMissingError:
             raise
         except _XApiHttpError as exc:
@@ -775,9 +790,110 @@ class XPublisher:
         )
         return media_id
 
-    async def _post_via_x_api_v2(self, request: PublishRequest) -> dict[str, Any]:
-        """Publish an X thread with media attachments via native async X API v2."""
+    @staticmethod
+    def _load_thread_progress(ledger: Any, effective_key: str) -> dict[int, str]:  # noqa: ANN401
+        """Load any durable ``{tweet_index: tweet_id}`` progress for *effective_key*."""
+        posted_by_index: dict[int, str] = {}
+        if not effective_key:
+            return posted_by_index
+        progress = ledger.get_progress(effective_key)
+        raw_posted = progress.get("posted") if isinstance(progress, dict) else None
+        if isinstance(raw_posted, dict):
+            for raw_idx, raw_tid in raw_posted.items():
+                if str(raw_idx).isdigit() and str(raw_tid).strip():
+                    posted_by_index[int(raw_idx)] = str(raw_tid).strip()
+        return posted_by_index
+
+    async def _upload_thread_media(
+        self,
+        client: httpx.AsyncClient,
+        auth: XWriteAuth,
+        request: PublishRequest,
+        num_posts: int,
+        posted_by_index: dict[int, str],
+    ) -> dict[int, list[str]]:
+        """Upload images/videos for unposted tweets, skipping already-posted indices."""
+        uploaded_ids_by_tweet: dict[int, list[str]] = {}
+        if request.visuals is None or not request.visuals.assets:
+            return uploaded_ids_by_tweet
+        existing_assets, paths_by_id = await asyncio.to_thread(
+            _filter_existing_assets,
+            request.visuals.assets,
+        )
+        assigned = _assign_media_to_tweets(existing_assets, num_posts)
+        for tweet_idx, tweet_assets in assigned.items():
+            if tweet_idx in posted_by_index:
+                continue
+            media_ids: list[str] = []
+            for asset in tweet_assets:
+                path = paths_by_id[str(asset.asset_id)]
+                if asset.kind == "video":
+                    media_id = await self._upload_video_v2(client, auth, path, asset.mime_type)
+                else:
+                    media_id = await self._upload_image_v2(client, auth, path, asset.mime_type)
+                media_ids.append(media_id)
+            if media_ids:
+                uploaded_ids_by_tweet[tweet_idx] = media_ids
+        return uploaded_ids_by_tweet
+
+    async def _post_single_tweet(
+        self,
+        client: httpx.AsyncClient,
+        auth: XWriteAuth,
+        *,
+        idx: int,
+        total: int,
+        text: str,
+        reply_to_id: str | None,
+        media_ids: list[str] | None,
+    ) -> str:
+        """Post one tweet to ``POST /2/tweets`` and return its newly minted tweet ID."""
+        emit_activity(
+            "tool_progress",
+            f"Posting tweet {idx + 1}/{total} to X...",
+            detail=text[:80],
+            meta={"tweet_index": idx, "total_tweets": total},
+        )
+        body: dict[str, Any] = {"text": text}
+        if reply_to_id is not None:
+            body["reply"] = {"in_reply_to_tweet_id": reply_to_id}
+        if media_ids:
+            body["media"] = {"media_ids": media_ids}
+
+        headers = {
+            **auth.auth_headers("POST", X_TWEETS_URL),
+            "Content-Type": "application/json",
+        }
+        resp = await client.post(X_TWEETS_URL, json=body, headers=headers)
+        _raise_for_x_status(resp, context=f"X tweet #{idx + 1}/{total} publish")
+        resp_json = resp.json() if resp.content else {}
+        data = resp_json.get("data") if isinstance(resp_json, dict) else None
+        tid = str(data.get("id", "")).strip() if isinstance(data, dict) else ""
+        if not tid:
+            msg = f"X API create_tweet returned no tweet id for post #{idx + 1}"
+            raise RuntimeError(msg)
+        return tid
+
+    async def _post_via_x_api_v2(
+        self,
+        request: PublishRequest,
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Publish an X thread with media attachments via native async X API v2.
+
+        Tracks posted ``(tweet_index, tweet_id)`` progress in ``SideEffectLedger``
+        keyed by ``idempotency_key`` so retries after a mid-thread failure
+        (e.g. HTTP 429/500 on tweet #k) resume from tweet #k replying to
+        tweet #(k-1) instead of posting duplicates of tweets #1..#(k-1).
+        """
+        from pred17ator.tools.idempotency import get_ledger
+
         t0 = time.monotonic()
+        effective_key = idempotency_key or request.idempotency_key
+        ledger = get_ledger()
+        posted_by_index = self._load_thread_progress(ledger, effective_key)
+
         owns_client = self._http_client is None
         client = (
             self._http_client
@@ -787,67 +903,48 @@ class XPublisher:
         try:
             auth = await self._resolve_write_auth(client)
             posts = list(request.draft.x_thread.thread_posts)
-
-            uploaded_ids_by_tweet: dict[int, list[str]] = {}
-            if request.visuals is not None and request.visuals.assets:
-                existing_assets, paths_by_id = await asyncio.to_thread(
-                    _filter_existing_assets,
-                    request.visuals.assets,
-                )
-                assigned = _assign_media_to_tweets(existing_assets, len(posts))
-                for tweet_idx, tweet_assets in assigned.items():
-                    media_ids: list[str] = []
-                    for asset in tweet_assets:
-                        path = paths_by_id[str(asset.asset_id)]
-                        if asset.kind == "video":
-                            media_id = await self._upload_video_v2(
-                                client,
-                                auth,
-                                path,
-                                asset.mime_type,
-                            )
-                        else:
-                            media_id = await self._upload_image_v2(
-                                client,
-                                auth,
-                                path,
-                                asset.mime_type,
-                            )
-                        media_ids.append(media_id)
-                    if media_ids:
-                        uploaded_ids_by_tweet[tweet_idx] = media_ids
+            uploaded_ids_by_tweet = await self._upload_thread_media(
+                client,
+                auth,
+                request,
+                len(posts),
+                posted_by_index,
+            )
 
             tweet_ids: list[str] = []
             reply_to_id: str | None = None
             total = len(posts)
 
             for idx, text in enumerate(posts):
-                emit_activity(
-                    "tool_progress",
-                    f"Posting tweet {idx + 1}/{total} to X...",
-                    detail=text[:80],
-                    meta={"tweet_index": idx, "total_tweets": total},
-                )
-                body: dict[str, Any] = {"text": text}
-                if reply_to_id is not None:
-                    body["reply"] = {"in_reply_to_tweet_id": reply_to_id}
-                if idx in uploaded_ids_by_tweet:
-                    body["media"] = {"media_ids": uploaded_ids_by_tweet[idx]}
+                existing_tid = posted_by_index.get(idx)
+                if existing_tid is not None:
+                    logger.info(
+                        "x_thread_tweet_resumed_from_progress",
+                        tweet_index=idx,
+                        tweet_id=existing_tid,
+                        idempotency_key=effective_key,
+                    )
+                    tweet_ids.append(existing_tid)
+                    reply_to_id = existing_tid
+                    continue
 
-                headers = {
-                    **auth.auth_headers("POST", X_TWEETS_URL),
-                    "Content-Type": "application/json",
-                }
-                resp = await client.post(X_TWEETS_URL, json=body, headers=headers)
-                _raise_for_x_status(resp, context=f"X tweet #{idx + 1}/{total} publish")
-                resp_json = resp.json() if resp.content else {}
-                data = resp_json.get("data") if isinstance(resp_json, dict) else None
-                tid = str(data.get("id", "")).strip() if isinstance(data, dict) else ""
-                if not tid:
-                    msg = f"X API create_tweet returned no tweet id for post #{idx + 1}"
-                    raise RuntimeError(msg)
+                tid = await self._post_single_tweet(
+                    client,
+                    auth,
+                    idx=idx,
+                    total=total,
+                    text=text,
+                    reply_to_id=reply_to_id,
+                    media_ids=uploaded_ids_by_tweet.get(idx),
+                )
                 tweet_ids.append(tid)
                 reply_to_id = tid
+                posted_by_index[idx] = tid
+                if effective_key:
+                    ledger.set_progress(
+                        effective_key,
+                        {"posted": {str(k): v for k, v in sorted(posted_by_index.items())}},
+                    )
 
             tweet_urls = [_build_tweet_url(tid, auth.username) for tid in tweet_ids]
             root_id = tweet_ids[0]
@@ -909,7 +1006,3 @@ class XPublisher:
             tool_name="publisher.x",
             tool_version="1.0",
         )
-
-
-# Backwards-compatible alias.
-XPublisherStub = XPublisher

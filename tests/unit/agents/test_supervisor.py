@@ -19,7 +19,6 @@ import pytest
 
 from pred17ator.agents._rule_engine import _RuleEngine
 from pred17ator.agents.supervisor import Supervisor
-from pred17ator.graph.cycle_bounds import derive_last_best_draft
 from pred17ator.graph.state import (
     DEFAULT_ITERATION_COUNT,
     GraphState,
@@ -88,21 +87,10 @@ def _mock_gateway(response_node: str = "writer") -> AsyncMock:
     return gw
 
 
-def _make_ambiguous_state() -> GraphState:
-    """Create a GraphState that matches no routing rule."""
-    return _make_state(
-        messages=[MagicMock()],
-    )
-
-
-def _make_minimal_engine(tmp_path: Path | None = None) -> _RuleEngine:
+def _make_minimal_engine(tmp_path: Path) -> _RuleEngine:
     """Create a _RuleEngine with no rules (always ambiguous)."""
-    if tmp_path is None:
-        import tempfile
-
-        tmp_path = Path(tempfile.mkdtemp())
     p = tmp_path / "empty.yaml"
-    p.write_text("rules: []\ndefault_node: scout\n")
+    p.write_text("rules: []\ndefault_node: scout\n", encoding="utf-8")
     return _RuleEngine(p)
 
 
@@ -258,9 +246,9 @@ class TestNextNodeLiterals:
             assert rd.next_node in self.VALID_NODES
 
     @pytest.mark.asyncio
-    async def test_llm_fallback_valid_node(self) -> None:
+    async def test_llm_fallback_valid_node(self, tmp_path: Path) -> None:
         """LLM fallback route returns valid next_node."""
-        engine = _make_minimal_engine()
+        engine = _make_minimal_engine(tmp_path)
         gw = _mock_gateway("writer")
         sup = Supervisor(
             rule_engine=engine,
@@ -298,12 +286,31 @@ class TestReInvokeWhitelist:
         self,
         supervisor: Supervisor,
     ) -> None:
-        """Deterministic routes have empty re_invoke_nodes."""
+        """Deterministic routes emit an empty re_invoke_nodes list by default."""
         state = _make_state()
         result = await supervisor(state)
         rd = result["routing_decision"]
-        for node in rd.re_invoke_nodes:
-            assert node in self.ALLOWED
+        assert rd.re_invoke_nodes == []
+
+    def test_routing_decision_enforces_re_invoke_whitelist(self) -> None:
+        """RoutingDecision accepts allowed re_invoke_nodes and rejects non-whitelisted nodes."""
+        from pydantic import ValidationError
+
+        valid = RoutingDecision(
+            next_node="editor",
+            reason="Need researcher and editor refinement",
+            max_iterations_remaining=10,
+            re_invoke_nodes=["researcher", "editor"],
+        )
+        assert set(valid.re_invoke_nodes).issubset(self.ALLOWED)
+
+        with pytest.raises(ValidationError):
+            RoutingDecision(
+                next_node="editor",
+                reason="Invalid re-invoke target",
+                max_iterations_remaining=10,
+                re_invoke_nodes=["publisher"],
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -612,8 +619,11 @@ class TestCycleExhaustion:
         self,
         supervisor: Supervisor,
     ) -> None:
-        """When editor_critic < 3, normal routing applies."""
+        """When editor_critic < 3 and critic scored below 85, routes to editor."""
+        low_critic = MagicMock(overall_score=74.0, re_invoke_researcher=False)
         state = _make_state(
+            current_draft=MagicMock(),
+            critic_history=[low_critic],
             routing_decision=RoutingDecision(
                 next_node="critic",
                 reason="test",
@@ -628,7 +638,7 @@ class TestCycleExhaustion:
         )
         result = await supervisor(state)
         rd = result["routing_decision"]
-        assert rd.next_node is not None
+        assert rd.next_node == "editor"
 
 
 # ---------------------------------------------------------------------------
@@ -673,9 +683,9 @@ class TestLLMFallback:
     """Verify ambiguous state triggers exactly one LLM call."""
 
     @pytest.mark.asyncio
-    async def test_ambiguous_triggers_llm_call(self) -> None:
+    async def test_ambiguous_triggers_llm_call(self, tmp_path: Path) -> None:
         """Ambiguous state triggers exactly one LLM complete() call."""
-        engine = _make_minimal_engine()
+        engine = _make_minimal_engine(tmp_path)
         gw = _mock_gateway("writer")
         sup = Supervisor(
             rule_engine=engine,
@@ -703,9 +713,9 @@ class TestLLMFallback:
         supervisor_with_llm._gateway.complete.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_no_gateway_ambiguous_uses_default(self) -> None:
+    async def test_no_gateway_ambiguous_uses_default(self, tmp_path: Path) -> None:
         """Without gateway, ambiguous state uses default_node."""
-        engine = _make_minimal_engine()
+        engine = _make_minimal_engine(tmp_path)
         sup = Supervisor(
             rule_engine=engine,
             gateway=None,
@@ -718,9 +728,9 @@ class TestLLMFallback:
         assert rd.next_node == "scout"
 
     @pytest.mark.asyncio
-    async def test_llm_invalid_node_routes_to_human(self) -> None:
+    async def test_llm_invalid_node_routes_to_human(self, tmp_path: Path) -> None:
         """LLM returns invalid next_node -> route to human (fail-safe)."""
-        engine = _make_minimal_engine()
+        engine = _make_minimal_engine(tmp_path)
         gw = _mock_gateway("invalid_node_name")
         sup = Supervisor(
             rule_engine=engine,
@@ -884,84 +894,8 @@ class TestExtractStateVarsTask022:
 # ---------------------------------------------------------------------------
 
 
-class TestDeriveLastBestDraft:
-    """Verify derive_last_best_draft for score oscillation (EC-04d)."""
-
-    def test_derive_last_best_draft_basic(self) -> None:
-        """Returns draft at index with highest critic overall_score."""
-        d1 = MagicMock()
-        d2 = MagicMock()
-        d3 = MagicMock()
-
-        def _mock_critic(score: float) -> MagicMock:
-            m = MagicMock()
-            m.overall_score = score
-            return m
-
-        state: GraphState = {
-            "critic_history": [
-                _mock_critic(60.0),
-                _mock_critic(80.0),
-                _mock_critic(70.0),
-            ],
-            "draft_history": [d1, d2, d3],
-        }
-        result = derive_last_best_draft(
-            state.get("critic_history", []), state.get("draft_history", [])
-        )
-        assert result is d2  # 80.0 is highest
-
-    def test_derive_last_best_draft_oscillation(self) -> None:
-        """Returns best draft even when scores oscillate."""
-        d1 = MagicMock()
-        d2 = MagicMock()
-        d3 = MagicMock()
-        d4 = MagicMock()
-        d5 = MagicMock()
-
-        def _mock_critic(score: float) -> MagicMock:
-            m = MagicMock()
-            m.overall_score = score
-            return m
-
-        state: GraphState = {
-            "critic_history": [
-                _mock_critic(50.0),
-                _mock_critic(90.0),
-                _mock_critic(60.0),
-                _mock_critic(85.0),
-                _mock_critic(70.0),
-            ],
-            "draft_history": [d1, d2, d3, d4, d5],
-        }
-        result = derive_last_best_draft(
-            state.get("critic_history", []), state.get("draft_history", [])
-        )
-        assert result is d2  # 90.0 is the peak
-
-    def test_derive_last_best_draft_insufficient_data(self) -> None:
-        """Returns None when critic_history or draft_history is empty."""
-        state: GraphState = {
-            "critic_history": [],
-            "draft_history": [],
-        }
-        result = derive_last_best_draft(
-            state.get("critic_history", []), state.get("draft_history", [])
-        )
-        assert result is None
-
-    def test_derive_last_best_draft_no_draft_history(self) -> None:
-        """Returns None when draft_history is empty but critic exists."""
-        c = MagicMock()
-        c.overall_score = 80.0
-        state: GraphState = {
-            "critic_history": [c],
-            "draft_history": [],
-        }
-        result = derive_last_best_draft(
-            state.get("critic_history", []), state.get("draft_history", [])
-        )
-        assert result is None
+class TestSupervisorLastBestDraft:
+    """Verify Supervisor propagates last_best_draft from cycle_bounds."""
 
     @pytest.mark.asyncio
     async def test_supervisor_includes_last_best_draft(

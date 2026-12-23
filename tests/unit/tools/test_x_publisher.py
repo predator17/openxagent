@@ -680,3 +680,270 @@ class TestXPublisherV2Live:
         assert tweet_bodies[0]["media"] == {"media_ids": ["vid-oa1"]}
         assert tweet_bodies[1]["media"] == {"media_ids": ["img-1", "img-2"]}
         assert tweet_bodies[2]["media"] == {"media_ids": ["img-3"]}
+
+
+class TestXPublisherDryRunAndReplay:
+    """Honest dry-run validation, post_fn injection, ledger replay, and retryability."""
+
+    @pytest.mark.asyncio
+    async def test_dry_run_returns_dry_run_ok_without_credentials(self) -> None:
+        pub = XPublisher()
+        result = await pub(
+            _make_payload(posts=["First tweet", "Second tweet"], dry_run=True, key="x:dry:0"),
+            idempotency_key="x:dry:0",
+        )
+        assert result.ok is True
+        assert result.value is not None
+        assert result.value.receipt.platform == "x"
+        assert result.value.receipt.status == "dry_run_ok"
+        assert result.value.receipt.external_id == "dry-run:x:dry:0"
+        assert result.value.receipt.url is None
+
+    @pytest.mark.asyncio
+    async def test_dry_run_does_not_poison_subsequent_live_publish(self) -> None:
+        post_fn = AsyncMock(
+            return_value={"tweet_id": "190001", "url": "https://x.com/i/web/status/190001"}
+        )
+        pub = XPublisher(post_fn=post_fn)
+
+        dry = await pub(
+            _make_payload(posts=["First tweet"], dry_run=True, key="x:same:0"),
+            idempotency_key="x:same:0",
+        )
+        assert dry.ok is True and dry.value is not None
+        assert dry.value.receipt.status == "dry_run_ok"
+        post_fn.assert_not_awaited()
+
+        live = await pub(
+            _make_payload(posts=["First tweet"], dry_run=False, key="x:same:0"),
+            idempotency_key="x:same:0",
+        )
+        assert live.ok is True and live.value is not None
+        assert live.value.receipt.status == "published"
+        assert live.value.receipt.external_id == "190001"
+        post_fn.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_post_fn_injection_and_idempotent_replay(self) -> None:
+        post_fn = AsyncMock(
+            return_value={"tweet_id": "real-001", "url": "https://x.com/i/web/status/real-001"}
+        )
+        pub = XPublisher(post_fn=post_fn)
+
+        first = await pub(
+            _make_payload(posts=["Hello X"], dry_run=False, key="x:replay:0"),
+            idempotency_key="x:replay:0",
+        )
+        second = await pub(
+            _make_payload(posts=["Hello X"], dry_run=False, key="x:replay:0"),
+            idempotency_key="x:replay:0",
+        )
+        assert first.ok is True and first.value is not None
+        assert first.value.receipt.external_id == "real-001"
+        assert second.ok is True and second.value is not None
+        assert second.value.receipt.external_id == "real-001"
+        post_fn.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_transient_failure_returns_error_and_stays_retryable(self) -> None:
+        post_fn = AsyncMock(
+            side_effect=[
+                ConnectionError("X API temporarily unreachable"),
+                {"tweet_id": "recovered-002", "url": "https://x.com/i/web/status/recovered-002"},
+            ]
+        )
+        pub = XPublisher(post_fn=post_fn)
+
+        failed = await pub(
+            _make_payload(posts=["Retry me"], dry_run=False, key="x:retry:0"),
+            idempotency_key="x:retry:0",
+        )
+        assert failed.ok is False and failed.error is not None
+        assert failed.error.retryable is True
+
+        recovered = await pub(
+            _make_payload(posts=["Retry me"], dry_run=False, key="x:retry:0"),
+            idempotency_key="x:retry:0",
+        )
+        assert recovered.ok is True and recovered.value is not None
+        assert recovered.value.receipt.external_id == "recovered-002"
+
+
+class TestXPublisherWave2BResumeAndEdgeCases:
+    """Wave 2B: mid-thread partial resume, legacy drafts/ fallback, chunked upload edge cases."""
+
+    @pytest.mark.asyncio
+    async def test_partial_thread_failure_resumes_from_failed_tweet_without_duplicates(
+        self, tmp_path: Path
+    ) -> None:
+        """Tweet 1/3 succeeds, tweet 2/3 hits 500; retry skips tweet 1 + its media and finishes."""
+        img0 = tmp_path / "t0.png"
+        img0.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
+        visuals = _make_visuals([_img_asset(f"file://{img0}", idx=0)])
+
+        image_uploads = 0
+        posted_bodies: list[dict[str, Any]] = []
+        fail_second_once = True
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            nonlocal image_uploads, fail_second_once
+            url_str = str(request.url)
+            if request.method == "POST" and url_str == X_MEDIA_UPLOAD_URL:
+                image_uploads += 1
+                return httpx.Response(200, json={"data": {"id": f"m-{image_uploads}"}})
+            if request.method == "POST" and url_str == X_TWEETS_URL:
+                body = json.loads(request.content.decode("utf-8"))
+                posted_bodies.append(body)
+                if body["text"] == "Tweet 2/3" and fail_second_once:
+                    fail_second_once = False
+                    return httpx.Response(500, json={"detail": "transient x outage"})
+                return httpx.Response(201, json={"data": {"id": f"tw-{len(posted_bodies)}"}})
+            raise AssertionError(f"Unexpected request: {request.method} {url_str}")
+
+        payload = _make_payload(
+            posts=["Tweet 1/3", "Tweet 2/3", "Tweet 3/3"],
+            visuals=visuals,
+            dry_run=False,
+            key="x:partial:resume",
+        )
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
+            pub = XPublisher(oauth2_access_token="oa2-tok", http_client=client)  # noqa: S106
+            attempt1 = await pub(payload, idempotency_key="x:partial:resume")
+            assert attempt1.ok is False and attempt1.error is not None
+            assert attempt1.error.retryable is True
+            # Attempt 1 uploaded tweet 0's image, posted tweet 1, and failed on tweet 2.
+            assert image_uploads == 1
+            assert [b["text"] for b in posted_bodies] == ["Tweet 1/3", "Tweet 2/3"]
+
+            # Attempt 2 resumes from tweet 2 replying to tw-1 WITHOUT re-posting or re-uploading!
+            attempt2 = await pub(payload, idempotency_key="x:partial:resume")
+
+        assert attempt2.ok is True and attempt2.value is not None
+        assert attempt2.value.receipt.external_id == "tw-1"
+        assert image_uploads == 1
+        assert [b["text"] for b in posted_bodies] == [
+            "Tweet 1/3",
+            "Tweet 2/3",
+            "Tweet 2/3",
+            "Tweet 3/3",
+        ]
+        # Resumed tweet 2 replies to tw-1, and tweet 3 replies to resumed tw-3.
+        assert posted_bodies[2]["reply"] == {"in_reply_to_tweet_id": "tw-1"}
+        assert posted_bodies[3]["reply"] == {"in_reply_to_tweet_id": "tw-3"}
+        assert pub.last_tweet_urls == [
+            "https://x.com/i/web/status/tw-1",
+            "https://x.com/i/web/status/tw-3",
+            "https://x.com/i/web/status/tw-4",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_chunked_video_edge_cases_zero_byte_missing_id_and_status_timeout(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """0-byte video rejected, missing INIT media_id errors, STATUS timeout returns error."""
+        monkeypatch.setattr("pred17ator.tools.publishing.x.asyncio.sleep", AsyncMock())
+
+        # 1. 0-byte video file
+        empty_vid = tmp_path / "empty.mp4"
+        empty_vid.write_bytes(b"")
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _r: httpx.Response(200))
+        ) as client:
+            pub = XPublisher(oauth2_access_token="tok", http_client=client)  # noqa: S106
+            env_zero = await pub(
+                _make_payload(
+                    posts=["Zero byte video"],
+                    visuals=_make_visuals([_vid_asset(f"file://{empty_vid}", idx=0)]),
+                    dry_run=False,
+                    key="x:zero:0",
+                ),
+                idempotency_key="x:zero:0",
+            )
+        assert env_zero.ok is False and env_zero.error is not None
+        assert "is empty" in env_zero.error.message
+
+        # 2. Missing media_id on INIT
+        real_vid = tmp_path / "real.mp4"
+        real_vid.write_bytes(b"0123456789abcdef")
+
+        def _no_id_handler(_r: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"data": {}})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_no_id_handler)) as client:
+            pub = XPublisher(oauth2_access_token="tok", http_client=client)  # noqa: S106
+            env_noid = await pub(
+                _make_payload(
+                    posts=["Missing media_id"],
+                    visuals=_make_visuals([_vid_asset(f"file://{real_vid}", idx=0)]),
+                    dry_run=False,
+                    key="x:noid:0",
+                ),
+                idempotency_key="x:noid:0",
+            )
+        assert env_noid.ok is False and env_noid.error is not None
+        assert "no media_id" in env_noid.error.message
+
+        # 3. STATUS polling timeout
+        monkeypatch.setattr("pred17ator.tools.publishing.x._VIDEO_POLL_TIMEOUT_S", 0.0)
+
+        def _timeout_handler(request: httpx.Request) -> httpx.Response:
+            url_str = str(request.url)
+            if request.method == "POST" and url_str == X_MEDIA_INIT_URL:
+                return httpx.Response(200, json={"data": {"id": "v-slow"}})
+            if request.method == "POST" and url_str == build_media_append_url("v-slow"):
+                return httpx.Response(200, json={"data": {"expires_at": 1900000000}})
+            if request.method == "POST" and url_str == build_media_finalize_url("v-slow"):
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": {
+                            "id": "v-slow",
+                            "processing_info": {"state": "in_progress", "check_after_secs": 1},
+                        }
+                    },
+                )
+            raise AssertionError(f"Unexpected request: {request.method} {url_str}")
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_timeout_handler)) as client:
+            pub = XPublisher(oauth2_access_token="tok", http_client=client)  # noqa: S106
+            env_to = await pub(
+                _make_payload(
+                    posts=["Slow video"],
+                    visuals=_make_visuals([_vid_asset(f"file://{real_vid}", idx=0)]),
+                    dry_run=False,
+                    key="x:timeout:0",
+                ),
+                idempotency_key="x:timeout:0",
+            )
+        assert env_to.ok is False and env_to.error is not None
+        assert "timed out" in env_to.error.message.lower()
+
+    def test_multi_video_and_unsupported_mime_assignment_rules(self) -> None:
+        """Multi-video threads spread videos across distinct tweets and drop unsupported MIMEs."""
+        v1 = _vid_asset("file:///tmp/v1.mp4", idx=0)
+        v2 = _vid_asset("file:///tmp/v2.mp4", idx=0)
+        v3 = _vid_asset("file:///tmp/v3.mp4", idx=0)
+        svg = _img_asset("file:///tmp/icon.svg", idx=0, mime="image/svg+xml")
+
+        # 2 tweets: v1 -> tweet 0, v2 -> tweet 1, v3 dropped, svg skipped.
+        assigned = _assign_media_to_tweets([v1, v2, v3, svg], num_tweets=2)
+        assert assigned[0] == [v1]
+        assert assigned[1] == [v2]
+        assert len(assigned) == 2
+
+    def test_legacy_drafts_relative_uri_falls_back_to_data_drafts(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Wave 2B: relative 'drafts/...' checkpoint URIs resolve under 'data/drafts/...'."""
+        from pred17ator.tools.publishing.x import _file_uri_to_path
+
+        monkeypatch.chdir(tmp_path)
+        migrated = tmp_path / "data" / "drafts" / "images" / "legacy.png"
+        migrated.parent.mkdir(parents=True)
+        migrated.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+        resolved = _file_uri_to_path("drafts/images/legacy.png")
+        assert resolved == migrated.relative_to(tmp_path)
+        assert resolved.is_file()

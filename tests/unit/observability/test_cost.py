@@ -78,35 +78,32 @@ class TestCampaignBudget:
             )
 
     def test_budget_per_agent_tracking(self) -> None:
-        """Record 3 calls from different agents; verify per-agent totals (#3)."""
-        from pred17ator.observability.cost import CampaignBudget
+        """Record 3 calls via CostTracker from different agents; verify per-agent totals (#3)."""
+        from pred17ator.observability.cost import CostTracker
 
-        budget = CampaignBudget(
-            thread_id="t1",
-            cap_usd=20.0,
-            warn_pct=0.80,
-            total_usd=1.10,
-            agent_costs={"writer": 0.50, "critic": 0.30, "researcher": 0.30},
-            call_count=3,
-        )
+        tracker = CostTracker(_default_cost_config())
+        tracker.record_call("t1", "writer", 0.50)
+        tracker.record_call("t1", "critic", 0.30)
+        budget = tracker.record_call("t1", "researcher", 0.30)
+
+        assert budget.call_count == 3
         assert budget.agent_costs["writer"] == pytest.approx(0.50)
         assert budget.agent_costs["critic"] == pytest.approx(0.30)
         assert budget.agent_costs["researcher"] == pytest.approx(0.30)
 
     def test_budget_total_matches_sum(self) -> None:
-        """total_usd == sum of all per-agent costs (#4)."""
-        from pred17ator.observability.cost import CampaignBudget
+        """CostTracker total_usd matches exact sum of recorded per-agent costs (#4)."""
+        from pred17ator.observability.cost import CostTracker
 
-        budget = CampaignBudget(
-            thread_id="t1",
-            cap_usd=20.0,
-            warn_pct=0.80,
-            total_usd=1.10,
-            agent_costs={"writer": 0.50, "critic": 0.30, "researcher": 0.30},
-            call_count=3,
-        )
-        summed = sum(budget.agent_costs.values())
-        assert budget.total_usd == pytest.approx(summed)
+        tracker = CostTracker(_default_cost_config())
+        tracker.record_call("t1", "writer", 0.50)
+        tracker.record_call("t1", "critic", 0.30)
+        tracker.record_call("t1", "researcher", 0.30)
+
+        budget = tracker.get_budget("t1")
+        assert budget is not None
+        assert budget.total_usd == pytest.approx(sum(budget.agent_costs.values()))
+        assert budget.total_usd == pytest.approx(1.10)
 
 
 # ---------------------------------------------------------------------------
@@ -347,3 +344,58 @@ class TestCostTracker:
             # 8.00 → exactly at threshold
             tracker.record_call("t1", "writer", 0.01)
             mock_logger.warning.assert_called_once()
+
+
+class TestGlobalPersistentBudgetCap:
+    """Iron-clad $5.00 global budget guard persisted to SQLite across restarts."""
+
+    def test_global_five_dollar_cap_blocks_across_threads_and_restarts(
+        self, tmp_path: object, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pathlib import Path
+
+        from pred17ator.models.errors import BudgetExceededError
+        from pred17ator.observability.cost import CostTracker
+
+        # Default persistent global cap stays $5.00 even if legacy per-run cap is $20.00.
+        monkeypatch.setenv("PRED17_COST_CAP_USD", "20.0")
+        monkeypatch.delenv("PRED17_GLOBAL_COST_CAP_USD", raising=False)
+
+        db = Path(str(tmp_path)) / "budget.sqlite"
+        t1 = CostTracker(db_path=db)
+        assert t1.get_global_cap() == pytest.approx(5.0)
+        t1.record_call(
+            "thread-1",
+            "writer",
+            3.25,
+            model="google/gemini-4-neon",
+            modality="text",
+            prompt_tokens=1000,
+            completion_tokens=500,
+        )
+        t1.record_call(
+            "thread-2",
+            "visual_artist",
+            1.50,
+            model="google/gemini-nano-banana-3",
+            modality="image",
+        )
+
+        # Simulate process restart with a fresh CostTracker pointing at the same DB.
+        t2 = CostTracker(db_path=db)
+        assert t2.get_global_spend() == pytest.approx(4.75)
+
+        with pytest.raises(BudgetExceededError) as exc_info:
+            t2.check_budget("thread-3", estimated_usd=0.30)
+        assert exc_info.value.envelope.code == "budget.exceeded"
+        assert exc_info.value.envelope.retryable is False
+
+        with pytest.raises(ValueError, match="non-negative"):
+            t2.record_call("thread-3", "writer", -1.0)
+
+        calls = t2.list_calls()
+        assert len(calls) == 2
+        assert calls[0]["modality"] == "image"
+        summary = t2.get_global_summary()
+        assert summary["by_modality"]["text"] == pytest.approx(3.25)
+        assert summary["by_modality"]["image"] == pytest.approx(1.50)

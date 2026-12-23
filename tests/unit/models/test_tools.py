@@ -1,12 +1,7 @@
 """Tests for models/tools.py — ToolEnvelope, Tool protocol, I/O models.
 
-TDD RED phase: these tests import from pred17ator.models.tools which
-does not yet exist. They MUST fail until the implementation is complete.
-
-References:
-    - Doc #7 §18 (Tool Protocol)
-    - Doc #7 §19 (Tool Signature Catalog)
-    - Doc #7 §21 (Idempotency Keys)
+Verifies ToolEnvelope invariants, runtime_checkable Tool Protocol conformance,
+ToolSpec metadata, idempotency key formatting, and tool I/O models.
 """
 
 from __future__ import annotations
@@ -192,10 +187,34 @@ class TestToolProtocol:
     """Tool is a runtime_checkable Protocol."""
 
     def test_protocol_is_runtime_checkable(self) -> None:
-        """Tool must be usable with isinstance checks."""
-        has_own = hasattr(Tool, "__protocol_attrs__")
-        has_cls = hasattr(type(Tool), "__protocol_attrs__")
-        assert has_own or has_cls
+        """Conforming objects satisfy isinstance(obj, Tool) and non-conforming do not."""
+
+        class _ConformingTool:
+            name = "demo.tool"
+            version = "1.0"
+            input_model = XSearchInput
+            output_model = XSearchOutput
+            is_idempotent = True
+            idempotency_key_template = "{thread_id}:demo:{iteration}"
+
+            async def __call__(
+                self, payload: XSearchInput, *, idempotency_key: str
+            ) -> ToolEnvelope[XSearchOutput]:
+                return ToolEnvelope(
+                    ok=True,
+                    value=XSearchOutput(hits=[], rate_limit_remaining=10),
+                    cost=_cost(),
+                    latency_ms=1,
+                    idempotency_key=idempotency_key,
+                    tool_name=self.name,
+                    tool_version=self.version,
+                )
+
+        class _NotATool:
+            pass
+
+        assert isinstance(_ConformingTool(), Tool)
+        assert not isinstance(_NotATool(), Tool)
 
 
 # ---------------------------------------------------------------------------
@@ -239,8 +258,8 @@ class TestMakeIdempotencyKey:
         assert key == "thread-1:writer:3"
 
     def test_zero_iteration(self) -> None:
-        key = make_idempotency_key("abc", "publisher.medium", 0)
-        assert key == "abc:publisher.medium:0"
+        key = make_idempotency_key("abc", "publisher.x", 0)
+        assert key == "abc:publisher.x:0"
 
 
 # ---------------------------------------------------------------------------

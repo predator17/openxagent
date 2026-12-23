@@ -123,8 +123,6 @@ class WriterThresholdsConfig(StrictModel):
 
     min_readability_score: float
     max_repetition_ratio: float
-    min_word_count: int
-    max_word_count: int
 
 
 class TopicSelectorThresholdsConfig(StrictModel):
@@ -201,7 +199,7 @@ class CheckpointerConfig(StrictModel):
     """Persistent checkpoint backend selection."""
 
     backend: Literal["sqlite", "postgres"] = "sqlite"
-    sqlite_path: str = "checkpoints.sqlite"
+    sqlite_path: str = "data/checkpoints.sqlite"
     postgres_dsn: str | None = None
 
 

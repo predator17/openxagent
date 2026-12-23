@@ -7,7 +7,6 @@ from datetime import UTC, datetime
 
 import pytest
 
-from pred17ator.config.loader import get_config
 from pred17ator.llm._fallback import FallbackChain, FallbackConfig
 from pred17ator.models.errors import BudgetExceededError, ErrorEnvelope
 
@@ -68,19 +67,3 @@ class TestFallbackChainOrder:
         with pytest.raises(BudgetExceededError):
             asyncio.run(chain.execute(_MULTI_MODEL_CHAIN, call_fn))
         assert tried == ["google/gemini-4-neon"]
-
-
-class TestModelsYamlUnifiedRouting:
-    """models.yaml pins all reasoning agents to google/gemini-4-neon via OpenRouter."""
-
-    def test_all_agents_use_gemini_4_neon(self) -> None:
-        from pred17ator.config.models import ModelsConfig
-
-        config = get_config("models")
-        assert isinstance(config, ModelsConfig)
-        assert config.defaults.model == "google/gemini-4-neon"
-        assert config.defaults.fallback_chain == ["google/gemini-4-neon"]
-        for agent_name, entry in config.agents.items():
-            msg = f"agent '{agent_name}' should use google/gemini-4-neon; got {entry.model}"
-            assert entry.model == "google/gemini-4-neon", msg
-            assert entry.fallback_chain[0] == "google/gemini-4-neon"

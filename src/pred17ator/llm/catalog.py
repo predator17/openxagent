@@ -873,7 +873,16 @@ def _parse_openrouter_videos(items: list[dict[str, Any]]) -> list[CatalogModelIt
         lower_mid = mid.lower()
         res_vals = [str(v) for v in (raw.get("supported_resolutions") or [])]
         ar_vals = [str(v) for v in (raw.get("supported_aspect_ratios") or [])]
-        dur_vals = [int(d) for d in (raw.get("supported_durations") or []) if int(d) > 0]
+        dur_vals: list[int] = []
+        for raw_d in raw.get("supported_durations") or []:
+            if isinstance(raw_d, bool):
+                continue
+            try:
+                parsed_d = int(raw_d)
+            except TypeError, ValueError:
+                continue
+            if parsed_d > 0:
+                dur_vals.append(parsed_d)
         skus = raw.get("pricing_skus") or {}
         rate_720 = (
             _safe_float(skus.get("duration_seconds_with_audio_720p"))

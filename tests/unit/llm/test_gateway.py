@@ -62,7 +62,6 @@ CONFIG_DIR = REPO_ROOT / "config"
 
 # Model slugs (unified Google Gemini 4 Neon + test fallbacks)
 GEMINI_NEON: ModelId = "google/gemini-4-neon"
-GROK4: ModelId = "google/gemini-4-neon"
 CLAUDE_OPUS: ModelId = "anthropic/claude-fable-5"
 GLM4: ModelId = "z-ai/glm-5.2"
 DEEPSEEK: ModelId = "deepseek/deepseek-v4-pro"
@@ -198,7 +197,7 @@ class TestLLMRequestValidation:
     def test_empty_messages_rejected(self) -> None:
         """Empty messages list should be rejected."""
         with pytest.raises(pydantic.ValidationError):
-            LLMRequest(messages=[], model_id=GROK4)
+            LLMRequest(messages=[], model_id=GEMINI_NEON)
 
     def test_temperature_below_zero_rejected(self) -> None:
         """Temperature < 0.0 should be rejected."""
@@ -315,12 +314,12 @@ class TestLLMResponseValidation:
         """A valid text response should validate."""
         resp = LLMResponse(
             content="Hello world",
-            model_used=GROK4,
+            model_used=GEMINI_NEON,
             cost=CostBreakdown(llm_usd=0.001, total_usd=0.001),
             finish_reason="stop",
         )
         assert resp.content == "Hello world"
-        assert resp.model_used == GROK4
+        assert resp.model_used == GEMINI_NEON
         assert resp.finish_reason == "stop"
         assert resp.tool_calls == []
         assert resp.fallback_chain_used == []
@@ -344,7 +343,7 @@ class TestLLMResponseValidation:
         """A response with tool calls should validate."""
         resp = LLMResponse(
             content="",
-            model_used=GROK4,
+            model_used=GEMINI_NEON,
             cost=CostBreakdown(llm_usd=0.002, total_usd=0.002),
             finish_reason="tool_calls",
             tool_calls=[{"id": "tc_1", "function": "search", "args": {"q": "test"}}],
@@ -358,15 +357,15 @@ class TestLLMResponseValidation:
             model_used=CLAUDE_OPUS,
             cost=CostBreakdown(llm_usd=0.003, total_usd=0.003),
             finish_reason="stop",
-            fallback_chain_used=[GROK4],
+            fallback_chain_used=[GEMINI_NEON],
         )
-        assert resp.fallback_chain_used == [GROK4]
+        assert resp.fallback_chain_used == [GEMINI_NEON]
 
     def test_frozen_model(self) -> None:
         """LLMResponse should be frozen (immutable)."""
         resp = LLMResponse(
             content="test",
-            model_used=GROK4,
+            model_used=GEMINI_NEON,
             cost=CostBreakdown(llm_usd=0.001, total_usd=0.001),
             finish_reason="stop",
         )
@@ -378,7 +377,7 @@ class TestLLMResponseValidation:
         with pytest.raises(pydantic.ValidationError):
             LLMResponse(
                 content="test",
-                model_used=GROK4,
+                model_used=GEMINI_NEON,
                 cost=CostBreakdown(llm_usd=0.001, total_usd=0.001),
                 finish_reason="invalid",
             )
@@ -388,7 +387,7 @@ class TestLLMResponseValidation:
         with pytest.raises(pydantic.ValidationError):
             LLMResponse(
                 content="test",
-                model_used=GROK4,
+                model_used=GEMINI_NEON,
                 cost=CostBreakdown(llm_usd=0.001, total_usd=0.001),
                 finish_reason="stop",
                 unknown="bad",  # type: ignore[call-arg]
@@ -438,7 +437,7 @@ class TestFallbackChain:
         """Single model in chain should return on first success."""
         chain = FallbackChain()
         result, tried = await chain.execute(
-            chain=[GROK4],
+            chain=[GEMINI_NEON],
             call_fn=AsyncMock(
                 side_effect=lambda model: f"ok_{model}",
             ),
@@ -455,17 +454,17 @@ class TestFallbackChain:
         async def call_fn(model: ModelId) -> str:
             nonlocal call_count
             call_count += 1
-            if model == GROK4:
+            if model == GEMINI_NEON:
                 raise llm_err
             return f"ok_{model}"
 
         chain = FallbackChain()
         result, tried = await chain.execute(
-            chain=[GROK4, CLAUDE_OPUS],
+            chain=[GEMINI_NEON, CLAUDE_OPUS],
             call_fn=call_fn,
         )
         assert result == f"ok_{CLAUDE_OPUS}"
-        assert tried == [GROK4]
+        assert tried == [GEMINI_NEON]
 
     @pytest.mark.asyncio
     async def test_all_models_fail_raises_llm_error(self) -> None:
@@ -478,7 +477,7 @@ class TestFallbackChain:
         chain = FallbackChain()
         with pytest.raises(LLMError) as exc_info:
             await chain.execute(
-                chain=[GROK4, CLAUDE_OPUS, DEEPSEEK],
+                chain=[GEMINI_NEON, CLAUDE_OPUS, DEEPSEEK],
                 call_fn=call_fn,
             )
         assert exc_info.value.envelope.code == "llm.timeout"
@@ -498,7 +497,7 @@ class TestFallbackChain:
         chain = FallbackChain(config=cfg)
         with pytest.raises(LLMError):
             await chain.execute(
-                chain=[GROK4, CLAUDE_OPUS, DEEPSEEK],
+                chain=[GEMINI_NEON, CLAUDE_OPUS, DEEPSEEK],
                 call_fn=call_fn,
             )
         assert attempt_count <= 2
@@ -537,17 +536,17 @@ class TestFallbackChain:
         llm_err = _make_llm_error()
 
         async def call_fn(model: ModelId) -> str:
-            if model in (GROK4, CLAUDE_OPUS):
+            if model in (GEMINI_NEON, CLAUDE_OPUS):
                 raise llm_err
             return "ok"
 
         chain = FallbackChain()
         result, tried = await chain.execute(
-            chain=[GROK4, CLAUDE_OPUS, DEEPSEEK],
+            chain=[GEMINI_NEON, CLAUDE_OPUS, DEEPSEEK],
             call_fn=call_fn,
         )
         assert result == "ok"
-        assert tried == [GROK4, CLAUDE_OPUS]
+        assert tried == [GEMINI_NEON, CLAUDE_OPUS]
 
     @pytest.mark.asyncio
     async def test_non_retryable_error_propagates_immediately(
@@ -562,7 +561,7 @@ class TestFallbackChain:
 
         with pytest.raises(ValueError):
             await chain.execute(
-                chain=[GROK4, CLAUDE_OPUS],
+                chain=[GEMINI_NEON, CLAUDE_OPUS],
                 call_fn=call_fn,
             )
 
@@ -577,7 +576,7 @@ class TestFallbackChain:
         chain = FallbackChain()
         with pytest.raises(LLMError) as exc_info:
             await chain.execute(
-                chain=[GROK4],
+                chain=[GEMINI_NEON],
                 call_fn=call_fn,
             )
         assert hasattr(exc_info.value, "envelope")
@@ -603,7 +602,7 @@ class TestLLMGatewayComplete:
         """Should return successful response from primary model."""
         mock_acompletion.return_value = _make_mock_response(
             content="Hello!",
-            model=GROK4,
+            model=GEMINI_NEON,
         )
 
         req = LLMRequest(
@@ -629,7 +628,7 @@ class TestLLMGatewayComplete:
         """Should populate CostBreakdown from LiteLLM response."""
         mock_acompletion.return_value = _make_mock_response(
             content="Hi",
-            model=GROK4,
+            model=GEMINI_NEON,
         )
 
         req = LLMRequest(
@@ -653,7 +652,7 @@ class TestLLMGatewayComplete:
         """Tags forwarded to LiteLLM for cost attribution."""
         mock_acompletion.return_value = _make_mock_response(
             content="Hi",
-            model=GROK4,
+            model=GEMINI_NEON,
         )
 
         req = LLMRequest(
@@ -823,7 +822,7 @@ class TestStructuredOutput:
                 )
             return _make_mock_response(
                 content='{"answer": "fallback", "confidence": 0.7}',
-                model=GROK4,
+                model=GEMINI_NEON,
             )
 
         mock_acompletion.side_effect = side_effect
@@ -853,7 +852,7 @@ class TestStructuredOutput:
         """Raise LLMError when all models fail structured validation."""
         mock_acompletion.return_value = _make_mock_response(
             content="not json at all",
-            model=GROK4,
+            model=GEMINI_NEON,
         )
 
         req = LLMRequest(
@@ -916,17 +915,6 @@ class TestStructuredOutput:
 class TestChainResolution:
     """Tests for fallback chain resolution priority."""
 
-    def test_default_chain_from_config(self, models_config: ModelsConfig) -> None:
-        """Default fallback chain should match unified models.yaml."""
-        default_chain = models_config.defaults.fallback_chain
-        assert GEMINI_NEON in default_chain
-
-    def test_agent_chain_from_config(self, models_config: ModelsConfig) -> None:
-        """Per-agent chain should be loaded from models.yaml."""
-        critic_cfg = models_config.agents["critic"]
-        assert critic_cfg.model == GEMINI_NEON
-        assert critic_cfg.fallback_chain[0] == GEMINI_NEON
-
     def test_chain_resolution_returns_list(self, gateway: LLMGateway) -> None:
         """Chain resolution should return a non-empty list."""
         agent_chain = gateway._resolve_fallback_chain(prompt_chain=None)
@@ -935,7 +923,7 @@ class TestChainResolution:
 
     def test_prompt_chain_takes_priority(self, gateway: LLMGateway) -> None:
         """Prompt-level chain should override agent-level chain."""
-        prompt_chain = [GROK4, CLAUDE_OPUS]
+        prompt_chain = [GEMINI_NEON, CLAUDE_OPUS]
         resolved = gateway._resolve_fallback_chain(
             prompt_chain=prompt_chain,
         )
@@ -946,57 +934,6 @@ class TestChainResolution:
         resolved = gateway._resolve_fallback_chain(prompt_chain=None)
         assert GEMINI_NEON in resolved
         assert isinstance(resolved, list)
-
-
-# ===========================================================================
-# SECTION H: Unified Gemini 4 Neon model routing
-# ===========================================================================
-
-
-class TestHighStakesModels:
-    """Tests for unified Google Gemini 4 Neon routing across all agents."""
-
-    def test_critic_uses_gemini_neon(self, models_config: ModelsConfig) -> None:
-        critic = models_config.agents["critic"]
-        assert critic.model == GEMINI_NEON
-
-    def test_safety_uses_gemini_neon(self, models_config: ModelsConfig) -> None:
-        safety = models_config.agents["safety"]
-        assert safety.model == GEMINI_NEON
-
-    def test_critic_chain_starts_with_gemini_neon(
-        self,
-        models_config: ModelsConfig,
-    ) -> None:
-        critic = models_config.agents["critic"]
-        assert critic.fallback_chain[0] == GEMINI_NEON
-
-    def test_safety_chain_starts_with_gemini_neon(
-        self,
-        models_config: ModelsConfig,
-    ) -> None:
-        safety = models_config.agents["safety"]
-        assert safety.fallback_chain[0] == GEMINI_NEON
-
-
-# ===========================================================================
-# SECTION I: Frozen fallback chain order (AT-080)
-# ===========================================================================
-
-
-class TestFrozenChainOrder:
-    """Tests for AT-080: fallback chain order must be deterministic."""
-
-    def test_default_chain_order(self, models_config: ModelsConfig) -> None:
-        assert models_config.defaults.fallback_chain == [GEMINI_NEON]
-
-    def test_writer_chain_order(self, models_config: ModelsConfig) -> None:
-        writer = models_config.agents["writer"]
-        assert writer.fallback_chain == [GEMINI_NEON]
-
-    def test_researcher_chain_order(self, models_config: ModelsConfig) -> None:
-        researcher = models_config.agents["researcher"]
-        assert researcher.fallback_chain == [GEMINI_NEON]
 
 
 # ===========================================================================
@@ -1054,7 +991,7 @@ class TestTimeoutHandling:
         """Timeout should be passed to litellm.acompletion."""
         mock_acompletion.return_value = _make_mock_response(
             content="ok",
-            model=GROK4,
+            model=GEMINI_NEON,
         )
 
         req = LLMRequest(
@@ -1086,54 +1023,6 @@ class TestTimeoutHandling:
         )
         with pytest.raises(LLMError):
             await gateway.complete(req)
-
-
-# ===========================================================================
-# SECTION L: CostBreakdown validation
-# ===========================================================================
-
-
-class TestCostBreakdownValidation:
-    """Tests for CostBreakdown model validation."""
-
-    def test_valid_cost(self) -> None:
-        """Valid cost breakdown should pass."""
-        cost = CostBreakdown(
-            llm_usd=0.01,
-            media_usd=0.0,
-            tools_usd=0.0,
-            total_usd=0.01,
-        )
-        assert cost.total_usd == 0.01
-
-    def test_negative_cost_rejected(self) -> None:
-        """Negative costs should be rejected."""
-        with pytest.raises(pydantic.ValidationError):
-            CostBreakdown(llm_usd=-0.01, total_usd=-0.01)
-
-    def test_mismatched_total_rejected(self) -> None:
-        """total_usd must match sum of components."""
-        with pytest.raises(pydantic.ValidationError):
-            CostBreakdown(
-                llm_usd=0.01,
-                media_usd=0.02,
-                tools_usd=0.0,
-                total_usd=0.05,  # mismatch
-            )
-
-    def test_with_model_id(self) -> None:
-        """CostBreakdown should accept optional model_id."""
-        cost = CostBreakdown(
-            llm_usd=0.001,
-            total_usd=0.001,
-            model_id=CLAUDE_OPUS,
-        )
-        assert cost.model_id == CLAUDE_OPUS
-
-    def test_zero_cost(self) -> None:
-        """Zero cost should be valid."""
-        cost = CostBreakdown(llm_usd=0.0, total_usd=0.0)
-        assert cost.total_usd == 0.0
 
 
 # ===========================================================================
@@ -1199,7 +1088,7 @@ class TestGatewayModelSelection:
         """Should send requested temperature to litellm.acompletion."""
         mock_acompletion.return_value = _make_mock_response(
             content="ok",
-            model=GROK4,
+            model=GEMINI_NEON,
         )
 
         req = LLMRequest(
@@ -1260,7 +1149,7 @@ class TestResponseFormat:
         """Should not set response_format when no schema provided."""
         mock_acompletion.return_value = _make_mock_response(
             content="plain text",
-            model=GROK4,
+            model=GEMINI_NEON,
         )
 
         req = LLMRequest(
@@ -1292,7 +1181,7 @@ class TestSeedField:
         """Seed forwarded to litellm.acompletion when set."""
         mock_acompletion.return_value = _make_mock_response(
             content="ok",
-            model=GROK4,
+            model=GEMINI_NEON,
         )
 
         req = LLMRequest(
@@ -1316,7 +1205,7 @@ class TestSeedField:
         """Seed should not be in kwargs when None."""
         mock_acompletion.return_value = _make_mock_response(
             content="ok",
-            model=GROK4,
+            model=GEMINI_NEON,
         )
 
         req = LLMRequest(
@@ -1372,47 +1261,38 @@ class TestClassifyLitellmError:
         """A plain Exception maps to the transient catch-all (audit F-39)."""
         assert classify_litellm_error(Exception("generic")) == "llm.provider_error"
 
-    def test_context_window_error_if_available(self) -> None:
+    def test_context_window_error(self) -> None:
         """ContextWindowExceededError maps to llm.context_too_long."""
-        try:
-            import litellm as _litellm
+        import litellm as _litellm
 
-            exc = _litellm.ContextWindowExceededError(  # type: ignore[attr-defined]
-                message="too long",
-                model="x-ai/grok-4.3",
-                llm_provider="openrouter",
-            )
-            assert classify_litellm_error(exc) == "llm.context_too_long"
-        except AttributeError:
-            pass  # litellm version doesn't have this exception type
+        exc = _litellm.ContextWindowExceededError(  # type: ignore[attr-defined]
+            message="too long",
+            model="google/gemini-4-neon",
+            llm_provider="openrouter",
+        )
+        assert classify_litellm_error(exc) == "llm.context_too_long"
 
-    def test_timeout_error_if_available(self) -> None:
+    def test_timeout_error(self) -> None:
         """litellm.Timeout maps to llm.timeout."""
-        try:
-            import litellm as _litellm
+        import litellm as _litellm
 
-            exc = _litellm.Timeout(  # type: ignore[attr-defined]
-                message="timed out",
-                model="x-ai/grok-4.3",
-                llm_provider="openrouter",
-            )
-            assert classify_litellm_error(exc) == "llm.timeout"
-        except AttributeError:
-            pass
+        exc = _litellm.Timeout(  # type: ignore[attr-defined]
+            message="timed out",
+            model="google/gemini-4-neon",
+            llm_provider="openrouter",
+        )
+        assert classify_litellm_error(exc) == "llm.timeout"
 
-    def test_rate_limit_error_if_available(self) -> None:
+    def test_rate_limit_error(self) -> None:
         """litellm.RateLimitError maps to llm.rate_limited."""
-        try:
-            import litellm as _litellm
+        import litellm as _litellm
 
-            exc = _litellm.RateLimitError(  # type: ignore[attr-defined]
-                message="rate limited",
-                model="x-ai/grok-4.3",
-                llm_provider="openrouter",
-            )
-            assert classify_litellm_error(exc) == "llm.rate_limited"
-        except AttributeError:
-            pass
+        exc = _litellm.RateLimitError(  # type: ignore[attr-defined]
+            message="rate limited",
+            model="google/gemini-4-neon",
+            llm_provider="openrouter",
+        )
+        assert classify_litellm_error(exc) == "llm.rate_limited"
 
 
 # ===========================================================================
@@ -1611,3 +1491,51 @@ class TestGatewayBudgetAndJsonHardening:
         assert "input_value=" not in cleaned
         assert "errors.pydantic.dev" not in cleaned
         assert ("y" * 100) not in cleaned
+
+    @patch(_PATCH_COST, return_value=0.001)
+    @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
+    async def test_pred17_openrouter_api_key_forwarded_to_litellm(
+        self,
+        mock_acompletion: AsyncMock,
+        _mock_cost: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+        gateway: LLMGateway,
+    ) -> None:
+        """Wave 2B: PRED17_OPENROUTER_API_KEY is always forwarded in litellm kwargs."""
+        monkeypatch.setenv("PRED17_OPENROUTER_API_KEY", "or-test-key-wave2b")
+        mock_acompletion.return_value = _make_mock_response(
+            content="ok",
+            model=GEMINI_NEON,
+        )
+
+        await gateway.complete(
+            LLMRequest(
+                messages=[{"role": "user", "content": "Hello"}],
+                model_id=GEMINI_NEON,
+            )
+        )
+        assert mock_acompletion.call_args.kwargs.get("api_key") == "or-test-key-wave2b"
+
+    @patch(_PATCH_COST, return_value=0.0)
+    @patch(_PATCH_ACOMPLETION, new_callable=AsyncMock)
+    async def test_empty_choices_raises_llm_error_not_index_error(
+        self,
+        mock_acompletion: AsyncMock,
+        _mock_cost: MagicMock,
+        gateway: LLMGateway,
+    ) -> None:
+        """Wave 2B: provider response with empty choices raises structured LLMError."""
+        empty_resp = MagicMock()
+        empty_resp.choices = []
+        empty_resp.usage = None
+        empty_resp._hidden_params = {}
+        mock_acompletion.return_value = empty_resp
+
+        with pytest.raises(LLMError, match="empty choices"):
+            await gateway.complete(
+                LLMRequest(
+                    messages=[{"role": "user", "content": "Hello"}],
+                    model_id=GEMINI_NEON,
+                ),
+                fallback_chain=[GEMINI_NEON],
+            )

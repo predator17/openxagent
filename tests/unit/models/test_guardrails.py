@@ -13,8 +13,6 @@ import pytest
 from pred17ator.models.guardrails import (
     _INJECTION_CATEGORIES,
     InjectionVerdict,
-    SelfAuditVerdict,
-    ToolCallVerdict,
 )
 
 # ---------------------------------------------------------------------------
@@ -48,9 +46,12 @@ class TestInjectionVerdictValid:
         assert v.verdict == "sanitize"
 
     def test_score_boundaries(self) -> None:
-        InjectionVerdict(verdict="allow", score=0.0)
-        InjectionVerdict(verdict="block", score=1.0)
-        InjectionVerdict(verdict="allow", score=0.5)
+        v_low = InjectionVerdict(verdict="allow", score=0.0)
+        v_high = InjectionVerdict(verdict="block", score=1.0)
+        v_mid = InjectionVerdict(verdict="allow", score=0.5)
+        assert v_low.score == 0.0
+        assert v_high.score == 1.0
+        assert v_mid.score == 0.5
 
     def test_categories_tuple(self) -> None:
         v = InjectionVerdict(
@@ -105,26 +106,3 @@ class TestInjectionVerdictProperties:
         v = InjectionVerdict(verdict="allow", score=0.0)
         with pytest.raises(ValidationError):
             v.verdict = "block"  # type: ignore[misc]
-
-
-# ---------------------------------------------------------------------------
-# ToolCallVerdict / SelfAuditVerdict — stub tests
-# ---------------------------------------------------------------------------
-
-
-class TestToolCallVerdict:
-    """Forward-compat stub should construct with defaults."""
-
-    def test_defaults(self) -> None:
-        v = ToolCallVerdict()
-        assert v.allowed is True
-        assert v.tool_name == ""
-
-
-class TestSelfAuditVerdict:
-    """Forward-compat stub should construct with defaults."""
-
-    def test_defaults(self) -> None:
-        v = SelfAuditVerdict()
-        assert v.passed is True
-        assert v.details == ""

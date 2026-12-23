@@ -18,6 +18,7 @@ NEVER falls back to App-Only ``PRED17_X_BEARER_TOKEN`` for write operations.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from contextlib import suppress
 from dataclasses import dataclass
@@ -36,7 +37,7 @@ from urllib.parse import parse_qsl, quote, urlencode, urlparse
 import httpx
 import structlog
 
-from pred17ator.settings import Settings, get_settings
+from pred17ator.settings import Settings, get_settings, resolve_data_path
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -374,17 +375,23 @@ class XOAuth1CredentialRecord:
 class XTokenStore:
     """Durable SQLite store for active X OAuth 2.0 and OAuth 1.0a User-Context credentials."""
 
-    def __init__(self, db_path: Path | str = "x_tokens.sqlite") -> None:
+    def __init__(self, db_path: Path | str = "data/x_tokens.sqlite") -> None:
         """Initialise store pointing at *db_path* (lazily created on save)."""
         self._raw_path = str(db_path)
         self._is_memory = self._raw_path == ":memory:"
         self._path = Path(self._raw_path)
         self._mem_conn: sqlite3.Connection | None = None
+        self._refresh_lock = asyncio.Lock()
 
     @property
     def db_path(self) -> str:
         """Return the configured SQLite database path string."""
         return self._raw_path
+
+    @property
+    def refresh_lock(self) -> asyncio.Lock:
+        """Return the per-store ``asyncio.Lock`` serialising single-use OAuth 2.0 refreshes."""
+        return self._refresh_lock
 
     def _connect(self, *, create: bool) -> sqlite3.Connection | None:
         """Return an open SQLite connection, or ``None`` if absent and ``create=False``."""
@@ -402,6 +409,12 @@ class XTokenStore:
             return None
         if create:
             self._path.parent.mkdir(parents=True, exist_ok=True)
+            # Create the file atomically with 0600 permissions before SQLite writes secrets,
+            # eliminating the 0644 -> 0600 TOCTOU exposure window.
+            fd = os.open(str(self._path), os.O_CREAT | os.O_RDWR, _TOKEN_FILE_MODE)
+            os.close(fd)
+            with suppress(OSError):
+                self._path.chmod(_TOKEN_FILE_MODE)
         conn = sqlite3.connect(str(self._path))
         conn.execute("PRAGMA busy_timeout=5000;")
         if create:
@@ -1026,7 +1039,10 @@ def resolve_x_token_store_path(settings: Settings | None = None) -> Path:
     if env_path:
         return Path(env_path)
     cfg = settings if settings is not None else get_settings()
-    return Path(cfg.x_token_store_path.strip() or "x_tokens.sqlite")
+    return resolve_data_path(
+        cfg.x_token_store_path.strip() or "data/x_tokens.sqlite",
+        "x_tokens.sqlite",
+    )
 
 
 def has_x_write_credentials(token_store: XTokenStore | None = None) -> bool:
@@ -1050,45 +1066,65 @@ async def _resolve_stored_oauth2_auth(
     auto_refresh: bool,
     now: float | None,
 ) -> XWriteAuth | None:
-    """Load OAuth 2.0 auth from *token_store*, auto-refreshing within 120s of expiry."""
+    """Load OAuth 2.0 auth from *token_store*, auto-refreshing within 120s of expiry.
+
+    Serialises refresh attempts with ``token_store.refresh_lock`` using
+    double-checked locking so concurrent callers never race X's single-use
+    rotated refresh tokens. When a token is already expired and cannot be
+    refreshed (missing ``refresh_token`` or ``PRED17_X_OAUTH2_CLIENT_ID``),
+    fails fast with :class:`XOAuthRefreshError` instead of silently returning
+    a dead token.
+    """
     record = token_store.load()
     if record is None or not record.access_token.strip():
         return None
 
-    if auto_refresh and record.is_expiring_soon(now=now) and record.refresh_token.strip():
-        client_id, client_secret = get_oauth2_client_credentials()
-        if client_id:
-            try:
-                refreshed = await refresh_oauth2_tokens(
-                    refresh_token=record.refresh_token,
-                    client_id=client_id,
-                    client_secret=client_secret,
-                    http_client=http_client,
-                )
-            except Exception as exc:
-                if record.is_expired(now=now):
-                    msg = f"X OAuth 2.0 access token expired and refresh failed: {exc}"
-                    raise XOAuthRefreshError(msg) from exc
-                logger.warning("x_oauth2_preemptive_refresh_failed", error=str(exc))
-            else:
-                updated = XOAuth2TokenRecord(
-                    access_token=refreshed.access_token,
-                    refresh_token=refreshed.refresh_token or record.refresh_token,
-                    expires_at=refreshed.expires_at,
-                    scope=refreshed.scope or record.scope,
-                    user_id=record.user_id,
-                    username=record.username,
-                    name=record.name,
-                    updated_at=refreshed.updated_at,
-                )
-                token_store.save(updated)
-                return XWriteAuth(
-                    mode="oauth2",
-                    oauth2_access_token=updated.access_token,
-                    user_id=updated.user_id,
-                    username=updated.username,
-                    name=updated.name,
-                )
+    if auto_refresh and record.is_expiring_soon(now=now):
+        async with token_store.refresh_lock:
+            record = token_store.load()
+            if record is None or not record.access_token.strip():
+                return None
+            if record.is_expiring_soon(now=now):
+                client_id, client_secret = get_oauth2_client_credentials()
+                if record.refresh_token.strip() and client_id:
+                    try:
+                        refreshed = await refresh_oauth2_tokens(
+                            refresh_token=record.refresh_token,
+                            client_id=client_id,
+                            client_secret=client_secret,
+                            http_client=http_client,
+                        )
+                    except Exception as exc:
+                        if record.is_expired(now=now):
+                            msg = f"X OAuth 2.0 access token expired and refresh failed: {exc}"
+                            raise XOAuthRefreshError(msg) from exc
+                        logger.warning("x_oauth2_preemptive_refresh_failed", error=str(exc))
+                    else:
+                        updated = XOAuth2TokenRecord(
+                            access_token=refreshed.access_token,
+                            refresh_token=refreshed.refresh_token or record.refresh_token,
+                            expires_at=refreshed.expires_at,
+                            scope=refreshed.scope or record.scope,
+                            user_id=record.user_id,
+                            username=record.username,
+                            name=record.name,
+                            updated_at=refreshed.updated_at,
+                        )
+                        token_store.save(updated)
+                        return XWriteAuth(
+                            mode="oauth2",
+                            oauth2_access_token=updated.access_token,
+                            user_id=updated.user_id,
+                            username=updated.username,
+                            name=updated.name,
+                        )
+                elif record.is_expired(now=now):
+                    msg = (
+                        "X OAuth 2.0 access token is expired and cannot be refreshed "
+                        "(missing refresh_token or PRED17_X_OAUTH2_CLIENT_ID). "
+                        "Reconnect your X account."
+                    )
+                    raise XOAuthRefreshError(msg)
 
     return XWriteAuth(
         mode="oauth2",

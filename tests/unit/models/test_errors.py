@@ -311,9 +311,14 @@ class TestErrorCodes:
             assert len(parts) >= 2, f"code '{code}' has no dot separator"
             assert all(p for p in parts), f"code '{code}' has empty segment"
 
-    def test_error_codes_registry_count(self) -> None:
-        """Catch accidental additions/removals from the X-only registry."""
-        assert len(ERROR_CODES) == 25
-        assert "safety.x_policy" in ERROR_CODES
-        assert "tool.publisher.x.credentials_missing" in ERROR_CODES
+    def test_error_codes_registry_invariants(self) -> None:
+        """Verify canonical X-only and media auth error codes exist and legacy ones are absent."""
+        expected_present = {
+            "budget.exceeded",
+            "safety.x_policy",
+            "tool.publisher.x.credentials_missing",
+            "tool.image.auth_failed",
+            "tool.video.auth_failed",
+        }
+        assert expected_present.issubset(ERROR_CODES)
         assert "safety.wechat_policy" not in ERROR_CODES

@@ -44,6 +44,7 @@ from pred17ator.models.tools import ImageGenOutput, PublisherOutputEnvelope, Too
 from pred17ator.models.visual import VisualAsset
 from pred17ator.observability.cost import CostTracker
 from pred17ator.web.app import _resolve_static_asset, create_app
+from pred17ator.web.graph_wiring import default_env_status as _default_env_status
 from pred17ator.web.manager import (
     _MAX_ACTIVITY_LOG_ITEMS,
     _MAX_LIVE_THINKING_CHARS,
@@ -60,7 +61,6 @@ from pred17ator.web.manager import (
     _coerce_catalog_item,
     _coerce_catalog_response,
     _curated_fallback_catalog,
-    _default_env_status,
     _parse_critic,
     _parse_media_assets,
     _parse_publish_receipt,
@@ -858,6 +858,21 @@ class TestManagerPipelineAndWorkflowErrors:
 # ---------------------------------------------------------------------------
 
 
+def _isolate_default_data_env(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
+    """Point all Settings runtime storage env vars at *root* and disable dotenv."""
+    monkeypatch.setattr("pred17ator.web.app.load_dotenv", lambda **_kw: False)
+    for var, target in (
+        ("PRED17_DATA_DIR", root),
+        ("PRED17_CAMPAIGNS_DB_PATH", root / "campaigns.sqlite"),
+        ("PRED17_CHECKPOINTER__SQLITE_PATH", root / "checkpoints.sqlite"),
+        ("PRED17_COST_LEDGER_PATH", root / "cost_ledger.sqlite"),
+        ("PRED17_DRAFTS_DIR", root / "drafts"),
+        ("PRED17_CHROMA_PATH", root / "chroma"),
+        ("PRED17_X_TOKEN_STORE_PATH", root / "x_tokens.sqlite"),
+    ):
+        monkeypatch.setenv(var, str(target))
+
+
 class TestRoutesAndAppEdgeCases:
     """Cover ``_raise_http``, malformed HTTP Ranges, 0-byte media, WS cleanup, and SPA guards."""
 
@@ -883,6 +898,24 @@ class TestRoutesAndAppEdgeCases:
         assert _parse_byte_range("bytes=80-10", 100) is None
         assert _detect_mime_type(tmp_path / "blob.unknownext123") == "application/octet-stream"
 
+    def test_default_create_app_uses_isolated_settings_without_static_index(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Verify create_app(manager=None) initializes cleanly against isolated Settings paths."""
+        from pred17ator.settings import get_settings
+
+        static_dir = tmp_path / "static"
+        static_dir.mkdir()
+        _isolate_default_data_env(monkeypatch, tmp_path / "default_app_data")
+        get_settings.cache_clear()
+        try:
+            app_default = create_app(static_dir=static_dir)
+            assert app_default.state.campaign_manager is not None
+        finally:
+            get_settings.cache_clear()
+
     def test_routes_media_ws_and_static_traversal(self, tmp_path: Path) -> None:
         # Static asset helper traversal & symlink escape
         static_dir = tmp_path / "static"
@@ -895,10 +928,6 @@ class TestRoutesAndAppEdgeCases:
         assert _resolve_static_asset(static_dir, "../secret.txt") is None
         assert _resolve_static_asset(static_dir, ".env") is None
         assert _resolve_static_asset(static_dir, "escape.txt") is None
-
-        # Default create_app(manager=None) works cleanly without static index.html
-        app_default = create_app(static_dir=static_dir)
-        assert app_default.state.campaign_manager is not None
 
         manager = _make_manager(tmp_path)
         images_dir = manager.drafts_dir / "images"

@@ -349,13 +349,6 @@ class TestYamlLoading:
         assert pf.agent == "writer"
         assert pf.temperature == 0.7
 
-    def test_load_p30_guardrails(self, loader: PromptLoader) -> None:
-        """Loading P-30.guardrails.injection_check works."""
-        pf = loader.load("P-30.guardrails.injection_check")
-        assert pf.id == "P-30.guardrails.injection_check"
-        assert pf.agent == "guardrails"
-        assert pf.mode == "json"
-
     def test_load_nonexistent_raises(self, loader: PromptLoader) -> None:
         """Loading a non-existent prompt raises PromptValidationError."""
         with pytest.raises(PromptValidationError):
@@ -747,7 +740,8 @@ class TestSanitizationPipeline:
             "strip_control+length_cap",
         )
         assert "\u202e" not in result
-        assert "\u202e" not in result
+        assert "\u202c" not in result
+        assert result == "helloworld"
 
 
 # ===========================================================================
@@ -801,15 +795,6 @@ class TestOutputModelRegistry:
         pf = loader.load("P-21.safety.safety_eval")
         assert pf.output_schema == "SafetyOutput"
 
-    def test_p30_json_mode_has_binding(self, loader: PromptLoader) -> None:
-        """P-30 (mode: json) binds InjectionVerdict model."""
-        result = loader.render(
-            "P-30.guardrails.injection_check",
-            untrusted_text="Hello world",
-        )
-        assert result.bound_model is not None
-        assert result.bound_model.__name__ == "InjectionVerdict"
-
     def test_invalid_output_schema_raises(self, tmp_loader: PromptLoader) -> None:
         """PromptFile with invalid output_schema for json mode raises error."""
         root = tmp_loader._root
@@ -849,7 +834,7 @@ class TestOutputModelRegistry:
 
 
 class TestAllowedTools:
-    """Tests for allowed_tools whitelist enforcement."""
+    """Tests for allowed_tools declarations on prompt files."""
 
     def test_p01_has_tools(self, loader: PromptLoader) -> None:
         """P-01 declares allowed_tools."""
@@ -861,21 +846,6 @@ class TestAllowedTools:
         """P-03 has no allowed tools."""
         pf = loader.load("P-03.supervisor.route")
         assert pf.allowed_tools == []
-
-    def test_p30_no_tools(self, loader: PromptLoader) -> None:
-        """P-30 has no allowed tools."""
-        pf = loader.load("P-30.guardrails.injection_check")
-        assert pf.allowed_tools == []
-
-    def test_rendered_prompt_preserves_tools(self, loader: PromptLoader) -> None:
-        """RenderedPrompt carries the prompt's allowed_tools info."""
-        pf = loader.load("P-01.scout.signal_extract")
-        loader.render(
-            "P-01.scout.signal_extract",
-            query_keywords="AI",
-        )
-        # The PromptFile's allowed_tools should be accessible
-        assert "x_search" in pf.allowed_tools
 
 
 # ===========================================================================
@@ -907,17 +877,7 @@ class TestCacheBehavior:
 
 
 class TestPromptIdResolution:
-    """Tests for prompt ID to file path resolution."""
-
-    def test_p01_resolves_to_scout_dir(self, loader: PromptLoader) -> None:
-        """P-01.scout.signal_extract resolves to scout/signal_extract.yaml."""
-        pf = loader.load("P-01.scout.signal_extract")
-        assert pf.agent == "scout"
-
-    def test_p30_resolves_to_guardrails_dir(self, loader: PromptLoader) -> None:
-        """P-30 resolves to guardrails/ directory."""
-        pf = loader.load("P-30.guardrails.injection_check")
-        assert pf.agent == "guardrails"
+    """Tests for malformed prompt ID rejection."""
 
     def test_malformed_id_raises(self, loader: PromptLoader) -> None:
         """Malformed prompt IDs raise PromptValidationError."""
@@ -953,80 +913,8 @@ class TestValidateLockfile:
         missing = PromptLoader.validate_lockfile(lockfile, root)
         assert "P-99.missing.foo" in missing
 
-
-# ===========================================================================
-# 12. Acceptance criteria verification
-# ===========================================================================
-
-
-class TestAcceptanceCriteria:
-    """Direct verification of TASK-007 acceptance criteria."""
-
-    def test_ac1_loading_sample_yaml_works(self, loader: PromptLoader) -> None:
-        """AC1: Loading sample prompts/v1.0/scout/signal_extract.yaml works."""
-        pf = loader.load("P-01.scout.signal_extract")
-        assert pf.id == "P-01.scout.signal_extract"
-        assert pf.agent == "scout"
-        assert pf.mode == "json"
-
-    def test_ac2_output_format_mismatch_rejected(
-        self,
-        tmp_loader: PromptLoader,
-    ) -> None:
-        """AC2: Rejecting templates with output_format not matching model."""
-        root = tmp_loader._root
-        lockfile = tmp_loader._lockfile
-        _write_prompt(
-            root,
-            "test",
-            "mismatch",
-            {
-                "id": "P-TEST.test.mismatch",
-                "version": "1.0",
-                "title": "Mismatch Test",
-                "agent": "test",
-                "purpose": "test",
-                "prd_refs": [],
-                "feature_refs": [],
-                "pipeline_stage": "S-test",
-                "mode": "json",
-                "output_schema": "FakeModel",
-                "language": "en",
-                "model_route": "test",
-                "fallback_chain": [],
-                "variables": [],
-                "messages": [
-                    {"role": "system", "content": "test"},
-                ],
-            },
-        )
-        _write_lock(lockfile, {"P-TEST.test.mismatch": "1.0"})
-        with pytest.raises(PromptValidationError):
-            tmp_loader.render("P-TEST.test.mismatch")
-
-    def test_ac3_sanitisation_strips_control_and_pii(self) -> None:
-        """AC3: Sanitisation strips control chars and applies pii_redact markers."""
-        result = sanitise_pipeline(
-            "email: test@x.com\x00done",
-            "strip_control+pii_redact+length_cap",
-        )
-        assert "\x00" not in result
-        assert "test@x.com" not in result
-        assert "[REDACTED-PII]" in result
-
-    def test_ac4_allowed_tools_enforced(self, loader: PromptLoader) -> None:
-        """AC4: allowed_tools whitelist is enforced at render time."""
-        pf = loader.load("P-01.scout.signal_extract")
-        assert "x_search" in pf.allowed_tools
-        # Rendering succeeds with declared tools
-        result = loader.render(
-            "P-01.scout.signal_extract",
-            query_keywords="AI",
-        )
-        assert isinstance(result, RenderedPrompt)
-
-    def test_ac5_at_least_5_real_fixtures(self, loader: PromptLoader) -> None:
-        """AC5: At least 5 real YAML fixtures load successfully."""
+    def test_active_production_prompts_all_load(self, loader: PromptLoader) -> None:
+        """All core active production prompt fixtures load and validate cleanly."""
         ids = [
             "P-01.scout.signal_extract",
             "P-03.supervisor.route",
@@ -1035,7 +923,6 @@ class TestAcceptanceCriteria:
             "P-13.visual_artist.image_prompt",
             "P-21.safety.safety_eval",
             "P-24.publisher.x_format",
-            "P-30.guardrails.injection_check",
         ]
         for pid in ids:
             pf = loader.load(pid)
@@ -1202,9 +1089,10 @@ class TestAllowedToolsEnforcement:
     def test_empty_allowed_tools_skips_check(self, loader: PromptLoader) -> None:
         """Prompts with empty allowed_tools skip the whitelist check."""
         result = loader.render(
-            "P-30.guardrails.injection_check",
+            "P-03.supervisor.route",
             tools=["any_tool"],
-            untrusted_text="test",
+            current_node="scout",
+            iteration_count='{"editor_critic": 0}',
         )
         assert isinstance(result, RenderedPrompt)
 

@@ -76,17 +76,6 @@ _WEIGHTS: dict[str, float] = {
     "visual_synergy": 0.05,
 }
 
-# Dimension targets for rubric_failures computation
-_TARGETS: dict[str, float] = {
-    "engagement_potential": 85.0,
-    "clarity_readability": 75.0,
-    "emotional_resonance": 70.0,
-    "trend_mood_alignment": 78.0,
-    "factual_accuracy": 100.0,
-    "platform_optimization": 100.0,
-    "visual_synergy": 85.0,
-}
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -316,19 +305,6 @@ def _mock_gateway_empty() -> AsyncMock:
     return gw
 
 
-def _mock_gateway_text(text: str) -> AsyncMock:
-    """Create a mock LLMGateway returning plain text (for P-15)."""
-    gw = AsyncMock()
-    gw.complete.return_value = MagicMock(
-        content=text,
-        model_used="x-ai/grok-4.3",
-        cost=CostBreakdown(llm_usd=0.05, total_usd=0.05),
-        finish_reason="stop",
-        fallback_chain_used=[],
-    )
-    return gw
-
-
 def _mock_loader() -> MagicMock:
     """Create a mock PromptLoader returning rendered messages."""
     loader = MagicMock()
@@ -420,16 +396,16 @@ class TestCriticStateExtraction:
     async def test_extracts_previous_critic_from_history(
         self,
     ) -> None:
-        """Critic reads last CriticOutput from critic_history."""
+        """Critic reads last CriticOutput from critic_history and computes delta."""
         prev = _critic_output(overall_score=70.0)
         new_output = _critic_output(overall_score=80.0)
         gw = _mock_gateway_critic(output=new_output)
         critic = _critic(gateway=gw)
         state = _state(critic_history=[prev])
         result = await critic(state)
-        # The delta_vs_previous should be computed
         co = result["critic_history"][-1]
         assert isinstance(co, CriticOutput)
+        assert co.delta_vs_previous == pytest.approx(10.0)
 
     @pytest.mark.asyncio
     async def test_extracts_research_brief_from_state(
@@ -533,7 +509,7 @@ class TestCriticP14RubricEval:
     async def test_weighted_average_matches_rubric_math(
         self,
     ) -> None:
-        """P-14: weighted_average == sum(weight * score)."""
+        """P-14: Critic recomputes weighted_average from frozen weights even if LLM errs."""
         rubric = _make_full_rubric(
             engagement=92.0,
             clarity=78.0,
@@ -543,57 +519,84 @@ class TestCriticP14RubricEval:
             platform=95.0,
             visual=88.0,
         )
-        expected_wa = _compute_weighted_average(rubric)
-        output = _critic_output(
+        expected_wa = round(_compute_weighted_average(rubric), 2)
+        raw_payload = _critic_output(
             overall_score=90.0,
             weighted_average=expected_wa,
             rubric=rubric,
+        ).model_dump()
+        # Deliberately corrupt weighted_average and weights in raw LLM payload
+        raw_payload["weighted_average"] = 12.34
+        for entry in raw_payload["rubric"]:
+            entry["weight"] = 0.99
+        gw = AsyncMock()
+        gw.complete.return_value = MagicMock(
+            content=raw_payload,
+            model_used="google/gemini-4-neon",
+            cost=CostBreakdown(llm_usd=0.02, total_usd=0.02),
+            finish_reason="stop",
+            fallback_chain_used=[],
         )
-        gw = _mock_gateway_critic(output=output)
         critic = _critic(gateway=gw)
-        state = _state()
-        result = await critic(state)
+        result = await critic(_state())
         co = result["critic_history"][-1]
-        assert abs(co.weighted_average - expected_wa) < 0.01
-
-    @pytest.mark.asyncio
-    async def test_overall_score_in_bounds(
-        self,
-    ) -> None:
-        """P-14: overall_score is in [0, 100]."""
-        rubric = _make_full_rubric()
-        wa = _compute_weighted_average(rubric)
-        output = _critic_output(
-            overall_score=80.0,
-            weighted_average=wa,
-            rubric=rubric,
-        )
-        gw = _mock_gateway_critic(output=output)
-        critic = _critic(gateway=gw)
-        state = _state()
-        result = await critic(state)
-        co = result["critic_history"][-1]
-        assert 0.0 <= co.overall_score <= 100.0
-
-    @pytest.mark.asyncio
-    async def test_frozen_weights_in_output(
-        self,
-    ) -> None:
-        """P-14: rubric entries have correct frozen weights."""
-        rubric = _make_full_rubric()
-        wa = _compute_weighted_average(rubric)
-        output = _critic_output(
-            overall_score=80.0,
-            weighted_average=wa,
-            rubric=rubric,
-        )
-        gw = _mock_gateway_critic(output=output)
-        critic = _critic(gateway=gw)
-        state = _state()
-        result = await critic(state)
-        co = result["critic_history"][-1]
+        assert co.weighted_average == pytest.approx(expected_wa, abs=0.01)
         for entry in co.rubric:
-            assert abs(entry.weight - _WEIGHTS[entry.dimension]) < 1e-6
+            assert entry.weight == pytest.approx(_WEIGHTS[entry.dimension], abs=1e-6)
+
+    @pytest.mark.asyncio
+    async def test_overall_score_clamped_to_bounds(
+        self,
+    ) -> None:
+        """P-14: out-of-range overall_score from LLM is clamped into [0, 100]."""
+        raw_payload = _critic_output(overall_score=80.0).model_dump()
+        raw_payload["overall_score"] = 142.5
+        gw = AsyncMock()
+        gw.complete.return_value = MagicMock(
+            content=raw_payload,
+            model_used="google/gemini-4-neon",
+            cost=CostBreakdown(llm_usd=0.02, total_usd=0.02),
+            finish_reason="stop",
+            fallback_chain_used=[],
+        )
+        critic = _critic(gateway=gw)
+        result = await critic(_state())
+        co = result["critic_history"][-1]
+        assert co.overall_score == 100.0
+
+    @pytest.mark.asyncio
+    async def test_p15_delta_explain_populates_delta_summary(
+        self,
+    ) -> None:
+        """P-15 runs when previous_critic exists and populates delta_summary."""
+        prev = _critic_output(overall_score=72.0)
+        new_output = _critic_output(overall_score=88.0, quality_band="green")
+        gw = AsyncMock()
+        p14_resp = MagicMock(
+            content=new_output.model_dump(),
+            model_used="google/gemini-4-neon",
+            cost=CostBreakdown(llm_usd=0.02, total_usd=0.02),
+            finish_reason="stop",
+            fallback_chain_used=[],
+        )
+        p15_resp = MagicMock(
+            content="Score improved +16.0 due to sharper hook and citations.",
+            model_used="google/gemini-4-neon",
+            cost=CostBreakdown(llm_usd=0.01, total_usd=0.01),
+            finish_reason="stop",
+            fallback_chain_used=[],
+        )
+        gw.complete.side_effect = [p14_resp, p15_resp]
+        loader = _mock_loader()
+        critic = _critic(gateway=gw, prompt_loader=loader)
+
+        result = await critic(_state(critic_history=[prev]))
+        co = result["critic_history"][-1]
+        assert gw.complete.call_count == 2
+        prompt_ids = [call.args[0] for call in loader.render.call_args_list]
+        assert prompt_ids == ["P-14.critic.rubric_eval", "P-15.critic.delta_explain"]
+        assert co.delta_vs_previous == pytest.approx(16.0)
+        assert co.delta_summary == "Score improved +16.0 due to sharper hook and citations."
 
     @pytest.mark.asyncio
     async def test_evidence_citations_populated(
@@ -1131,30 +1134,31 @@ class TestCriticEC04a:
     async def test_invalid_json_returns_error_result(
         self,
     ) -> None:
-        """Invalid JSON response returns error result (no crash)."""
+        """Invalid JSON response returns empty critic_history and messages."""
         gw = _mock_gateway_invalid_json()
         critic = _critic(gateway=gw)
         state = _state()
         result = await critic(state)
-        # Should not crash; returns empty critic_history
-        assert isinstance(result["critic_history"], list)
+        assert result["critic_history"] == []
+        assert result["messages"] == []
 
     @pytest.mark.asyncio
     async def test_empty_response_returns_error_result(
         self,
     ) -> None:
-        """Empty response returns error result."""
+        """Empty response returns empty critic_history and messages."""
         gw = _mock_gateway_empty()
         critic = _critic(gateway=gw)
         state = _state()
         result = await critic(state)
-        assert isinstance(result["critic_history"], list)
+        assert result["critic_history"] == []
+        assert result["messages"] == []
 
     @pytest.mark.asyncio
     async def test_valid_after_failure_succeeds(
         self,
     ) -> None:
-        """Valid JSON after initial failure produces valid CriticOutput."""
+        """After an initial invalid JSON failure, a subsequent valid call succeeds."""
         rubric = _make_full_rubric()
         wa = _compute_weighted_average(rubric)
         output = _critic_output(
@@ -1162,11 +1166,32 @@ class TestCriticEC04a:
             weighted_average=wa,
             rubric=rubric,
         )
-        gw = _mock_gateway_critic_json(output=output)
+        gw = AsyncMock()
+        bad_resp = MagicMock(
+            content="not valid json {{",
+            model_used="google/gemini-4-neon",
+            cost=CostBreakdown(llm_usd=0.01, total_usd=0.01),
+            finish_reason="stop",
+            fallback_chain_used=[],
+        )
+        good_resp = MagicMock(
+            content=output.model_dump_json(),
+            model_used="google/gemini-4-neon",
+            cost=CostBreakdown(llm_usd=0.02, total_usd=0.02),
+            finish_reason="stop",
+            fallback_chain_used=[],
+        )
+        gw.complete.side_effect = [bad_resp, good_resp]
         critic = _critic(gateway=gw)
         state = _state()
-        result = await critic(state)
-        co = result["critic_history"][-1]
+
+        first = await critic(state)
+        assert first["critic_history"] == []
+        assert first["messages"] == []
+
+        second = await critic(state)
+        assert len(second["critic_history"]) == 1
+        co = second["critic_history"][0]
         assert isinstance(co, CriticOutput)
         assert len(co.rubric) == 7
 
@@ -1177,21 +1202,14 @@ class TestCriticEC04a:
 
 
 class TestCriticConfig:
-    """Verify config loading."""
+    """Verify frozen rubric weights and ModelsConfig loading."""
 
-    def test_rubric_config_loads_from_yaml(self) -> None:
-        """Rubric config YAML loads and matches frozen weights."""
-        from pathlib import Path
+    def test_frozen_rubric_weights_match_model_contract(self) -> None:
+        """Frozen rubric weights in models.critic match all 7 dimensions and sum to 1.0."""
+        from pred17ator.models.critic import _FROZEN_WEIGHTS as MODEL_WEIGHTS
 
-        import yaml
-
-        project_root = Path(__file__).resolve().parents[3]
-        config_path = project_root / "config" / "critic-rubric-v1.0.yaml"
-        with config_path.open("r") as f:
-            data = yaml.safe_load(f)
-        dims = data["dimensions"]
-        loaded_weights = {d["name"]: d["weight"] for d in dims}
-        assert loaded_weights == _WEIGHTS
+        assert MODEL_WEIGHTS == _WEIGHTS
+        assert sum(MODEL_WEIGHTS.values()) == pytest.approx(1.0)
 
     @pytest.mark.asyncio
     async def test_model_config_from_models_yaml(
@@ -1247,48 +1265,25 @@ class TestCriticEdgeCases:
         assert isinstance(co, CriticOutput)
 
     @pytest.mark.asyncio
-    async def test_visual_assets_none_neutral_visual_synergy(
+    async def test_visual_assets_none_omitted_from_p14_prompt_and_present_when_supplied(
         self,
     ) -> None:
-        """visual_assets None in Phase 1: visual_synergy scored neutral."""
-        rubric = _make_full_rubric(visual=100.0)
-        wa = _compute_weighted_average(rubric)
-        output = _critic_output(
-            overall_score=85.0,
-            weighted_average=wa,
-            rubric=rubric,
-        )
-        gw = _mock_gateway_critic(output=output)
-        critic = _critic(gateway=gw)
-        state = _state(visual_assets=None)
-        result = await critic(state)
-        co = result["critic_history"][-1]
-        visual_dim = next(r for r in co.rubric if r.dimension == "visual_synergy")
-        assert visual_dim.score == 100.0
+        """When visual_assets is None, P-14 omits visual_assets; when supplied, serializes it."""
+        gw = _mock_gateway_critic()
+        loader = _mock_loader()
+        critic = _critic(gateway=gw, prompt_loader=loader)
 
-    @pytest.mark.asyncio
-    async def test_empty_critic_history_delta_none(
-        self,
-    ) -> None:
-        """Empty critic_history: delta_vs_previous is None."""
-        rubric = _make_full_rubric()
-        wa = _compute_weighted_average(rubric)
-        output = _critic_output(
-            overall_score=80.0,
-            weighted_average=wa,
-            rubric=rubric,
-            delta_vs_previous=None,
-        )
-        gw = _mock_gateway_critic(output=output)
-        critic = _critic(gateway=gw)
-        state = _state(critic_history=[])
-        result = await critic(state)
-        co = result["critic_history"][-1]
-        assert co.delta_vs_previous is None
+        await critic(_state(visual_assets=None))
+        assert "visual_assets" not in loader.render.call_args.kwargs
+
+        loader.reset_mock()
+        await critic(_state(visual_assets={"assets": [{"kind": "image"}]}))
+        assert "visual_assets" in loader.render.call_args.kwargs
+        assert '"kind": "image"' in loader.render.call_args.kwargs["visual_assets"]
 
 
 # ---------------------------------------------------------------------------
-# TestCriticAsyncConfig (3 tests)
+# TestCriticAsyncConfig (2 tests)
 # ---------------------------------------------------------------------------
 
 
@@ -1303,11 +1298,19 @@ class TestCriticAsyncConfig:
     async def test_default_config_matches_models_yaml(
         self,
     ) -> None:
-        """Default agent config matches config/models.yaml critic."""
+        """Default agent config matches config/models.yaml critic entry."""
         import pred17ator.agents.critic as mod
+        from pred17ator.config import get_config
+        from pred17ator.config.models import ModelsConfig
 
+        models_cfg = get_config("models")
+        assert isinstance(models_cfg, ModelsConfig)
+        yaml_cfg = models_cfg.agents["critic"]
         cfg = mod._DEFAULT_AGENT_CONFIG
-        assert cfg.model == "google/gemini-4-neon"
+        assert cfg.model == yaml_cfg.model
+        assert cfg.temperature == yaml_cfg.temperature
+        assert cfg.max_tokens == yaml_cfg.max_tokens
+        assert cfg.timeout_seconds == yaml_cfg.timeout_seconds
         assert cfg.temperature == 0.2
         assert cfg.max_tokens == 4096
         assert cfg.timeout_seconds == 60

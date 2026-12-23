@@ -129,3 +129,23 @@ class TestPerformanceAnalystHonestyC12:
         assert isinstance(report, AnalyticsReport)
         assert report.metrics == []
         assert report.delta_vs_baseline == {}
+
+    @pytest.mark.asyncio
+    async def test_analyst_triggers_memory_writeback_when_receipts_and_store_present(self) -> None:
+        """Verify PerformanceAnalyst invokes closed-loop memory writeback on live receipts."""
+        memory_store = MagicMock()
+        analyst = PerformanceAnalyst(
+            gateway=MagicMock(),
+            prompt_loader=MagicMock(),
+            memory_store=memory_store,
+            adapters={"x": _LiveXAdapter(_metrics(impressions=2000, likes=120))},
+        )
+        out = await analyst(_state(published=True, include_receipt=True))
+        report = out["analytics_report"]
+        assert report is not None
+        assert len(report.metrics) == 1
+        assert report.metrics[0].impressions == 2000
+        assert memory_store.upsert.call_count == 1
+        upsert_arg = memory_store.upsert.call_args.args[0]
+        assert upsert_arg.field == "performance_metrics"
+        assert upsert_arg.pii_redacted is True

@@ -28,7 +28,11 @@ from pred17ator.models.user import (
     UserFeedback,
 )
 from pred17ator.settings import get_settings
-from pred17ator.tools.notifications import NotificationPayload, verify_hmac_token
+from pred17ator.tools.notifications import (
+    NotificationPayload,
+    generate_hmac_token,
+    verify_hmac_token,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -97,6 +101,7 @@ def _build_payload(
     ic = state.get("iteration_count", {})
     base_url = _get_base_url().rstrip("/")
     thread_id = _resolve_thread_id(state)
+    hmac_token = generate_hmac_token(idempotency_key)
     return NotificationPayload(
         thread_id=thread_id,
         draft_summary=draft_text[:200],
@@ -106,8 +111,12 @@ def _build_payload(
         platform="x",
         iteration_count=str(ic) if ic else "{}",
         escalation_tier=0,
-        approve_url=f"{base_url}/api/campaigns/{thread_id}/approve?key={idempotency_key}",
-        reject_url=f"{base_url}/api/campaigns/{thread_id}/reject?key={idempotency_key}",
+        approve_url=(
+            f"{base_url}/api/campaigns/{thread_id}/approve?key={idempotency_key}&token={hmac_token}"
+        ),
+        reject_url=(
+            f"{base_url}/api/campaigns/{thread_id}/reject?key={idempotency_key}&token={hmac_token}"
+        ),
         feedback_url=f"{base_url}/?campaign={thread_id}",
         draft_hash=draft_hash,
     )

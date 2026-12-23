@@ -1,38 +1,59 @@
 """Integration tests for X Publisher flow (TASK-024 — 100% X-only).
 
-Validates end-to-end Publisher flow through merge_state and state updates:
-    - TestPublisherFlow: full flow human approve -> X publish
-    - TestPublisherReplay: idempotency on replay
-    - TestPublisherNoAutoPublish: no auto-publish on timeout (BR-01)
+Validates end-to-end ``Publisher`` -> real ``XPublisher`` -> real durable
+``SideEffectLedger`` -> ``SafetyOutput`` & human approval gates through
+``merge_state``:
+    - TestPublisherFlow: human approve + safety pass -> real XPublisher -> receipt
+    - TestPublisherReplay: durable SideEffectLedger guarantees only 1 real X post
+      across replay and process restart
+    - TestPublisherGates: safety gate & human gate fail closed with zero X calls
 """
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
 import pytest
 
 from pred17ator.agents.publisher import Publisher
 from pred17ator.graph.state import DEFAULT_ITERATION_COUNT, GraphState, merge_state
-from pred17ator.models.base import CostBreakdown, TraceMetadata
-from pred17ator.models.errors import ErrorEnvelope, HumanGateBypassError
-from pred17ator.models.publisher import PublisherOutput, PublishReceipt
-from pred17ator.models.safety import SafetyOutput
-from pred17ator.models.tools import (
-    PublisherOutputEnvelope,
-    ToolEnvelope,
-)
+from pred17ator.models.base import TraceMetadata
+from pred17ator.models.errors import HumanGateBypassError
+from pred17ator.models.publisher import PublisherOutput
+from pred17ator.models.safety import SafetyFlag, SafetyOutput
 from pred17ator.models.writer import WriterOutput, XThreadAdaptation
+from pred17ator.tools.idempotency import get_ledger, reset_ledger
+from pred17ator.tools.publishing.x import XPublisher
 
-_DT = datetime(2026, 5, 18, 12, 0, tzinfo=UTC)
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from pathlib import Path
+
 _TRACE = TraceMetadata.unset()
+
+
+@pytest.fixture(autouse=True)
+def _isolated_side_effect_ledger(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[Path]:
+    """Bind SideEffectLedger to an isolated per-test temp path and reset cleanly."""
+    cp_path = tmp_path / "checkpoints.sqlite"
+    monkeypatch.setenv("PRED17_CHECKPOINTER__SQLITE_PATH", str(cp_path))
+    reset_ledger(in_memory=False)
+    try:
+        yield cp_path
+    finally:
+        reset_ledger(in_memory=True)
 
 
 def _x_thread(**kw: Any) -> XThreadAdaptation:
     defaults: dict[str, Any] = {
-        "thread_posts": ["Integration test post"],
+        "thread_posts": [
+            "1/ Deterministic state machines make multi-agent X publishing reliable.",
+            "2/ Every live post is guarded by SafetyAgent, human approval, and SideEffectLedger.",
+        ],
     }
     defaults.update(kw)
     return XThreadAdaptation(**defaults)
@@ -62,63 +83,10 @@ def _safety(**kw: Any) -> SafetyOutput:
     return SafetyOutput(**defaults)
 
 
-def _receipt(**kw: Any) -> PublishReceipt:
-    defaults: dict[str, Any] = {
-        "platform": "x",
-        "external_id": "190001234",
-        "url": "https://x.com/i/web/status/190001234",
-        "status": "published",
-        "cost_usd": 0.0,
-        "latency_ms": 200,
-        "idempotency_key": "int-thread:publisher.x:1",
-        "trace": _TRACE,
-    }
-    defaults.update(kw)
-    return PublishReceipt(**defaults)
-
-
-def _ok_envelope(
-    receipt: PublishReceipt | None = None,
-) -> ToolEnvelope[PublisherOutputEnvelope]:
-    r = receipt or _receipt()
-    output = PublisherOutputEnvelope(receipt=r)
-    return ToolEnvelope[PublisherOutputEnvelope](
-        ok=True,
-        value=output,
-        error=None,
-        attempts=1,
-        cost=CostBreakdown(llm_usd=0.0, total_usd=0.0),
-        latency_ms=200,
-        idempotency_key=r.idempotency_key,
-        tool_name="publisher.x",
-        tool_version="1.0",
-    )
-
-
-def _err_envelope() -> ToolEnvelope[PublisherOutputEnvelope]:
-    err = ErrorEnvelope(
-        code="tool.publisher.x.rate_limited",
-        message="429 Too Many Requests",
-        severity="medium",
-        retryable=True,
-        occurred_at=datetime.now(UTC),
-    )
-    return ToolEnvelope[PublisherOutputEnvelope](
-        ok=False,
-        value=None,
-        error=err,
-        attempts=2,
-        cost=CostBreakdown(llm_usd=0.0, total_usd=0.0),
-        latency_ms=5000,
-        idempotency_key="int-thread:publisher.x:1",
-        tool_name="publisher.x",
-        tool_version="1.0",
-    )
-
-
 def _base_state(**overrides: Any) -> GraphState:
     state: GraphState = {
         "messages": [],
+        "thread_id": "int-pub-thread",
         "user_demand": "Integration test demand",
         "topic_proposal": None,
         "research_brief": None,
@@ -126,6 +94,7 @@ def _base_state(**overrides: Any) -> GraphState:
         "visual_assets": None,
         "safety_report": _safety(),
         "human_approved": True,
+        "dry_run": False,
         "published": None,
         "critic_history": [],
         "feedback_history": [],
@@ -137,29 +106,35 @@ def _base_state(**overrides: Any) -> GraphState:
     return state
 
 
-def _make_adapter(
-    envelope: ToolEnvelope[PublisherOutputEnvelope] | None = None,
-) -> AsyncMock:
-    mock = AsyncMock()
-    mock.return_value = envelope or _ok_envelope()
-    mock.name = "publisher.x"
-    mock.version = "1.0"
-    mock.is_idempotent = True
-    return mock
+def _counting_post_fn() -> AsyncMock:
+    """Stub X transport boundary returning a real X tweet payload."""
+    return AsyncMock(
+        return_value={
+            "tweet_id": "190001234567890",
+            "url": "https://x.com/i/web/status/190001234567890",
+            "tweet_urls": [
+                "https://x.com/i/web/status/190001234567890",
+                "https://x.com/i/web/status/190001234567891",
+            ],
+            "latency_ms": 42,
+        }
+    )
 
 
 class TestPublisherFlow:
-    """Full flow: human approve -> X Publisher -> receipt emitted."""
+    """Full flow: human approve + safety pass -> real XPublisher -> receipt emitted."""
 
     @pytest.mark.asyncio
     async def test_full_flow_human_approve_then_publish(self) -> None:
-        adapter = _make_adapter()
-        publisher = Publisher(x_adapter=adapter)
+        post_fn = _counting_post_fn()
+        x_adapter = XPublisher(post_fn=post_fn)
+        publisher = Publisher(x_adapter=x_adapter, require_safety=True)
         initial = _base_state()
 
         partial = await publisher(initial)
         merged = merge_state(initial, partial, caller="publisher")
         assert merged["published"] is True
+        assert post_fn.await_count == 1
 
         messages = merged["messages"]
         assert len(messages) >= 1
@@ -168,49 +143,101 @@ class TestPublisherFlow:
         output = PublisherOutput.model_validate_json(content)
         assert output.all_succeeded is True
         assert len(output.receipts) == 1
-        assert output.receipts[0].platform == "x"
-        assert output.receipts[0].status == "published"
+        receipt = output.receipts[0]
+        assert receipt.platform == "x"
+        assert receipt.status == "published"
+        assert receipt.external_id == "190001234567890"
+        assert receipt.url == "https://x.com/i/web/status/190001234567890"
 
-    @pytest.mark.asyncio
-    async def test_full_flow_published_true_activates_p3(self) -> None:
-        adapter = _make_adapter()
-        publisher = Publisher(x_adapter=adapter)
-        initial = _base_state()
-
-        partial = await publisher(initial)
-        merged = merge_state(initial, partial, caller="publisher")
-        assert merged["published"] is True
+        ledger = get_ledger()
+        assert ledger.has(receipt.idempotency_key)
+        assert ledger.persist_path is not None and ledger.persist_path.is_file()
 
 
 class TestPublisherReplay:
-    """Idempotency on replay — no duplicate X posts."""
+    """Real XPublisher + durable SideEffectLedger guarantees zero duplicate X posts."""
 
     @pytest.mark.asyncio
     async def test_full_flow_replay_no_duplicate(self) -> None:
-        adapter = _make_adapter()
-        publisher = Publisher(x_adapter=adapter)
-        initial = _base_state()
+        post_fn = _counting_post_fn()
+        x_adapter = XPublisher(post_fn=post_fn)
+        publisher = Publisher(x_adapter=x_adapter, require_safety=True)
+        initial = _base_state(thread_id="int-replay-thread")
 
+        # First execution posts once and persists the idempotency entry to disk.
         partial1 = await publisher(initial)
         merged1 = merge_state(initial, partial1, caller="publisher")
+        assert merged1["published"] is True
+        assert post_fn.await_count == 1
 
+        out1 = PublisherOutput.model_validate_json(str(merged1["messages"][-1].content))
+        idem_key = out1.receipts[0].idempotency_key
+        assert get_ledger().has(idem_key)
+
+        # Same-process replay hits in-memory SideEffectLedger — zero second post!
         partial2 = await publisher(merged1)
         merged2 = merge_state(merged1, partial2, caller="publisher")
-
         assert merged2["published"] is True
-        assert adapter.call_count == 2
+        assert post_fn.await_count == 1
+
+        # Simulate process restart: drop in-memory singleton so get_ledger() reloads from disk.
+        reset_ledger(in_memory=False)
+        publisher_after_restart = Publisher(
+            x_adapter=XPublisher(post_fn=post_fn),
+            require_safety=True,
+        )
+        partial3 = await publisher_after_restart(merged2)
+        merged3 = merge_state(merged2, partial3, caller="publisher")
+        assert merged3["published"] is True
+        assert post_fn.await_count == 1
+
+        out3 = PublisherOutput.model_validate_json(str(merged3["messages"][-1].content))
+        assert out3.all_succeeded is True
+        assert out3.receipts[0].external_id == "190001234567890"
+        assert out3.receipts[0].url == "https://x.com/i/web/status/190001234567890"
 
 
-class TestPublisherNoAutoPublish:
-    """No auto-publish on timeout (BR-01)."""
+class TestPublisherGates:
+    """Safety and human-approval gates fail closed before touching XPublisher."""
+
+    @pytest.mark.asyncio
+    async def test_safety_gate_blocks_missing_or_failed_safety(self) -> None:
+        post_fn = _counting_post_fn()
+        publisher = Publisher(x_adapter=XPublisher(post_fn=post_fn), require_safety=True)
+
+        # Missing safety report -> blocked
+        missing_partial = await publisher(_base_state(safety_report=None))
+        assert missing_partial["published"] is None
+        assert post_fn.await_count == 0
+
+        # Failed / blocked safety report -> PublishRequest invariant blocks publish
+        failed_safety = _safety(
+            passed=False,
+            risk_score=0.92,
+            recommended_action="block",
+            flags=[
+                SafetyFlag(
+                    category="x_policy",
+                    severity="high",
+                    description="Coordinated spam policy violation detected.",
+                    source_text_snippet="spam",
+                    confidence=0.99,
+                )
+            ],
+        )
+        blocked_partial = await publisher(_base_state(safety_report=failed_safety))
+        assert blocked_partial["published"] is None
+        assert post_fn.await_count == 0
+        assert get_ledger().size == 0
 
     @pytest.mark.asyncio
     async def test_full_flow_no_auto_publish_on_timeout(self) -> None:
-        adapter = _make_adapter()
-        publisher = Publisher(x_adapter=adapter)
+        post_fn = _counting_post_fn()
+        publisher = Publisher(x_adapter=XPublisher(post_fn=post_fn), require_safety=True)
         initial = _base_state(human_approved=None)
 
         with pytest.raises(HumanGateBypassError):
             await publisher(initial)
 
-        adapter.assert_not_called()
+        post_fn.assert_not_awaited()
+        assert get_ledger().size == 0

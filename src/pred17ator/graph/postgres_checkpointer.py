@@ -34,7 +34,7 @@ def create_prod_checkpointer(
 
     from pred17ator.graph.checkpointer import create_sqlite_checkpointer
 
-    db_path = os.environ.get("PRED17_CHECKPOINTER__SQLITE_PATH", "checkpoints.sqlite")
+    db_path = os.environ.get("PRED17_CHECKPOINTER__SQLITE_PATH", "data/checkpoints.sqlite")
     return create_sqlite_checkpointer(db_path)
 
 
@@ -55,7 +55,7 @@ async def create_async_prod_checkpointer(
 
     from pred17ator.graph.checkpointer import create_async_sqlite_checkpointer
 
-    db_path = os.environ.get("PRED17_CHECKPOINTER__SQLITE_PATH", "checkpoints.sqlite")
+    db_path = os.environ.get("PRED17_CHECKPOINTER__SQLITE_PATH", "data/checkpoints.sqlite")
     return await create_async_sqlite_checkpointer(db_path)
 
 

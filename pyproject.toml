@@ -45,12 +45,10 @@ dev = [
 ]
 eval     = ["scikit-learn>=1.5", "scipy>=1.14", "pandas>=2.2"]
 obs      = ["langfuse>=2.0", "opentelemetry-sdk>=1.27", "prometheus-client>=0.21"]
-publish  = ["tweepy>=4.14"]
-docs     = ["mkdocs-material>=9.5", "mkdocs-mermaid2-plugin>=1.2"]
 
 [project.scripts]
 pred17ator        = "pred17ator.cli:app"
-pred17ator-replay = "pred17ator.scripts.replay_run:main"
+pred17ator-replay = "pred17ator.cli:replay_main"
 
 [build-system]
 requires      = ["hatchling>=1.25"]
@@ -171,7 +169,7 @@ module = ["pred17ator.graph.cycle_graph"]
 warn_unused_ignores = false
 
 [[tool.mypy.overrides]]
-module = ["chromadb.*", "tweepy.*"]
+module = ["chromadb.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
@@ -198,7 +196,6 @@ ignore_missing_imports = true
 minversion           = "8.0"
 addopts              = "-ra --strict-markers --strict-config -p no:cacheprovider -p no:anyio"
 testpaths            = ["tests"]
-pythonpath           = ["."]  # make repo-root `eval/` package importable (Doc #13 §6.2)
 asyncio_mode         = "auto"
 asyncio_default_fixture_loop_scope = "function"
 xfail_strict         = true
@@ -289,8 +286,6 @@ ignored_imports = [
   "pred17ator.observability.cost -> pred17ator.observability.langfuse_exporter",
   # TASK-025: Supervisor uses CostTracker (agents -> observability for cost enforcement)
   "pred17ator.agents.supervisor -> pred17ator.observability.cost",
-  # TASK-025: llm/budget.py is a re-export shim to observability.cost
-  "pred17ator.llm.budget -> pred17ator.observability.cost",
 ]
 
 [[tool.importlinter.contracts]]

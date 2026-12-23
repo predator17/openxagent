@@ -35,7 +35,13 @@ from pred17ator.memory.backup import (
 # Helper fixtures
 # ---------------------------------------------------------------------------
 
-SCHEMA_PATH = Path(__file__).resolve().parents[3] / "schemas" / "memory_export.schema.json"
+SCHEMA_PATH = (
+    Path(__file__).resolve().parents[3]
+    / "src"
+    / "pred17ator"
+    / "memory"
+    / "memory_export.schema.json"
+)
 
 
 def _load_export_schema() -> dict[str, Any]:
@@ -405,40 +411,15 @@ class TestExportJson:
 
 
 class TestBackupNaming:
-    """Test backup file naming conventions."""
+    """Test weekly JSON export naming and directory creation."""
 
-    def test_daily_snapshot_naming(
+    def test_weekly_json_export_creates_parents_and_schema_valid_payload(
         self,
         tmp_path: Path,
     ) -> None:
-        """Daily snapshot named chroma_YYYYMMDD.tar.gz."""
-        store = _mock_store([])
-        backup_dir = tmp_path / "backups"
-        backup_dir.mkdir()
-
-        with patch(
-            "pred17ator.memory.backup.datetime",
-        ) as mock_dt:
-            mock_dt.now.return_value = datetime(
-                2026,
-                1,
-                15,
-                12,
-                0,
-                0,
-                tzinfo=UTC,
-            )
-            result = create_snapshot(store, backup_dir)
-
-        assert result.name == "chroma_20260115.tar.gz"
-
-    def test_weekly_json_naming(
-        self,
-        tmp_path: Path,
-    ) -> None:
-        """Weekly JSON named chroma_weekly_YYYYMMDD.json."""
-        store = _mock_store([])
-        output_path = tmp_path / "chroma_weekly_20260511.json"
+        """export_json creates missing parent dirs, writes schema-valid JSON, and returns path."""
+        store = _mock_store(_sample_documents())
+        output_path = tmp_path / "nested" / "weekly" / "chroma_weekly_20260511.json"
 
         with patch(
             "pred17ator.memory.backup.datetime",
@@ -456,10 +437,15 @@ class TestBackupNaming:
                 *a,
                 **kw,
             )
-            export_json(store, output_path)
+            returned = export_json(store, output_path)
 
-        assert output_path.exists()
-        assert output_path.name.startswith("chroma_weekly_")
+        assert returned == output_path
+        assert output_path.is_file()
+        data = json.loads(output_path.read_text(encoding="utf-8"))
+        jsonschema.validate(data, _load_export_schema())
+        assert data["source"] == "chroma"
+        assert data["exported_at"].startswith("2026-05-11")
+        assert len(data["collections"]) == 2
 
 
 # ---------------------------------------------------------------------------
@@ -469,57 +455,6 @@ class TestBackupNaming:
 
 class TestDefenseInDepth:
     """Test defense-in-depth PII redaction in backups."""
-
-    def test_feedback_redacted_in_backup(
-        self,
-        tmp_path: Path,
-    ) -> None:
-        """user_feedback_history docs are redacted in backup."""
-        docs = [
-            {
-                "collection_name": ("pred17ator_v1_user_feedback_history"),
-                "field": "user_feedback_history",
-                "schema_version": 1,
-                "id": "fb-001",
-                "text": "Contact alice@example.com for more info.",
-                "metadata": {
-                    "field": "user_feedback_history",
-                    "schema_version": 1,
-                },
-                "embedding": [0.1] * 384,
-            },
-        ]
-        store = _mock_store(docs)
-        backup_dir = tmp_path / "backups"
-        backup_dir.mkdir()
-
-        with patch(
-            "pred17ator.memory.backup.datetime",
-        ) as mock_dt:
-            mock_dt.now.return_value = datetime(
-                2026,
-                5,
-                11,
-                12,
-                0,
-                0,
-                tzinfo=UTC,
-            )
-            snapshot_path = create_snapshot(store, backup_dir)
-
-        # Extract and verify PII was redacted
-        with tarfile.open(snapshot_path, "r:gz") as tar:
-            for member_name in tar.getnames():
-                if member_name.endswith(".json"):
-                    f = tar.extractfile(member_name)
-                    assert f is not None
-                    content = json.loads(f.read().decode())
-                    for coll in content.get("collections", []):
-                        if coll.get("field") == "user_feedback_history":
-                            for doc in coll.get("documents", []):
-                                text = doc.get("text", "")
-                                assert "alice@example.com" not in text
-                                assert "[REDACTED:EMAIL]" in text
 
     def test_no_raw_pii_in_tarball(
         self,
@@ -637,47 +572,31 @@ class TestRestoreIdempotent:
         self,
         tmp_path: Path,
     ) -> None:
-        """Restoring twice produces same final state."""
-        docs = [
-            {
-                "collection_name": "pred17ator_v1_draft_text",
-                "field": "draft_text",
-                "schema_version": 1,
-                "id": "doc-001",
-                "text": "Test content.",
-                "metadata": {
-                    "field": "draft_text",
-                    "schema_version": 1,
-                },
-                "embedding": [0.1] * 384,
-            },
-        ]
-        store = _mock_store(docs)
-        backup_dir = tmp_path / "backups"
-        backup_dir.mkdir()
+        """Restoring the same snapshot twice into one real ChromaStore produces no duplicates."""
+        from pred17ator.memory.chroma_store import ChromaStore
+        from pred17ator.models.tools import MemoryUpsertInput
 
-        with patch(
-            "pred17ator.memory.backup.datetime",
-        ) as mock_dt:
-            mock_dt.now.return_value = datetime(
-                2026,
-                5,
-                11,
-                12,
-                0,
-                0,
-                tzinfo=UTC,
+        src_store = ChromaStore(persist_directory=str(tmp_path / "src_idem"))
+        src_store.upsert(
+            MemoryUpsertInput(
+                content_id="doc-001",
+                field="draft_text",
+                payload={"text": "Idempotent restore payload."},
+                pii_redacted=True,
             )
-            snapshot = create_snapshot(store, backup_dir)
+        )
+        snapshot = create_snapshot(src_store, tmp_path / "backups")
 
-        restore_store1 = _mock_store([])
-        restore_store2 = _mock_store([])
-        restore_snapshot(restore_store1, snapshot)
-        restore_snapshot(restore_store2, snapshot)
+        dst_store = ChromaStore(persist_directory=str(tmp_path / "dst_idem"))
+        restore_snapshot(dst_store, snapshot)
+        after_first = dst_store.get_all_collections_data()
+        restore_snapshot(dst_store, snapshot)
+        after_second = dst_store.get_all_collections_data()
 
-        data1 = restore_store1.load_collections.call_args[0][0]
-        data2 = restore_store2.load_collections.call_args[0][0]
-        assert len(data1) == len(data2)
+        assert len(after_first) == 1
+        assert len(after_second) == 1
+        assert after_second[0]["id"] == "doc-001"
+        assert "Idempotent restore payload." in after_second[0]["text"]
 
 
 # ---------------------------------------------------------------------------

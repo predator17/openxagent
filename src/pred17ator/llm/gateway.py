@@ -18,7 +18,6 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 import math
-import os
 from pathlib import Path
 import re
 import time
@@ -60,6 +59,7 @@ from pred17ator.models.activity import (
 )
 from pred17ator.models.base import CostBreakdown, ModelId, StrictModel
 from pred17ator.models.errors import BudgetExceededError, ErrorEnvelope, LLMError
+from pred17ator.settings import resolve_gemini_api_key, resolve_openrouter_api_key
 
 # Re-export request/response models for backward compatibility.
 __all__ = [
@@ -332,19 +332,9 @@ def _normalize_litellm_model(model: str, provider: LLMProvider) -> str:
 
 def _resolve_provider_api_key(provider: LLMProvider, explicit: str | None) -> str | None:
     """Resolve explicit or environment API key for *provider* without logging secrets."""
-    if explicit and explicit.strip():
-        return explicit.strip()
     if provider == "gemini":
-        for env_name in ("PRED17_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
-            val = os.environ.get(env_name, "").strip()  # noqa: TID251
-            if val:
-                return val
-        return None
-    for env_name in ("PRED17_OPENROUTER_API_KEY", "OPENROUTER_API_KEY"):
-        val = os.environ.get(env_name, "").strip()  # noqa: TID251
-        if val:
-            return val
-    return None
+        return resolve_gemini_api_key(explicit=explicit)
+    return resolve_openrouter_api_key(explicit=explicit)
 
 
 class LLMGateway:
@@ -680,7 +670,7 @@ class LLMGateway:
                 kwargs["reasoning_effort"] = effective_effort
 
         api_key = _resolve_provider_api_key(active_provider, self.api_key)
-        if api_key is not None and (active_provider == "gemini" or self.api_key is not None):
+        if api_key is not None:
             kwargs["api_key"] = api_key
 
         if tags:
@@ -1064,8 +1054,22 @@ class LLMGateway:
         )
 
         agent_tag = request.tags[0] if request.tags else "unknown"
-        raw_content: str = strip_thinking_tags(response.choices[0].message.content or "").strip()
-        finish_reason_raw: str = response.choices[0].finish_reason or ""
+        choices = getattr(response, "choices", None)
+        if not isinstance(choices, list) or not choices:
+            raise LLMError(
+                ErrorEnvelope(
+                    code="llm.provider_error",
+                    message=f"LLM provider returned empty choices for model '{model}'",
+                    severity="high",
+                    retryable=True,
+                    occurred_at=datetime.now(UTC),
+                )
+            )
+        first_choice = choices[0]
+        choice_msg = getattr(first_choice, "message", None)
+        choice_content = getattr(choice_msg, "content", None) if choice_msg is not None else None
+        raw_content: str = strip_thinking_tags(choice_content or "").strip()
+        finish_reason_raw: str = getattr(first_choice, "finish_reason", None) or ""
         finish_reason = map_finish_reason(finish_reason_raw)
 
         if response_schema is not None:

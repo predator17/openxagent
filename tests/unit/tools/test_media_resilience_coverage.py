@@ -13,12 +13,11 @@ Covers:
       malformed/thought-only responses, usage cost fallback, HTTP 4xx/429/5xx,
       owns_client teardown).
     - ``tools/publishing/x.py`` (``_validate_request`` negative paths,
-      ``_file_uri_to_path``, mocked Tweepy v2 + v1.1 media upload, missing
+      ``_file_uri_to_path``, native X API v2 media upload, missing
       tweet_id, empty ledger entry replay error).
     - ``tools/resilience.py`` (missing YAML defaults, half-open transition /
       max-calls / re-close, non-retryable ``Pred17atorError``,
       ``make_resilient_node``).
-    - ``tools/base.py`` and ``llm/budget.py`` re-export facades.
 """
 
 from __future__ import annotations
@@ -36,7 +35,6 @@ import httpx
 from PIL import Image
 import pytest
 
-from pred17ator.llm import budget as llm_budget
 from pred17ator.models.base import CostBreakdown, TraceMetadata
 from pred17ator.models.errors import (
     BudgetExceededError,
@@ -48,7 +46,6 @@ from pred17ator.models.safety import SafetyOutput
 from pred17ator.models.tools import ImageGenInput, PublisherInput
 from pred17ator.models.visual import VisualAsset, VisualOutput
 from pred17ator.models.writer import WriterOutput, XThreadAdaptation
-from pred17ator.tools import base as tools_base
 from pred17ator.tools.images.gemini_image import (
     GeminiImageAdapter,
     _estimate_cost_from_usage,
@@ -121,18 +118,6 @@ class _LegacyCostTracker:
 
     def record_call(self, *, thread_id: str, agent: str, cost_usd: float) -> None:
         self.recorded.append((thread_id, agent, cost_usd))
-
-
-# ---------------------------------------------------------------------------
-# Facade re-exports (tools/base.py & llm/budget.py)
-# ---------------------------------------------------------------------------
-
-
-def test_reexport_facades_expose_expected_symbols() -> None:
-    for sym in tools_base.__all__:
-        assert hasattr(tools_base, sym)
-    for sym in llm_budget.__all__:
-        assert hasattr(llm_budget, sym)
 
 
 # ---------------------------------------------------------------------------
@@ -276,7 +261,7 @@ class TestFFmpegVideoAdapterCoverage:
 
         with (
             patch.object(draw, "textbbox", return_value=(0, 0, 120, 20)),
-            patch.object(draw, "text"),
+            patch.object(draw, "text") as mock_text,
         ):
             FFmpegVideoAdapter._draw_wrapped(
                 draw,
@@ -285,6 +270,7 @@ class TestFFmpegVideoAdapterCoverage:
                 (255, 255, 255),
                 (0, 0, 150, 100),
             )
+            assert mock_text.call_count >= 1
 
 
 # ---------------------------------------------------------------------------
@@ -493,7 +479,7 @@ class TestVideoAdaptersCoverage:
         env_key = await no_key(ImageGenInput(prompt="clip"), idempotency_key="t:vid:0")
         assert env_key.ok is False
         assert env_key.error is not None
-        assert env_key.error.code == "tool.publisher.auth_failed"
+        assert env_key.error.code == "tool.video.auth_failed"
 
         # Non-omni Veo path + legacy tracker + owns_client close
         tracker = _LegacyCostTracker()
@@ -587,7 +573,7 @@ class TestVideoAdaptersCoverage:
         no_key = GeminiVideoAdapter(output_dir=tmp_path)
         env_no_key = await no_key(ImageGenInput(prompt="clip"), idempotency_key="g:v:0")
         assert env_no_key.ok is False and env_no_key.error is not None
-        assert env_no_key.error.code == "tool.publisher.auth_failed"
+        assert env_no_key.error.code == "tool.video.auth_failed"
 
         tracker = _LegacyCostTracker()
         fake_client = MagicMock()
@@ -679,7 +665,7 @@ class TestVideoAdaptersCoverage:
 
 
 class TestXPublisherCoverage:
-    """Cover validation failures, URI conversion, Tweepy v1.1/v2 sync path, and replay errors."""
+    """Cover validation failures, URI conversion, X API v2 path, and replay errors."""
 
     def test_file_uri_to_path_and_validate_request_errors(self, tmp_path: Path) -> None:
         sample = tmp_path / "a.png"
@@ -811,10 +797,10 @@ class TestXPublisherCoverage:
             assert created_calls[0]["media"] == {"media_ids": ["98765"]}
             assert created_calls[1]["reply"] == {"in_reply_to_tweet_id": "tw-1"}
 
-            # Missing tweet id raises RuntimeError
+            # Missing tweet id raises RuntimeError (fresh idempotency key bypasses resume)
             return_empty_id = True
             with pytest.raises(RuntimeError, match="returned no tweet id"):
-                await pub._post_via_x_api_v2(req)
+                await pub._post_via_x_api_v2(req, idempotency_key="k-live-missing-id")
 
 
 # ---------------------------------------------------------------------------

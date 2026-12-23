@@ -989,6 +989,7 @@ def _start_studio_server(
         checkpoints_db_path=tmp_path / "checkpoints.sqlite",
         cost_ledger_db_path=tmp_path / "cost_ledger.sqlite",
         drafts_dir=drafts_dir,
+        x_token_store_path=tmp_path / "x_tokens.sqlite",
         global_budget_cap_usd=5.0,
         catalog_service=catalog,
         graph_factory=_graph_factory,
@@ -1028,7 +1029,7 @@ def _start_studio_server(
 
 @pytest.fixture(scope="module")
 def human_studio_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_StudioServerHandle]:
-    """Module-scoped real Uvicorn + compiled React SPA server for fast 12-scenario E2E."""
+    """Module-scoped real Uvicorn + compiled React SPA server for fast 21-scenario E2E."""
     root = tmp_path_factory.mktemp("human_studio")
     handle, server, thread = _start_studio_server(root, env_status=(True, True, False))
     yield handle
@@ -1089,7 +1090,7 @@ class HumanActor:
 
 @pytest.fixture(scope="module")
 def playwright_browser() -> Iterator[Any]:
-    """Launch a single Chromium browser instance shared across the 12 human scenarios."""
+    """Launch a single Chromium browser instance shared across the 21 human scenarios."""
     from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
     with sync_playwright() as pw:
@@ -2284,13 +2285,13 @@ def _verify_connected_publish_widget_flow(
 
 
 # ---------------------------------------------------------------------------
-# 12 Genuine Human-Mimicking Playwright GUI E2E Scenarios
+# 21 Genuine Human-Mimicking Playwright GUI E2E Scenarios
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.ui
 class TestHybridXStudioHumanE2E:
-    """12 human-interaction browser scenarios across every Studio feature."""
+    """21 human-interaction browser scenarios across every Studio feature."""
 
     def test_01_first_visit_x_only_obsidian_gold_dark_theme_and_starter_chip(
         self,

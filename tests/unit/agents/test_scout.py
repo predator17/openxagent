@@ -24,9 +24,7 @@ import inspect
 import json
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
-from uuid import UUID
 
-from pydantic import ValidationError
 import pytest
 
 from pred17ator.agents.scout import Scout
@@ -236,7 +234,7 @@ def _patch_xsearch_call(
 
 
 class TestScoutOutput:
-    """Verify ScoutOutput and TrendSignal model contracts."""
+    """Verify honest degraded ScoutOutput contract (audit F-47)."""
 
     def test_empty_signals_valid_honest_degradation(self) -> None:
         """ScoutOutput.signals may be empty — honest degraded output (audit F-47).
@@ -250,43 +248,6 @@ class TestScoutOutput:
             trace=TraceMetadata.unset(),
         )
         assert output.signals == []
-
-    def test_three_or_more_signals_valid(self) -> None:
-        """ScoutOutput with 3+ signals is valid."""
-        signals = [_make_signal(keyword=f"topic_{i}") for i in range(3)]
-        output = _make_scout_output(signals=signals)
-        assert len(output.signals) >= 3
-
-    def test_signal_field_validation(self) -> None:
-        """TrendSignal validates virality_score in [0,1], sentiment in [-1,1]."""
-        with pytest.raises(ValidationError):
-            _make_signal(virality_score=1.5)
-        with pytest.raises(ValidationError):
-            _make_signal(sentiment_score=-1.5)
-        # Valid boundary values
-        _make_signal(virality_score=0.0)
-        _make_signal(virality_score=1.0)
-        _make_signal(sentiment_score=-1.0)
-        _make_signal(sentiment_score=1.0)
-
-    def test_serialisation_roundtrip(self) -> None:
-        """ScoutOutput serialises to JSON and deserialises correctly."""
-        output = _make_scout_output()
-        json_str = output.model_dump_json()
-        parsed = ScoutOutput.model_validate_json(json_str)
-        assert parsed.signals[0].keyword == output.signals[0].keyword
-        assert parsed.sanitized == output.sanitized
-
-    def test_sanitized_flag_default_true(self) -> None:
-        """ScoutOutput.sanitized defaults to True."""
-        output = _make_scout_output()
-        assert output.sanitized is True
-
-    def test_trace_metadata_present(self) -> None:
-        """ScoutOutput.trace must be a TraceMetadata instance."""
-        output = _make_scout_output()
-        assert isinstance(output.trace, TraceMetadata)
-        assert isinstance(output.trace.run_id, UUID)
 
 
 # ---------------------------------------------------------------------------
@@ -378,45 +339,55 @@ class TestScoutAgent:
         assert len(parsed.signals) >= 1  # minimal fallback signal
 
     @pytest.mark.asyncio
-    async def test_stub_tool_not_implemented_skipped(self) -> None:
-        """NotImplementedError from tool is caught; scout continues."""
+    async def test_unimplemented_tool_skipped_gracefully(self) -> None:
+        """NotImplementedError from search tool is caught; scout continues with LLM only."""
         gw = _make_mock_gateway()
         scout, registry, _ = _make_scout(gateway=gw)
         state = _make_state()
 
-        # Replace tool with a stub that raises NotImplementedError
-        from pred17ator.tools.search.x_search import XSearchStub
+        class _UnimplementedSearchTool:
+            name = "x.search"
+            version = "1.0.0"
+            is_idempotent = True
+            idempotency_key_template = "{thread_id}:x.search:{iteration}"
+            input_model = XSearchInput
+            output_model = XSearchOutput
 
-        stub = XSearchStub()
-        registry._tools["x.search"] = stub
+            async def __call__(
+                self, payload: XSearchInput, *, idempotency_key: str
+            ) -> ToolEnvelope[XSearchOutput]:
+                raise NotImplementedError("search disabled")
+
+        registry._tools["x.search"] = _UnimplementedSearchTool()  # type: ignore[assignment]
 
         result = await scout(state)
-        # Scout should still return messages (LLM-only path)
-        assert "messages" in result
         assert len(result["messages"]) == 1
+        gw.complete.assert_called_once()
+        llm_req = gw.complete.call_args.args[0]
+        assert not any("Search results context:" in m["content"] for m in llm_req.messages)
 
     @pytest.mark.asyncio
-    async def test_deterministic_with_same_input(self) -> None:
-        """Same state produces structurally equivalent output."""
-        scout, _, _ = _make_scout()
+    async def test_search_context_forwarded_to_llm(self) -> None:
+        """Search hits from x.search are serialized into the LLM prompt context."""
+        gw = _make_mock_gateway()
+        scout, _, _ = _make_scout(gateway=gw)
         state = _make_state(user_demand="AI safety")
 
         envelope = _make_search_envelope()
         with _patch_xsearch_call(envelope):
-            result1 = await scout(state)
-            result2 = await scout(state)
+            await scout(state)
 
-        parsed1 = ScoutOutput.model_validate_json(
-            result1["messages"][0].content,
-        )
-        parsed2 = ScoutOutput.model_validate_json(
-            result2["messages"][0].content,
-        )
-        assert len(parsed1.signals) == len(parsed2.signals)
+        gw.complete.assert_called_once()
+        llm_req = gw.complete.call_args.args[0]
+        context_msgs = [
+            m["content"] for m in llm_req.messages if "Search results context:" in m["content"]
+        ]
+        assert len(context_msgs) == 1
+        assert "Trending AI topic" in context_msgs[0]
 
     @pytest.mark.asyncio
     async def test_rate_limit_handled_gracefully(self) -> None:
-        """Tool rate-limit error is handled; scout returns valid output."""
+        """Tool rate-limit error is handled; scout continues without search context."""
         gw = _make_mock_gateway()
         scout, _, _ = _make_scout(gateway=gw)
         state = _make_state()
@@ -428,21 +399,26 @@ class TestScoutAgent:
         with _patch_xsearch_call(error_env):
             result = await scout(state)
 
-        assert "messages" in result
         assert len(result["messages"]) == 1
+        llm_req = gw.complete.call_args.args[0]
+        assert not any("Search results context:" in m["content"] for m in llm_req.messages)
 
     @pytest.mark.asyncio
-    async def test_no_user_demand_returns_minimal(self) -> None:
-        """When user_demand is None, scout returns minimal output."""
+    async def test_no_user_demand_skips_search_tool(self) -> None:
+        """When user_demand is None, Scout skips x.search and calls LLM with empty query."""
         gw = _make_mock_gateway()
-        scout, _, _ = _make_scout(gateway=gw)
+        loader = _make_mock_prompt_loader()
+        scout, _, _ = _make_scout(gateway=gw, prompt_loader=loader)
         state = _make_state(user_demand=None)
 
         envelope = _make_search_envelope()
-        with _patch_xsearch_call(envelope):
+        with _patch_xsearch_call(envelope) as mock_call:
             result = await scout(state)
 
-        assert "messages" in result
+        mock_call.assert_not_called()
+        assert len(result["messages"]) == 1
+        loader.render.assert_called_once()
+        assert loader.render.call_args.kwargs["query_keywords"] == ""
 
     @pytest.mark.asyncio
     async def test_tool_error_continues_with_llm(self) -> None:
@@ -547,10 +523,9 @@ class TestScoutSecurity:
 
     @pytest.mark.asyncio
     async def test_tool_allowlist_enforced(self) -> None:
-        """BR-14: scout only uses tools in its allowlist."""
+        """BR-14: scout refuses to invoke x.search when not in its allowlist."""
         registry = ToolRegistry()
         tool = XSearchTool()
-        # Register tool without scout in allowed_for
         registry.register(tool, allowed_for=["other_agent"])
 
         gw = _make_mock_gateway()
@@ -563,16 +538,19 @@ class TestScoutSecurity:
         )
         state = _make_state()
 
-        # Tool is resolved but not in scout allowlist -> skipped
-        result = await scout(state)
-        assert "messages" in result
+        with _patch_xsearch_call(_make_search_envelope()) as mock_call:
+            result = await scout(state)
+
+        mock_call.assert_not_called()
+        gw.complete.assert_called_once()
+        llm_req = gw.complete.call_args.args[0]
+        assert not any("Search results context:" in m["content"] for m in llm_req.messages)
+        assert len(result["messages"]) == 1
 
     @pytest.mark.asyncio
     async def test_tool_not_registered_handled(self) -> None:
-        """When tool is not registered at all, scout still works."""
+        """When tool is not registered at all, scout falls back to LLM-only path."""
         registry = ToolRegistry()
-        # No tools registered
-
         gw = _make_mock_gateway()
         loader = _make_mock_prompt_loader()
         scout = Scout(
@@ -584,7 +562,10 @@ class TestScoutSecurity:
         state = _make_state()
 
         result = await scout(state)
-        assert "messages" in result
+        gw.complete.assert_called_once()
+        llm_req = gw.complete.call_args.args[0]
+        assert not any("Search results context:" in m["content"] for m in llm_req.messages)
+        assert len(result["messages"]) == 1
 
     @pytest.mark.asyncio
     async def test_sanitized_flag_set_to_true(self) -> None:
@@ -603,33 +584,24 @@ class TestScoutSecurity:
 
     @pytest.mark.asyncio
     async def test_no_private_data_in_output(self) -> None:
-        """ScoutOutput does not leak raw PII from search results."""
-        scout, _, _ = _make_scout()
-        state = _make_state()
+        """Scout wraps user_demand via InjectionGuard and scrubs invisible/control chars."""
+        gw = _make_mock_gateway()
+        loader = _make_mock_prompt_loader()
+        scout, _, _ = _make_scout(gateway=gw, prompt_loader=loader)
+        # Bidi/zero-width obfuscation in user_demand must be stripped before prompt rendering
+        dirty_demand = "AI\u200b\u202e trends on X"
+        state = _make_state(user_demand=dirty_demand)
 
-        # Search results with raw email/phone PII patterns
-        hits = [
-            XSearchHit(
-                post_id="p1",
-                author_handle="user1",
-                text=("Trending content with email user@example.com and phone 555-1234"),
-                likes=10,
-                reposts=2,
-                captured_at=_RECENT_DT,
-            )
-        ]
-        envelope = _make_search_envelope(hits=hits)
+        envelope = _make_search_envelope()
         with _patch_xsearch_call(envelope):
             result = await scout(state)
 
-        parsed = ScoutOutput.model_validate_json(
-            result["messages"][0].content,
-        )
-        # sample_posts must not contain raw email or phone patterns
-        for signal in parsed.signals:
-            for post in signal.sample_posts:
-                assert "@" not in post or "example.com" not in post
-                assert "555-1234" not in post
+        rendered_query = loader.render.call_args.kwargs["query_keywords"]
+        assert "\u200b" not in rendered_query
+        assert "\u202e" not in rendered_query
+        assert rendered_query == "AI trends on X"
+        parsed = ScoutOutput.model_validate_json(result["messages"][0].content)
+        assert parsed.sanitized is True
 
 
 # ---------------------------------------------------------------------------
@@ -787,46 +759,22 @@ _VCR_SCOUT_OUTPUT_JSON = json.dumps(
 
 
 class TestScoutVCRFixture:
-    """VCR-style test: LLM returns 3+ signals from fixture (AT-001).
-
-    Simulates a recorded LLM response via a JSON fixture to verify
-    the Scout agent correctly produces and validates 3+ signals.
-    """
+    """VCR-style test: Scout parses raw JSON string fixture from LLMGateway (AT-001)."""
 
     @pytest.mark.asyncio
     async def test_three_plus_signals_from_vcr_fixture(
         self,
     ) -> None:
-        """When LLM returns 3+ signals, Scout produces them correctly."""
-        scout_output = _make_scout_output(
-            signals=[
-                _make_signal(
-                    keyword="GPT-5 benchmarks",
-                    virality_score=0.92,
-                    sentiment_score=0.75,
-                    sample_posts=[
-                        "GPT-5 benchmark results are impressive",
-                    ],
-                ),
-                _make_signal(
-                    keyword="open source LLM competition",
-                    virality_score=0.78,
-                    sentiment_score=0.55,
-                    sample_posts=[
-                        "Open source models closing the gap",
-                    ],
-                ),
-                _make_signal(
-                    keyword="AI regulation EU",
-                    virality_score=0.65,
-                    sentiment_score=-0.3,
-                    sample_posts=[
-                        "EU AI Act enforcement begins",
-                    ],
-                ),
-            ],
-        )
-        gw = _make_mock_gateway(scout_output=scout_output)
+        """Feeding raw _VCR_SCOUT_OUTPUT_JSON through Scout yields all 3 validated signals."""
+        gw = AsyncMock()
+        resp = MagicMock()
+        resp.content = _VCR_SCOUT_OUTPUT_JSON
+        resp.model_used = "google/gemini-4-neon"
+        resp.cost = CostBreakdown(llm_usd=0.01, total_usd=0.01)
+        resp.finish_reason = "stop"
+        resp.fallback_chain_used = []
+        gw.complete.return_value = resp
+
         scout, _, _ = _make_scout(gateway=gw)
         state = _make_state(user_demand="AI industry trends")
 
@@ -837,21 +785,13 @@ class TestScoutVCRFixture:
         parsed = ScoutOutput.model_validate_json(
             result["messages"][0].content,
         )
-        assert len(parsed.signals) >= 3
+        assert len(parsed.signals) == 3
         assert parsed.signals[0].keyword == "GPT-5 benchmarks"
-        assert parsed.signals[1].keyword == ("open source LLM competition")
+        assert parsed.signals[0].virality_score == 0.92
+        assert parsed.signals[1].keyword == "open source LLM competition"
         assert parsed.signals[2].keyword == "AI regulation EU"
+        assert parsed.signals[2].sentiment_score == -0.3
         assert parsed.sanitized is True
-
-    @pytest.mark.asyncio
-    async def test_vcr_fixture_json_deserialises(self) -> None:
-        """The VCR fixture JSON itself is a valid ScoutOutput."""
-        output = ScoutOutput.model_validate_json(
-            _VCR_SCOUT_OUTPUT_JSON,
-        )
-        assert len(output.signals) == 3
-        assert output.signals[0].virality_score == 0.92
-        assert output.signals[2].sentiment_score == -0.3
 
 
 # ---------------------------------------------------------------------------

@@ -206,16 +206,24 @@ class TestUpsertQueryRoundTrip:
 
 
 class TestEmbeddingDimension:
-    """Embedding dimension must be 384 per PRD §Memory Layer."""
+    """Production default_embedding_fn must produce normalized 384-dim vectors."""
 
-    def test_embedding_produces_384_dims(
-        self,
-        embedding_fn: Any,
-    ) -> None:
-        """Verify that the embedding function produces 384-dim vectors."""
-        vectors = embedding_fn(["test sentence"])
-        assert len(vectors) == 1
-        assert len(vectors[0]) == 384
+    def test_embedding_produces_384_dims(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Verify prod default_embedding_fn outputs deterministic unit-norm 384-dim vectors."""
+        from pred17ator.memory._embedding import default_embedding_fn
+
+        monkeypatch.delenv("PRED17_MEMORY_EMBEDDING", raising=False)
+        vectors = default_embedding_fn(["test sentence about AI", "completely different topic"])
+        assert len(vectors) == 2
+        assert len(vectors[0]) == EMBEDDING_DIMENSION == 384
+        assert len(vectors[1]) == EMBEDDING_DIMENSION == 384
+        # Deterministic across repeated calls
+        assert default_embedding_fn(["test sentence about AI"])[0] == vectors[0]
+        # Distinct inputs produce distinct embeddings
+        assert vectors[0] != vectors[1]
+        # Unit-normalized non-zero vector
+        norm = sum(v * v for v in vectors[0]) ** 0.5
+        assert norm == pytest.approx(1.0, abs=1e-6)
 
 
 # ===========================================================================

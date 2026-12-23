@@ -1,18 +1,15 @@
 """Comprehensive unit tests for CLI commands and checkpoint replay utility.
 
 Covers:
-    - ``pred17ator.cli``: ``serve``, ``status``, ``doctor`` failure modes,
-      ``run`` option validation, ``_build_cli_tool_registry``, and full mocked
-      graph execution with dual providers + thinking levels.
-    - ``pred17ator.scripts.replay_run``: ``inspect_thread`` with populated
-      SQLite checkpoint state and CLI ``main()`` entrypoints.
+    - ``pred17ator.cli``: ``serve``, ``status``, ``budget``, ``doctor`` success
+      and failure modes, ``run`` option validation, ``_build_cli_tool_registry``,
+      full mocked graph execution, and ``inspect_thread`` / ``replay_main``.
 """
 
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import json
-from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -21,7 +18,7 @@ import pytest
 from typer.testing import CliRunner
 
 from pred17ator import cli
-from pred17ator.scripts import replay_run
+from pred17ator.cli import inspect_thread, replay_main
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -79,6 +76,32 @@ class TestCliServeAndStatus:
         assert "2 thread(s)" in result.output
         assert "thread-alpha" in result.output
         assert "thread-beta" in result.output
+
+    def test_status_on_empty_db(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "empty.sqlite"
+        result = runner.invoke(cli.app, ["status", "--db", str(db_path)])
+        assert result.exit_code == 0, result.output
+        assert "No checkpoints found" in result.output
+
+    def test_budget_on_empty_ledger(self, tmp_path: Path) -> None:
+        ledger = tmp_path / "ledger.sqlite"
+        result = runner.invoke(cli.app, ["budget", "--ledger", str(ledger)])
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.output)
+        assert payload["global_spend_usd"] == 0.0
+        assert payload["global_cap_usd"] == 5.0
+
+    def test_doctor_command_runs_offline(self) -> None:
+        result = runner.invoke(cli.app, ["doctor"])
+        assert result.exit_code == 0, result.output
+        json_start = result.output.index("{")
+        payload = json.loads(result.output[json_start:])
+        assert payload["status"] == "ok"
+        assert payload["issues"] == []
+        assert payload["models"]["reasoning"] == "google/gemini-4-neon"
+        assert payload["models"]["image"] == "google/gemini-nano-banana-3"
+        assert payload["models"]["video"] == "google/gemini-omni-1.2-flash"
+        assert payload["global_cost_cap_usd"] == 5.0
 
 
 class TestCliDoctorFailurePaths:
@@ -183,7 +206,11 @@ class TestCliRunAndToolRegistry:
         async def _fake_async_sqlite(_path: object) -> AsyncIterator[MagicMock]:
             yield MagicMock()
 
-        fake_settings = SimpleNamespace(
+        from pred17ator.config.models import CheckpointerConfig
+        from pred17ator.settings import Settings
+
+        fake_settings = Settings(
+            _env_file=None,
             llm_provider="openrouter",
             thinking_level="max",
             reasoning_model="google/gemini-4-neon",
@@ -191,7 +218,9 @@ class TestCliRunAndToolRegistry:
             video_model="google/gemini-omni-1.2-flash",
             cost_ledger_path=str(tmp_path / "cost.sqlite"),
             global_cost_cap_usd=5.0,
-            checkpointer=SimpleNamespace(sqlite_path=str(tmp_path / "ckpt.sqlite")),
+            drafts_dir=str(tmp_path / "drafts"),
+            chroma_path=str(tmp_path / "chroma"),
+            checkpointer=CheckpointerConfig(sqlite_path=str(tmp_path / "ckpt.sqlite")),
         )
 
         with (
@@ -236,7 +265,15 @@ class TestCliRunAndToolRegistry:
 
 
 class TestReplayRunUtility:
-    """Cover ``scripts/replay_run.py`` populated checkpoint inspection."""
+    """Cover ``pred17ator.cli`` replay helpers (``inspect_thread`` / ``replay_main``)."""
+
+    def test_replay_missing_db_lists_empty(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        rc = replay_main(["--db", str(tmp_path / "missing.sqlite")])
+        assert rc == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["threads"] == []
 
     def test_inspect_thread_populated_and_missing(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -253,21 +290,21 @@ class TestReplayRunUtility:
             },
         )
 
-        found = replay_run.inspect_thread(db_path, "thread-full")
+        found = inspect_thread(db_path, "thread-full")
         assert found["found"] is True
         assert found["user_demand"] == "Ship faster on X"
         assert found["published"] is True
         assert found["iteration_count"] == 2
 
-        rc_list = replay_run.main(["--db", str(db_path)])
+        rc_list = replay_main(["--db", str(db_path)])
         assert rc_list == 0
         list_out = json.loads(capsys.readouterr().out)
         assert "thread-full" in list_out["threads"]
 
-        rc_found = replay_run.main(["thread-full", "--db", str(db_path)])
+        rc_found = replay_main(["thread-full", "--db", str(db_path)])
         assert rc_found == 0
         assert json.loads(capsys.readouterr().out)["found"] is True
 
-        rc_missing = replay_run.main(["no-such-thread", "--db", str(db_path)])
+        rc_missing = replay_main(["no-such-thread", "--db", str(db_path)])
         assert rc_missing == 1
         assert json.loads(capsys.readouterr().out)["found"] is False

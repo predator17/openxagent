@@ -222,12 +222,17 @@ class SafetyAgent:
 
     @staticmethod
     def _scan_pii(draft_text: str) -> list[SafetyFlag]:
-        """Run deterministic regex PII detection against the draft."""
+        """Run deterministic regex PII detection against the draft.
+
+        Exempts loopback and private RFC1918/localhost IP addresses so
+        technical X threads referencing ``127.0.0.1`` or ``192.168.x.x`` are
+        not falsely hard-blocked.
+        """
         flags: list[SafetyFlag] = []
         try:
             from pred17ator.observability.redaction import PIIScrubber  # noqa: PLC0415
 
-            scrubber = PIIScrubber()
+            scrubber = PIIScrubber(exempt_private_ips=True)
             redacted = scrubber.scrub(draft_text)
             if redacted != draft_text:
                 flags.append(

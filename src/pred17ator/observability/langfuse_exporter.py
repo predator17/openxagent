@@ -170,9 +170,22 @@ class LangfuseExporter:
         self._scrubber: PIIScrubber = PIIScrubber()
         self._sampler: TraceSampler = TraceSampler()
         self._client: Any = None
-        if _LANGFUSE_AVAILABLE and os.environ.get("LANGFUSE_PUBLIC_KEY"):  # noqa: TID251
+        pred17_public = (os.getenv("PRED17_LANGFUSE_PUBLIC_KEY") or "").strip()
+        public_key = pred17_public or (os.getenv("LANGFUSE_PUBLIC_KEY") or "").strip()
+        if _LANGFUSE_AVAILABLE and public_key:
+            pred17_secret = (os.getenv("PRED17_LANGFUSE_SECRET_KEY") or "").strip()
+            pred17_host = (os.getenv("PRED17_LANGFUSE_HOST") or "").strip()
+            init_kwargs: dict[str, Any] = {}
+            if pred17_public:
+                init_kwargs["public_key"] = pred17_public
+            if pred17_secret:
+                init_kwargs["secret_key"] = pred17_secret
+            if pred17_host:
+                init_kwargs["host"] = pred17_host
             with suppress(Exception):
-                self._client = langfuse.Langfuse()
+                self._client = (
+                    langfuse.Langfuse(**init_kwargs) if init_kwargs else langfuse.Langfuse()
+                )
 
     def flush(self) -> None:
         """Flush pending spans to the Langfuse backend."""

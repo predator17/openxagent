@@ -14,6 +14,7 @@ References:
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -22,22 +23,22 @@ import pytest
 
 pytest.importorskip("scipy")  # eval extra; skip if not installed
 
-from eval.critic_calibration.runner import (
+from .calibration.runner import (
     load_dataset,
     run_calibration,
 )
-from eval.critic_calibration.stats import (
+from .calibration.stats import (
     compute_verdict,
     mean_absolute_deviation,
     spearman_with_ci,
 )
-from eval.schemas import GoldenDataset, GoldenQualityItem, RubricHuman
+from .schemas import GoldenDataset, GoldenQualityItem, RubricHuman
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DATASET_PATH = REPO_ROOT / "eval" / "golden_dataset.json"
+DATASET_PATH = REPO_ROOT / "tests" / "eval" / "datasets" / "golden_dataset.json"
 
 
 # ---------------------------------------------------------------------------
@@ -136,14 +137,16 @@ class TestSpearmanComputation:
         assert 0.5 < result.rho < 1.0
 
     def test_bootstrap_ci_brackets_rho(self) -> None:
-        """With enough noisy data, CI lower ≤ rho ≤ CI upper."""
+        """With enough noisy data, CI bounds are finite and bracket rho."""
         rng = np.random.default_rng(5)
         critic = np.arange(1, 51, dtype=float)
         human = critic + rng.normal(0, 5, 50)
         result = spearman_with_ci(critic.tolist(), human.tolist())
-        if not np.isnan(result.ci_lower):
-            assert result.ci_lower <= result.rho + 0.01
-            assert result.ci_upper >= result.rho - 0.01
+        assert not math.isnan(result.rho)
+        assert not math.isnan(result.ci_lower)
+        assert not math.isnan(result.ci_upper)
+        assert -1.0 <= result.ci_lower <= result.rho + 0.01
+        assert result.rho - 0.01 <= result.ci_upper <= 1.0
 
 
 # ---------------------------------------------------------------------------
@@ -245,9 +248,11 @@ class TestReportArtifact:
         ds = _synthetic_dataset(50)
         path = _write_temp_dataset(tmp_path, ds)
         report = await run_calibration(_good_scorer(ds), dataset_path=path, write_report=False)
-        # CI fields present (may be NaN for degenerate data, but must exist).
-        assert hasattr(report, "ci_lower")
-        assert hasattr(report, "ci_upper")
+        assert not math.isnan(report.overall_rho)
+        assert not math.isnan(report.ci_lower)
+        assert not math.isnan(report.ci_upper)
+        assert -1.0 <= report.ci_lower <= report.overall_rho <= report.ci_upper <= 1.0
+        assert report.ci_lower >= 0.6
 
 
 # ---------------------------------------------------------------------------
@@ -259,7 +264,7 @@ class TestGoldenDatasetIntegrity:
     """The production golden dataset loads + validates + is versioned."""
 
     def test_production_dataset_loads(self) -> None:
-        """eval/golden_dataset.json loads via GoldenDataset schema."""
+        """tests/eval/datasets/golden_dataset.json loads via GoldenDataset schema."""
         ds = load_dataset(DATASET_PATH)
         assert isinstance(ds, GoldenDataset)
         assert len(ds.items) == 50, f"expected 50 items; got {len(ds.items)}"

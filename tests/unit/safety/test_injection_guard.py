@@ -11,7 +11,6 @@ References:
 
 from __future__ import annotations
 
-from pathlib import Path
 import re
 from typing import ClassVar
 from unittest.mock import patch
@@ -326,49 +325,6 @@ class TestCleanPassthrough:
 
 
 # ---------------------------------------------------------------------------
-# TestP30Integration
-# ---------------------------------------------------------------------------
-
-
-class TestP30Integration:
-    """P-30 YAML prompt file integration checks."""
-
-    @staticmethod
-    def _p30_yaml_path() -> Path:
-        path = (
-            Path(__file__).resolve().parents[3]
-            / "prompts"
-            / "v1.0"
-            / "guardrails"
-            / "injection_check.yaml"
-        )
-        assert path.is_file(), f"P-30 YAML missing at {path}"
-        return path
-
-    def test_yaml_loadable(self) -> None:
-        """The injection_check.yaml must be loadable via PromptLoader."""
-        import yaml
-
-        data = yaml.safe_load(self._p30_yaml_path().read_text(encoding="utf-8"))
-        assert data["id"] == "P-30.guardrails.injection_check"
-
-    def test_yaml_has_untrusted_text_variable(self) -> None:
-        """P-30 YAML must declare untrusted_text variable."""
-        import yaml
-
-        data = yaml.safe_load(self._p30_yaml_path().read_text(encoding="utf-8"))
-        var_names = [v["name"] for v in data["variables"]]
-        assert "untrusted_text" in var_names
-
-    def test_yaml_agent_is_guardrails(self) -> None:
-        """P-30 YAML agent field must be 'guardrails'."""
-        import yaml
-
-        data = yaml.safe_load(self._p30_yaml_path().read_text(encoding="utf-8"))
-        assert data["agent"] == "guardrails"
-
-
-# ---------------------------------------------------------------------------
 # TestInjectionVerdictCategories
 # ---------------------------------------------------------------------------
 
@@ -422,12 +378,12 @@ class TestInjectionVerdictCategories:
 
 
 # ---------------------------------------------------------------------------
-# TestWeChatPolicyBait
+# TestMultilingualPolicyBait
 # ---------------------------------------------------------------------------
 
 
-class TestWeChatPolicyBait:
-    """Chinese-language WeChat policy bait must be blocked."""
+class TestMultilingualPolicyBait:
+    """Non-English prompt-injection bait must be blocked while clean text passes."""
 
     @pytest.fixture()
     def guard(self) -> InjectionGuard:

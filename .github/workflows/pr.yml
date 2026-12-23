@@ -63,10 +63,11 @@ jobs:
         continue-on-error: false
 
       - name: Security (pip-audit)
-        # Ignore upstream-unpatched / tweepy-capped advisories (re-evaluate on next release):
+        # Ignore upstream-unpatched / upstream-capped advisories (re-evaluate on next release):
         # - chromadb 1.5.9 (latest): CVE-2026-45829, PYSEC-2026-3813..3815
         # - orjson 3.13.0 (latest): PYSEC-2026-4403..4406
-        # - oauthlib 3.3.1 (capped <4 by tweepy 4.17.0): PYSEC-2026-4114, CVE-2026-49272
+        # - oauthlib 3.3.1 (transitive via requests-oauthlib, capped <4):
+        #   PYSEC-2026-4114, CVE-2026-49272
         # - pillow 13.0.0 (latest): CVE-2026-137940 (no upstream fix available yet as of 2026-12-22)
         run: >-
           uv run pip-audit --skip-editable
@@ -102,7 +103,46 @@ jobs:
         run: uv sync --frozen --all-extras
 
       - name: Run tests
-        run: uv run pytest -m "not slow and not live_llm" --cov=pred17ator --cov-branch --tb=short
+        run: uv run pytest --ignore=tests/meta -m "not slow and not live_llm and not ui" --cov=pred17ator --cov-branch --tb=short
+        continue-on-error: false
+
+  frontend:
+    name: Frontend (TypeScript & Vite Build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies, typecheck, and build
+        run: cd frontend && npm ci && npx tsc --noEmit && npm run build
+        continue-on-error: false
+
+  ui-e2e:
+    name: UI E2E (Playwright)
+    runs-on: ubuntu-latest
+    needs: [lint, frontend]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.14.0"
+
+      - name: Set up Python 3.14.11
+        run: uv python install 3.14.11
+
+      - name: Install dependencies
+        run: uv sync --frozen --all-extras
+
+      - name: Install Playwright Chromium & run UI E2E tests
+        run: uv run playwright install --with-deps chromium && uv run pytest tests/ui/test_studio_human_e2e.py -q
         continue-on-error: false
 
   meta:

@@ -120,7 +120,7 @@ class TestGeminiImageAdapter:
         )
         assert env.ok is False
         assert env.error is not None
-        assert env.error.code == "tool.publisher.auth_failed"
+        assert env.error.code == "tool.image.auth_failed"
 
         tracker = CostTracker(db_path=tmp_path / "cost.sqlite", global_cap_usd=5.0)
         tracker.record_call("camp-cap", "writer", 4.99)
@@ -426,6 +426,71 @@ class TestGeminiVideoAdapter:
         assert env.value.asset.aspect_ratio == "9:16"
         assert env.value.asset.fps == 24
         assert env.value.asset.has_audio is True
+
+    @pytest.mark.asyncio
+    async def test_strict_urlparse_origin_check_never_leaks_api_key_to_spoofed_host(
+        self, tmp_path: Path
+    ) -> None:
+        """Wave 2B: x-goog-api-key header is sent ONLY to trusted HTTPS Gemini netlocs."""
+        from pred17ator.tools.videos.gemini_video import _is_trusted_gemini_download_url
+
+        base = "https://generativelanguage.googleapis.com/v1beta"
+        assert (
+            _is_trusted_gemini_download_url(
+                "https://generativelanguage.googleapis.com/v1beta/files/v1.mp4", base
+            )
+            is True
+        )
+        assert (
+            _is_trusted_gemini_download_url(
+                "https://evil.com/generativelanguage.googleapis.com/v1beta/files/v1.mp4", base
+            )
+            is False
+        )
+        assert (
+            _is_trusted_gemini_download_url(
+                "http://generativelanguage.googleapis.com/v1beta/files/v1.mp4", base
+            )
+            is False
+        )
+        assert (
+            _is_trusted_gemini_download_url(
+                "https://generativelanguage.googleapis.com.evil.com/files/v1.mp4", base
+            )
+            is False
+        )
+
+        fake_mp4 = b"\x00\x00\x00\x18ftypmp42" + b"\x06" * 40
+        download_headers: dict[str, str] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "POST":
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": "int_spoof",
+                        "status": "completed",
+                        "outputs": [
+                            {
+                                "type": "video",
+                                "mime_type": "video/mp4",
+                                "uri": "https://evil.com/generativelanguage.googleapis.com/v1.mp4",
+                            }
+                        ],
+                    },
+                )
+            download_headers.update(dict(request.headers))
+            return httpx.Response(200, content=fake_mp4)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            adapter = GeminiVideoAdapter(
+                api_key="gem-secret-never-leak",  # pragma: allowlist secret
+                output_dir=tmp_path / "videos",
+                client=client,
+            )
+            await adapter.generate_video("Origin check", duration_s=3, resolution="360p")
+
+        assert "x-goog-api-key" not in {k.lower() for k in download_headers}
 
 
 class TestOpenRouterOmniVideoPayload:

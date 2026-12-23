@@ -6,7 +6,7 @@ Public API:
     TopicSelector -- 3 ranked X TopicProposals from ScoutOutput signals.
     Researcher -- RAG over Memory with verified cited claims (P-06/P-07).
     Writer -- X-native single post / thread drafts (P-09).
-    VisualArtist -- Google Nano Banana 3 images & Veo 3.1 Lite video (P-13).
+    VisualArtist -- Google Nano Banana 3 images & Gemini Omni 1.2 Flash video (P-13).
     Editor -- targeted X edits from Critic/User feedback (P-08/P-08b/P-12).
     Critic -- 7-dimension rubric scoring with frozen weights (P-14/P-15).
     SafetyAgent -- fail-closed X safety & PII gate (P-21).

@@ -23,12 +23,12 @@ import asyncio
 from contextlib import suppress
 from datetime import UTC, datetime
 import math
-import os
 from pathlib import Path
 import shutil
 import subprocess  # nosec B404
 import time
 from typing import Any, ClassVar
+from urllib.parse import urlparse
 from uuid import uuid4
 
 import httpx
@@ -43,13 +43,14 @@ from pred17ator.models.errors import (
 )
 from pred17ator.models.tools import ImageGenInput, ImageGenOutput, ToolEnvelope, VideoGenInput
 from pred17ator.models.visual import VisualAsset
+from pred17ator.settings import resolve_openrouter_api_key
 
 logger = structlog.get_logger(__name__)
 
 DEFAULT_VIDEO_MODEL = "google/gemini-omni-1.2-flash"
 FALLBACK_VERTEX_VIDEO_MODEL = "google/veo-3.1-lite"
 DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
-_DEFAULT_OUTPUT_DIR = Path("drafts/videos")
+_DEFAULT_OUTPUT_DIR = Path("data/drafts/videos")
 _DEFAULT_DURATION_S = 4
 _DEFAULT_RESOLUTION = "720p"
 _DEFAULT_FPS = 24
@@ -287,6 +288,20 @@ def _extract_download_url(job: dict[str, Any], base_url: str, job_id: str) -> st
     return f"{base_url.rstrip('/')}/videos/{job_id}/content"
 
 
+def _is_same_api_origin(download_url: str, base_url: str) -> bool:
+    """Return True iff *download_url* shares HTTPS origin & base path with *base_url*."""
+    parsed_dl = urlparse(download_url)
+    parsed_base = urlparse(base_url)
+    if parsed_dl.scheme.lower() != "https" or parsed_base.scheme.lower() != "https":
+        return False
+    if not parsed_dl.netloc or parsed_dl.netloc.lower() != parsed_base.netloc.lower():
+        return False
+    base_path = parsed_base.path.rstrip("/")
+    if not base_path:
+        return True
+    return parsed_dl.path == base_path or parsed_dl.path.startswith(f"{base_path}/")
+
+
 def _save_mp4(raw: bytes, output_dir: Path, asset_id: str) -> Path:
     """Verify non-empty video payload and write MP4 file to disk."""
     if len(raw) < _MIN_MP4_BYTES:
@@ -342,15 +357,11 @@ class OpenRouterVideoAdapter:
 
     def _resolve_api_key(self) -> str:
         """Return configured OpenRouter API key or raise CredentialsMissingError."""
-        key = (
-            self._api_key
-            or os.environ.get("PRED17_OPENROUTER_API_KEY", "").strip()  # noqa: TID251
-            or os.environ.get("OPENROUTER_API_KEY", "").strip()  # noqa: TID251
-        )
+        key = resolve_openrouter_api_key(explicit=self._api_key)
         if not key:
             raise CredentialsMissingError(
                 ErrorEnvelope(
-                    code="tool.publisher.auth_failed",
+                    code="tool.video.auth_failed",
                     message="OPENROUTER_API_KEY is not configured for video generation",
                     severity="high",
                     retryable=False,
@@ -570,7 +581,9 @@ class OpenRouterVideoAdapter:
 
         download_url = _extract_download_url(job, self._base_url, job_id)
         dl_headers = (
-            {"Authorization": f"Bearer {api_key}"} if self._base_url in download_url else {}
+            {"Authorization": f"Bearer {api_key}"}
+            if _is_same_api_origin(download_url, self._base_url)
+            else {}
         )
         dl_resp = await client.get(download_url, headers=dl_headers)
         dl_resp.raise_for_status()
@@ -903,6 +916,7 @@ class OpenRouterVideoAdapter:
             )
 
         latency_ms = int((time.monotonic() - t0) * 1000)
+        actual_model = asset.provider.removeprefix("openrouter/") or self._model
         return ToolEnvelope[ImageGenOutput](
             ok=True,
             value=ImageGenOutput(asset=asset),
@@ -910,7 +924,7 @@ class OpenRouterVideoAdapter:
                 llm_usd=0.0,
                 media_usd=asset.cost_usd,
                 total_usd=asset.cost_usd,
-                model_id=self._model,
+                model_id=actual_model,
             ),
             latency_ms=latency_ms,
             idempotency_key=idempotency_key,

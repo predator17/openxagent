@@ -65,7 +65,6 @@ def _build_registry() -> dict[str, type[StrictModel]]:
             "P-12.writer.partial_regen": WriterOutput,
             "P-14.critic.rubric_eval": CriticOutput,
             "P-21.safety.safety_eval": SafetyOutput,
-            "P-30.guardrails.injection_check": InjectionVerdict,
         }
     )
     _SCHEMA_BY_NAME.update(

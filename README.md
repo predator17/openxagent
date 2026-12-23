@@ -1,186 +1,119 @@
 # pred17ator
 
-> **Self-hosted, X-only multi-agent AI content studio** built on **LangGraph (`>=1.1,<2.0`)**, **FastAPI + React 19 / TypeScript / Tailwind CSS v4**, and a **Dual-Provider LLM & Media Gateway** (**OpenRouter** + **Direct Google Gemini API**). Go from a single sentence to a researched, visually illustrated, safety-screened, human-approved **X (Twitter) post or thread** — powered by **Gemini 4 Neon** (default **Maximum** Thinking Level), **Nano Banana 3** images, and **Google Omni 1.2 Flash** video with native audio, guarded by an iron-clad persistent **`$5.00`** global SQLite budget cap.
+> **Self-hosted, 100% X-only multi-agent AI content studio** built on **Python 3.14.11**, **LangGraph (`>=1.1,<2.0`)**, **FastAPI + React 19 / TypeScript / Tailwind CSS v4**, and a **Dual-Provider LLM & Media Gateway** (**OpenRouter** + **Direct Google Gemini API**). Go from a single idea to a researched, visually illustrated, safety-screened, human-approved **X post or thread** — powered by **Gemini 4 Neon** (default **Maximum** Thinking Level), **Grok 4.7 Live X Search**, **Nano Banana 3** images, and **Google Omni 1.2 Flash** native-audio video, guarded by an iron-clad persistent **`$5.00`** SQLite budget cap.
 
 ---
 
-## System Overview
+## Highlights
 
-```mermaid
-graph TD
-    User["Hybrid X Studio (:8000) / CLI"] --> Guard["5-Layer Injection Guard"]
-    Guard --> Supervisor["Deterministic YAML Supervisor"]
-    Supervisor --> Scout["Trend & Mood Scout"]
-    Supervisor --> Topic["Topic Selector"]
-    Topic --> TopicGate{"Topic Checkpoint (interrupt)"}
-    Supervisor --> Researcher["Researcher"]
-    Supervisor --> Writer["X Thread Writer"]
-    Supervisor --> Visual["Visual Artist (Nano Banana 3 / Omni 1.2 Flash)"]
-    Supervisor --> Critic["Quality Critic (7-dim Rubric · Gate >= 85)"]
-    Supervisor --> Editor["Editor / Refiner"]
-    Supervisor --> Safety["Content Safety Agent (PII + Injection + X Policy)"]
-    Supervisor --> Human{"Human Review Checkpoint (HMAC interrupt)"}
-    Human -->|Revise| Editor
-    Human -->|Approved| Publisher["X Publisher (Native X API v2 + Dry-Run Gate)"]
-    Publisher --> Analyst["Performance Analyst"]
-    Supervisor -.-> Checkpointer["AsyncSqliteSaver (checkpoints.sqlite · WAL)"]
-    Supervisor -.-> Ledger["Persistent CostTracker (cost_ledger.sqlite · $5.00 cap)"]
-```
-
-- **100% X (Twitter) focus** — single posts (`<= 280` chars) and connected 3–7 tweet threads, hashtags, per-tweet image/video attachments, interactive 3-angle topic selection, inline tweet editing with 280-char counter rings, AI Polish presets, native async **X API v2** live thread + image/chunked-video publishing (**OAuth 2.0 PKCE** 1-click Connect + **OAuth 1.0a** keys, with Dry-Run safety gate enabled by default), and a zero-API-cost manual fallback (**`Open in X`**, **`Copy Thread`**, and 1-click Storyboard media **`Download`**).
-- **Dual-Provider LLM & Media Architecture (OpenRouter + Direct Google Gemini API):**
-  - **Reasoning / Writing / Critique / Safety:** **`google/gemini-4-neon`** (OpenRouter) or **`gemini-4-neon`** (Direct Google Gemini API via `generativelanguage.googleapis.com`, 1M context / 65K output, structured JSON outputs).
-  - **Default Maximum Thinking Level (`"max"`):** Selectable across `Minimal`, `Low`, `Medium`, `High`, `XHigh`, and **`Maximum`** (default across **both** OpenRouter and Direct Gemini API). Dynamically resolves to each model's true maximum (`"xhigh"` for `gemini-4-neon`/`hydrogen`, `"high"` for `gemini-4-carbon`/`argon`/`gemini-3*`, `"max"` on OpenRouter models supporting it), auto-bumps `max_tokens >= 16384` and `timeout_s >= 180s` so reasoning tokens never starve JSON output, and strips raw `<thinking>` blocks server-side.
-  - **Live Dynamic Model Pickers:** `GET /api/providers/models` (`ModelCatalogService`) fetches the live OpenRouter reasoning, image, and video catalogs (plus Direct Gemini models) with 5-minute caching and offline curated fallback, letting you pick any model directly inside the Studio UI.
-  - **Live X Trend & Signal Search (Grok 4.7 Live X Search):** **`x-ai/grok-4.7`** via OpenRouter Responses API (`POST /api/v1/responses` + native `openrouter:web_search` `x_search`), returning live cited X posts with pre-flight budget enforcement, authoritative `usage.cost` recording, and automatic 401/403 failover from X API v2 (`PRED17_X_SEARCH_BACKEND=auto|grok|x_api`).
-  - **Image Generation:** **`google/gemini-nano-banana-3`** via OpenRouter (`POST /api/v1/images`) or Direct Gemini (`POST /v1beta/models/gemini-nano-banana-3:generateContent`), `1K`–`8K`, all 14 aspect ratios, `Auto`/`Opaque`/`Transparent` background, `PNG`/`JPEG`/`WebP` (quality `50`–`100`), style presets, negative prompt, and seed — Pillow-verified with offline SVG fallback (`LLMImageAdapter`).
-  - **Video Generation:** **`google/gemini-omni-1.2-flash`** (`google/gemini-omni-1.2-flash-20261105`) via OpenRouter (`POST /api/v1/videos`) or Direct Gemini Interactions API (`POST /v1beta/interactions`), `3–15s` (default `4s`), `360p` / `480p` / `720p` / `1080p` / `4K` (default `720p`, `~$0.28` for 4s), `16:9` / `9:16` / `1:1` / `4:3` / `3:4` / `21:9`, **Sound & Music** toggle + audio direction prompt (native synchronized audio on Omni, toggleable on Veo 3.1), `24`/`30`/`60 fps`, camera motion presets, negative prompt, and seed (`FFmpegVideoAdapter` local fallback).
-- **Iron-clad persistent budget guard + runtime Global Cap control:** WAL-mode SQLite `cost_ledger.sqlite` persists every LLM, X-search, image, and video call across restarts with pre-flight `check_budget()` (HTTP 402 `BudgetExceededError`), authoritative OpenRouter `usage.cost` extraction, verified Direct Gemini price tables, and live runtime Global/Campaign cap updates via `PATCH /api/budget/cap` and `ResumeBanner` (persisted across restarts in `budget_settings`).
-- **Obsidian & Brushed Gold Dark Studio + Granular Media Parameters + Universal Checkpoint Resume:** Dark-only **"Noir & Gold"** workspace (`#08080A` obsidian / `#D4AF37` brushed gold) featuring `Grok 4.7 Live X` indicator, collapsible `Media Parameters` controls across `ZenLauncher`, `ModelSettingsModal`, and per-asset `StoryboardCanvas` drawers, `LiveActivityFeed` (real-time streamed model thinking tokens, backend LLM/tool/search activity feed, ticking `MM:SS` timer, and zero polling storm), and one-click **Resume from Checkpoint** (`POST /api/campaigns/{id}/resume` + auto-opened Global/Campaign cap overrides on `ResumeBanner`) backed by strict-msgpack-safe `AsyncSqliteSaver` checkpoints.
-- **No auto-publish, ever:** Real LangGraph `interrupt()` + `Command(resume=...)` backed by `AsyncSqliteSaver` and HMAC-signed approve/reject tokens.
+- **Obsidian & Brushed Gold Dark Studio (`:8000`):** Calm, dark-only workspace (`ZenLauncher`, `AnglePicker`, `LiveActivityFeed` real-time thinking & tool stream over WebSocket, `ResumeBanner` universal checkpoint resume, `XThreadComposer` with live connected `@handle` & 280-char `CharRing`, 55/45 `StoryboardCanvas`, AI Polish presets, `v1 ↔ v2` diffs, and elevated **`Publish to X`** controls on `TopBar`, `CompanionRail`, and `StoryboardCanvas`).
+- **Dual-Provider AI Gateway & Default `"max"` Thinking:** Switch seamlessly between **OpenRouter** and **Direct Google Gemini API** (`google/gemini-4-neon` / `gemini-4-neon`), browse live catalogs via `GET /api/providers/models`, and run at default **Maximum** thinking depth with automatic token/timeout headroom (`>= 32,768` tokens / `240s` on `xhigh`/`max`) and server-side `<thinking>` stripping.
+- **Grok 4.7 Live X Search:** `x-ai/grok-4.7` via OpenRouter Responses API (`openrouter:web_search` `x_search`) delivers cited live X trends with automatic failover from X API v2 (`PRED17_X_SEARCH_BACKEND=auto|grok|x_api`).
+- **Nano Banana 3 Images & Google Omni 1.2 Flash Video:** Pillow-verified `1K–8K` images (14 aspect ratios, style/background/format/seed controls) and `3–15s` `360p–4K` MP4 videos with native synchronized audio (`~$0.28` for 4s at 720p; `veo-3.1-lite` fallback only when OpenRouter video storage is off, plus offline SVG/FFmpeg fallbacks).
+- **Native Async `httpx` X API v2 Publishing & Dec 2026+ OAuth 2.0 PKCE:** 1-click browser login (`XConnectModal` default Tab 1 with `http://127.0.0.1:8000/api/x/oauth/callback` + Legacy OAuth 1.0a Tab 2), auto-refreshing tokens in `data/x_tokens.sqlite` (`0o600`), `/2/media/upload` images, chunked `/2/media/upload/{initialize,{id}/append,{id}/finalize}` + `STATUS` polling for MP4 videos, `/2/tweets` thread chaining, smart media placement, durable `SideEffectLedger` idempotency, Dry-Run gate, and `$0` manual **`Open in X`** / **`Copy Thread`** / **`Download`** fallback.
+- **Zero Auto-Publish & `$5.00` SQLite Budget Guard:** Fail-closed `SafetyAgent` (`P-21`) + mandatory HMAC-signed human approval (automatically invalidated on inline edit/polish) + persistent `data/cost_ledger.sqlite` cap adjustable live via `PATCH /api/budget/cap`.
 
 ---
 
-## Tech Stack
-
-| Layer | Technology |
-| :--- | :--- |
-| **Runtime** | **Python 3.14.11** managed by `uv` (`>= 0.14.0`) · strict typing (`mypy --strict`) · `pred17ator v0.2.0` |
-| **Orchestration** | `langgraph` (`>=1.1,<2.0`) · `AsyncSqliteSaver` (`aiosqlite`) · deterministic YAML rule engine |
-| **LLM / Media Gateway** | Dual-provider **OpenRouter** + **Direct Google Gemini API** (`litellm` + `httpx`, `ModelCatalogService`, default `google/gemini-4-neon`, `google/gemini-nano-banana-3`, `google/gemini-omni-1.2-flash`) |
-| **Web Studio Backend** | **FastAPI** + **Uvicorn** + **WebSockets** on port `:8000` (REST API, live stream, `/api/providers/models`, media `Range` serving, HMAC callbacks) |
-| **Web Studio Frontend** | **React 19 + TypeScript + Vite + Tailwind CSS v4** SPA (`frontend/studio/`, prebuilt into `src/pred17ator/web/static/`, Obsidian & Brushed Gold dark-only theme, `LiveActivityFeed`, `ResumeBanner`, `lucide-react` icons) |
-| **Vector Memory** | **ChromaDB** (`1.5.x`, native Rust HNSW) + `sentence-transformers` (cached singleton) + PII redaction + JSON backup/restore (`schemas/memory_export.schema.json`) |
-| **Publishing & Search** | **X (Twitter) only** — native async `httpx` **X API v2** (`XPublisher` + `XTokenStore`, OAuth 2.0 PKCE & RFC 5849 OAuth 1.0a, `/2/media/upload` images/chunked MP4 video + `/2/tweets` thread chaining) + `$0` manual `Open in X` / `Copy Thread` fallback + `GrokXSearchClient` (`x-ai/grok-4.7` native `x_search` via OpenRouter) / `XSearchTool` (with `HTTPS_PROXY` support) |
-| **Observability & Safety** | `structlog`, `langfuse` (v5, PII-scrubbed), 5-layer `InjectionGuard`, regex `PIIScrubber`, SQLite `CostTracker` |
-
----
-
-## Project Structure
+## Repository Layout
 
 ```text
 pred17ator/
 ├── src/pred17ator/
-│   ├── agents/           # 11 specialised LangGraph nodes + deterministic Supervisor
-│   ├── config/           # Typed YAML loaders, settings, semver/CHANGELOG validation
-│   ├── graph/            # StateGraph topology (38-field GraphState), AsyncSqliteSaver, cycle bounds, interrupts
-│   ├── llm/              # Dual-provider gateway (OpenRouter + Direct Gemini), ModelCatalogService, JSON fixer, prompt loader
-│   ├── memory/           # ChromaStore, chunking, PII redaction, writeback, backup/restore
-│   ├── models/           # Pydantic v2 contracts (X-only single source of truth)
-│   ├── observability/    # Persistent SQLite CostTracker, structlog, redaction, Langfuse
-│   ├── safety/           # 5-layer prompt-injection guard & PII facade
-│   ├── scripts/          # Checkpoint replay CLI (`pred17ator-replay`)
-│   ├── tools/            # OpenRouter + Direct Gemini image/video adapters, X search/publish, idempotency, resilience
-│   ├── web/              # FastAPI REST/WebSocket server, CampaignManager, static SPA bundle
-│   ├── cli.py            # Typer CLI (`pred17ator serve|run|status|budget|doctor`)
-│   └── settings.py       # Pydantic Settings loader
-├── frontend/studio/      # React 19 + TypeScript + Vite + Tailwind CSS v4 Hybrid X Studio SPA source
-├── config/               # Versioned YAML configs (routing, models, visual-providers, rubric, thresholds) + CHANGELOG-config.md
-├── prompts/v1.0/         # 17 Git-tracked YAML + Jinja2 prompts (SHA-256 locked) + CHANGELOG-prompts.md
-├── schemas/              # JSON Schema for memory export/restore (`memory_export.schema.json`)
-├── eval/                 # Critic calibration harness, 50-item X golden dataset, 20-item safety red-team set
-├── deploy/helm/          # Kubernetes Helm chart (`deploy/helm/pred17ator/`, FastAPI :8000, PVC, HPA, Service)
-├── tests/                # unit / integration / e2e / eval / security / perf / meta / ui (Playwright) / acceptance
-├── docs/                 # Living architecture specs (PRD + Docs #02–#13), inventory, forensic report & ops notes
-├── pyproject.toml        # Python 3.14.11 toolchain, deps, lint/type/import-linter (layered + agent-isolation) config
-└── uv.lock               # Locked 100% binary-wheel dependency graph (Py 3.14.11)
+│   ├── agents/          # 11 LangGraph agents (Supervisor + 10 mutually independent spokes)
+│   ├── config/          # Typed YAML loaders, semver & CHANGELOG-config.md validator
+│   ├── graph/           # StateGraph (38-field GraphState), AsyncSqliteSaver (53 msgpack classes), cycle bounds, interrupts
+│   ├── llm/             # Dual-provider LLMGateway, ModelCatalogService, fail-closed PromptLoader
+│   ├── memory/          # Persistent ChromaStore, PII redactor, backup/restore + memory_export.schema.json
+│   ├── models/          # Strict Pydantic v2 contracts (X-only SSOT) & ActivityEvent ContextVar bus
+│   ├── observability/   # Persistent SQLite CostTracker, structlog, PIIScrubber, optional Langfuse
+│   ├── safety/          # 5-layer deterministic InjectionGuard & PII facade
+│   ├── tools/           # OpenRouter & Direct Gemini media adapters, Grok 4.7 / X search, native X API v2 publisher & OAuth
+│   ├── web/             # Modular FastAPI server (app, routes, schemas, manager, store, x_service, stream_hub, graph_wiring, projections, errors, static/)
+│   ├── cli.py           # Typer CLI (serve | run | status | budget | doctor | replay)
+│   └── settings.py      # Centralized Pydantic Settings (PRED17_* env & data/ paths)
+├── frontend/            # Flattened React 19 + TypeScript + Vite + Tailwind CSS v4 Studio SPA
+├── config/              # Active YAML configs (default, models, routing, cycle-policy, thresholds, visual-providers, pii-rules, resilience, prompts.lock) + CHANGELOG-config.md
+├── prompts/v1.0/        # 16 SHA-256-locked YAML + Jinja2 prompts
+├── docs/                # 5 concise living engineering specifications
+├── tests/               # unit / integration / e2e / eval (calibration + datasets) / security / ui (Playwright) / meta
+└── data/                # Gitignored runtime state (campaigns, checkpoints, cost_ledger, x_tokens [0600], chroma/, drafts/)
 ```
 
 ---
 
-## Getting Started
+## Quickstart
 
 ### Prerequisites
+- **Python `3.14.11`** (managed automatically by **`uv >= 0.14.0`**)
+- **Node.js `>= 22`** & `npm` *(only required if editing `frontend/`; prebuilt SPA ships in `src/pred17ator/web/static/`)*
 
-- **Python 3.14.11** (installed automatically by `uv`)
-- **`uv` ≥ 0.14.0**
-- **Node.js ≥ 22** & `npm` *(only required if rebuilding the React SPA in `frontend/studio/`)*
-
-### 1. Install dependencies
+### 1. Install & Configure
 
 ```bash
 git clone https://github.com/predator17/pred17ator.git && cd pred17ator
 uv python install 3.14.11
 uv sync --all-extras --all-groups --frozen
+cp .env.example .env && chmod 600 .env
 ```
 
-### 2. Configure environment
+Set at least one provider key in `.env`:
+- **`PRED17_OPENROUTER_API_KEY`** — OpenRouter (`google/gemini-4-neon`, `x-ai/grok-4.7`, `google/gemini-nano-banana-3`, `google/gemini-omni-1.2-flash`)
+- **`PRED17_GEMINI_API_KEY`** — Direct Google Gemini API (`generativelanguage.googleapis.com/v1beta`)
+- *(Optional for live X posting)* **`PRED17_X_OAUTH2_CLIENT_ID`** + **`PRED17_X_OAUTH2_CLIENT_SECRET`** with `http://127.0.0.1:8000/api/x/oauth/callback` registered byte-for-byte in `console.x.com` (see [docs/operations.md](docs/operations.md))
 
-```bash
-cp .env.example .env
-```
-
-Set at least one LLM/media provider key (`PRED17_OPENROUTER_API_KEY` and/or `PRED17_GEMINI_API_KEY`):
-
-| Variable | Required? | Purpose |
-| :--- | :---: | :--- |
-| `PRED17_OPENROUTER_API_KEY` | Recommended | OpenRouter key for Gemini 4 Neon, Nano Banana 3, Omni 1.2 Flash & 480+ live catalog models |
-| `PRED17_GEMINI_API_KEY` / `GEMINI_API_KEY` | Recommended | Direct Google Gemini API key (`generativelanguage.googleapis.com/v1beta`, zero aggregator hop) |
-| `PRED17_LLM_PROVIDER` | Optional | Default provider: `openrouter` (default) or `gemini` |
-| `PRED17_THINKING_LEVEL` | Optional | Default thinking level: `max` (default) · `xhigh` · `high` · `medium` · `low` · `minimal` |
-| `PRED17_VIDEO_MODEL` | Optional | Default video model (default `google/gemini-omni-1.2-flash`) |
-| `PRED17_COST_CAP_USD` / `PRED17_GLOBAL_COST_CAP_USD` | Recommended | Hard global spend cap in USD (default `5.0`; adjustable live via `PATCH /api/budget/cap`) |
-| `PRED17_X_SEARCH_BACKEND` / `PRED17_GROK_X_SEARCH_MODEL` | Optional | Live X search backend (`auto` \| `grok` \| `x_api`, default `auto`) and Grok model (default `x-ai/grok-4.7`) |
-| `PRED17_X_BEARER_TOKEN` | Optional | Optional direct X API v2 bearer token (auto-fails over to Grok 4.7 on 401/403) |
-| `PRED17_X_OAUTH2_CLIENT_ID` / `CLIENT_SECRET` | Optional | 1-click OAuth 2.0 PKCE X Connect in Studio (auto-refreshing tokens persisted in `x_tokens.sqlite`, `0o600`) |
-| `PRED17_X_API_KEY` / `SECRET` / `ACCESS_TOKEN` / `ACCESS_TOKEN_SECRET` | Optional | OAuth 1.0a live X API v2 publishing (`dry_run=True` and `$0` `Open in X` / `Copy Thread` / media download work without credentials) |
-| `HTTPS_PROXY` / `NO_PROXY` | Optional | Proxy tunnel for `api.x.com` if X is firewalled (e.g., `http://127.0.0.1:8118`; keep `NO_PROXY=openrouter.ai,generativelanguage.googleapis.com`) |
-| `PRED17_HMAC_SECRET` | Production | Secret for HMAC-signed `/approve` & `/reject` callbacks |
-
-### 3. Verify installation
+### 2. Verify & Launch Studio (`:8000`)
 
 ```bash
 uv run pred17ator doctor
-uv run pytest -m "not slow and not live_llm" -q
-```
-
-### 4. Launch Hybrid X Studio (`:8000`)
-
-```bash
 uv run pred17ator serve --host 127.0.0.1 --port 8000
 ```
 
-Open **http://127.0.0.1:8000** to craft in the **Obsidian & Brushed Gold** dark Studio: switch between **OpenRouter** and **Direct Google Gemini API**, search live reasoning/image/video model catalogs, set **Thinking Level** (default **Maximum**), watch real-time streamed model thinking and backend tool activity over WebSocket (`LiveActivityFeed`), resume any interrupted or capped run from its exact LangGraph checkpoint (`ResumeBanner`), pick from 3 parallel-generated cited X angles, edit tweets inline with 280-char gold counter rings and `v1 ↔ v2` diffs, generate/attach **Nano Banana 3** images and **Google Omni 1.2 Flash** native-audio video clips, approve via real LangGraph HITL checkpoints, connect your X account via **OAuth 2.0 PKCE** or **OAuth 1.0a** for native X API v2 thread + media/video publishing (or post at `$0` API cost via **`Open in X`**, **`Copy Thread`**, and media **`Download`**), and audit every cent in the SQLite budget ledger.
+Open **http://127.0.0.1:8000** in your browser.
 
-### CLI Commands
-
-```bash
-uv run pred17ator doctor                                                  # Validate configs, lockfile & 17 prompts
-uv run pred17ator serve --port 8000                                       # Start FastAPI + React Hybrid X Studio
-uv run pred17ator run "AI agents in 2026" --provider openrouter --thinking-level max --dry-run
-uv run pred17ator status                                                  # List SQLite checkpoint threads
-uv run pred17ator budget                                                  # Inspect persistent SQLite spend vs $5.00 cap
-uv run pred17ator-replay --db checkpoints.sqlite                          # Inspect recorded checkpoint transitions
-```
-
-### Rebuilding the React SPA (Optional)
+### Rebuilding the Frontend (Optional)
 
 ```bash
-cd frontend/studio && npm ci && npx tsc --noEmit && npm run build
+cd frontend && npm ci && npx tsc --noEmit && npm run build
 ```
 
-Vite compiles the production bundle directly into `src/pred17ator/web/static/`, served by FastAPI on `:8000`.
+---
+
+## CLI Commands
+
+```bash
+uv run pred17ator serve --host 127.0.0.1 --port 8000     # Start FastAPI + Hybrid X Studio
+uv run pred17ator run "AI agents in 2026" --dry-run      # Execute one X campaign from CLI
+uv run pred17ator status                                 # List persisted checkpoint thread IDs
+uv run pred17ator budget                                 # Show SQLite spend vs $5.00 global cap
+uv run pred17ator doctor                                 # Validate configs, changelog, 16 prompts & keys
+uv run pred17ator replay <thread_id>                     # Inspect checkpoint state (alias: pred17ator-replay)
+```
 
 ---
 
 ## Quality Gates
 
 ```bash
-uv run ruff format --check .
-uv run black --check --target-version py314 .
-uv run ruff check .
+uv run ruff format --check . && uv run black --check --target-version py314 . && uv run ruff check .
 uv run mypy --strict --explicit-package-bases src tests
 uv run lint-imports
-uv run bandit -r src -c pyproject.toml
-uv run detect-secrets-hook --baseline .secrets.baseline
-uv run pytest -m "not slow and not live_llm" --cov=pred17ator --cov-branch --cov-fail-under=85
+uv run bandit -r src -c pyproject.toml && uv run detect-secrets-hook --baseline .secrets.baseline
+uv run pytest -m "not slow and not live_llm and not ui" --cov=pred17ator --cov-branch --cov-fail-under=85 -q
+uv run pytest tests/ui/ -q
 ```
 
 ---
 
 ## Documentation
 
-See [docs/document_inventory.md](docs/document_inventory.md) for the complete index of all 19 living specifications (`PRD`, Docs `#02`–`#13`, operational notes, changelogs, and forensic audit proof).
+| Document | Contents |
+| :--- | :--- |
+| [docs/architecture.md](docs/architecture.md) | 11-agent LangGraph topology, cycle bounds, dual-provider + Grok 4.7 + media stack, 38-field `GraphState`, Activity Bus, 53-class msgpack resume, modular `web/` & `data/` layout, 16-prompt index, `import-linter` contracts, and Key Decisions |
+| [docs/studio-and-api.md](docs/studio-and-api.md) | Obsidian & Brushed Gold Studio UX & components, complete FastAPI REST & WebSocket (`/api/campaigns/{id}/stream`) API reference, and native async `httpx` X API v2 chunked upload & OAuth 2.0 PKCE contracts |
+| [docs/operations.md](docs/operations.md) | Local setup, `.env` dual-provider & Dec 2026+ `console.x.com` OAuth 2.0 PKCE setup, `HTTPS_PROXY`/`NO_PROXY` firewall guide, CLI reference, SQLite WAL `PRAGMA wal_checkpoint(TRUNCATE)` backup/restore, live `$5.00` cap updates, and troubleshooting |
+| [docs/security.md](docs/security.md) | Strictly implemented security controls: 5-layer `InjectionGuard`, fail-closed `SafetyAgent` + edit invalidation, HMAC approvals, `0o600` `XTokenStore`, PKCE loopback lock, PII & `<thinking>` stripping, media traversal/origin guards, and CI scanners |
+| [docs/testing-and-eval.md](docs/testing-and-eval.md) | Test pyramid (including 23 Playwright Studio E2E tests), hermetic `conftest.py` X isolation, Critic Spearman calibration & safety red-team evaluation (`tests/eval/`), live observability (`structlog`, `cost_ledger`, Langfuse), and CI/pre-commit gates |
 
 ---
 

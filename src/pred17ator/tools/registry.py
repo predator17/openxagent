@@ -13,7 +13,9 @@ References:
 from __future__ import annotations
 
 import builtins
+from contextlib import suppress
 from datetime import UTC, datetime
+import inspect
 
 from pydantic import ConfigDict, PrivateAttr
 
@@ -156,3 +158,13 @@ class ToolRegistry(StrictModel):
                     )
                 )
         return specs
+
+    async def aclose(self) -> None:
+        """Close any registered tools that expose an async ``aclose()`` method."""
+        for tool in _list(self._tools.values()):
+            close_fn = getattr(tool, "aclose", None)
+            if callable(close_fn):
+                with suppress(Exception):
+                    result = close_fn()
+                    if inspect.isawaitable(result):
+                        await result

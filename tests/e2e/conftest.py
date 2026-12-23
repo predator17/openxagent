@@ -145,7 +145,7 @@ def _critic_output(score: float = 90.0) -> CriticOutput:
         RubricScore(
             dimension=d,
             weight=w,
-            score=score,
+            score=100.0 if d == "factual_accuracy" else score,
             rationale="within target band.",
         )
         for d, w in [
@@ -158,11 +158,12 @@ def _critic_output(score: float = 90.0) -> CriticOutput:
             ("visual_synergy", 0.05),
         ]
     ]
+    weighted = sum(r.weight * r.score for r in rubric)
     return CriticOutput(
         iteration=0,
-        overall_score=score,
+        overall_score=weighted,
         rubric=rubric,
-        weighted_average=sum(r.weight * r.score for r in rubric),
+        weighted_average=weighted,
         factual_accuracy_pct=100.0,
         quality_band="green",
         trace=_trace("critic"),
@@ -306,12 +307,14 @@ def phase1_state() -> Callable[..., GraphState]:
     return _factory
 
 
-@pytest.fixture
-def phase1_graph(
+def _build_e2e_graph(
     counting_channel_registry: CountingChannelRegistry,
+    *,
+    editor_gateway: Any | None = None,
+    prompt_loader: MagicMock | None = None,
 ) -> Any:
-    """Build the full X-only ``build_graph()`` with frozen LLM mocks."""
-    loader = _mock_prompt_loader()
+    """Build the full X-only ``build_graph()`` with optional Editor/loader overrides."""
+    loader = prompt_loader if prompt_loader is not None else _mock_prompt_loader()
     guard = InjectionGuard()
     tools = _mock_tool_registry()
     memory = _mock_memory_store()
@@ -340,7 +343,11 @@ def phase1_graph(
         injection_guard=guard,
     )
     editor = Editor(
-        gateway=_mock_gateway(_writer_output().model_dump()),
+        gateway=(
+            editor_gateway
+            if editor_gateway is not None
+            else _mock_gateway(_writer_output().model_dump())
+        ),
         prompt_loader=loader,
         injection_guard=guard,
     )
@@ -389,3 +396,31 @@ def phase1_graph(
         human_checkpoint_fn=_human_node,
         checkpointer=MemorySaver(),
     )
+
+
+@pytest.fixture
+def phase1_graph(
+    counting_channel_registry: CountingChannelRegistry,
+) -> Any:
+    """Build the full X-only ``build_graph()`` with frozen LLM mocks."""
+    return _build_e2e_graph(counting_channel_registry)
+
+
+@pytest.fixture
+def e2e_graph_factory(
+    counting_channel_registry: CountingChannelRegistry,
+) -> Callable[..., Any]:
+    """Factory for building ``build_graph()`` with custom Editor gateway or PromptLoader."""
+
+    def _factory(
+        *,
+        editor_gateway: Any | None = None,
+        prompt_loader: MagicMock | None = None,
+    ) -> Any:
+        return _build_e2e_graph(
+            counting_channel_registry,
+            editor_gateway=editor_gateway,
+            prompt_loader=prompt_loader,
+        )
+
+    return _factory

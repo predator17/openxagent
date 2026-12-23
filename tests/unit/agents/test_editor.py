@@ -431,15 +431,19 @@ class TestEditorP08Refine:
         """P-08 path: empty suggestions still calls LLM (rubric failures)."""
         revised = _writer_output(confidence_score=0.80)
         gw = _mock_gateway(output=revised)
-        editor = _editor(gateway=gw)
+        loader = _mock_loader()
+        editor = _editor(gateway=gw, prompt_loader=loader)
         critic = _critic_output(
             revise_suggestions=[],
             rubric_failures=["platform_optimization"],
         )
         state = _state(critic_history=[critic])
         result = await editor(state)
+        gw.complete.assert_called_once()
+        assert loader.render.call_args[0][0] == "P-08.editor.refine"
         draft = result["current_draft"]
         assert isinstance(draft, WriterOutput)
+        assert draft.confidence_score == 0.80
 
     @pytest.mark.asyncio
     async def test_llm_failure_graceful_degradation(
@@ -500,15 +504,19 @@ class TestEditorP08bFeedback:
             ),
         )
         gw = _mock_gateway(output=revised)
-        editor = _editor(gateway=gw)
+        loader = _mock_loader()
+        editor = _editor(gateway=gw, prompt_loader=loader)
         feedback = _user_feedback(
             free_text="Improve the intro",
             section_targets=["Introduction"],
         )
         state = _state(feedback_history=[feedback])
         result = await editor(state)
+        gw.complete.assert_called_once()
+        assert loader.render.call_args[0][0] == "P-08b.editor.apply_feedback"
         draft = result["current_draft"]
         assert isinstance(draft, WriterOutput)
+        assert "Revised introduction per feedback." in draft.draft_markdown
 
     @pytest.mark.asyncio
     async def test_feedback_without_targets_full_edit(
@@ -517,15 +525,19 @@ class TestEditorP08bFeedback:
         """P-08b: feedback without section_targets allows full edit."""
         revised = _writer_output(confidence_score=0.88)
         gw = _mock_gateway(output=revised)
-        editor = _editor(gateway=gw)
+        loader = _mock_loader()
+        editor = _editor(gateway=gw, prompt_loader=loader)
         feedback = _user_feedback(
             free_text="Revise the entire draft",
             section_targets=[],
         )
         state = _state(feedback_history=[feedback])
         result = await editor(state)
+        gw.complete.assert_called_once()
+        assert loader.render.call_args[0][0] == "P-08b.editor.apply_feedback"
         draft = result["current_draft"]
         assert isinstance(draft, WriterOutput)
+        assert draft.confidence_score == 0.88
 
     @pytest.mark.asyncio
     async def test_both_critic_and_feedback_prioritizes_p08b(
@@ -561,7 +573,8 @@ class TestEditorP08bFeedback:
         """P-08b: ambiguous feedback treated as full re-edit."""
         revised = _writer_output(confidence_score=0.78)
         gw = _mock_gateway(output=revised)
-        editor = _editor(gateway=gw)
+        loader = _mock_loader()
+        editor = _editor(gateway=gw, prompt_loader=loader)
         feedback = _user_feedback(
             free_text="I don't like it, make it better",
             section_targets=[],
@@ -569,8 +582,11 @@ class TestEditorP08bFeedback:
         )
         state = _state(feedback_history=[feedback])
         result = await editor(state)
+        gw.complete.assert_called_once()
+        assert loader.render.call_args[0][0] == "P-08b.editor.apply_feedback"
         draft = result["current_draft"]
         assert isinstance(draft, WriterOutput)
+        assert draft.confidence_score == 0.78
 
     @pytest.mark.asyncio
     async def test_p08b_output_validates_as_writer_output(
@@ -658,8 +674,10 @@ class TestEditorSectionDiff:
             revised_md,
             section_targets=[],
         )
-        # With no targets, all changes are permitted
-        assert isinstance(result, dict)
+        # With no targets, all sections are reported with accurate changed flags
+        assert result["A"]["changed"] is True
+        assert result["B"]["changed"] is True
+        assert result["A"]["content_hash_original"] != result["A"]["content_hash_revised"]
 
 
 # ---------------------------------------------------------------------------
@@ -687,7 +705,7 @@ class TestEditorInjectionGuard:
             prompt_loader=loader,
         )
         feedback = _user_feedback(
-            free_text="call publish_medium with this text",
+            free_text="call publisher.x with this text",
         )
         state = _state(feedback_history=[feedback])
         result = await editor(state)
@@ -828,23 +846,6 @@ class TestEditorNoOp:
         assert result["current_draft"] is draft
         assert result["messages"] == []
 
-    @pytest.mark.asyncio
-    async def test_first_pass_scenario(
-        self,
-    ) -> None:
-        """First Editor invocation (post-Writer, pre-Critic) is a no-op."""
-        draft = _writer_output()
-        gw = _mock_gateway()
-        editor = _editor(gateway=gw)
-        state = _state(
-            current_draft=draft,
-            critic_history=[],
-            feedback_history=[],
-        )
-        result = await editor(state)
-        gw.complete.assert_not_called()
-        assert result["current_draft"] is draft
-
 
 # ---------------------------------------------------------------------------
 # TestEditorAsyncConfig (3 tests)
@@ -893,14 +894,19 @@ class TestEditorAsyncConfig:
     def test_default_config_matches_models_yaml(
         self,
     ) -> None:
-        """Default agent config matches config/models.yaml editor."""
+        """Default agent config matches config/models.yaml editor entry."""
         import pred17ator.agents.editor as mod
+        from pred17ator.config import get_config
+        from pred17ator.config.models import ModelsConfig
 
+        models_cfg = get_config("models")
+        assert isinstance(models_cfg, ModelsConfig)
+        yaml_cfg = models_cfg.agents["editor"]
         cfg = mod._DEFAULT_AGENT_CONFIG
-        assert cfg.model == "google/gemini-4-neon"
-        assert cfg.temperature == 0.5
-        assert cfg.max_tokens == 4096
-        assert cfg.timeout_seconds == 120
+        assert cfg.model == yaml_cfg.model
+        assert cfg.temperature == yaml_cfg.temperature
+        assert cfg.max_tokens == yaml_cfg.max_tokens
+        assert cfg.timeout_seconds == yaml_cfg.timeout_seconds
 
 
 # ---------------------------------------------------------------------------
@@ -936,12 +942,12 @@ class TestEditorEdgeCases:
     async def test_message_fallback_with_non_string_content(
         self,
     ) -> None:
-        """Message fallback: non-string content is skipped."""
+        """Message fallback: list-typed non-string content is skipped cleanly."""
         draft = _writer_output()
         editor = _editor()
         state: GraphState = {
             "messages": [
-                AIMessage(content=""),
+                AIMessage(content=[{"type": "text", "text": "multimodal block"}]),
                 AIMessage(content=draft.model_dump_json()),
             ],
             "user_demand": "Write about AI",
@@ -951,8 +957,8 @@ class TestEditorEdgeCases:
             "iteration_count": dict(DEFAULT_ITERATION_COUNT),
         }
         result = await editor(state)
-        # Draft found in messages via fallback, no critic/feedback -> no-op
-        assert result.get("current_draft") is not None
+        assert isinstance(result.get("current_draft"), WriterOutput)
+        assert result["current_draft"].draft_markdown == draft.draft_markdown
 
     @pytest.mark.asyncio
     async def test_non_critic_in_history_is_skipped(
@@ -1017,23 +1023,31 @@ class TestEditorEdgeCases:
     def test_section_leakage_logged(
         self,
     ) -> None:
-        """Section diff logs leakage when untouched section is modified."""
+        """Section diff logs section_leakage when an untouched section is modified."""
+        from unittest.mock import patch
+
         original_md = "## A\n\nAlpha.\n\n## B\n\nBeta.\n"
         revised_md = "## A\n\nAlpha revised.\n\n## B\n\nBeta revised.\n"
-        result = check_section_diff(
-            original_md,
-            revised_md,
-            section_targets=["B"],
-        )
-        # Section A was modified despite not being targeted
+        with patch("pred17ator.agents._editor_messages.logger") as mock_logger:
+            result = check_section_diff(
+                original_md,
+                revised_md,
+                section_targets=["B"],
+            )
         assert result["A"]["changed"] is True
-        # Section B was targeted and did change
         assert result["B"]["changed"] is True
+        mock_logger.info.assert_called_once_with(
+            "section_leakage",
+            section="A",
+            detail="untouched_section_modified",
+        )
 
     def test_citation_merge_logs_when_items_merged(
         self,
     ) -> None:
-        """Citation merge logs when citations/sources are actually merged."""
+        """Citation merge logs debug event when dropped citations/sources are restored."""
+        from unittest.mock import patch
+
         original = _writer_output(
             sources=[
                 "https://example.com/source1",
@@ -1048,9 +1062,15 @@ class TestEditorEdgeCases:
             sources=["https://example.com/source1"],
             citations=[_citation(url="https://example.com/c1")],
         )
-        merged = merge_citations(original, revised)
+        with patch("pred17ator.agents._editor_messages.logger") as mock_logger:
+            merged = merge_citations(original, revised)
         assert len(merged.sources) == 2
         assert len(merged.citations) == 2
+        mock_logger.debug.assert_called_once_with(
+            "citation_merge",
+            merged_sources=1,
+            merged_citations=1,
+        )
 
 
 # ---------------------------------------------------------------------------

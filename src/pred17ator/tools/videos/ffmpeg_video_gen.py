@@ -1,4 +1,4 @@
-"""FFmpeg-backed fallback video generation adapter (secondary to Veo 3.1 Lite).
+"""FFmpeg-backed fallback video generation adapter (secondary to Gemini Omni 1.2 Flash).
 
 Generates a short MP4 video locally by:
 1. Asking ``LLMGateway`` (``google/gemini-4-neon``) for a 3-slide storyboard.
@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger(__name__)
 
-_VIDEO_DIR = Path("drafts/videos")
+_VIDEO_DIR = Path("data/drafts/videos")
 _DEFAULT_STORYBOARD_MODEL = "google/gemini-4-neon"
 
 # Slide geometry — 16:9, manageable file size.

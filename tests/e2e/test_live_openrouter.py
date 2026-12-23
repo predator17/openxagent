@@ -3,7 +3,7 @@
 Exercises the full X-only async LangGraph pipeline against live OpenRouter APIs:
     InjectionGuard -> Scout -> TopicSelector -> topic_checkpoint interrupt
     -> Command(resume=TopicSelectionDecision) -> Researcher -> Writer
-    -> VisualArtist (Nano Banana 3 PNG + Veo 3.1 Lite 4s 720p silent MP4)
+    -> VisualArtist (Nano Banana 3 PNG + Google Omni 1.2 Flash 4s 720p silent MP4)
     -> Critic (google/gemini-4-neon, no self-eval override)
     -> SafetyAgent (P-21 X-only) -> human_checkpoint interrupt (HMAC + inline edit)
     -> Publisher (X Dry-Run via SideEffectLedger)
@@ -288,15 +288,26 @@ def _assert_real_image(asset: VisualAsset) -> tuple[Path, int, int]:
     return img_path, width, height
 
 
+_ACCEPTED_VIDEO_PROVIDERS = frozenset(
+    {
+        "openrouter/google/gemini-omni-1.2-flash",
+        "openrouter/google/veo-3.1-lite",
+    }
+)
+
+
 def _assert_real_video(asset: VisualAsset) -> tuple[Path, float | None]:
-    """Verify Veo 3.1 Lite output is a real MP4 clip on disk."""
-    assert asset.provider == "openrouter/google/veo-3.1-lite"
+    """Verify OpenRouter video output (Omni 1.2 Flash or Veo 3.1 Lite fallback) is a real MP4."""
+    assert asset.provider in _ACCEPTED_VIDEO_PROVIDERS, (
+        f"Unexpected video provider {asset.provider!r}; expected one of "
+        f"{sorted(_ACCEPTED_VIDEO_PROVIDERS)}"
+    )
     assert asset.cost_usd > 0.0
     vid_path = _uri_to_path(asset.uri)
     assert vid_path.is_file(), f"Generated video missing at {vid_path}"
     raw_vid = vid_path.read_bytes()
-    assert len(raw_vid) > 1024, f"Veo 3.1 Lite MP4 unexpectedly small ({len(raw_vid)} bytes)"
-    assert b"ftyp" in raw_vid[:32], "Veo 3.1 Lite output must carry valid MP4 ftyp header"
+    assert len(raw_vid) > 1024, f"Generated MP4 unexpectedly small ({len(raw_vid)} bytes)"
+    assert b"ftyp" in raw_vid[:32], "Generated video output must carry valid MP4 ftyp header"
     probed_dur = _probe_mp4_duration(vid_path)
     if probed_dur is not None:
         assert probed_dur >= 2.0, f"Unexpected short MP4 duration: {probed_dur}s"

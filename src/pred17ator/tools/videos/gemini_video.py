@@ -13,10 +13,10 @@ from __future__ import annotations
 import asyncio
 import base64
 from datetime import UTC, datetime
-import os
 from pathlib import Path
 import time
 from typing import Any, ClassVar
+from urllib.parse import urlparse
 from uuid import uuid4
 
 import httpx
@@ -31,6 +31,7 @@ from pred17ator.models.errors import (
 )
 from pred17ator.models.tools import ImageGenInput, ImageGenOutput, ToolEnvelope, VideoGenInput
 from pred17ator.models.visual import VisualAsset
+from pred17ator.settings import resolve_gemini_api_key
 from pred17ator.tools.videos.openrouter_video import (
     _DEFAULT_FPS,
     _RESOLUTION_DIMS,
@@ -45,7 +46,7 @@ logger = structlog.get_logger(__name__)
 
 DEFAULT_GEMINI_VIDEO_MODEL = "gemini-omni-1.2-flash"
 DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
-_DEFAULT_OUTPUT_DIR = Path("drafts/videos")
+_DEFAULT_OUTPUT_DIR = Path("data/drafts/videos")
 _DEFAULT_DURATION_S = 4
 _DEFAULT_RESOLUTION = "720p"
 _HTTP_4XX_MIN = 400
@@ -57,6 +58,18 @@ def _strip_google_prefix(model: str) -> str:
     for prefix in ("openrouter/", "gemini/", "google/", "models/"):
         bare = bare.removeprefix(prefix)
     return bare or DEFAULT_GEMINI_VIDEO_MODEL
+
+
+def _is_trusted_gemini_download_url(uri: str, base_url: str) -> bool:
+    """Return True iff *uri* uses HTTPS and targets Gemini's exact API host."""
+    parsed_uri = urlparse(uri)
+    if parsed_uri.scheme.lower() != "https" or not parsed_uri.netloc:
+        return False
+    allowed_netlocs = {"generativelanguage.googleapis.com"}
+    parsed_base = urlparse(base_url)
+    if parsed_base.scheme.lower() == "https" and parsed_base.netloc:
+        allowed_netlocs.add(parsed_base.netloc.lower())
+    return parsed_uri.netloc.lower() in allowed_netlocs
 
 
 def _build_poll_url(base_url: str, interaction_id: str) -> str:
@@ -151,18 +164,12 @@ class GeminiVideoAdapter:
 
     def _resolve_api_key(self) -> str:
         """Return configured Gemini API key or raise CredentialsMissingError."""
-        for raw in (
-            self._api_key or "",
-            os.environ.get("PRED17_GEMINI_API_KEY", ""),  # noqa: TID251
-            os.environ.get("GEMINI_API_KEY", ""),  # noqa: TID251
-            os.environ.get("GOOGLE_API_KEY", ""),  # noqa: TID251
-        ):
-            val = raw.strip()
-            if val:
-                return val
+        key = resolve_gemini_api_key(explicit=self._api_key)
+        if key:
+            return key
         raise CredentialsMissingError(
             ErrorEnvelope(
-                code="tool.publisher.auth_failed",
+                code="tool.video.auth_failed",
                 message="GEMINI_API_KEY is not configured for direct Gemini video generation",
                 severity="high",
                 retryable=False,
@@ -271,7 +278,9 @@ class GeminiVideoAdapter:
             return inline_bytes
         if uri is not None:
             dl_headers = (
-                {"x-goog-api-key": api_key} if "generativelanguage.googleapis.com" in uri else {}
+                {"x-goog-api-key": api_key}
+                if _is_trusted_gemini_download_url(uri, self._base_url)
+                else {}
             )
             dl_resp = await client.get(uri, headers=dl_headers)
             dl_resp.raise_for_status()

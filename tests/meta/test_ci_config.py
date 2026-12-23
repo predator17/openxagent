@@ -1,12 +1,8 @@
-"""CI workflow validation test — asserts pr.yml gate contracts.
+"""CI workflow validation test — asserts .github/workflows/pr.yml contracts.
 
-Parses .github/workflows/pr.yml and verifies every required quality gate
-is present, has the correct command, and continues-on-error is false.
-
-References:
-    - TASK-002 Acceptance Criteria #3
-    - Doc #6 §19 (CI/CD Quality Gates)
-    - Doc #9 §21 (CI/CD Pipeline)
+Validates required jobs (``lint``, ``test``, ``frontend``, ``ui-e2e``, ``meta``),
+required quality-gate commands (without brittle exact step-name lock-in),
+Python 3.14 toolchain setup, and hard-fail semantics.
 """
 
 from __future__ import annotations
@@ -19,44 +15,45 @@ import yaml
 
 WORKFLOW_PATH = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "pr.yml"
 
-EXPECTED_GATES = {
-    "Check formatting (ruff)": "ruff format --check",
-    "Check formatting (black)": "black --check",
-    "Lint (ruff)": "ruff check",
-    "Type check (mypy --strict)": "mypy --strict",
-    "Architecture (import-linter)": "lint-imports",
-    "Security (bandit)": "bandit",
-    "Security (pip-audit)": "pip-audit",
-}
+REQUIRED_LINT_COMMANDS = (
+    "ruff format --check",
+    "black --check",
+    "ruff check",
+    "mypy --strict",
+    "lint-imports",
+    "bandit",
+    "pip-audit",
+)
 
 
 def _load_workflow() -> dict[str, Any]:
     """Load and parse the CI workflow YAML."""
     assert WORKFLOW_PATH.is_file(), f"CI workflow not found at {WORKFLOW_PATH}"
-    with WORKFLOW_PATH.open() as f:
+    with WORKFLOW_PATH.open(encoding="utf-8") as f:
         data: dict[str, Any] = yaml.safe_load(f)
     return data
 
 
-def _get_lint_steps(
-    workflow: dict[str, Any],
-) -> list[dict[str, Any]]:
-    steps: list[dict[str, Any]] = workflow["jobs"]["lint"]["steps"]
+def _get_job_steps(workflow: dict[str, Any], job_name: str) -> list[dict[str, Any]]:
+    steps: list[dict[str, Any]] = workflow["jobs"][job_name]["steps"]
     return steps
 
 
-def _find_step(steps: list[dict[str, Any]], name: str) -> dict[str, Any] | None:
-    return next((s for s in steps if s.get("name") == name), None)
+def _find_step_by_cmd(steps: list[dict[str, Any]], cmd_substring: str) -> dict[str, Any] | None:
+    return next((s for s in steps if cmd_substring in str(s.get("run", ""))), None)
 
 
-def _get_triggers(
-    workflow: dict[str, Any],
-) -> dict[str, Any]:
-    # YAML "on" key is parsed as Python True by PyYAML;
-    # try both keys to handle either representation.
+def _get_triggers(workflow: dict[str, Any]) -> dict[str, Any]:
     raw: dict[Any, Any] = workflow
     on_val: Any = raw.get("on") or raw.get(True)
     return on_val  # type: ignore[no-any-return]
+
+
+def _needs_set(job: dict[str, Any]) -> set[str]:
+    needs = job.get("needs", [])
+    if isinstance(needs, str):
+        return {needs}
+    return set(needs)
 
 
 @pytest.fixture(scope="module")
@@ -65,122 +62,96 @@ def workflow() -> dict[str, Any]:
 
 
 @pytest.fixture(scope="class")
-def lint_steps(
-    workflow: dict[str, Any],
-) -> list[dict[str, Any]]:
-    return _get_lint_steps(workflow)
+def lint_steps(workflow: dict[str, Any]) -> list[dict[str, Any]]:
+    return _get_job_steps(workflow, "lint")
 
 
 class TestWorkflowStructure:
-    """Assert the workflow file has correct triggers and structure."""
+    """Assert triggers, concurrency, and required CI jobs."""
 
-    def test_triggers_on_push(self, workflow: dict[str, Any]) -> None:
+    def test_triggers_on_push_and_pull_request(self, workflow: dict[str, Any]) -> None:
         triggers = _get_triggers(workflow)
-        assert triggers is not None, "No triggers found in workflow"
+        assert triggers is not None
         assert "push" in triggers
-
-    def test_triggers_on_pull_request(self, workflow: dict[str, Any]) -> None:
-        triggers = _get_triggers(workflow)
-        assert triggers is not None, "No triggers found in workflow"
         assert "pull_request" in triggers
 
-    def test_has_lint_job(self, workflow: dict[str, Any]) -> None:
-        assert "lint" in workflow["jobs"]
+    @pytest.mark.parametrize("job_name", ["lint", "test", "frontend", "ui-e2e", "meta"])
+    def test_required_job_exists(self, workflow: dict[str, Any], job_name: str) -> None:
+        assert job_name in workflow["jobs"], f"Missing required CI job: {job_name}"
 
-    def test_has_test_job(self, workflow: dict[str, Any]) -> None:
-        assert "test" in workflow["jobs"]
-
-    def test_has_meta_job(self, workflow: dict[str, Any]) -> None:
-        assert "meta" in workflow["jobs"]
-
-    def test_test_depends_on_lint(self, workflow: dict[str, Any]) -> None:
-        assert workflow["jobs"]["test"]["needs"] == "lint"
-
-    def test_meta_depends_on_lint(self, workflow: dict[str, Any]) -> None:
-        assert workflow["jobs"]["meta"]["needs"] == "lint"
+    def test_job_dependencies(self, workflow: dict[str, Any]) -> None:
+        jobs = workflow["jobs"]
+        assert "lint" in _needs_set(jobs["test"])
+        assert "lint" in _needs_set(jobs["meta"])
+        assert {"lint", "frontend"}.issubset(_needs_set(jobs["ui-e2e"]))
 
     def test_concurrency_group(self, workflow: dict[str, Any]) -> None:
         assert workflow["concurrency"]["cancel-in-progress"] is True
 
 
 class TestLintGates:
-    """Assert every required lint gate exists with continue-on-error: false."""
+    """Assert every required lint/security command runs with continue-on-error: false."""
 
-    @pytest.mark.parametrize(
-        "gate_name",
-        list(EXPECTED_GATES.keys()),
-        ids=list(EXPECTED_GATES.keys()),
-    )
-    def test_gate_exists(
+    @pytest.mark.parametrize("cmd", REQUIRED_LINT_COMMANDS)
+    def test_lint_command_present_and_hard_fail(
         self,
         lint_steps: list[dict[str, Any]],
-        gate_name: str,
-    ) -> None:
-        names = [s.get("name", "") for s in lint_steps]
-        assert gate_name in names, f"Missing gate: {gate_name}. Found: {names}"
-
-    @pytest.mark.parametrize(
-        "gate_name",
-        list(EXPECTED_GATES.keys()),
-        ids=list(EXPECTED_GATES.keys()),
-    )
-    def test_gate_is_hard_fail(
-        self,
-        lint_steps: list[dict[str, Any]],
-        gate_name: str,
-    ) -> None:
-        step = _find_step(lint_steps, gate_name)
-        assert step is not None, f"Gate '{gate_name}' not found in lint steps"
-        is_hard = step.get("continue-on-error") is False
-        assert is_hard, f"Gate '{gate_name}' has continue-on-error != false"
-
-    @pytest.mark.parametrize(
-        ("gate_name", "cmd"),
-        list(EXPECTED_GATES.items()),
-        ids=list(EXPECTED_GATES.keys()),
-    )
-    def test_gate_cmd(
-        self,
-        lint_steps: list[dict[str, Any]],
-        gate_name: str,
         cmd: str,
     ) -> None:
-        step = _find_step(lint_steps, gate_name)
-        assert step is not None, f"Gate '{gate_name}' not found"
-        run_cmd = step.get("run", "")
-        assert cmd in run_cmd, f"Gate '{gate_name}' missing '{cmd}'"
+        step = _find_step_by_cmd(lint_steps, cmd)
+        assert step is not None, f"No lint step invokes '{cmd}'"
+        assert step.get("continue-on-error") is False, f"Step running '{cmd}' must hard-fail"
 
 
-class TestToolchainGate:
-    """Assert toolchain version verification step."""
+class TestPythonToolchain:
+    """Assert Python 3.14 is installed across Python CI jobs."""
 
-    def test_python_version_check(self, lint_steps: list[dict[str, Any]]) -> None:
-        verify_step = _find_step(lint_steps, "Verify toolchain versions")
-        assert verify_step is not None, "Missing toolchain verification step"
-        run_cmd = verify_step["run"]
-        assert "3.14.11" in run_cmd, "Toolchain check missing Python 3.14.11"
-
-    def test_uv_version_check(self, lint_steps: list[dict[str, Any]]) -> None:
-        verify_step = _find_step(lint_steps, "Verify toolchain versions")
-        assert verify_step is not None
-        run_cmd = verify_step["run"]
-        assert "uv --version" in run_cmd
+    @pytest.mark.parametrize("job_name", ["lint", "test", "ui-e2e", "meta"])
+    def test_job_installs_python_3_14(self, workflow: dict[str, Any], job_name: str) -> None:
+        steps = _get_job_steps(workflow, job_name)
+        py_step = _find_step_by_cmd(steps, "uv python install 3.14")
+        assert py_step is not None, f"Job '{job_name}' missing Python 3.14 install step"
 
 
-class TestTestJob:
-    """Assert test job has coverage gate."""
+class TestTestAndE2EJobs:
+    """Assert test, frontend, ui-e2e, and meta jobs enforce real gates."""
 
-    def test_test_step_is_hard_fail(self, workflow: dict[str, Any]) -> None:
-        for step in workflow["jobs"]["test"]["steps"]:
-            if "pytest" in step.get("run", ""):
-                is_hard = step.get("continue-on-error") is False
-                assert is_hard, "pytest step has continue-on-error != false"
-                return
-        pytest.fail("No pytest step found in test job")
+    def test_test_job_runs_pytest_with_coverage_and_no_meta_duplication(
+        self, workflow: dict[str, Any]
+    ) -> None:
+        steps = _get_job_steps(workflow, "test")
+        step = _find_step_by_cmd(steps, "pytest")
+        assert step is not None, "No pytest step found in test job"
+        run_cmd = str(step["run"])
+        assert step.get("continue-on-error") is False
+        assert "--cov" in run_cmd
+        assert "--ignore=tests/meta" in run_cmd
+        assert "not live_llm" in run_cmd
+        assert "not ui" in run_cmd
 
-    def test_coverage_flag(self, workflow: dict[str, Any]) -> None:
-        for step in workflow["jobs"]["test"]["steps"]:
-            if "pytest" in step.get("run", ""):
-                assert "--cov" in step["run"], "pytest step missing --cov flag"
-                return
-        pytest.fail("No pytest step found in test job")
+    def test_frontend_job_typechecks_and_builds(self, workflow: dict[str, Any]) -> None:
+        steps = _get_job_steps(workflow, "frontend")
+        combined = "\n".join(str(s.get("run", "")) for s in steps)
+        assert "tsc --noEmit" in combined
+        assert "npm run build" in combined
+        build_step = _find_step_by_cmd(steps, "npm run build")
+        assert build_step is not None
+        assert build_step.get("continue-on-error") is False
+
+    def test_ui_e2e_job_installs_chromium_and_runs_playwright(
+        self, workflow: dict[str, Any]
+    ) -> None:
+        steps = _get_job_steps(workflow, "ui-e2e")
+        combined = "\n".join(str(s.get("run", "")) for s in steps)
+        assert "playwright install" in combined
+        assert "chromium" in combined
+        assert "tests/ui/test_studio_human_e2e.py" in combined
+        e2e_step = _find_step_by_cmd(steps, "tests/ui/test_studio_human_e2e.py")
+        assert e2e_step is not None
+        assert e2e_step.get("continue-on-error") is False
+
+    def test_meta_job_runs_meta_tests(self, workflow: dict[str, Any]) -> None:
+        steps = _get_job_steps(workflow, "meta")
+        step = _find_step_by_cmd(steps, "tests/meta/")
+        assert step is not None
+        assert step.get("continue-on-error") is False

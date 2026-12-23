@@ -7,7 +7,7 @@ Public API:
 """
 
 from pred17ator.models.errors import CredentialsMissingError
-from pred17ator.tools.publishing.x import XPublisher, XPublisherStub
+from pred17ator.tools.publishing.x import XPublisher
 from pred17ator.tools.publishing.x_oauth import (
     XOAuth2TokenRecord,
     XTokenStore,
@@ -26,7 +26,6 @@ __all__ = [
     "CredentialsMissingError",
     "XOAuth2TokenRecord",
     "XPublisher",
-    "XPublisherStub",
     "XTokenStore",
     "XVerifyResult",
     "XWriteAuth",

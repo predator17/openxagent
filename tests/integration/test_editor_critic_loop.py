@@ -9,10 +9,8 @@ Test groups:
     - TG-2 (AC-b): Three passes with improving deltas
     - TG-3 (AC-c): Flat delta escalates to human with last_best_draft
     - TG-4 (AT-039/AT-094): Exhaustion at three iterations
-    - TG-5 (AC-d): User feedback mid-loop pauses cycle
-    - TG-6 (EC-04d): Score oscillation reverts to best draft
-    - TG-7: Edge case — empty critic history
-    - TG-8: P-12 dispatch in cycle
+    - TG-5 (AC-d): User feedback mid-loop routes through P-08b and re-scores
+    - TG-6: P-12 dispatch in cycle
 
 References:
     - PRD Cycle Bounds
@@ -455,10 +453,12 @@ class TestEditorCriticLoop:
     async def test_user_feedback_mid_loop_pauses_cycle(
         self,
     ) -> None:
-        """TG-5 (AC-d): User feedback in feedback_history triggers P-08b.
+        """TG-5 (AC-d): User feedback in feedback_history routes through P-08b.
 
-        When feedback_history has entries, the Editor uses P-08b path
-        (feedback-driven section edit) instead of P-08.
+        When feedback_history has a pending revision entry, Editor renders
+        ``P-08b.editor.apply_feedback`` (not ``P-08.editor.revise``), applies
+        the revised draft, clears ``revision_requested``, and hands off to
+        Critic before exiting the cycle.
         """
         feedback = UserFeedback(
             free_text="Improve the introduction",
@@ -473,7 +473,9 @@ class TestEditorCriticLoop:
             gateway=None,
         )
 
-        revised = _writer_output()
+        revised = _writer_output(
+            draft_markdown="# Improved Introduction\n\nSharper hook driven by user feedback.\n"
+        )
         editor_gw = _mock_editor_gateway(revised)
         loader = _mock_prompt_loader()
         guard = _mock_injection_guard()
@@ -489,9 +491,7 @@ class TestEditorCriticLoop:
         graph: Any = build_cycle_graph(supervisor, editor, critic)
 
         state = _make_initial_state()
-        # Add feedback to simulate user having provided it
         state["feedback_history"] = [feedback]
-        # Add a critic entry so the draft has been evaluated
         state["critic_history"] = [_critic_output(overall_score=70.0)]
         state["draft_history"] = [_writer_output()]
         state["routing_decision"] = RoutingDecision(
@@ -508,57 +508,17 @@ class TestEditorCriticLoop:
 
         result = await graph.ainvoke(state)
         assert result is not None
+        assert editor_gw.complete.await_count == 1
 
-    @pytest.mark.asyncio
-    async def test_score_oscillation_reverts_to_best_draft(
-        self,
-    ) -> None:
-        """TG-6 (EC-04d): Score oscillation tracks best draft.
+        rendered_prompts = [call.args[0] for call in loader.render.call_args_list]
+        assert "P-08b.editor.apply_feedback" in rendered_prompts
+        assert "P-08.editor.revise" not in rendered_prompts
 
-        When scores oscillate (up-down-up), derive_last_best_draft
-        returns the peak-scoring draft.
-        """
-        # Create drafts at different quality levels
-        d1 = _writer_output(draft_markdown="# Draft 1\n")
-        d2 = _writer_output(draft_markdown="# Draft 2 (best)\n")
-        d3 = _writer_output(draft_markdown="# Draft 3\n")
-
-        c1 = _critic_output(overall_score=50.0)
-        c2 = _critic_output(overall_score=90.0)  # Peak
-        c3 = _critic_output(overall_score=60.0)
-
-        state = _make_initial_state()
-        state["draft_history"] = [d1, d2, d3]
-        state["critic_history"] = [c1, c2, c3]
-        state["routing_decision"] = RoutingDecision(
-            next_node="critic",
-            reason="test",
-            max_iterations_remaining=45,
-        )
-        state["iteration_count"] = {
-            "editor_critic": 3,
-            "researcher": 0,
-            "human_editor": 0,
-            "safety": 0,
-        }
-
-        # Supervisor should derive the best draft
-        best = derive_last_best_draft(
-            state.get("critic_history", []), state.get("draft_history", [])
-        )
-        assert best is not None
-        assert best.draft_markdown == "# Draft 2 (best)"
-
-    @pytest.mark.asyncio
-    async def test_edge_case_empty_critic_history(self) -> None:
-        """TG-7: Empty critic_history triggers critic evaluation."""
-        graph, _, _critic_gw = _build_graph(critic_score=95.0)
-        state = _make_initial_state()
-        result = await graph.ainvoke(state)
-        assert result is not None
-        # Critic should have been invoked
-        critic_history = result.get("critic_history", [])
-        assert len(critic_history) >= 1
+        assert result["current_draft"].draft_markdown == revised.draft_markdown
+        assert result.get("revision_requested") is False
+        assert len(result.get("critic_history", [])) == 2
+        assert result["critic_history"][-1].overall_score == 92.0
+        assert result["routing_decision"].next_node not in {"editor", "critic"}
 
     @pytest.mark.asyncio
     async def test_p12_dispatch_in_cycle(

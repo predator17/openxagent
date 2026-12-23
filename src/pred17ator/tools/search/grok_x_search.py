@@ -29,6 +29,7 @@ import structlog
 
 from pred17ator.models.activity import emit_activity
 from pred17ator.models.tools import XSearchHit
+from pred17ator.settings import resolve_openrouter_api_key as _settings_resolve_openrouter_api_key
 from pred17ator.tools.search._query_util import compact_x_query
 
 logger = structlog.get_logger(__name__)
@@ -94,13 +95,7 @@ class GrokXSearchResult:
 
 def resolve_openrouter_api_key(explicit: str | None = None) -> str | None:
     """Resolve explicit or environment OpenRouter API key without logging secrets."""
-    if explicit and explicit.strip():
-        return explicit.strip()
-    for env_name in ("PRED17_OPENROUTER_API_KEY", "OPENROUTER_API_KEY"):
-        val = os.environ.get(env_name, "").strip()  # noqa: TID251
-        if val:
-            return val
-    return None
+    return _settings_resolve_openrouter_api_key(explicit=explicit)
 
 
 def resolve_grok_model(explicit: str | None = None) -> str:
@@ -516,6 +511,14 @@ class GrokXSearchClient:
         """Close the underlying ``httpx.AsyncClient`` if owned by this instance."""
         if self._owns_client:
             await self._client.aclose()
+
+    async def __aenter__(self) -> GrokXSearchClient:
+        """Enter async context manager returning *self*."""
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        """Close owned HTTP client on context exit."""
+        await self.aclose()
 
     def _build_headers(self) -> dict[str, str]:
         """Build OpenRouter request headers (never logs API keys)."""

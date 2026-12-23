@@ -1,4 +1,4 @@
-"""Visual Artist agent tests -- Nano Banana 3 (images) + Veo 3.1 Lite (video).
+"""Visual Artist agent tests -- Nano Banana 3 (images) + Gemini Omni 1.2 Flash (video).
 
 Verifies:
 - Cold-start compatibility (`reference_uris=[]` succeeds without CLIP refs).
@@ -331,3 +331,180 @@ class TestFaceGuardAndNoDraft:
         result = await _make_artist()({"messages": [], "iteration_count": {}})
         assert result["visual_assets"] is None
         assert result["visual_attempted"] is True
+
+
+class TestVisualArtistDualProviderAndPlacement:
+    """Verify dual-provider dispatch, deterministic keys, CLIP gate, and media placement."""
+
+    @pytest.mark.asyncio
+    async def test_selects_gemini_tool_uses_deterministic_key_and_honors_clip_gate(self) -> None:
+        from typing import ClassVar
+
+        from pred17ator.llm._gateway_types import LLMResponse
+        from pred17ator.models.tools import (
+            ClipSimilarityInput,
+            ClipSimilarityOutput,
+            ImageGenInput,
+            ImageGenOutput,
+            ToolEnvelope,
+        )
+        from pred17ator.tools.registry import ToolRegistry
+
+        class _StubImageToolBase:
+            name: ClassVar[str] = "stub.image"
+            version: ClassVar[str] = "1.0"
+            input_model: ClassVar[type[ImageGenInput]] = ImageGenInput
+            output_model: ClassVar[type[ImageGenOutput]] = ImageGenOutput
+            is_idempotent: ClassVar[bool] = True
+            idempotency_key_template: ClassVar[str] = "{thread_id}:stub:{iteration}"
+
+            def __init__(self) -> None:
+                self.keys: list[str] = []
+
+            async def __call__(
+                self, payload: ImageGenInput, *, idempotency_key: str
+            ) -> ToolEnvelope[ImageGenOutput]:
+                self.keys.append(idempotency_key)
+                asset = VisualAsset(
+                    asset_id=uuid4(),
+                    kind="image",
+                    uri="file:///tmp/stub.png",
+                    mime_type="image/png",
+                    width_px=1280,
+                    height_px=720,
+                    prompt=payload.prompt,
+                    provider=self.name,
+                    cost_usd=0.02,
+                )
+                return ToolEnvelope[ImageGenOutput](
+                    ok=True,
+                    value=ImageGenOutput(asset=asset),
+                    cost=CostBreakdown(llm_usd=0.0, media_usd=0.02, total_usd=0.02),
+                    latency_ms=5,
+                    idempotency_key=idempotency_key,
+                    tool_name=self.name,
+                    tool_version="1.0",
+                )
+
+        class _StubOpenRouterImageTool(_StubImageToolBase):
+            name: ClassVar[str] = "openrouter.image"
+
+        class _StubGeminiImageTool(_StubImageToolBase):
+            name: ClassVar[str] = "gemini.image"
+
+        class _FailingClipTool:
+            name: ClassVar[str] = "clip.similarity"
+            version: ClassVar[str] = "1.0"
+            input_model: ClassVar[type[ClipSimilarityInput]] = ClipSimilarityInput
+            output_model: ClassVar[type[ClipSimilarityOutput]] = ClipSimilarityOutput
+            is_idempotent: ClassVar[bool] = True
+            idempotency_key_template: ClassVar[str] = "{thread_id}:clip:{iteration}"
+
+            async def __call__(
+                self, payload: ClipSimilarityInput, *, idempotency_key: str
+            ) -> ToolEnvelope[ClipSimilarityOutput]:
+                return ToolEnvelope[ClipSimilarityOutput](
+                    ok=True,
+                    value=ClipSimilarityOutput(
+                        cosine_avg=0.40,
+                        cosine_per_ref=[0.40 for _ in payload.reference_uris],
+                        passed=False,
+                    ),
+                    cost=CostBreakdown(llm_usd=0.0, total_usd=0.0),
+                    latency_ms=2,
+                    idempotency_key=idempotency_key,
+                    tool_name=self.name,
+                    tool_version="1.0",
+                )
+
+        gateway = MagicMock()
+        gateway.provider = "gemini"
+        gateway.complete = AsyncMock(
+            return_value=LLMResponse(
+                content='{"prompts": ["Sharp hero graphic"], "video_prompt": null}',
+                model_used="gemini-4-neon",
+                cost=CostBreakdown(llm_usd=0.01, total_usd=0.01),
+                finish_reason="stop",
+            )
+        )
+        tools = ToolRegistry()
+        or_tool = _StubOpenRouterImageTool()
+        gem_tool = _StubGeminiImageTool()
+        tools.register(or_tool)
+        tools.register(gem_tool)
+        tools.register(_FailingClipTool())
+
+        memory_store = MagicMock()
+        memory_store.query.side_effect = RuntimeError("cold start")
+        artist = VisualArtist(
+            gateway=gateway,
+            memory_store=memory_store,
+            tool_registry=tools,
+            prompt_loader=_mock_loader(),
+            injection_guard=MagicMock(),
+        )
+        state: dict[str, Any] = {
+            "thread_id": "thread-42",
+            "llm_provider": "gemini",
+            "current_draft": _writer_output(),
+            "generate_images": True,
+            "generate_video": False,
+            "image_count": 1,
+            "visual_references": ["file:///tmp/ref1.png"],
+            "iteration_count": {"visual": 2},
+        }
+        result = await artist(state)  # type: ignore[arg-type]
+
+        assert gem_tool.keys == ["thread-42:visual:2:0"]
+        assert or_tool.keys == []
+        vo = result["visual_assets"]
+        assert vo is not None
+        assert vo.style_consistency_passed is False
+        assert vo.assets[0].provider == "gemini.image"
+
+    @pytest.mark.asyncio
+    async def test_image_count_zero_skips_images_and_still_generates_video(self) -> None:
+        """Wave 2B: image_count=0 must NOT coerce to default count; generates video only."""
+        img_tool = _mock_tool(_image_asset())
+        vid_tool = _mock_tool(_video_asset())
+        artist = VisualArtist(
+            gateway=_mock_gateway(prompts=["ignored"], video_prompt="hero clip"),
+            memory_store=_mock_memory([]),
+            tool_registry=_mock_registry(
+                {"openrouter.image": img_tool, "openrouter.video": vid_tool}
+            ),
+            prompt_loader=_mock_loader(),
+            injection_guard=InjectionGuard(),
+        )
+        result = await artist(_state(generate_images=True, generate_video=True, image_count=0))
+        img_tool.assert_not_called()
+        vid_tool.assert_called_once()
+        vo = result["visual_assets"]
+        assert vo is not None
+        assert len(vo.assets) == 1
+        assert vo.assets[0].kind == "video"
+        assert vo.assets[0].attached_tweet_index == 0
+
+    @pytest.mark.asyncio
+    async def test_video_placed_on_tweet_0_and_images_shifted_to_tweet_1_plus(self) -> None:
+        """Wave 2B: when both video and images exist, video owns tweet 0 and images shift +1."""
+        img_tool = _mock_tool(_image_asset())
+        vid_tool = _mock_tool(_video_asset())
+        artist = VisualArtist(
+            gateway=_mock_gateway(prompts=["img one", "img two"], video_prompt="lead hero video"),
+            memory_store=_mock_memory([]),
+            tool_registry=_mock_registry(
+                {"openrouter.image": img_tool, "openrouter.video": vid_tool}
+            ),
+            prompt_loader=_mock_loader(),
+            injection_guard=InjectionGuard(),
+        )
+        result = await artist(_state(generate_images=True, generate_video=True, image_count=2))
+        vo = result["visual_assets"]
+        assert vo is not None
+        videos = [a for a in vo.assets if a.kind == "video"]
+        images = [a for a in vo.assets if a.kind == "image"]
+        assert len(videos) == 1
+        assert videos[0].attached_tweet_index == 0
+        assert len(images) == 2
+        assert [img.attached_tweet_index for img in images] == [1, 2]

@@ -83,7 +83,7 @@ class TestVisualAsset:
                 mime_type="video/mp4",
                 prompt="Test video",
                 clip_similarity=0.85,
-                provider="minimax-video",
+                provider="openrouter.video",
                 cost_usd=0.05,
             )
 
@@ -94,7 +94,7 @@ class TestVisualAsset:
             duration_s=30.0,
             width_px=None,
             height_px=None,
-            provider="minimax-video",
+            provider="openrouter.video",
         )
         assert va.kind == "video"
         assert va.duration_s == 30.0
@@ -113,7 +113,7 @@ class TestVisualAsset:
             duration_s=10.0,
             width_px=None,
             height_px=None,
-            provider="minimax-video",
+            provider="openrouter.video",
         )
         assert va.mime_type == "video/mp4"
 
@@ -121,26 +121,22 @@ class TestVisualAsset:
         with pytest.raises(ValidationError, match="literal"):
             _make_asset(mime_type="image/gif")
 
-    def test_provider_grok_imagine(self) -> None:
-        va = _make_asset(provider="grok-imagine")
-        assert va.provider == "grok-imagine"
-
     def test_image_accepts_any_provider(self) -> None:
         """ADR-0035: image provider is user-selectable (any string accepted)."""
-        for provider in ("google.imagen-3", "grok.imagine", "flux.local"):
+        for provider in ("openrouter.image", "gemini.image", "llm.image_gen"):
             va = _make_asset(kind="image", provider=provider)
             assert va.provider == provider
 
-    def test_provider_minimax_video(self) -> None:
+    def test_provider_openrouter_video(self) -> None:
         va = _make_asset(
             kind="video",
             mime_type="video/mp4",
             duration_s=10.0,
             width_px=None,
             height_px=None,
-            provider="minimax-video",
+            provider="openrouter.video",
         )
-        assert va.provider == "minimax-video"
+        assert va.provider == "openrouter.video"
 
     def test_clip_similarity_upper_bound(self) -> None:
         with pytest.raises(ValidationError, match="less than or equal to 1"):
@@ -190,7 +186,7 @@ class TestVisualAsset:
                 duration_s=-1.0,
                 width_px=None,
                 height_px=None,
-                provider="minimax-video",
+                provider="openrouter.video",
             )
 
     def test_extra_rejected(self) -> None:
@@ -209,23 +205,17 @@ class TestVisualAsset:
                 duration_s=10.0,
                 width_px=None,
                 height_px=None,
-                provider="minimax-video",
+                provider="openrouter.video",
             )
 
-    def test_image_accepts_non_grok_provider(self) -> None:
-        """ADR-0035: image provider is user-selectable (any string accepted)."""
-        va = _make_asset(
-            kind="image",
-            mime_type="image/png",
-            width_px=100,
-            height_px=100,
-            provider="google.imagen-3",
-        )
-        assert va.provider == "google.imagen-3"
-
     def test_video_accepts_any_provider(self) -> None:
-        """Video provider is configurable (OpenRouter Veo 3.1 Lite, ffmpeg.video, etc.)."""
-        for provider in ("openrouter.video", "google/veo-3.1-lite", "ffmpeg.video"):
+        """Video provider is configurable (Gemini Omni 1.2 Flash, Veo fallback, ffmpeg.video)."""
+        for provider in (
+            "openrouter.video",
+            "google/gemini-omni-1.2-flash",
+            "gemini.video",
+            "ffmpeg.video",
+        ):
             va = _make_asset(
                 kind="video",
                 mime_type="video/mp4",
@@ -274,7 +264,7 @@ class TestVisualAsset:
             duration_s=0.0,
             width_px=None,
             height_px=None,
-            provider="minimax-video",
+            provider="openrouter.video",
         )
         assert va.duration_s == 0.0
 
@@ -302,7 +292,8 @@ class TestVisualOutput:
             )
 
     def test_style_consistency_passed_matches_threshold(self) -> None:
-        asset = _make_asset(clip_similarity=0.90)
+        ref = [uuid4()]
+        asset = _make_asset(clip_similarity=0.90, reference_image_ids=ref)
         vo = VisualOutput(
             assets=[asset],
             avg_clip_similarity=0.90,
@@ -310,9 +301,17 @@ class TestVisualOutput:
             trace=_trace(),
         )
         assert vo.style_consistency_passed is True
+        with pytest.raises(ValidationError, match="style_consistency_passed"):
+            VisualOutput(
+                assets=[asset],
+                avg_clip_similarity=0.90,
+                style_consistency_passed=False,
+                trace=_trace(),
+            )
 
     def test_style_consistency_at_exact_threshold_0_85(self) -> None:
-        asset = _make_asset(clip_similarity=0.85)
+        ref = [uuid4()]
+        asset = _make_asset(clip_similarity=0.85, reference_image_ids=ref)
         vo = VisualOutput(
             assets=[asset],
             avg_clip_similarity=0.85,
@@ -320,9 +319,17 @@ class TestVisualOutput:
             trace=_trace(),
         )
         assert vo.style_consistency_passed is True
+        with pytest.raises(ValidationError, match="style_consistency_passed"):
+            VisualOutput(
+                assets=[asset],
+                avg_clip_similarity=0.85,
+                style_consistency_passed=False,
+                trace=_trace(),
+            )
 
     def test_style_consistency_just_below_threshold(self) -> None:
-        asset = _make_asset(clip_similarity=0.84)
+        ref = [uuid4()]
+        asset = _make_asset(clip_similarity=0.84, reference_image_ids=ref)
         vo = VisualOutput(
             assets=[asset],
             avg_clip_similarity=0.84,
@@ -330,9 +337,17 @@ class TestVisualOutput:
             trace=_trace(),
         )
         assert vo.style_consistency_passed is False
+        with pytest.raises(ValidationError, match="style_consistency_passed"):
+            VisualOutput(
+                assets=[asset],
+                avg_clip_similarity=0.84,
+                style_consistency_passed=True,
+                trace=_trace(),
+            )
 
     def test_style_consistency_below_threshold(self) -> None:
-        asset = _make_asset(clip_similarity=0.80)
+        ref = [uuid4()]
+        asset = _make_asset(clip_similarity=0.80, reference_image_ids=ref)
         vo = VisualOutput(
             assets=[asset],
             avg_clip_similarity=0.80,
@@ -340,6 +355,13 @@ class TestVisualOutput:
             trace=_trace(),
         )
         assert vo.style_consistency_passed is False
+        with pytest.raises(ValidationError, match="style_consistency_passed"):
+            VisualOutput(
+                assets=[asset],
+                avg_clip_similarity=0.80,
+                style_consistency_passed=True,
+                trace=_trace(),
+            )
 
     def test_style_consistency_mismatch_rejected(self) -> None:
         """When reference images are supplied, style_consistency_passed must match >= 0.85."""
@@ -403,8 +425,9 @@ class TestVisualOutput:
         assert vo.correlation_id is not None
 
     def test_clip_threshold_float_precision(self) -> None:
-        """0.8499999999 < 0.85, so style_consistency_passed must be False."""
-        asset = _make_asset(clip_similarity=0.8499999999)
+        """0.8499999999 < 0.85 with reference_image_ids rejects style_consistency_passed=True."""
+        ref = [uuid4()]
+        asset = _make_asset(clip_similarity=0.8499999999, reference_image_ids=ref)
         vo = VisualOutput(
             assets=[asset],
             avg_clip_similarity=0.8499999999,
@@ -412,6 +435,13 @@ class TestVisualOutput:
             trace=_trace(),
         )
         assert vo.style_consistency_passed is False
+        with pytest.raises(ValidationError, match="style_consistency_passed"):
+            VisualOutput(
+                assets=[asset],
+                avg_clip_similarity=0.8499999999,
+                style_consistency_passed=True,
+                trace=_trace(),
+            )
 
     def test_visual_output_multiple_assets(self) -> None:
         """VisualOutput accepts more than one asset; avg_clip_similarity is

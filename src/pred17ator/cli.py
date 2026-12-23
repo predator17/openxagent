@@ -1,4 +1,4 @@
-"""Typer CLI — studio server, campaign run, checkpoint status, budget, doctor.
+"""Typer CLI — studio server, campaign run, checkpoint status, replay, budget, doctor.
 
 Supports dual providers (OpenRouter + Direct Google Gemini API), maximum
 default thinking level (``max``), latest Google Omni video
@@ -9,12 +9,13 @@ XPublisher).
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 from contextlib import suppress
 import json
 from pathlib import Path
 import sys
-from typing import TYPE_CHECKING, Annotated, cast
+from typing import TYPE_CHECKING, Annotated, Any, cast
 from uuid import uuid4
 
 from dotenv import load_dotenv
@@ -22,13 +23,18 @@ import typer
 
 from pred17ator import __version__
 from pred17ator.config.loader import get_config, validate_changelog
-from pred17ator.graph.checkpointer import list_checkpoint_threads
+from pred17ator.graph.checkpointer import (
+    create_sqlite_checkpointer,
+    list_checkpoint_threads,
+)
 from pred17ator.settings import (
     LLMProvider,
     ThinkingLevel,
     get_settings,
+    resolve_data_path,
     resolve_gemini_api_key,
     resolve_openrouter_api_key,
+    resolve_x_bearer_token,
 )
 
 if TYPE_CHECKING:
@@ -63,6 +69,7 @@ def _build_cli_tool_registry(
     thread_id: str,
     image_model: str,
     video_model: str,
+    drafts_dir: Path | None = None,
 ) -> object:
     """Wire real search, image, video, fallback, and publishing tools for CLI runs."""
     from pred17ator.tools.images.gemini_image import GeminiImageAdapter  # noqa: PLC0415
@@ -76,11 +83,15 @@ def _build_cli_tool_registry(
     from pred17ator.tools.videos.openrouter_video import OpenRouterVideoAdapter  # noqa: PLC0415
 
     registry = ToolRegistry()
-    or_key = resolve_openrouter_api_key()
-    gemini_key = resolve_gemini_api_key()
+    settings = get_settings()
+    or_key = resolve_openrouter_api_key(settings)
+    gemini_key = resolve_gemini_api_key(settings)
+    base_drafts = drafts_dir or resolve_data_path(settings.drafts_dir, "drafts")
+    images_dir = base_drafts / "images"
+    videos_dir = base_drafts / "videos"
 
     with suppress(Exception):
-        registry.register(XSearchTool())
+        registry.register(XSearchTool(cost_tracker=tracker, thread_id=thread_id))
     with suppress(Exception):
         registry.register(
             OpenRouterImageAdapter(
@@ -88,6 +99,7 @@ def _build_cli_tool_registry(
                 model=image_model,
                 cost_tracker=tracker,
                 thread_id=thread_id,
+                output_dir=images_dir,
             )
         )
     with suppress(Exception):
@@ -97,6 +109,7 @@ def _build_cli_tool_registry(
                 model=video_model,
                 cost_tracker=tracker,
                 thread_id=thread_id,
+                output_dir=videos_dir,
             )
         )
     with suppress(Exception):
@@ -106,6 +119,7 @@ def _build_cli_tool_registry(
                 model=image_model,
                 cost_tracker=tracker,
                 thread_id=thread_id,
+                output_dir=images_dir,
             )
         )
     with suppress(Exception):
@@ -115,12 +129,13 @@ def _build_cli_tool_registry(
                 model=video_model,
                 cost_tracker=tracker,
                 thread_id=thread_id,
+                output_dir=videos_dir,
             )
         )
     with suppress(Exception):
-        registry.register(LLMImageAdapter(gateway=gateway))  # type: ignore[arg-type]
+        registry.register(LLMImageAdapter(gateway=gateway, output_dir=images_dir))  # type: ignore[arg-type]
     with suppress(Exception):
-        registry.register(FFmpegVideoAdapter(gateway=gateway))  # type: ignore[arg-type]
+        registry.register(FFmpegVideoAdapter(gateway=gateway, output_dir=videos_dir))  # type: ignore[arg-type]
     with suppress(Exception):
         registry.register(XPublisher())
     return registry
@@ -153,7 +168,11 @@ def status(
 ) -> None:
     """List persisted campaign checkpoint thread IDs."""
     settings = get_settings()
-    target = Path(db_path or settings.checkpointer.sqlite_path)
+    target = (
+        Path(db_path)
+        if db_path
+        else resolve_data_path(settings.checkpointer.sqlite_path, "checkpoints.sqlite")
+    )
     threads = list_checkpoint_threads(target)
     if not threads:
         typer.echo(f"No checkpoints found in {target}.")
@@ -161,6 +180,97 @@ def status(
     typer.echo(f"Checkpoints in {target} ({len(threads)} thread(s)):")
     for tid in threads:
         typer.echo(f"  - {tid}")
+
+
+def inspect_thread(db_path: Path, thread_id: str) -> dict[str, Any]:
+    """Read the latest checkpointed state for *thread_id* without invoking LLMs."""
+    saver = create_sqlite_checkpointer(db_path)
+    try:
+        tup = saver.get_tuple({"configurable": {"thread_id": thread_id}})
+        if tup is None:
+            return {"thread_id": thread_id, "found": False}
+        channel_values = tup.checkpoint.get("channel_values", {})
+        draft = channel_values.get("current_draft")
+        critic_history = channel_values.get("critic_history") or []
+        safety = channel_values.get("safety_report")
+        topic = channel_values.get("topic_proposal")
+        return {
+            "thread_id": thread_id,
+            "found": True,
+            "checkpoint_id": tup.checkpoint.get("id"),
+            "user_demand": channel_values.get("user_demand"),
+            "topic_title": getattr(topic, "title", None),
+            "tweet_count": len(draft.x_thread.thread_posts) if draft is not None else 0,
+            "critic_score": critic_history[-1].overall_score if critic_history else None,
+            "safety_action": getattr(safety, "recommended_action", None),
+            "human_approved": channel_values.get("human_approved"),
+            "published": bool(channel_values.get("published")),
+            "iteration_count": channel_values.get("iteration_count"),
+        }
+    finally:
+        saver.conn.close()
+
+
+@app.command()
+def replay(
+    thread_id: Annotated[
+        str | None,
+        typer.Argument(help="Thread ID to inspect (omit to list all checkpoint threads)"),
+    ] = None,
+    db_path: Annotated[
+        str | None,
+        typer.Option(
+            "--db",
+            help="Path to SQLite checkpoint DB (defaults to settings.checkpointer.sqlite_path)",
+        ),
+    ] = None,
+) -> None:
+    """Inspect a persisted SQLite checkpoint thread or list all threads."""
+    settings = get_settings()
+    target = (
+        Path(db_path)
+        if db_path
+        else resolve_data_path(settings.checkpointer.sqlite_path, "checkpoints.sqlite")
+    )
+    if not thread_id:
+        threads = list_checkpoint_threads(target)
+        typer.echo(json.dumps({"db_path": str(target), "threads": threads}, indent=2))
+        return
+    summary = inspect_thread(target, thread_id)
+    typer.echo(json.dumps(summary, indent=2))
+    if not summary.get("found"):
+        raise typer.Exit(code=1)
+
+
+def replay_main(argv: list[str] | None = None) -> int:
+    """CLI entrypoint for ``pred17ator-replay``."""
+    parser = argparse.ArgumentParser(
+        prog="pred17ator-replay",
+        description="Inspect or list persisted pred17ator SQLite checkpoints.",
+    )
+    parser.add_argument("thread_id", nargs="?", help="Thread ID to inspect")
+    parser.add_argument(
+        "--db",
+        default=None,
+        help="Path to SQLite checkpoint DB (defaults to settings.checkpointer.sqlite_path)",
+    )
+    args = parser.parse_args(argv)
+
+    settings = get_settings()
+    db_path = (
+        Path(args.db)
+        if args.db
+        else resolve_data_path(settings.checkpointer.sqlite_path, "checkpoints.sqlite")
+    )
+
+    if not args.thread_id:
+        threads = list_checkpoint_threads(db_path)
+        typer.echo(json.dumps({"db_path": str(db_path), "threads": threads}, indent=2))
+        return 0
+
+    summary = inspect_thread(db_path, args.thread_id)
+    typer.echo(json.dumps(summary, indent=2))
+    return 0 if summary.get("found") else 1
 
 
 @app.command()
@@ -174,7 +284,11 @@ def budget(
     from pred17ator.observability.cost import CostTracker  # noqa: PLC0415
 
     settings = get_settings()
-    path = Path(ledger_path or settings.cost_ledger_path)
+    path = (
+        Path(ledger_path)
+        if ledger_path
+        else resolve_data_path(settings.cost_ledger_path, "cost_ledger.sqlite")
+    )
     tracker = CostTracker(db_path=path, global_cap_usd=settings.global_cost_cap_usd)
     spend = tracker.get_global_spend() if hasattr(tracker, "get_global_spend") else 0.0
     cap = (
@@ -243,8 +357,10 @@ def doctor() -> None:
         "global_cost_cap_usd": settings.global_cost_cap_usd,
         "openrouter_key_configured": resolve_openrouter_api_key(settings) is not None,
         "gemini_key_configured": resolve_gemini_api_key(settings) is not None,
-        "x_bearer_configured": bool(settings.x_bearer_token.strip()),
-        "checkpoint_db": settings.checkpointer.sqlite_path,
+        "x_bearer_configured": resolve_x_bearer_token(settings) is not None,
+        "checkpoint_db": str(
+            resolve_data_path(settings.checkpointer.sqlite_path, "checkpoints.sqlite")
+        ),
         "status": "ok" if not issues else "error",
         "issues": issues,
     }
@@ -253,124 +369,95 @@ def doctor() -> None:
         raise typer.Exit(code=1)
 
 
-@app.command()
-def run(  # noqa: PLR0917
-    demand: Annotated[str, typer.Argument(help="Content demand prompt for X")],
-    mode: Annotated[str, typer.Option("--mode", help="'thread' or 'single'")] = "thread",
-    provider: Annotated[
-        str | None,
-        typer.Option("--provider", help="AI provider: 'openrouter' or 'gemini'"),
-    ] = None,
-    thinking_level: Annotated[
-        str | None,
-        typer.Option(
-            "--thinking-level",
-            help="Thinking depth: minimal|low|medium|high|xhigh|max (default: max)",
-        ),
-    ] = None,
-    model: Annotated[
-        str | None,
-        typer.Option("--model", help="Optional reasoning model slug override"),
-    ] = None,
-    dry_run: Annotated[bool, typer.Option("--dry-run/--live", help="Dry-run X publish")] = True,
-    images: Annotated[bool, typer.Option("--images/--no-images")] = True,
-    video: Annotated[bool, typer.Option("--video/--no-video")] = False,
-    pause_for_topic: Annotated[bool, typer.Option("--pause-topic/--auto-topic")] = False,
-    budget_cap: Annotated[float, typer.Option("--budget-cap", help="Max USD spend")] = 5.0,
-) -> None:
-    """Launch a single X content campaign run from the command line."""
-    if mode not in ("thread", "single"):
-        typer.echo("Error: --mode must be 'thread' or 'single'", err=True)
-        raise typer.Exit(code=2)
+async def _execute_cli_run(
+    *,
+    demand: str,
+    mode: str,
+    provider_lit: LLMProvider,
+    thinking_lit: ThinkingLevel,
+    reasoning_model: str,
+    dry_run: bool,
+    images: bool,
+    video: bool,
+    pause_for_topic: bool,
+    budget_cap: float,
+    repo_root: Path,
+) -> dict[str, object]:
+    """Build and invoke the LangGraph pipeline for ``pred17ator run``."""
+    from pred17ator.agents import (  # noqa: PLC0415
+        Critic,
+        Editor,
+        Publisher,
+        Researcher,
+        SafetyAgent,
+        Scout,
+        Supervisor,
+        TopicSelector,
+        VisualArtist,
+        Writer,
+    )
+    from pred17ator.agents._rule_engine import _RuleEngine  # noqa: PLC0415
+    from pred17ator.config.models import ModelsConfig  # noqa: PLC0415
+    from pred17ator.graph.builder import build_graph  # noqa: PLC0415
+    from pred17ator.graph.checkpointer import async_sqlite_checkpointer  # noqa: PLC0415
+    from pred17ator.graph.interrupts import human_checkpoint  # noqa: PLC0415
+    from pred17ator.llm.gateway import LLMGateway  # noqa: PLC0415
+    from pred17ator.llm.prompts import PromptLoader  # noqa: PLC0415
+    from pred17ator.memory.chroma_store import ChromaStore  # noqa: PLC0415
+    from pred17ator.observability.cost import CostTracker  # noqa: PLC0415
+    from pred17ator.safety.injection_guard import InjectionGuard  # noqa: PLC0415
 
     settings = get_settings()
-    resolved_provider = (provider or settings.llm_provider).strip().lower()
-    if resolved_provider not in _VALID_PROVIDERS:
-        typer.echo("Error: --provider must be 'openrouter' or 'gemini'", err=True)
-        raise typer.Exit(code=2)
+    thread_id = str(uuid4())
+    ledger_path = resolve_data_path(settings.cost_ledger_path, "cost_ledger.sqlite")
+    checkpoint_path = resolve_data_path(settings.checkpointer.sqlite_path, "checkpoints.sqlite")
+    drafts_dir = resolve_data_path(settings.drafts_dir, "drafts")
+    chroma_dir = resolve_data_path(settings.chroma_path, "chroma_data")
+    chroma_dir.mkdir(parents=True, exist_ok=True)
 
-    resolved_thinking = (thinking_level or settings.thinking_level).strip().lower()
-    if resolved_thinking not in _VALID_THINKING_LEVELS:
-        typer.echo(
-            "Error: --thinking-level must be one of minimal|low|medium|high|xhigh|max",
-            err=True,
-        )
-        raise typer.Exit(code=2)
-
-    repo_root = Path(__file__).resolve().parents[2]
-
-    async def _exec() -> dict[str, object]:
-        from pred17ator.agents import (  # noqa: PLC0415
-            Critic,
-            Editor,
-            Publisher,
-            Researcher,
-            SafetyAgent,
-            Scout,
-            Supervisor,
-            TopicSelector,
-            VisualArtist,
-            Writer,
-        )
-        from pred17ator.agents._rule_engine import _RuleEngine  # noqa: PLC0415
-        from pred17ator.config.models import ModelsConfig  # noqa: PLC0415
-        from pred17ator.graph.builder import build_graph  # noqa: PLC0415
-        from pred17ator.graph.checkpointer import async_sqlite_checkpointer  # noqa: PLC0415
-        from pred17ator.graph.interrupts import human_checkpoint  # noqa: PLC0415
-        from pred17ator.llm.gateway import LLMGateway  # noqa: PLC0415
-        from pred17ator.llm.prompts import PromptLoader  # noqa: PLC0415
-        from pred17ator.memory.chroma_store import ChromaStore  # noqa: PLC0415
-        from pred17ator.observability.cost import CostTracker  # noqa: PLC0415
-        from pred17ator.safety.injection_guard import InjectionGuard  # noqa: PLC0415
-
-        thread_id = str(uuid4())
-        provider_lit = cast("LLMProvider", resolved_provider)
-        thinking_lit = cast("ThinkingLevel", resolved_thinking)
-        reasoning_model = model or settings.reasoning_model
-
-        tracker = CostTracker(
-            db_path=Path(settings.cost_ledger_path),
-            global_cap_usd=min(budget_cap, settings.global_cost_cap_usd),
-        )
-        gateway = LLMGateway(
-            cost_tracker=tracker,
-            thread_id=thread_id,
-            provider=provider_lit,
-            model_override=reasoning_model,
-            thinking_level=thinking_lit,
-        )
-
-        prompt_loader = PromptLoader(
-            root=repo_root / "prompts" / "v1.0",
-            lockfile=repo_root / "config" / "prompts.lock.yaml",
-        )
-        guard = InjectionGuard()
-        memory = ChromaStore()
-        tools = cast(
-            "ToolRegistry",
-            _build_cli_tool_registry(
-                gateway=gateway,
-                tracker=tracker,
-                thread_id=thread_id,
-                image_model=settings.image_model,
-                video_model=settings.video_model,
-            ),
-        )
-        cfg = get_config("models")
-        models_cfg = cfg if isinstance(cfg, ModelsConfig) else None
-        rule_engine = _RuleEngine(repo_root / "config" / "routing-v1.0.yaml")
-
-        supervisor = Supervisor(
-            rule_engine=rule_engine,
+    tracker = CostTracker(
+        db_path=ledger_path,
+        global_cap_usd=min(budget_cap, settings.global_cost_cap_usd),
+    )
+    gateway = LLMGateway(
+        cost_tracker=tracker,
+        thread_id=thread_id,
+        provider=provider_lit,
+        model_override=reasoning_model,
+        thinking_level=thinking_lit,
+    )
+    prompt_loader = PromptLoader(
+        root=repo_root / "prompts" / "v1.0",
+        lockfile=repo_root / "config" / "prompts.lock.yaml",
+    )
+    guard = InjectionGuard()
+    memory = ChromaStore(persist_directory=str(chroma_dir))
+    tools = cast(
+        "ToolRegistry",
+        _build_cli_tool_registry(
             gateway=gateway,
-            cost_cap_usd=budget_cap,
-            cost_tracker=tracker,
+            tracker=tracker,
             thread_id=thread_id,
-            models_config=models_cfg,
-            safety_agent_enabled=True,
-        )
+            image_model=settings.image_model,
+            video_model=settings.video_model,
+            drafts_dir=drafts_dir,
+        ),
+    )
+    cfg = get_config("models")
+    models_cfg = cfg if isinstance(cfg, ModelsConfig) else None
+    rule_engine = _RuleEngine(repo_root / "config" / "routing-v1.0.yaml")
+    supervisor = Supervisor(
+        rule_engine=rule_engine,
+        gateway=gateway,
+        cost_cap_usd=budget_cap,
+        cost_tracker=tracker,
+        thread_id=thread_id,
+        models_config=models_cfg,
+        safety_agent_enabled=True,
+    )
 
-        async with async_sqlite_checkpointer(settings.checkpointer.sqlite_path) as checkpointer:
+    try:
+        async with async_sqlite_checkpointer(checkpoint_path) as checkpointer:
             graph = build_graph(
                 supervisor=supervisor,
                 scout=Scout(gateway, guard, tools, prompt_loader, models_cfg),
@@ -420,6 +507,67 @@ def run(  # noqa: PLR0917
                 "interrupted": "__interrupt__" in out,
                 "has_draft": out.get("current_draft") is not None,
             }
+    finally:
+        await tools.aclose()
 
-    summary = asyncio.run(_exec())
+
+@app.command()
+def run(  # noqa: PLR0917
+    demand: Annotated[str, typer.Argument(help="Content demand prompt for X")],
+    mode: Annotated[str, typer.Option("--mode", help="'thread' or 'single'")] = "thread",
+    provider: Annotated[
+        str | None,
+        typer.Option("--provider", help="AI provider: 'openrouter' or 'gemini'"),
+    ] = None,
+    thinking_level: Annotated[
+        str | None,
+        typer.Option(
+            "--thinking-level",
+            help="Thinking depth: minimal|low|medium|high|xhigh|max (default: max)",
+        ),
+    ] = None,
+    model: Annotated[
+        str | None,
+        typer.Option("--model", help="Optional reasoning model slug override"),
+    ] = None,
+    dry_run: Annotated[bool, typer.Option("--dry-run/--live", help="Dry-run X publish")] = True,
+    images: Annotated[bool, typer.Option("--images/--no-images")] = True,
+    video: Annotated[bool, typer.Option("--video/--no-video")] = False,
+    pause_for_topic: Annotated[bool, typer.Option("--pause-topic/--auto-topic")] = False,
+    budget_cap: Annotated[float, typer.Option("--budget-cap", help="Max USD spend")] = 5.0,
+) -> None:
+    """Launch a single X content campaign run from the command line."""
+    if mode not in ("thread", "single"):
+        typer.echo("Error: --mode must be 'thread' or 'single'", err=True)
+        raise typer.Exit(code=2)
+
+    settings = get_settings()
+    resolved_provider = (provider or settings.llm_provider).strip().lower()
+    if resolved_provider not in _VALID_PROVIDERS:
+        typer.echo("Error: --provider must be 'openrouter' or 'gemini'", err=True)
+        raise typer.Exit(code=2)
+
+    resolved_thinking = (thinking_level or settings.thinking_level).strip().lower()
+    if resolved_thinking not in _VALID_THINKING_LEVELS:
+        typer.echo(
+            "Error: --thinking-level must be one of minimal|low|medium|high|xhigh|max",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+
+    summary = asyncio.run(
+        _execute_cli_run(
+            demand=demand,
+            mode=mode,
+            provider_lit=cast("LLMProvider", resolved_provider),
+            thinking_lit=cast("ThinkingLevel", resolved_thinking),
+            reasoning_model=model or settings.reasoning_model,
+            dry_run=dry_run,
+            images=images,
+            video=video,
+            pause_for_topic=pause_for_topic,
+            budget_cap=budget_cap,
+            repo_root=Path(__file__).resolve().parents[2],
+        )
+    )
     typer.echo(json.dumps(summary, indent=2))

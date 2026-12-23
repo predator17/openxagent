@@ -638,11 +638,7 @@ class TestMissingRequiredKeys:
 class TestGetConfigModuleFunction:
     """Test the module-level get_config() convenience function."""
 
-    def test_module_get_config_default(
-        self,
-        default_yaml: Path,
-        config_dir: Path,
-    ) -> None:
+    def test_module_get_config_default(self) -> None:
         """Module-level get_config() loads from project config/ dir."""
         # The module function uses the project root config/ directory
         config = get_config("default")
@@ -720,16 +716,6 @@ class TestEdgeCases:
         default_yaml: Path,
     ) -> None:
         """When no versioned files exist, loader falls back to plain name."""
-        loader = ConfigLoader(config_dir=config_dir)
-        config = loader.get_config("default")
-        assert isinstance(config, DefaultConfig)
-
-    def test_config_loader_uses_provided_dir(
-        self,
-        config_dir: Path,
-        default_yaml: Path,
-    ) -> None:
-        """ConfigLoader respects the provided config_dir argument."""
         loader = ConfigLoader(config_dir=config_dir)
         config = loader.get_config("default")
         assert isinstance(config, DefaultConfig)

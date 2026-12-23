@@ -17,6 +17,7 @@ References:
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from typing import Protocol
 
@@ -35,13 +36,15 @@ _TOKEN_CC = "[REDACTED:CC]"  # nosec B105
 # Luhn algorithm constants
 _LUHN_MIN_DIGITS = 2
 _LUHN_DOUBLE_THRESHOLD = 9
+_PHONE_MIN_DIGITS = 7
+_PHONE_MAX_DIGITS = 15
 
 # Custom error for scrubber
 _SCRUBBER_TYPE_MSG = "PIIScrubber.scrub() requires a str, got None"
 
 
 # ---------------------------------------------------------------------------
-# Luhn check for credit-card validation
+# Post-check validators (Luhn, phone, IP classification)
 # ---------------------------------------------------------------------------
 
 
@@ -66,15 +69,58 @@ def _luhn_check(number: str) -> bool:
     return total % 10 == 0
 
 
+def _is_valid_phone(candidate: str) -> bool:
+    """Reject ISO dates and non-phone numeric groupings that slip past regex."""
+    digits = [ch for ch in candidate if ch.isdigit()]
+    if not (_PHONE_MIN_DIGITS <= len(digits) <= _PHONE_MAX_DIGITS):
+        return False
+    # Reject YYYY-MM-DD style prefixes (e.g. 2026-12-23 ...)
+    return not re.match(r"^(?:19|20)\d{2}[-/]\d{2}[-/]\d{2}", candidate.strip())
+
+
+def _is_redactable_ipv4(candidate: str, *, exempt_private_ips: bool = False) -> bool:
+    """Return True iff *candidate* is a valid IPv4 address that should be redacted.
+
+    Always validates real 0-255 octets and exempts loopback/unspecified addresses
+    (``127.0.0.0/8``, ``0.0.0.0``). When *exempt_private_ips* is True, also
+    exempts RFC1918/private ranges (``10.0.0.0/8``, ``172.16.0.0/12``,
+    ``192.168.0.0/16``) so technical posts mentioning local network addresses
+    are not falsely blocked.
+    """
+    try:
+        addr = ipaddress.IPv4Address(candidate)
+    except ValueError:
+        return False
+    if addr.is_loopback or addr.is_unspecified:
+        return False
+    return not (exempt_private_ips and addr.is_private)
+
+
+def _is_redactable_ipv6(candidate: str, *, exempt_private_ips: bool = False) -> bool:
+    """Return True iff *candidate* is a valid IPv6 address that should be redacted."""
+    try:
+        addr = ipaddress.IPv6Address(candidate)
+    except ValueError:
+        return False
+    return not (exempt_private_ips and (addr.is_loopback or addr.is_private or addr.is_unspecified))
+
+
 # ---------------------------------------------------------------------------
 # Compiled regex patterns — Doc #12 §13.1 taxonomy
 # ---------------------------------------------------------------------------
 
 _RE_EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 
+# Tightened phone regex (aligned with llm/_sanitizers.py):
+# Matches explicit international +CC phone numbers, (AAA) NNN-NNNN, and
+# NNN-NNN-NNNN / NNN.NNN.NNNN while never false-matching ISO timestamps
+# ("2026-12-23 14") or space-grouped numbers ("10 000 000").
 _RE_PHONE = re.compile(
-    r"\+?\d{1,3}[-.\s]"  # country code (required with separator)
-    r"[\d\-.\s]{6,18}\d"  # remaining digits with separators
+    r"(?<![\d\-/])(?:"
+    r"\+\d{1,3}[-.\s]?(?:\(?\d{1,4}\)?[-.\s]?){2,4}\d{2,4}"
+    r"|\(\d{3}\)[-.\s]?\d{3}[-.\s]\d{4}"
+    r"|\d{3}[-.]\d{3}[-.]\d{4}"
+    r")(?![\d\-])"
 )
 
 _RE_API_KEY = re.compile(
@@ -124,29 +170,59 @@ class ScrubberProtocol(Protocol):
 # PIIScrubber
 # ---------------------------------------------------------------------------
 
-# Each entry: (compiled_regex, redaction_token, optional_post_check)
-# post_check is called with the match string; return False to skip.
-_REPLACEMENT_RULES: list[tuple[re.Pattern[str], str, object]] = [
-    (_RE_API_KEY, _TOKEN_API_KEY, None),
-    (_RE_EMAIL, _TOKEN_EMAIL, None),
-    (_RE_CC, _TOKEN_CC, _luhn_check),
-    (_RE_IPV4, _TOKEN_IP, None),
-    (_RE_MAC, _TOKEN_IP, None),
-    (_RE_IPV6, _TOKEN_IP, None),
-    (_RE_PHONE, _TOKEN_PHONE, None),
-]
+
+def _build_replacement_rules(
+    *,
+    exempt_private_ips: bool,
+) -> list[tuple[re.Pattern[str], str, object]]:
+    """Build ordered ``(pattern, token, post_check)`` rules for :class:`PIIScrubber`."""
+    return [
+        (_RE_API_KEY, _TOKEN_API_KEY, None),
+        (_RE_EMAIL, _TOKEN_EMAIL, None),
+        (_RE_CC, _TOKEN_CC, _luhn_check),
+        (
+            _RE_IPV4,
+            _TOKEN_IP,
+            lambda s: _is_redactable_ipv4(s, exempt_private_ips=exempt_private_ips),
+        ),
+        (_RE_MAC, _TOKEN_IP, None),
+        (
+            _RE_IPV6,
+            _TOKEN_IP,
+            lambda s: _is_redactable_ipv6(s, exempt_private_ips=exempt_private_ips),
+        ),
+        (_RE_PHONE, _TOKEN_PHONE, _is_valid_phone),
+    ]
+
+
+_REPLACEMENT_RULES: list[tuple[re.Pattern[str], str, object]] = _build_replacement_rules(
+    exempt_private_ips=False
+)
+_CONTENT_REPLACEMENT_RULES: list[tuple[re.Pattern[str], str, object]] = _build_replacement_rules(
+    exempt_private_ips=True
+)
 
 
 class PIIScrubber:
-    """Regex-based PII scrubber for trace payloads.
+    """Regex-based PII scrubber for trace payloads and pre-publish content checks.
 
     Applies the PII taxonomy from Doc #12 §13.1 using compiled regex
     patterns. Each match is replaced with the corresponding redaction
     token (e.g. ``[REDACTED:EMAIL]``).
 
+    Args:
+        exempt_private_ips: When ``True``, exempts RFC1918/loopback/unspecified
+            IPs (``127.0.0.1``, ``10.x.x.x``, ``172.16-31.x.x``, ``192.168.x.x``,
+            ``0.0.0.0``, ``::1``) in addition to default loopback exemption,
+            preventing false positives on technical content.
+
     Raises:
         TypeError: If *text* is None (scrubber failure must be loud).
     """
+
+    def __init__(self, *, exempt_private_ips: bool = False) -> None:
+        """Initialise PIIScrubber with optional private/RFC1918 IP exemption."""
+        self._rules = _CONTENT_REPLACEMENT_RULES if exempt_private_ips else _REPLACEMENT_RULES
 
     def scrub(self, text: str) -> str:
         """Return *text* with all PII replaced by redaction tokens.
@@ -163,7 +239,7 @@ class PIIScrubber:
         if text is None:
             raise TypeError(_SCRUBBER_TYPE_MSG)
         result = text
-        for pattern, token, post_check in _REPLACEMENT_RULES:
+        for pattern, token, post_check in self._rules:
             result = self._apply_pattern(result, pattern, token, post_check)
         return result
 

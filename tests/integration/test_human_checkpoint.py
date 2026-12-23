@@ -8,7 +8,7 @@ Test groups:
     - TG-1: notify → approve → publisher
     - TG-2: notify → feedback → editor
     - TG-3: escalation 30/60/120
-    - TG-4: WeChat timeout still blocks
+    - TG-4: X timeout auto-pause still blocks
     - TG-5: auto-pause → resume
     - TG-6: idempotency (no duplicate notifications)
 
@@ -195,11 +195,6 @@ def _route_after_checkpoint(state: GraphState) -> str:
     return str(END)
 
 
-async def _fake_publisher(_state: GraphState) -> dict[str, Any]:
-    """Fake publisher node that sets a published flag."""
-    return {"human_approved": True}
-
-
 async def _fake_editor(_state: GraphState) -> dict[str, Any]:
     """Fake editor node that returns updated draft."""
     return {
@@ -212,6 +207,7 @@ def _build_checkpoint_graph(
     registry: Any,
     now_fn: Any = None,
     checkpointer: Any = None,
+    publisher_calls: list[GraphState] | None = None,
 ) -> Any:
     """Build a minimal StateGraph with Human Checkpoint node.
 
@@ -235,9 +231,14 @@ def _build_checkpoint_graph(
             now_fn=now_fn,
         )
 
+    async def _recording_publisher(state: GraphState) -> dict[str, Any]:
+        if publisher_calls is not None:
+            publisher_calls.append(state)
+        return {"published": True}
+
     graph = StateGraph(GraphState)
     graph.add_node("human_checkpoint", _checkpoint_node)
-    graph.add_node("publisher", _fake_publisher)  # type: ignore[arg-type]
+    graph.add_node("publisher", _recording_publisher)
     graph.add_node("editor", _fake_editor)  # type: ignore[arg-type]
 
     graph.add_conditional_edges(
@@ -271,25 +272,33 @@ class TestFullCheckpointFlow:
         import uuid
 
         registry = _mock_registry()
+        publisher_calls: list[GraphState] = []
         decision = HumanCheckpointDecision(
             approved=True,
             hmac_token=_valid_token(),
             channel="telegram",
         )
 
-        graph = _build_checkpoint_graph(decision, registry)
+        graph = _build_checkpoint_graph(
+            decision,
+            registry,
+            publisher_calls=publisher_calls,
+        )
         state = _base_state()
         config = {"configurable": {"thread_id": str(uuid.uuid4())}}
 
         # First invoke hits the interrupt
         result = await graph.ainvoke(state, config)
-        # Graph is paused at interrupt — dispatch was called
+        # Graph is paused at interrupt — dispatch was called, publisher NOT yet reached
         assert registry.dispatch.call_count == 1
+        assert len(publisher_calls) == 0
 
         # Resume with approval decision
         result = await graph.ainvoke(Command(resume=decision), config)
-        # Publisher was reached (human_approved set True)
+        # Publisher actually executed and marked published=True
         assert result.get("human_approved") is True
+        assert result.get("published") is True
+        assert len(publisher_calls) == 1
 
     @pytest.mark.asyncio
     async def test_tg2_notify_feedback_editor(self) -> None:
@@ -297,6 +306,7 @@ class TestFullCheckpointFlow:
         import uuid
 
         registry = _mock_registry()
+        publisher_calls: list[GraphState] = []
         decision = HumanCheckpointDecision(
             approved=False,
             feedback=UserFeedback(
@@ -307,7 +317,11 @@ class TestFullCheckpointFlow:
             channel="telegram",
         )
 
-        graph = _build_checkpoint_graph(decision, registry)
+        graph = _build_checkpoint_graph(
+            decision,
+            registry,
+            publisher_calls=publisher_calls,
+        )
         state = _base_state()
         config = {"configurable": {"thread_id": str(uuid.uuid4())}}
 
@@ -315,15 +329,16 @@ class TestFullCheckpointFlow:
         result = await graph.ainvoke(state, config)
         assert registry.dispatch.call_count == 1
 
-        # Resume with feedback
+        # Resume with feedback -> routes to editor, never publisher
         result = await graph.ainvoke(Command(resume=decision), config)
-        # Should have feedback in history
         feedback = result.get("feedback_history", [])
         assert len(feedback) >= 1
         assert feedback[-1].sentiment == "revise"
+        assert len(publisher_calls) == 0
+        assert result.get("published") is not True
+        assert result["current_draft"].draft_markdown.startswith("# Revised")
 
-    @pytest.mark.asyncio
-    async def test_tg3_escalation_30_60_120(self) -> None:
+    def test_tg3_escalation_30_60_120(self) -> None:
         """TG-3 (AT-055): Escalation through tiers 0→1→2→3."""
         from pred17ator.graph.escalation_timer import EscalationTimer
 
@@ -352,6 +367,7 @@ class TestFullCheckpointFlow:
         import uuid
 
         registry = _mock_registry()
+        publisher_calls: list[GraphState] = []
         decision = HumanCheckpointDecision(
             approved=False,
             auto_paused=True,
@@ -364,7 +380,11 @@ class TestFullCheckpointFlow:
             channel="email",
         )
 
-        graph = _build_checkpoint_graph(decision, registry)
+        graph = _build_checkpoint_graph(
+            decision,
+            registry,
+            publisher_calls=publisher_calls,
+        )
         state = _base_state()
         config = {"configurable": {"thread_id": str(uuid.uuid4())}}
 
@@ -374,6 +394,8 @@ class TestFullCheckpointFlow:
         result = await graph.ainvoke(Command(resume=decision), config)
         # Must NOT auto-publish
         assert result.get("human_approved") is not True
+        assert result.get("published") is not True
+        assert len(publisher_calls) == 0
 
     @pytest.mark.asyncio
     async def test_tg5_resume_after_auto_pause(self) -> None:
@@ -390,6 +412,7 @@ class TestFullCheckpointFlow:
 
         registry = _mock_registry()
         checkpointer = MemorySaver()
+        publisher_calls: list[GraphState] = []
 
         # Phase 1: Auto-pause
         pause_decision = HumanCheckpointDecision(
@@ -408,6 +431,7 @@ class TestFullCheckpointFlow:
             pause_decision,
             registry,
             checkpointer=checkpointer,
+            publisher_calls=publisher_calls,
         )
         state = _base_state()
         thread_id = str(uuid.uuid4())
@@ -418,6 +442,8 @@ class TestFullCheckpointFlow:
         # Resume with auto-pause → graph terminates (routes to END)
         result1 = await graph.ainvoke(Command(resume=pause_decision), config)
         assert result1.get("human_approved") is not True
+        assert result1.get("published") is not True
+        assert len(publisher_calls) == 0
         # Feedback indicates auto-pause
         fb1 = result1.get("feedback_history", [])
         assert len(fb1) >= 1
@@ -436,10 +462,13 @@ class TestFullCheckpointFlow:
             approval_decision,
             registry,
             checkpointer=checkpointer,
+            publisher_calls=publisher_calls,
         )
         await graph2.ainvoke(state, config)
         result2 = await graph2.ainvoke(Command(resume=approval_decision), config)
         assert result2.get("human_approved") is True
+        assert result2.get("published") is True
+        assert len(publisher_calls) == 1
         # Same-thread lineage: phase-1 reject feedback is still present
         # in the resumed run's history (proves checkpoint restore).
         fb2 = result2.get("feedback_history", [])
@@ -487,7 +516,12 @@ class TestFullCheckpointFlow:
             channel="telegram",
         )
 
-        graph = _build_checkpoint_graph(decision, registry)
+        publisher_calls: list[GraphState] = []
+        graph = _build_checkpoint_graph(
+            decision,
+            registry,
+            publisher_calls=publisher_calls,
+        )
         state = _base_state()
         config = {"configurable": {"thread_id": str(uuid.uuid4())}}
 
@@ -499,6 +533,8 @@ class TestFullCheckpointFlow:
         # Resume with approval
         result = await graph.ainvoke(Command(resume=decision), config)
         assert result.get("human_approved") is True
+        assert result.get("published") is True
+        assert len(publisher_calls) == 1
 
         # The adapter should have been called exactly once per
         # unique idempotency key (BR-11). With LangGraph re-execution,

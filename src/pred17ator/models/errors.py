@@ -41,6 +41,8 @@ class ErrorEnvelope(StrictModel):
 ERROR_CODES: frozenset[str] = frozenset(
     {
         "tool.not_allowed",
+        "tool.image.auth_failed",
+        "tool.video.auth_failed",
         "tool.publisher.x.rate_limited",
         "tool.publisher.x.credentials_missing",
         "tool.publisher.auth_failed",

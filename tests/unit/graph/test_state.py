@@ -21,7 +21,12 @@ from langgraph.graph.message import add_messages
 import pytest
 
 from pred17ator.graph.reducers import REDUCERS
-from pred17ator.graph.state import EphemeralState, GraphState, merge_state
+from pred17ator.graph.state import (
+    DEFAULT_ITERATION_COUNT,
+    EphemeralState,
+    GraphState,
+    merge_state,
+)
 from pred17ator.models.base import (
     _ITERATION_KEY_VALUES,
     Citation,
@@ -160,75 +165,36 @@ def _make_topic_proposal(**overrides: object) -> TopicProposal:
     return TopicProposal(**defaults)
 
 
-def _default_iteration_count() -> dict[str, int]:
-    """Return the default zeroed iteration_count with all IterationKey keys."""
-    return {
-        "editor_critic": 0,
-        "researcher": 0,
-        "human_editor": 0,
-        "safety": 0,
-    }
-
-
 # ===================================================================
 # A. GraphState TypedDict structure
 # ===================================================================
 
 
 class TestGraphStateStructure:
-    """Verify all 11 fields are defined on GraphState TypedDict."""
+    """Verify required core and studio channels exist on GraphState TypedDict."""
 
-    def test_field_messages_exists(self) -> None:
-        """messages field must be present on GraphState."""
-        assert "messages" in GraphState.__annotations__
+    @pytest.mark.parametrize(
+        "field_name",
+        [
+            "messages",
+            "user_demand",
+            "topic_proposal",
+            "research_brief",
+            "current_draft",
+            "visual_assets",
+            "safety_report",
+            "routing_decision",
+            "critic_history",
+            "feedback_history",
+            "iteration_count",
+            "draft_history",
+        ],
+    )
+    def test_core_field_exists(self, field_name: str) -> None:
+        assert field_name in GraphState.__annotations__
 
-    def test_field_user_demand_exists(self) -> None:
-        """user_demand field must be present on GraphState."""
-        assert "user_demand" in GraphState.__annotations__
-
-    def test_field_topic_proposal_exists(self) -> None:
-        """topic_proposal field must be present on GraphState."""
-        assert "topic_proposal" in GraphState.__annotations__
-
-    def test_field_research_brief_exists(self) -> None:
-        """research_brief field must be present on GraphState."""
-        assert "research_brief" in GraphState.__annotations__
-
-    def test_field_current_draft_exists(self) -> None:
-        """current_draft field must be present on GraphState."""
-        assert "current_draft" in GraphState.__annotations__
-
-    def test_field_visual_assets_exists(self) -> None:
-        """visual_assets field must be present on GraphState."""
-        assert "visual_assets" in GraphState.__annotations__
-
-    def test_field_safety_report_exists(self) -> None:
-        """safety_report field must be present on GraphState."""
-        assert "safety_report" in GraphState.__annotations__
-
-    def test_field_routing_decision_exists(self) -> None:
-        """routing_decision field must be present on GraphState."""
-        assert "routing_decision" in GraphState.__annotations__
-
-    def test_field_critic_history_exists(self) -> None:
-        """critic_history field must be present on GraphState."""
-        assert "critic_history" in GraphState.__annotations__
-
-    def test_field_feedback_history_exists(self) -> None:
-        """feedback_history field must be present on GraphState."""
-        assert "feedback_history" in GraphState.__annotations__
-
-    def test_field_iteration_count_exists(self) -> None:
-        """iteration_count field must be present on GraphState."""
-        assert "iteration_count" in GraphState.__annotations__
-
-    def test_field_draft_history_exists(self) -> None:
-        """draft_history field must be present on GraphState."""
-        assert "draft_history" in GraphState.__annotations__
-
-    def test_total_fields_is_38(self) -> None:
-        """GraphState declares all 38 X-studio checkpointed channels (zero ghost keys)."""
-        assert len(GraphState.__annotations__) == 38
+    def test_studio_checkpointed_channels_present(self) -> None:
+        """GraphState declares all required X-studio checkpointed channels."""
         for required_channel in (
             "thread_id",
             "post_mode",
@@ -621,7 +587,7 @@ class TestSingleWriterGuard:
     def test_supervisor_can_mutate_iteration_count(self) -> None:
         """Supervisor caller is allowed to mutate iteration_count."""
         prev: GraphState = {
-            "iteration_count": _default_iteration_count(),
+            "iteration_count": dict(DEFAULT_ITERATION_COUNT),
         }
         new_count = {
             "editor_critic": 1,
@@ -652,7 +618,7 @@ class TestSingleWriterGuard:
     def test_writer_cannot_mutate_iteration_count(self) -> None:
         """Writer caller is denied iteration_count mutation (BR-02)."""
         prev: GraphState = {
-            "iteration_count": _default_iteration_count(),
+            "iteration_count": dict(DEFAULT_ITERATION_COUNT),
         }
         new_count = {
             "editor_critic": 1,
@@ -682,7 +648,7 @@ class TestSingleWriterGuard:
     def test_editor_cannot_mutate_iteration_count(self) -> None:
         """Editor caller is denied iteration_count mutation (BR-02)."""
         prev: GraphState = {
-            "iteration_count": _default_iteration_count(),
+            "iteration_count": dict(DEFAULT_ITERATION_COUNT),
         }
         new_count = {
             "editor_critic": 2,
@@ -719,7 +685,7 @@ class TestSingleWriterGuard:
     ) -> None:
         """All non-Supervisor agents are denied iteration_count mutation."""
         prev: GraphState = {
-            "iteration_count": _default_iteration_count(),
+            "iteration_count": dict(DEFAULT_ITERATION_COUNT),
         }
         new_count = {
             "editor_critic": 1,
@@ -787,7 +753,7 @@ class TestEphemeralStateExclusion:
         prev: GraphState = {
             "messages": [],
             "user_demand": "test",
-            "iteration_count": _default_iteration_count(),
+            "iteration_count": dict(DEFAULT_ITERATION_COUNT),
         }
         result = merge_state(
             prev,
@@ -895,19 +861,12 @@ class TestMergeState:
 
 
 class TestIterationCounters:
-    """Verify IterationCounters type alias and default value."""
+    """Verify production DEFAULT_ITERATION_COUNT matches canonical IterationKey values."""
 
-    def test_valid_keys_accepted(self) -> None:
-        """IterationCounters accepts the four canonical keys."""
-        valid_keys: set[str] = set(_ITERATION_KEY_VALUES)
-        ic: dict[str, int] = dict.fromkeys(valid_keys, 0)
-        assert set(ic.keys()) == valid_keys
-
-    def test_default_is_all_zeros(self) -> None:
-        """Default iteration_count is all-zeros dict."""
-        default = _default_iteration_count()
-        for key in ("editor_critic", "researcher", "human_editor", "safety"):
-            assert default[key] == 0
+    def test_default_iteration_count_has_canonical_zeroed_keys(self) -> None:
+        """Production DEFAULT_ITERATION_COUNT exposes the four canonical keys initialized to 0."""
+        assert set(DEFAULT_ITERATION_COUNT.keys()) == set(_ITERATION_KEY_VALUES)
+        assert all(val == 0 for val in DEFAULT_ITERATION_COUNT.values())
 
 
 class TestAnnotatedReducersMatchDoc7:
@@ -991,21 +950,3 @@ class TestAnnotatedReducersMatchDoc7:
                 f"{field} must not carry Annotated metadata "
                 f"(overwrite semantics); got {hints[field]!r}"
             )
-
-    def test_reducer_metadata_matches_doc7_byte_for_byte(self) -> None:
-        """CT-graphstate-001 byte-for-byte: the four reducer-bearing
-        fields must resolve to the exact (type, reducer) pairs Doc #7 §5
-        declares. This is the contract-test body.
-        """
-        hints = self._extras()
-        expected: dict[str, object] = {
-            "messages": add_messages,
-            "critic_history": operator.add,
-            "feedback_history": operator.add,
-            "draft_history": operator.add,
-        }
-        for field, expected_reducer in expected.items():
-            meta = get_args(hints[field])
-            assert len(meta) >= 2, f"{field} must be Annotated; got bare {hints[field]!r}"
-            red_msg = f"{field} reducer is {meta[1]!r}, expected {expected_reducer!r}"
-            assert meta[1] is expected_reducer, red_msg

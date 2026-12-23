@@ -9,16 +9,19 @@ References:
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
 import pytest
 
 from pred17ator.models.base import (
     Citation,
     CostBreakdown,
+    StrictModel,
     TraceMetadata,
+    VersionedModel,
     evolve,
 )
 from pred17ator.models.enums import (
@@ -362,6 +365,15 @@ class TestVersionedModel:
                 schema_version="2.0",
             )
 
+    def test_created_at_normalizes_non_utc_timezone_to_utc(self) -> None:
+        class V(VersionedModel):
+            pass
+
+        est = datetime(2026, 1, 1, 12, 0, tzinfo=ZoneInfo("US/Eastern"))
+        v = V(created_at=est)
+        assert str(v.created_at.tzinfo) == "UTC"
+        assert v.created_at.hour == 17
+
 
 # ---------------------------------------------------------------------------
 # StrictModel — frozen / extra-forbid / strict
@@ -407,6 +419,37 @@ class TestStrictModel:
         assert obj.llm_usd == 0.01
         assert obj.total_usd == 0.01
 
+    def test_rejects_bool_as_str(self) -> None:
+        class S(StrictModel):
+            x: str
+
+        with pytest.raises(ValidationError):
+            S(x=True)
+
+    def test_populate_by_name_and_alias(self) -> None:
+        class S(StrictModel):
+            value: int = Field(alias="val")
+
+        assert S(val=42).value == 42  # type: ignore[call-arg]
+        assert S(value=42).value == 42
+
+    def test_ser_json_timedelta_iso8601_and_bytes_base64(self) -> None:
+        class S(StrictModel):
+            duration: timedelta
+            data: bytes
+
+        s = S(duration=timedelta(hours=1, minutes=30), data=b"hello")
+        json_str = s.model_dump_json()
+        assert "PT1H30M" in json_str or "1H30M" in json_str
+        assert "aGVsbG8" in json_str
+
+    def test_validate_default_rejects_invalid_default(self) -> None:
+        class S(StrictModel):
+            x: int = Field(default=-1, ge=0)
+
+        with pytest.raises(ValidationError):
+            S()
+
 
 # ---------------------------------------------------------------------------
 # evolve() helper
@@ -424,6 +467,12 @@ class TestEvolve:
         cb = CostBreakdown(llm_usd=0.01, total_usd=0.01)
         cb2 = evolve(cb, llm_usd=0.02, total_usd=0.02)
         assert type(cb2) is CostBreakdown
+
+    def test_evolved_result_remains_frozen(self) -> None:
+        cb = CostBreakdown(llm_usd=0.01, total_usd=0.01)
+        cb2 = evolve(cb, llm_usd=0.02, total_usd=0.02)
+        with pytest.raises(ValidationError, match="frozen"):
+            cb2.llm_usd = 0.03  # type: ignore[misc]
 
 
 # ---------------------------------------------------------------------------

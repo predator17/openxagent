@@ -537,9 +537,31 @@ class TestXOAuthWebEndpoints:
             return True
 
         monkeypatch.setattr("pred17ator.web.app.load_dotenv", _fake_load_dotenv)
-        default_app = create_app()
-        assert default_app.state.campaign_manager is not None
-        assert dotenv_calls == [{"override": False}]
+        monkeypatch.setenv("PRED17_DATA_DIR", str(tmp_path / "default_app"))
+        monkeypatch.setenv(
+            "PRED17_CAMPAIGNS_DB_PATH", str(tmp_path / "default_app" / "campaigns.sqlite")
+        )
+        monkeypatch.setenv(
+            "PRED17_CHECKPOINTER__SQLITE_PATH",
+            str(tmp_path / "default_app" / "checkpoints.sqlite"),
+        )
+        monkeypatch.setenv(
+            "PRED17_COST_LEDGER_PATH", str(tmp_path / "default_app" / "cost_ledger.sqlite")
+        )
+        monkeypatch.setenv("PRED17_DRAFTS_DIR", str(tmp_path / "default_app" / "drafts"))
+        monkeypatch.setenv("PRED17_CHROMA_PATH", str(tmp_path / "default_app" / "chroma"))
+        monkeypatch.setenv(
+            "PRED17_X_TOKEN_STORE_PATH", str(tmp_path / "default_app" / "x_tokens.sqlite")
+        )
+        from pred17ator.settings import get_settings
+
+        get_settings.cache_clear()
+        try:
+            default_app = create_app()
+            assert default_app.state.campaign_manager is not None
+            assert dotenv_calls == [{"override": False}]
+        finally:
+            get_settings.cache_clear()
 
         isolated_app = create_app(manager=_make_manager(tmp_path))
         with TestClient(isolated_app) as client:

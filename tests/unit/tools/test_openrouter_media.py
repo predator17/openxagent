@@ -1,4 +1,4 @@
-"""Unit tests for OpenRouter media adapters (Nano Banana 3 + Veo 3.1 Lite) and fallbacks.
+"""Unit tests for OpenRouter media adapters (Nano Banana 3 + Gemini Omni 1.2 Flash) and fallbacks.
 
 All HTTP and LLM calls are mocked offline ($0.00 OpenRouter spend).
 Verifies:
@@ -169,7 +169,7 @@ class TestOpenRouterImageAdapter:
         )
         assert env.ok is False
         assert env.error is not None
-        assert env.error.code == "tool.publisher.auth_failed"
+        assert env.error.code == "tool.image.auth_failed"
 
     @pytest.mark.asyncio
     async def test_input_references_background_pillow_conversion_and_prompt_injection(
@@ -268,7 +268,7 @@ class TestOpenRouterImageAdapter:
 
 
 class TestOpenRouterVideoAdapter:
-    """Tests for Google Veo 3.1 Lite video generation adapter."""
+    """Tests for OpenRouter video generation adapter (Gemini Omni 1.2 Flash + Veo fallback)."""
 
     @pytest.mark.asyncio
     async def test_submit_poll_download_mp4_and_record_cost(self, tmp_path: Path) -> None:
@@ -353,7 +353,7 @@ class TestOpenRouterVideoAdapter:
                 output_dir=tmp_path / "videos",
                 client=client,
             )
-            # 4.90 + 0.12 = 5.02 > 5.00 -> blocked BEFORE submitting Veo job!
+            # 4.90 + 0.12 = 5.02 > 5.00 -> blocked BEFORE submitting video job!
             with pytest.raises(BudgetExceededError):
                 await adapter(
                     ImageGenInput(prompt="Blocked video", kind="video"),
@@ -482,6 +482,46 @@ class TestOpenRouterVideoAdapter:
         assert "Silent ambient atmosphere with no speech or music." in str(omni_body["prompt"])
         assert "Avoid: lens flare." in str(omni_body["prompt"])
         assert "orbital camera" in str(omni_body["prompt"]).lower()
+
+    @pytest.mark.asyncio
+    async def test_strict_urlparse_origin_check_never_leaks_auth_to_spoofed_host(
+        self, tmp_path: Path
+    ) -> None:
+        """Wave 2B: Authorization header is sent ONLY on exact HTTPS API origin+path."""
+        from pred17ator.tools.videos.openrouter_video import _is_same_api_origin
+
+        base = "https://openrouter.ai/api/v1"
+        assert _is_same_api_origin("https://openrouter.ai/api/v1/videos/j1/content", base) is True
+        assert _is_same_api_origin("https://openrouter.ai.evil.com/api/v1/videos/j1", base) is False
+        assert _is_same_api_origin("http://openrouter.ai/api/v1/videos/j1/content", base) is False
+        assert _is_same_api_origin("https://evil.com/https://openrouter.ai/api/v1/x", base) is False
+        assert _is_same_api_origin("https://openrouter.ai/api/v10/videos/j1", base) is False
+
+        fake_mp4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
+        download_headers: dict[str, str] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "POST":
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": "vid_origin",
+                        "status": "completed",
+                        "unsigned_urls": ["https://openrouter.ai.evil.com/api/v1/clip.mp4"],
+                    },
+                )
+            download_headers.update(dict(request.headers))
+            return httpx.Response(200, content=fake_mp4)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            adapter = OpenRouterVideoAdapter(
+                api_key="sk-or-secret-never-leak",  # pragma: allowlist secret
+                output_dir=tmp_path / "videos",
+                client=client,
+            )
+            await adapter.generate_video("Origin check", duration_s=4)
+
+        assert "authorization" not in {k.lower() for k in download_headers}
 
 
 class TestFallbackMediaHardening:

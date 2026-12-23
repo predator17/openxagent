@@ -57,10 +57,24 @@ class TestProductionDefaultConfig:
         assert config.cost.expected_per_run_max_usd == 2.00
 
     def test_default_human_checkpoint(self) -> None:
+        from pred17ator.config.models import HumanCheckpointConfig
+
         config = get_config("default")
         assert isinstance(config, DefaultConfig)
-        assert "telegram" in config.human_checkpoint.channels
-        assert "email" in config.human_checkpoint.channels
+        hc = config.human_checkpoint
+        assert isinstance(hc, HumanCheckpointConfig)
+        assert not hasattr(hc, "wechat_always_requires_approval")
+        assert hc.notification_sla_seconds == 30
+
+        channels = hc.channels
+        assert channels[0] == "telegram"
+        assert channels[-1] == "email"
+        assert {"telegram", "discord", "slack", "email"}.issubset(set(channels))
+
+        intervals = hc.escalation_minutes
+        assert intervals == [30, 60, 120]
+        assert all(i > 0 for i in intervals)
+        assert intervals == sorted(intervals)
 
     def test_default_llm_fallback_chain_unified_gemini_neon(self) -> None:
         config = get_config("default")
@@ -136,8 +150,8 @@ class TestProductionThresholdsConfig:
         assert isinstance(config, FullThresholdsConfig)
         assert config.writer.min_readability_score == 60.0
         assert config.writer.max_repetition_ratio == 0.15
-        assert config.writer.min_word_count == 300
-        assert config.writer.max_word_count == 5000
+        assert not hasattr(config.writer, "min_word_count")
+        assert not hasattr(config.writer, "max_word_count")
 
 
 class TestProductionModelsConfig:
@@ -190,7 +204,22 @@ class TestProductionVisualProvidersConfig:
 
 
 class TestLegacyRemovedAndSchemaIntegrity:
-    """Verify legacy CN config is absent and memory_export schema allows null embeddings."""
+    """Verify retired configs are absent, 9 active YAMLs exist, and schema integrity holds."""
+
+    def test_active_config_yaml_inventory(self) -> None:
+        config_dir = REPO_ROOT / "config"
+        found = sorted(p.name for p in config_dir.glob("*.yaml"))
+        assert found == [
+            "cycle-policy-v1.0.yaml",
+            "default.yaml",
+            "models.yaml",
+            "pii-rules-v1.0.yaml",
+            "prompts.lock.yaml",
+            "resilience-v1.0.yaml",
+            "routing-v1.0.yaml",
+            "thresholds.yaml",
+            "visual-providers.yaml",
+        ]
 
     def test_safety_cn_config_removed(self) -> None:
         assert not (REPO_ROOT / "config" / "safety-cn-v1.0.yaml").exists()
@@ -198,7 +227,7 @@ class TestLegacyRemovedAndSchemaIntegrity:
             get_config("safety-cn")
 
     def test_memory_export_schema_allows_null_embedding(self) -> None:
-        schema_path = REPO_ROOT / "schemas" / "memory_export.schema.json"
+        schema_path = REPO_ROOT / "src" / "pred17ator" / "memory" / "memory_export.schema.json"
         data = json.loads(schema_path.read_text(encoding="utf-8"))
         doc_props = data["$defs"]["document"]["properties"]
         assert doc_props["embedding"]["type"] == ["array", "null"]

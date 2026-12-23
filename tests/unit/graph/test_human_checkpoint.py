@@ -541,6 +541,28 @@ class TestCriticTargetScale:
         assert payload.critic_target == pytest.approx(85.0)
         assert payload.platform == "x"
 
+    def test_build_payload_emits_hmac_signed_approve_and_reject_urls(self) -> None:
+        """Wave 2B: approve_url and reject_url include valid &token=<hmac> signatures."""
+        from urllib.parse import parse_qs, urlparse
+
+        from pred17ator.graph.interrupts import _build_payload
+        from pred17ator.tools.notifications import verify_hmac_token
+
+        state = _base_state(thread_id="camp-hmac-99")
+        idem_key = "camp-hmac-99:human:0"
+        payload = _build_payload(state, "# Launch thread", "sha256:def", idem_key, "x")
+
+        for url, expected_action in (
+            (payload.approve_url, "approve"),
+            (payload.reject_url, "reject"),
+        ):
+            parsed = urlparse(url)
+            assert parsed.path == f"/api/campaigns/camp-hmac-99/{expected_action}"
+            qs = parse_qs(parsed.query)
+            assert qs["key"] == [idem_key]
+            assert "token" in qs and len(qs["token"][0]) >= 16
+            assert verify_hmac_token(idem_key, qs["token"][0]) is True
+
 
 class TestHumanCheckpointHmacVerification:
     """E-2 (TASK-027 expanded scope): the resume payload must carry an

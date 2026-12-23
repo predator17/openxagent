@@ -563,3 +563,33 @@ class TestXSearchV2APIContractAndQuerySanitizer:
             assert result_ev.meta["tweet_count"] == 2
         finally:
             reset_x_auth_circuit()
+
+    @pytest.mark.asyncio
+    async def test_x_search_tool_resolves_pred17_x_bearer_token(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Wave 2B: XSearchTool prefers PRED17_X_BEARER_TOKEN over X_BEARER_TOKEN."""
+        monkeypatch.setenv("X_BEARER_TOKEN", "legacy-bearer")
+        monkeypatch.setenv("PRED17_X_BEARER_TOKEN", "pred17-primary-bearer")
+        monkeypatch.setenv("PRED17_X_SEARCH_BACKEND", "x_api")
+
+        captured_auth: list[str] = []
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            captured_auth.append(request.headers.get("Authorization", ""))
+            return httpx.Response(200, json={"data": []})
+
+        tool = XSearchTool(backend="x_api")
+        await tool.aclose()
+        tool._client = httpx.AsyncClient(
+            base_url="https://api.x.com/2",
+            transport=httpx.MockTransport(_handler),
+            headers={"Authorization": f"Bearer {tool._bearer_token}"},
+        )
+        try:
+            assert tool._bearer_token == "pred17-primary-bearer"  # noqa: S105
+            env = await tool(XSearchInput(query="AI agents"), idempotency_key="t:x:bearer")
+            assert env.ok is True
+            assert captured_auth == ["Bearer pred17-primary-bearer"]
+        finally:
+            await tool.aclose()

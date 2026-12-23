@@ -12,7 +12,6 @@ repos:
         exclude: '^src/pred17ator/web/static/'
       - id: check-yaml
         args: ["--unsafe"]
-        exclude: 'deploy/helm/.*/templates/.*'
       - id: check-toml
       - id: check-added-large-files
         args: ["--maxkb=1024"]
@@ -85,7 +84,8 @@ repos:
         # Upstream-unpatched / upstream-capped advisories (re-evaluate on next release):
         # - chromadb 1.5.9 (latest): CVE-2026-45829, PYSEC-2026-3813..3815 (no fix version upstream)
         # - orjson 3.13.0 (latest): PYSEC-2026-4403..4406 (no fix version upstream)
-        # - oauthlib 3.3.1 (capped <4 by tweepy 4.17.0): PYSEC-2026-4114, CVE-2026-49272
+        # - oauthlib 3.3.1 (transitive via requests-oauthlib, capped <4):
+        #   PYSEC-2026-4114, CVE-2026-49272
         # - pillow 13.0.0 (latest): CVE-2026-137940 (no upstream fix available yet as of 2026-12-22)
         entry: >-
           uv run pip-audit --skip-editable

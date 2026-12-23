@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger(__name__)
 
-_IMAGE_DIR = Path("drafts/images")
+_IMAGE_DIR = Path("data/drafts/images")
 _DEFAULT_SVG_MODEL = "google/gemini-4-neon"
 
 # XSS / active-content sanitization regexes for LLM-generated SVG.

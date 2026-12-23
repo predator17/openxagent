@@ -29,7 +29,7 @@ from pred17ator.models.safety import SafetyOutput
 from pred17ator.observability.cost import CostTracker
 from pred17ator.tools.notifications import generate_hmac_token, verify_hmac_token
 from pred17ator.web.app import create_app
-from pred17ator.web.manager import CampaignManager, PublishExecutionError, _record_tracker_call
+from pred17ator.web.manager import CampaignManager, PublishExecutionError
 from pred17ator.web.schemas import (
     DEFAULT_IMAGE_MODEL,
     DEFAULT_REASONING_MODEL,
@@ -80,8 +80,7 @@ def _make_discovery_nodes(
     async def scout_node(state: _FakeGraphState) -> dict[str, Any]:
         if step_delay_s > 0:
             await asyncio.sleep(step_delay_s)
-        _record_tracker_call(
-            cost_tracker,
+        cost_tracker.record_call(
             thread_id=thread_id,
             agent="scout",
             cost_usd=0.012,
@@ -286,8 +285,7 @@ def _build_fake_langgraph(
         ]
         if config.mode == "single":
             posts = [posts[0]]
-        _record_tracker_call(
-            cost_tracker,
+        cost_tracker.record_call(
             thread_id=thread_id,
             agent="writer",
             cost_usd=0.025,
@@ -308,8 +306,7 @@ def _build_fake_langgraph(
     async def visual_node(_state: _FakeGraphState) -> dict[str, Any]:
         if not config.generate_images:
             return {}
-        _record_tracker_call(
-            cost_tracker,
+        cost_tracker.record_call(
             thread_id=thread_id,
             agent="visual",
             cost_usd=0.025,
@@ -433,8 +430,7 @@ def _make_manager(
         tweet_index: int | None,
         tid: str,
     ) -> list[str]:
-        _record_tracker_call(
-            tracker,
+        tracker.record_call(
             thread_id=tid,
             agent="polish",
             cost_usd=0.004,
@@ -454,8 +450,7 @@ def _make_manager(
     ) -> MediaAssetItem:
         fname = f"regen_{uuid4().hex[:8]}.png"
         (ddir / "images" / fname).write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x01" * 16)
-        _record_tracker_call(
-            tracker,
+        tracker.record_call(
             thread_id=tid,
             agent="visual",
             cost_usd=0.025,
@@ -485,8 +480,7 @@ def _make_manager(
     ) -> MediaAssetItem:
         fname = f"clip_{uuid4().hex[:8]}.mp4"
         (ddir / "videos" / fname).write_bytes(b"0123456789abcdefghij0123456789")
-        _record_tracker_call(
-            tracker,
+        tracker.record_call(
             thread_id=tid,
             agent="visual",
             cost_usd=0.12,
@@ -533,6 +527,27 @@ def _make_manager(
             tweet_urls=[url] if url else [],
         )
 
+    async def default_offline_safety(_campaign: CampaignDetail) -> SafetyDetail:
+        if safety_passes:
+            return SafetyDetail(
+                passed=True,
+                risk_score=0.05,
+                recommended_action="approve",
+                flags=[],
+            )
+        return SafetyDetail(
+            passed=False,
+            risk_score=0.92,
+            recommended_action="block",
+            flags=[
+                SafetyFlagItem(
+                    category="policy_risk",
+                    severity="high",
+                    description="Blocked by test safety gate",
+                )
+            ],
+        )
+
     return CampaignManager(
         campaigns_db_path=tmp_path / "campaigns.sqlite",
         checkpoints_db_path=tmp_path / "checkpoints.sqlite",
@@ -545,7 +560,7 @@ def _make_manager(
         image_generator=fake_image_gen,
         video_generator=fake_video_gen,
         x_publish_fn=fake_x_publish,
-        safety_evaluator=safety_evaluator,
+        safety_evaluator=safety_evaluator or default_offline_safety,
         hmac_generator=hmac_generator,
         env_status_fn=lambda: (True, gemini_configured, not x_live_creds_missing),
         catalog_service=catalog_service,
@@ -877,16 +892,31 @@ def test_publish_gates_safety_length_and_missing_creds(tmp_path: Any) -> None:
         _wait_for_status(client, tid, {"awaiting_review"})
         client.post(f"/api/campaigns/{tid}/review", json={"decision": "approve"})
 
-        # Save a >280 char tweet inline (allowed during editing)
+        # Save a >280 char tweet inline (allowed during editing; invalidates prior approval)
         too_long = "x" * 281
         patch = client.patch(f"/api/campaigns/{tid}/thread", json={"posts": [too_long]})
         assert patch.status_code == 200
+        assert patch.json()["human_approved"] is False
+        assert patch.json()["safety"] is None
+        # Publishing unapproved edited draft is blocked with 409 before length check
+        assert (
+            client.post(f"/api/campaigns/{tid}/publish", json={"dry_run": True}).status_code == 409
+        )
+        # Re-approve so we hit the strict 280-char publish validation gate (422)
+        assert (
+            client.post(f"/api/campaigns/{tid}/review", json={"decision": "approve"}).status_code
+            == 200
+        )
         pub_long = client.post(f"/api/campaigns/{tid}/publish", json={"dry_run": True})
         assert pub_long.status_code == 422
         assert "280" in pub_long.json()["detail"]
 
-        # Trim back under 280 -> dry_run succeeds, live fails cleanly with credentials_missing
+        # Trim back under 280 & re-approve -> dry_run succeeds, live fails with credentials_missing
         client.patch(f"/api/campaigns/{tid}/thread", json={"posts": ["Short valid X post!"]})
+        assert (
+            client.post(f"/api/campaigns/{tid}/review", json={"decision": "approve"}).status_code
+            == 200
+        )
         assert (
             client.post(f"/api/campaigns/{tid}/publish", json={"dry_run": True}).status_code == 200
         )
@@ -1001,8 +1031,7 @@ def test_budget_endpoint_and_global_cap(tmp_path: Any) -> None:
         # Record enough spend to hit the $0.05 global cap -> record_call enforces immediately
         # and subsequent new campaign creation is blocked with 402.
         with pytest.raises(BudgetExceededError):
-            _record_tracker_call(
-                mgr.cost_tracker,
+            mgr.cost_tracker.record_call(
                 thread_id=tid,
                 agent="manual",
                 cost_usd=0.02,
@@ -2238,8 +2267,7 @@ def test_universal_resume_case_c_restart_overrides_and_guards(tmp_path: Any) -> 
 
         # Simulate per-campaign cap hit ($0.05 spent on $0.05 campaign cap, $5.00 global cap)
         with pytest.raises(BudgetExceededError):
-            _record_tracker_call(
-                tracker,
+            tracker.record_call(
                 thread_id=tid,
                 agent="writer",
                 cost_usd=0.05,
@@ -2433,8 +2461,7 @@ def test_patch_budget_cap_persists_and_global_cap_resume_succeeds(tmp_path: Any)
 
             async def step2(_s: _FakeGraphState) -> dict[str, Any]:
                 if tracker.get_global_spend() < 5.0:
-                    _record_tracker_call(
-                        tracker,
+                    tracker.record_call(
                         thread_id="historical_camp",
                         agent="writer",
                         cost_usd=5.26,
@@ -2535,17 +2562,27 @@ def test_patch_budget_cap_persists_and_global_cap_resume_succeeds(tmp_path: Any)
         assert client2.get("/api/budget").json()["global_cap_usd"] == 25.0
 
 
-def test_create_app_honors_settings_global_cost_cap_usd(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify create_app() wires Settings.global_cost_cap_usd instead of hard-locking $5.00."""
+def test_create_app_honors_settings_global_cost_cap_usd(
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify create_app() wires Settings.global_cost_cap_usd & isolated data/ paths."""
     from pred17ator.settings import get_settings
 
+    monkeypatch.setattr("pred17ator.web.app.load_dotenv", lambda **_kw: False)
     monkeypatch.setenv("PRED17_GLOBAL_COST_CAP_USD", "18.5")
+    monkeypatch.setenv("PRED17_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("PRED17_CAMPAIGNS_DB_PATH", str(tmp_path / "campaigns.sqlite"))
+    monkeypatch.setenv("PRED17_CHECKPOINTER__SQLITE_PATH", str(tmp_path / "checkpoints.sqlite"))
+    monkeypatch.setenv("PRED17_COST_LEDGER_PATH", str(tmp_path / "cost_ledger.sqlite"))
+    monkeypatch.setenv("PRED17_DRAFTS_DIR", str(tmp_path / "drafts"))
+    monkeypatch.setenv("PRED17_CHROMA_PATH", str(tmp_path / "chroma"))
+    monkeypatch.setenv("PRED17_X_TOKEN_STORE_PATH", str(tmp_path / "x_tokens.sqlite"))
     get_settings.cache_clear()
     try:
         app = create_app()
         assert app.state.campaign_manager._global_budget_cap_usd == pytest.approx(18.5)
     finally:
-        monkeypatch.delenv("PRED17_GLOBAL_COST_CAP_USD", raising=False)
         get_settings.cache_clear()
 
 
@@ -2732,8 +2769,7 @@ def test_capped_campaign_approve_runs_on_demand_safety_and_unlocks_publish(
     async def fake_safety(campaign: CampaignDetail) -> SafetyDetail:
         safety_calls.append(campaign.thread_id)
         # Verify per-campaign cap allowance bump lets safety record real cost under global cap!
-        _record_tracker_call(
-            mgr_holder[0].cost_tracker,
+        mgr_holder[0].cost_tracker.record_call(
             thread_id=campaign.thread_id,
             agent="safety",
             cost_usd=0.008,
@@ -2764,8 +2800,7 @@ def test_capped_campaign_approve_runs_on_demand_safety_and_unlocks_publish(
         tid = "camp_capped_draft1"
         mgr._set_tracker_thread_cap(tid, 0.50)
         with pytest.raises(BudgetExceededError):
-            _record_tracker_call(
-                mgr.cost_tracker,
+            mgr.cost_tracker.record_call(
                 thread_id=tid,
                 agent="editor",
                 cost_usd=0.52,
@@ -3054,3 +3089,569 @@ def test_capped_campaign_reject_marks_rejected_cleanly(tmp_path: Any) -> None:
         persisted = client.get(f"/api/campaigns/{tid}").json()
         assert persisted["status"] == "failed"
         assert persisted["error"] == "Angle is off-brand"
+
+
+# ---------------------------------------------------------------------------
+# 16. Compiled React Studio Static Bundle & Wave 2B Web Hardening Invariants
+# ---------------------------------------------------------------------------
+
+
+class TestStudioStaticBundle:
+    """Verify the compiled React SPA bundle exists and is served cleanly by FastAPI."""
+
+    def test_static_bundle_exists_and_served(self, tmp_path: Any) -> None:
+        from pathlib import Path
+
+        repo_root = Path(__file__).resolve().parents[3]
+        static_dir = repo_root / "src" / "pred17ator" / "web" / "static"
+        index_html = static_dir / "index.html"
+        assert index_html.is_file(), "Run `npm run build` in frontend/ first"
+
+        app = create_app(manager=_make_manager(tmp_path), static_dir=static_dir)
+        with TestClient(app) as client:
+            resp = client.get("/")
+            assert resp.status_code == 200
+            assert '<div id="root"></div>' in resp.text
+            assert "pred17ator" in resp.text
+
+            health = client.get("/api/health")
+            assert health.status_code == 200
+            assert health.json()["status"] == "ok"
+
+
+def test_p0_1_patch_and_polish_invalidate_safety_and_block_publish(tmp_path: Any) -> None:
+    """P0 #1: Mutating PATCH /thread or POST /polish resets safety & approval until re-approved."""
+    safety_runs: list[str] = []
+
+    async def counting_safety(campaign: CampaignDetail) -> SafetyDetail:
+        safety_runs.append(campaign.thread_id)
+        return SafetyDetail(passed=True, risk_score=0.03, recommended_action="approve", flags=[])
+
+    mgr = _make_manager(tmp_path, safety_evaluator=counting_safety)
+    with TestClient(create_app(manager=mgr)) as client:
+        tid = client.post(
+            "/api/campaigns",
+            json={"demand": "P0-1 edit invalidation test", "pause_for_topic": False},
+        ).json()["thread_id"]
+        _wait_for_status(client, tid, {"awaiting_review"})
+
+        # Initial approval succeeds cleanly
+        approved = client.post(f"/api/campaigns/{tid}/review", json={"decision": "approve"})
+        assert approved.status_code == 200
+        assert approved.json()["status"] == "approved"
+        assert approved.json()["human_approved"] is True
+        original_posts = list(approved.json()["x_thread"]["posts"])
+
+        # Non-mutating PATCH (same posts, attachment-only update) MUST preserve approval
+        noop_patch = client.patch(
+            f"/api/campaigns/{tid}/thread",
+            json={"posts": original_posts, "attachments": {"0": []}},
+        )
+        assert noop_patch.status_code == 200
+        assert noop_patch.json()["status"] == "approved"
+        assert noop_patch.json()["human_approved"] is True
+        assert noop_patch.json()["safety"] is not None
+
+        # Mutating PATCH resets safety=None, human_approved=False, approved -> awaiting_review
+        mut_patch = client.patch(
+            f"/api/campaigns/{tid}/thread",
+            json={"posts": ["Edited unreviewed claim post #AI"]},
+        )
+        assert mut_patch.status_code == 200
+        body = mut_patch.json()
+        assert body["safety"] is None
+        assert body["human_approved"] is False
+        assert body["status"] == "awaiting_review"
+
+        # Publish is blocked with 409 until re-approved
+        assert (
+            client.post(f"/api/campaigns/{tid}/publish", json={"dry_run": True}).status_code == 409
+        )
+
+        # Re-approval invokes on-demand safety and restores publish readiness
+        reapproved = client.post(f"/api/campaigns/{tid}/review", json={"decision": "approve"})
+        assert reapproved.status_code == 200
+        assert reapproved.json()["status"] == "approved"
+        assert reapproved.json()["human_approved"] is True
+        assert reapproved.json()["safety"]["passed"] is True
+        assert len(safety_runs) == 1
+        assert (
+            client.post(f"/api/campaigns/{tid}/publish", json={"dry_run": True}).status_code == 200
+        )
+
+        # POST /polish mutates text -> resets safety/approval and downgrades status
+        polished = client.post(
+            f"/api/campaigns/{tid}/polish",
+            json={"instruction": "Make punchier"},
+        )
+        assert polished.status_code == 200
+        pbody = polished.json()
+        assert pbody["safety"] is None
+        assert pbody["human_approved"] is False
+        assert pbody["status"] == "awaiting_review"
+
+        # Publish blocked again until re-approved after polish
+        assert (
+            client.post(f"/api/campaigns/{tid}/publish", json={"dry_run": True}).status_code == 409
+        )
+        reapproved2 = client.post(f"/api/campaigns/{tid}/review", json={"decision": "approve"})
+        assert reapproved2.status_code == 200
+        assert len(safety_runs) == 2
+        assert (
+            client.post(f"/api/campaigns/{tid}/publish", json={"dry_run": True}).status_code == 200
+        )
+
+
+def test_p0_2_hmac_deep_links_signed_and_gated(tmp_path: Any) -> None:
+    """P0 #2: interrupts._build_payload emits signed URLs & handle_hmac_decision enforces gates."""
+    from urllib.parse import parse_qs, urlparse
+
+    from pred17ator.graph.interrupts import _build_payload
+    from pred17ator.graph.state import DEFAULT_ITERATION_COUNT
+
+    # 1. graph/interrupts.py:_build_payload emits signed &token= approve/reject URLs
+    idem_key = "camp_hmac_signed:human:1"
+    payload = _build_payload(
+        {
+            "thread_id": "camp_hmac_signed",
+            "user_demand": "Signed deep link test",
+            "critic_history": [],
+            "safety_report": SafetyOutput(
+                passed=True,
+                risk_score=0.05,
+                recommended_action="approve",
+                trace=TraceMetadata.unset(),
+            ),
+            "iteration_count": dict(DEFAULT_ITERATION_COUNT),
+        },
+        draft_text="1/ Signed X thread",
+        draft_hash="sha256:abc",
+        idempotency_key=idem_key,
+    )
+    approve_qs = parse_qs(urlparse(payload.approve_url).query)
+    reject_qs = parse_qs(urlparse(payload.reject_url).query)
+    assert approve_qs["key"] == [idem_key]
+    assert reject_qs["key"] == [idem_key]
+    assert len(approve_qs.get("token", [""])[0]) >= 32
+    assert approve_qs["token"] == reject_qs["token"]
+    assert verify_hmac_token(idem_key, approve_qs["token"][0]) is True
+
+    mgr = _make_manager(tmp_path)
+    with TestClient(create_app(manager=mgr)) as client:
+        # 2. Live campaign paused at human_review accepts signed deep-link token from _build_payload
+        tid = client.post(
+            "/api/campaigns",
+            json={"demand": "Signed deep link approval", "pause_for_topic": False},
+        ).json()["thread_id"]
+        review = _wait_for_status(client, tid, {"awaiting_review"})
+        live_key = review["interrupt"]["idempotency_key"]
+        signed_payload = _build_payload(
+            {
+                "thread_id": tid,
+                "user_demand": "Signed deep link approval",
+                "critic_history": [],
+                "iteration_count": dict(DEFAULT_ITERATION_COUNT),
+            },
+            draft_text="Draft body",
+            draft_hash="sha256:def",
+            idempotency_key=live_key,
+        )
+        live_qs = parse_qs(urlparse(signed_payload.approve_url).query)
+        signed_token = live_qs["token"][0]
+
+        # Tampered token rejected with 403
+        assert (
+            client.get(
+                f"/api/campaigns/{tid}/approve",
+                params={"key": live_key, "token": "tampered-token"},
+            ).status_code
+            == 403
+        )
+
+        # Valid signed token approves campaign (200)
+        ok_resp = client.get(
+            f"/api/campaigns/{tid}/approve",
+            params={"key": live_key, "token": signed_token},
+        )
+        assert ok_resp.status_code == 200
+        assert ok_resp.json()["status"] == "approved"
+
+        # 3. handle_hmac_decision blocks non-awaiting_review statuses (published, running, approved)
+        for blocked_status in ("published", "running", "approved"):
+            bad_tid = f"camp_hmac_{blocked_status}"
+            _seed_paused_campaign(
+                mgr,
+                thread_id=bad_tid,
+                status=blocked_status,
+                posts=["Status gate test"],
+                safety=SafetyDetail(passed=True, risk_score=0.01, recommended_action="approve"),
+            )
+            k = f"{bad_tid}:human:1"
+            t = generate_hmac_token(k)
+            resp = client.get(
+                f"/api/campaigns/{bad_tid}/approve",
+                params={"key": k, "token": t},
+            )
+            assert resp.status_code == 409, f"Expected 409 for status={blocked_status}"
+
+        # 4. handle_hmac_decision blocks failed/missing safety even in awaiting_review
+        for name, safety_obj in (
+            (
+                "failed",
+                SafetyDetail(passed=False, risk_score=0.91, recommended_action="block", flags=[]),
+            ),
+            ("missing", None),
+        ):
+            unsafe_tid = f"camp_hmac_unsafe_{name}"
+            _seed_paused_campaign(
+                mgr,
+                thread_id=unsafe_tid,
+                status="awaiting_review",
+                posts=["Unsafe HMAC attempt"],
+                safety=safety_obj,
+            )
+            k = f"{unsafe_tid}:human:1"
+            t = generate_hmac_token(k)
+            resp = client.get(
+                f"/api/campaigns/{unsafe_tid}/approve",
+                params={"key": k, "token": t},
+            )
+            assert resp.status_code == 409, f"Expected 409 for safety={name}"
+
+
+def test_create_app_forwards_all_settings_data_paths(
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify create_app() forwards every Settings data/ path into CampaignManager."""
+    from pathlib import Path
+
+    from pred17ator.settings import get_settings
+
+    root = Path(tmp_path) / "custom_data"
+    campaigns_db = root / "campaigns.sqlite"
+    checkpoints_db = root / "checkpoints.sqlite"
+    cost_db = root / "cost_ledger.sqlite"
+    drafts_dir = root / "drafts"
+    chroma_dir = root / "chroma"
+    x_tokens_db = root / "x_tokens.sqlite"
+
+    monkeypatch.setattr("pred17ator.web.app.load_dotenv", lambda **_kw: False)
+    monkeypatch.setenv("PRED17_DATA_DIR", str(root))
+    monkeypatch.setenv("PRED17_CAMPAIGNS_DB_PATH", str(campaigns_db))
+    monkeypatch.setenv("PRED17_CHECKPOINTER__SQLITE_PATH", str(checkpoints_db))
+    monkeypatch.setenv("PRED17_COST_LEDGER_PATH", str(cost_db))
+    monkeypatch.setenv("PRED17_DRAFTS_DIR", str(drafts_dir))
+    monkeypatch.setenv("PRED17_CHROMA_PATH", str(chroma_dir))
+    monkeypatch.setenv("PRED17_X_TOKEN_STORE_PATH", str(x_tokens_db))
+    get_settings.cache_clear()
+    try:
+        app = create_app()
+        mgr = app.state.campaign_manager
+        assert Path(mgr._campaigns_db_path) == campaigns_db
+        assert Path(mgr._checkpoints_db_path) == checkpoints_db
+        assert mgr._cost_ledger_db_path == cost_db
+        assert mgr.drafts_dir == drafts_dir
+        assert mgr._chroma_path == chroma_dir
+        assert Path(mgr._x_token_store.db_path) == x_tokens_db
+
+        with TestClient(app) as client:
+            assert client.get("/api/health").status_code == 200
+        assert campaigns_db.is_file()
+        assert cost_db.is_file()
+    finally:
+        get_settings.cache_clear()
+
+
+def test_get_budget_exact_sql_totals_past_200_calls(tmp_path: Any) -> None:
+    """Verify GET /api/budget uses SQL GROUP BY totals accurately past 200 calls."""
+    mgr = _make_manager(tmp_path, global_cap_usd=50.0)
+    with TestClient(create_app(manager=mgr)) as client:
+        tracker = mgr.cost_tracker
+        tracker.set_thread_cap("camp_bulk_budget", 50.0)
+        for _ in range(205):
+            tracker.record_call(
+                thread_id="camp_bulk_budget",
+                agent="writer",
+                cost_usd=0.001,
+                model=DEFAULT_REASONING_MODEL,
+                modality="text",
+            )
+        for _ in range(5):
+            tracker.record_call(
+                thread_id="camp_bulk_budget",
+                agent="visual",
+                cost_usd=0.025,
+                model=DEFAULT_IMAGE_MODEL,
+                modality="image",
+            )
+        for _ in range(5):
+            tracker.record_call(
+                thread_id="camp_bulk_budget",
+                agent="visual",
+                cost_usd=0.12,
+                model=DEFAULT_VIDEO_MODEL,
+                modality="video",
+            )
+
+        resp = client.get("/api/budget")
+        assert resp.status_code == 200
+        body = resp.json()
+        # Recent call ledger is capped at 200 rows, while aggregates sum ALL 215 SQL rows!
+        assert len(body["calls"]) == 200
+        assert body["global_spend_usd"] == pytest.approx(0.93, abs=1e-6)
+        assert body["by_modality"]["text"] == pytest.approx(0.205, abs=1e-6)
+        assert body["by_modality"]["image"] == pytest.approx(0.125, abs=1e-6)
+        assert body["by_modality"]["video"] == pytest.approx(0.60, abs=1e-6)
+        assert body["by_model"][DEFAULT_REASONING_MODEL] == pytest.approx(0.205, abs=1e-6)
+        assert body["by_model"][DEFAULT_IMAGE_MODEL] == pytest.approx(0.125, abs=1e-6)
+        assert body["by_model"][DEFAULT_VIDEO_MODEL] == pytest.approx(0.60, abs=1e-6)
+
+
+def test_get_health_returns_configured_settings_models(
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify GET /api/health reports configured Settings reasoning/image/video models."""
+    from pred17ator.settings import get_settings
+
+    mgr = _make_manager(tmp_path)
+    with TestClient(create_app(manager=mgr)) as client:
+        # Custom OpenRouter model overrides
+        monkeypatch.setenv("PRED17_LLM_PROVIDER", "openrouter")
+        monkeypatch.setenv("PRED17_REASONING_MODEL", "anthropic/claude-opus-4.6")
+        monkeypatch.setenv("PRED17_IMAGE_MODEL", "openai/gpt-image-1")
+        monkeypatch.setenv("PRED17_VIDEO_MODEL", "google/veo-3.1-lite")
+        get_settings.cache_clear()
+        try:
+            body = client.get("/api/health").json()
+            assert body["default_provider"] == "openrouter"
+            assert body["models"] == {
+                "reasoning": "anthropic/claude-opus-4.6",
+                "image": "openai/gpt-image-1",
+                "video": "google/veo-3.1-lite",
+            }
+
+            # Direct Gemini provider resolves Gemini defaults when OpenRouter defaults are set
+            monkeypatch.setenv("PRED17_LLM_PROVIDER", "gemini")
+            monkeypatch.setenv("PRED17_REASONING_MODEL", DEFAULT_REASONING_MODEL)
+            monkeypatch.setenv("PRED17_IMAGE_MODEL", DEFAULT_IMAGE_MODEL)
+            monkeypatch.setenv("PRED17_VIDEO_MODEL", DEFAULT_VIDEO_MODEL)
+            get_settings.cache_clear()
+            gem_body = client.get("/api/health").json()
+            assert gem_body["default_provider"] == "gemini"
+            assert gem_body["models"]["reasoning"] == "gemini-4-neon"
+            assert gem_body["models"]["image"] == "gemini-nano-banana-3"
+            assert gem_body["models"]["video"] == "gemini-omni-1.2-flash"
+        finally:
+            get_settings.cache_clear()
+
+
+def test_delete_campaign_cleans_up_orphaned_media_and_checkpoints(tmp_path: Any) -> None:
+    """Verify DELETE /api/campaigns/{id} removes exclusive drafts/ media & checkpoint rows."""
+    mgr = _make_manager(tmp_path)
+    own_img = mgr.drafts_dir / "images" / "orphan_a.png"
+    shared_img = mgr.drafts_dir / "images" / "shared_ab.png"
+    own_vid = mgr.drafts_dir / "videos" / "orphan_a.mp4"
+    own_img.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x01" * 16)
+    shared_img.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x02" * 16)
+    own_vid.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 32)
+
+    # Populate real checkpoints.sqlite tables for both campaigns
+    cp_db = tmp_path / "checkpoints.sqlite"
+    with sqlite3.connect(cp_db) as conn:
+        conn.execute("CREATE TABLE checkpoints (thread_id TEXT, checkpoint_id TEXT)")
+        conn.execute("CREATE TABLE writes (thread_id TEXT, task_id TEXT)")
+        conn.execute("INSERT INTO checkpoints VALUES (?, ?)", ("camp_del_a", "cp-a1"))
+        conn.execute("INSERT INTO checkpoints VALUES (?, ?)", ("camp_del_b", "cp-b1"))
+        conn.execute("INSERT INTO writes VALUES (?, ?)", ("camp_del_a", "w-a1"))
+        conn.execute("INSERT INTO writes VALUES (?, ?)", ("camp_del_b", "w-b1"))
+        conn.commit()
+
+    with TestClient(create_app(manager=mgr)) as client:
+        _seed_paused_campaign(mgr, thread_id="camp_del_a", status="awaiting_review", posts=["A"])
+        _seed_paused_campaign(mgr, thread_id="camp_del_b", status="awaiting_review", posts=["B"])
+        mgr._campaigns["camp_del_a"].media = [
+            MediaAssetItem(
+                asset_id="a-img",
+                kind="image",
+                url="/api/media/images/orphan_a.png",
+                filename="orphan_a.png",
+                mime_type="image/png",
+                prompt="Orphan image",
+                provider=f"openrouter/{DEFAULT_IMAGE_MODEL}",
+            ),
+            MediaAssetItem(
+                asset_id="shared-img",
+                kind="image",
+                url="/api/media/images/shared_ab.png",
+                filename="shared_ab.png",
+                mime_type="image/png",
+                prompt="Shared image",
+                provider=f"openrouter/{DEFAULT_IMAGE_MODEL}",
+            ),
+            MediaAssetItem(
+                asset_id="a-vid",
+                kind="video",
+                url="/api/media/videos/orphan_a.mp4",
+                filename="orphan_a.mp4",
+                mime_type="video/mp4",
+                prompt="Orphan video",
+                provider=f"openrouter/{DEFAULT_VIDEO_MODEL}",
+            ),
+        ]
+        mgr._campaigns["camp_del_b"].media = [
+            MediaAssetItem(
+                asset_id="shared-img-b",
+                kind="image",
+                url="/api/media/images/shared_ab.png",
+                filename="shared_ab.png",
+                mime_type="image/png",
+                prompt="Shared image",
+                provider=f"openrouter/{DEFAULT_IMAGE_MODEL}",
+            ),
+        ]
+
+        del_resp = client.delete("/api/campaigns/camp_del_a")
+        assert del_resp.status_code == 200
+        assert del_resp.json() == {"deleted": True, "thread_id": "camp_del_a"}
+
+    assert not own_img.exists(), "Orphaned campaign image must be deleted"
+    assert not own_vid.exists(), "Orphaned campaign video must be deleted"
+    assert shared_img.exists(), "Media still referenced by another campaign must be preserved"
+
+    with sqlite3.connect(cp_db) as conn:
+        cp_rows = conn.execute("SELECT thread_id FROM checkpoints").fetchall()
+        wr_rows = conn.execute("SELECT thread_id FROM writes").fetchall()
+    assert cp_rows == [("camp_del_b",)]
+    assert wr_rows == [("camp_del_b",)]
+
+
+def test_web_error_paths_range_416_negative_cap_and_502_failures(tmp_path: Any) -> None:
+    """Cover 416 Range Not Satisfiable, negative PATCH /budget/cap 422, & 502 media/publish."""
+
+    async def failing_image_gen(
+        _req: RegenerateMediaRequest,
+        _tid: str,
+        _ddir: Any,
+    ) -> MediaAssetItem:
+        msg = "Upstream Nano Banana 3 503"
+        raise RuntimeError(msg)
+
+    async def failing_publish(
+        _campaign: CampaignDetail,
+        _dry_run: bool,
+        _idem_key: str,
+    ) -> PublishReceiptItem:
+        raise PublishExecutionError("X API returned 500", code="publish_failed")
+
+    mgr = _make_manager(tmp_path)
+    mgr._image_generator = failing_image_gen
+    mgr._x_publish_fn = failing_publish
+
+    vid_bytes = b"0123456789ABCDEF"
+    (mgr.drafts_dir / "videos" / "err_clip.mp4").write_bytes(vid_bytes)
+
+    with TestClient(create_app(manager=mgr)) as client:
+        # 1. HTTP 416 Range Not Satisfiable (out-of-bounds + malformed)
+        r_oob = client.get(
+            "/api/media/videos/err_clip.mp4",
+            headers={"Range": "bytes=999-1000"},
+        )
+        assert r_oob.status_code == 416
+        assert r_oob.headers["content-range"] == f"bytes */{len(vid_bytes)}"
+
+        r_bad = client.get(
+            "/api/media/videos/err_clip.mp4",
+            headers={"Range": "bytes=not-a-range"},
+        )
+        assert r_bad.status_code == 416
+
+        # 2. Negative PATCH /api/budget/cap rejected with 422
+        assert client.patch("/api/budget/cap", json={"global_cap_usd": -5.0}).status_code == 422
+
+        # 3. 502 Bad Gateway on media generation failure and publish execution failure
+        _seed_paused_campaign(
+            mgr,
+            thread_id="camp_err_502",
+            status="approved",
+            posts=["Valid tweet under 280 chars"],
+            safety=SafetyDetail(passed=True, risk_score=0.02, recommended_action="approve"),
+        )
+        mgr._campaigns["camp_err_502"].human_approved = True
+
+        r_media_502 = client.post(
+            "/api/campaigns/camp_err_502/media/regenerate",
+            json={"kind": "image", "prompt": "Hero card"},
+        )
+        assert r_media_502.status_code == 502
+        assert "Upstream Nano Banana 3 503" in r_media_502.json()["detail"]
+
+        r_pub_502 = client.post(
+            "/api/campaigns/camp_err_502/publish",
+            json={"dry_run": False},
+        )
+        assert r_pub_502.status_code == 502
+        assert r_pub_502.json()["detail"]["code"] == "publish_failed"
+
+        # 4. Resuming an already-running campaign returns 409 Conflict
+        _seed_paused_campaign(
+            mgr,
+            thread_id="camp_running_409",
+            status="running",
+            posts=["In flight"],
+        )
+        r_conflict = client.post("/api/campaigns/camp_running_409/resume", json={})
+        assert r_conflict.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_concurrent_resume_conflict_409_and_manager_cap_validation(tmp_path: Any) -> None:
+    """Per-campaign lock enforces 409 on concurrent resume & manager rejects negative/NaN caps."""
+    from pred17ator.web.errors import CampaignConflictError, CampaignValidationError
+
+    gate = asyncio.Event()
+
+    def _slow_graph_factory(_tid: str, _cfg: CampaignConfig, _cp: Any) -> Any:
+        async def slow_node(_s: _FakeGraphState) -> dict[str, Any]:
+            await gate.wait()
+            return {
+                "current_draft": {
+                    "draft_markdown": "Done",
+                    "x_thread": {"thread_posts": ["Done"]},
+                }
+            }
+
+        sg: Any = StateGraph(_FakeGraphState)
+        sg.add_node("writer", slow_node)
+        sg.set_entry_point("writer")
+        sg.add_edge("writer", END)
+        return sg.compile(checkpointer=MemorySaver())
+
+    race_mgr = _make_manager(tmp_path / "race")
+    race_mgr._graph_factory = _slow_graph_factory
+    await race_mgr.startup()
+    try:
+        with pytest.raises(CampaignValidationError):
+            await race_mgr.update_global_budget_cap(-1.0)
+        with pytest.raises(CampaignValidationError):
+            await race_mgr.update_global_budget_cap(float("nan"))
+
+        _seed_paused_campaign(
+            race_mgr,
+            thread_id="camp_race",
+            status="interrupted",
+            posts=[],
+        )
+        res1, res2 = await asyncio.gather(
+            race_mgr.resume_campaign("camp_race"),
+            race_mgr.resume_campaign("camp_race"),
+            return_exceptions=True,
+        )
+        successes = [r for r in (res1, res2) if isinstance(r, CampaignDetail)]
+        conflicts = [r for r in (res1, res2) if isinstance(r, CampaignConflictError)]
+        assert len(successes) == 1
+        assert len(conflicts) == 1
+    finally:
+        gate.set()
+        await race_mgr.shutdown()

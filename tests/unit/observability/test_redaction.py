@@ -174,6 +174,54 @@ class TestPIIScrubberCombined:
         result = scrubber.scrub(text)
         assert result == text
 
+    def test_iso_timestamps_and_grouped_numbers_not_redacted_as_phone(self) -> None:
+        """Wave 2B: ISO timestamps and space-grouped integers must never trigger phone PII."""
+        scrubber = PIIScrubber()
+        samples = [
+            "Released on 2026-12-23 14:30:00 UTC with 10 000 000 tokens.",
+            "Timestamp 2026-12-23T14:30:00Z processed 1 250 000 requests.",
+            "Model checkpoint 2026/12/23 09:15 achieved 99.4% accuracy.",
+        ]
+        for text in samples:
+            result = scrubber.scrub(text)
+            assert "[REDACTED:PHONE]" not in result
+            assert result == text
+
+    def test_loopback_unspecified_and_invalid_octets_not_redacted(self) -> None:
+        """Wave 2B: 127.0.0.1, 0.0.0.0, and invalid >255 quads are never redacted."""
+        scrubber = PIIScrubber()
+        text = "Bind uvicorn to 127.0.0.1:8000 or 0.0.0.0; version 999.999.999.999."
+        result = scrubber.scrub(text)
+        assert "[REDACTED:IP]" not in result
+        assert "127.0.0.1" in result
+        assert "0.0.0.0" in result  # noqa: S104
+
+    def test_exempt_private_ips_preserves_rfc1918_but_redacts_public_ip(self) -> None:
+        """Wave 2B: PIIScrubber(exempt_private_ips=True) spares RFC1918 while redacting public."""
+        scrubber = PIIScrubber(exempt_private_ips=True)
+        text = "Local 192.168.1.42 and 10.0.0.5 connect to public 8.8.8.8."
+        result = scrubber.scrub(text)
+        assert "192.168.1.42" in result
+        assert "10.0.0.5" in result
+        assert "8.8.8.8" not in result
+        assert "[REDACTED:IP]" in result
+
+    def test_safety_agent_scan_pii_does_not_block_localhost_or_iso_timestamp(self) -> None:
+        """Wave 2B: SafetyAgent._scan_pii allows technical posts with localhost/RFC1918/ISO."""
+        from pred17ator.agents.safety import SafetyAgent
+
+        technical_post = (
+            "Shipped at 2026-12-23 14:30 UTC: run FastAPI on 127.0.0.1:8000 "
+            "or LAN 192.168.1.10 handling 10 000 000 events/day."
+        )
+        assert SafetyAgent._scan_pii(technical_post) == []
+
+        leaky_post = "Email alice@example.com or SSH to 8.8.8.8"
+        flags = SafetyAgent._scan_pii(leaky_post)
+        assert len(flags) == 1
+        assert "[REDACTED:EMAIL]" in flags[0].source_text_snippet
+        assert "[REDACTED:IP]" in flags[0].source_text_snippet
+
 
 class TestPIIScrubberEdgeCases:
     """Edge cases — None input, empty string, redaction token format."""

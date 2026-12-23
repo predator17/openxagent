@@ -11,7 +11,7 @@ from fastapi import FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 
-from pred17ator.settings import get_settings
+from pred17ator.settings import get_settings, resolve_data_path
 from pred17ator.web.manager import CampaignManager, ModelCatalogProtocol
 from pred17ator.web.routes import api_router
 
@@ -31,7 +31,7 @@ _PLACEHOLDER_HTML = """<!doctype html>
 <body style="font-family:system-ui,sans-serif;background:#09090b;color:#fafafa;padding:2rem;">
   <h1>pred17ator X Studio API</h1>
   <p>Frontend bundle not built yet. Run <code>npm run build</code> in
-  <code>frontend/studio/</code> to populate <code>src/pred17ator/web/static/</code>.</p>
+  <code>frontend/</code> to populate <code>src/pred17ator/web/static/</code>.</p>
   <p><a href="/api/health" style="color:#1d9bf0;">/api/health</a> ·
      <a href="/api/providers/models" style="color:#1d9bf0;">/api/providers/models</a> ·
      <a href="/docs" style="color:#1d9bf0;">/docs</a></p>
@@ -71,8 +71,7 @@ def create_app(
     Args:
         manager: Optional pre-configured ``CampaignManager`` (supports full offline
             dependency injection for tests). Defaults to a durable SQLite-backed
-            manager using ``campaigns.sqlite``, ``checkpoints.sqlite``, and
-            ``cost_ledger.sqlite``.
+            manager wired from ``Settings`` under ``data/``.
         catalog_service: Optional ``ModelCatalogService`` (or compatible protocol)
             injected for deterministic offline tests of ``GET /api/providers/models``.
         static_dir: Directory containing the built React SPA assets (defaults to
@@ -90,6 +89,14 @@ def create_app(
         load_dotenv(override=False)
         settings = get_settings()
         campaign_manager = CampaignManager(
+            campaigns_db_path=resolve_data_path(settings.campaigns_db_path, "campaigns.sqlite"),
+            checkpoints_db_path=resolve_data_path(
+                settings.checkpointer.sqlite_path, "checkpoints.sqlite"
+            ),
+            cost_ledger_db_path=resolve_data_path(settings.cost_ledger_path, "cost_ledger.sqlite"),
+            drafts_dir=resolve_data_path(settings.drafts_dir, "drafts"),
+            chroma_path=resolve_data_path(settings.chroma_path, "chroma_data"),
+            x_token_store_path=resolve_data_path(settings.x_token_store_path, "x_tokens.sqlite"),
             catalog_service=catalog_service,
             global_budget_cap_usd=settings.global_cost_cap_usd,
         )

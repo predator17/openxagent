@@ -20,7 +20,10 @@ Env-var overrides (prefix ``PRED17_``):
     * ``PRED17_X_OAUTH2_ACCESS_TOKEN``      — Optional env-injected OAuth 2.0 user token
     * ``PRED17_X_OAUTH2_REFRESH_TOKEN``     — Optional env-injected OAuth 2.0 refresh token
     * ``PRED17_X_OAUTH2_REDIRECT_URI``      — OAuth 2.0 callback URI (defaults from ``base_url``)
-    * ``PRED17_X_TOKEN_STORE_PATH``         — SQLite path for X OAuth 2.0 tokens
+    * ``PRED17_DATA_DIR``                   — runtime state dir (default ``data``)
+    * ``PRED17_CAMPAIGNS_DB_PATH``          — campaigns SQLite (default ``data/campaigns.sqlite``)
+    * ``PRED17_DRAFTS_DIR``                 — generated media dir (default ``data/drafts``)
+    * ``PRED17_X_TOKEN_STORE_PATH``         — X tokens SQLite (default ``data/x_tokens.sqlite``)
     * ``PRED17_GROK_X_SEARCH_MODEL``        — default ``x-ai/grok-4.7``
     * ``PRED17_X_SEARCH_BACKEND``           — ``auto`` (default) | ``grok`` | ``x_api``
     * ``PRED17_COST_CAP_USD``               — per-run cost ceiling (default ``5.0``)
@@ -33,10 +36,10 @@ Env-var overrides (prefix ``PRED17_``):
     * ``PRED17_VIDEO_PROVIDER``             — default ``openrouter.video``
     * ``PRED17_BASE_URL``                   — studio URL (default ``http://localhost:8000``)
     * ``PRED17_HMAC_SECRET``                — HMAC secret for checkpoint callbacks
-    * ``PRED17_CHROMA_PATH``                — Chroma persistence path
-    * ``PRED17_COST_LEDGER_PATH``           — SQLite cost ledger path
+    * ``PRED17_CHROMA_PATH``                — Chroma dir (default ``./data/chroma``)
+    * ``PRED17_COST_LEDGER_PATH``           — cost ledger DB (default ``data/cost_ledger.sqlite``)
     * ``PRED17_CHECKPOINTER__BACKEND``      — ``sqlite`` (default) | ``postgres``
-    * ``PRED17_CHECKPOINTER__SQLITE_PATH``  — sqlite DB path (default ``checkpoints.sqlite``)
+    * ``PRED17_CHECKPOINTER__SQLITE_PATH``  — sqlite DB path (default ``data/checkpoints.sqlite``)
     * ``PRED17_CHECKPOINTER__POSTGRES_DSN`` — Postgres DSN (optional)
 """
 
@@ -44,12 +47,16 @@ from __future__ import annotations
 
 from functools import lru_cache
 import os
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+import structlog
 
 from pred17ator.config.models import CheckpointerConfig
+
+logger = structlog.get_logger(__name__)
 
 LLMProvider = Literal["openrouter", "gemini"]
 ThinkingLevel = Literal["minimal", "low", "medium", "high", "xhigh", "max"]
@@ -69,6 +76,9 @@ class Settings(BaseSettings):
     )
 
     env: str = "dev"
+    data_dir: str = "data"
+    campaigns_db_path: str = "data/campaigns.sqlite"
+    drafts_dir: str = "data/drafts"
     llm_provider: LLMProvider = "openrouter"
     thinking_level: ThinkingLevel = "max"
     openrouter_api_key: str = Field(default="", repr=False)
@@ -83,7 +93,7 @@ class Settings(BaseSettings):
     x_oauth2_access_token: str = Field(default="", repr=False)
     x_oauth2_refresh_token: str = Field(default="", repr=False)
     x_oauth2_redirect_uri: str = ""
-    x_token_store_path: str = "x_tokens.sqlite"  # noqa: S105
+    x_token_store_path: str = "data/x_tokens.sqlite"  # noqa: S105
     grok_x_search_model: str = "x-ai/grok-4.7"
     x_search_backend: XSearchBackend = "auto"
     cost_cap_usd: float = 5.0
@@ -96,9 +106,9 @@ class Settings(BaseSettings):
     video_provider: str = "openrouter.video"
     base_url: str = "http://localhost:8000"
     hmac_secret: str = Field(default="", repr=False)
-    chroma_path: str = "./chroma_data"
-    cost_ledger_path: str = "cost_ledger.sqlite"
-    checkpointer: CheckpointerConfig = CheckpointerConfig()
+    chroma_path: str = "./data/chroma"
+    cost_ledger_path: str = "data/cost_ledger.sqlite"
+    checkpointer: CheckpointerConfig = Field(default_factory=CheckpointerConfig)
 
     @property
     def resolved_x_oauth2_redirect_uri(self) -> str:
@@ -109,13 +119,47 @@ class Settings(BaseSettings):
         return f"{self.base_url.rstrip('/')}/api/x/oauth/callback"
 
 
-def resolve_openrouter_api_key(settings: Settings | None = None) -> str | None:
-    """Resolve OpenRouter API key from typed Settings or standard env vars."""
-    cfg = settings if settings is not None else get_settings()
-    candidates = (
-        cfg.openrouter_api_key,
-        os.environ.get("PRED17_OPENROUTER_API_KEY", ""),  # noqa: TID251
-        os.environ.get("OPENROUTER_API_KEY", ""),  # noqa: TID251
+def resolve_data_path(configured: str, legacy_root_name: str) -> Path:
+    """Resolve a runtime storage path under ``data/`` with legacy root fallback.
+
+    When *configured* matches the default ``data/<legacy_root_name>`` path and
+    that location does not yet exist on disk while a legacy root entry
+    ``./<legacy_root_name>`` exists, emit a warning and fall back to the legacy
+    path so unmigrated clones never silently lose state.
+    """
+    cleaned = configured.strip()
+    if cleaned == ":memory:":
+        return Path(":memory:")
+    target = Path(cleaned)
+    default_target = Path("data") / legacy_root_name
+    if target == default_target and not target.exists():
+        legacy = Path(legacy_root_name)
+        if legacy.exists():
+            logger.warning(
+                "legacy_data_path_fallback",
+                configured=cleaned,
+                fallback=str(legacy),
+            )
+            return legacy
+    return target
+
+
+def resolve_openrouter_api_key(
+    settings: Settings | None = None,
+    *,
+    explicit: str | None = None,
+) -> str | None:
+    """Resolve OpenRouter API key from explicit value, optional Settings, or env vars."""
+    candidates: list[str] = []
+    if explicit:
+        candidates.append(explicit)
+    if settings is not None and settings.openrouter_api_key:
+        candidates.append(settings.openrouter_api_key)
+    candidates.extend(
+        (
+            os.environ.get("PRED17_OPENROUTER_API_KEY", ""),  # noqa: TID251
+            os.environ.get("OPENROUTER_API_KEY", ""),  # noqa: TID251
+        )
     )
     for raw in candidates:
         val = raw.strip()
@@ -124,14 +168,50 @@ def resolve_openrouter_api_key(settings: Settings | None = None) -> str | None:
     return None
 
 
-def resolve_gemini_api_key(settings: Settings | None = None) -> str | None:
-    """Resolve Direct Google Gemini API key from Settings or standard env vars."""
-    cfg = settings if settings is not None else get_settings()
-    candidates = (
-        cfg.gemini_api_key,
-        os.environ.get("PRED17_GEMINI_API_KEY", ""),  # noqa: TID251
-        os.environ.get("GEMINI_API_KEY", ""),  # noqa: TID251
-        os.environ.get("GOOGLE_API_KEY", ""),  # noqa: TID251
+def resolve_gemini_api_key(
+    settings: Settings | None = None,
+    *,
+    explicit: str | None = None,
+) -> str | None:
+    """Resolve Direct Google Gemini API key from explicit value, optional Settings, or env vars."""
+    candidates: list[str] = []
+    if explicit:
+        candidates.append(explicit)
+    if settings is not None and settings.gemini_api_key:
+        candidates.append(settings.gemini_api_key)
+    candidates.extend(
+        (
+            os.environ.get("PRED17_GEMINI_API_KEY", ""),  # noqa: TID251
+            os.environ.get("GEMINI_API_KEY", ""),  # noqa: TID251
+            os.environ.get("GOOGLE_API_KEY", ""),  # noqa: TID251
+        )
+    )
+    for raw in candidates:
+        val = raw.strip()
+        if val:
+            return val
+    return None
+
+
+def resolve_x_bearer_token(
+    settings: Settings | None = None,
+    *,
+    explicit: str | None = None,
+) -> str | None:
+    """Resolve X API v2 bearer token from explicit value, optional Settings, or env vars.
+
+    Checks ``PRED17_X_BEARER_TOKEN`` first, then ``X_BEARER_TOKEN``.
+    """
+    candidates: list[str] = []
+    if explicit:
+        candidates.append(explicit)
+    if settings is not None and settings.x_bearer_token:
+        candidates.append(settings.x_bearer_token)
+    candidates.extend(
+        (
+            os.environ.get("PRED17_X_BEARER_TOKEN", ""),  # noqa: TID251
+            os.environ.get("X_BEARER_TOKEN", ""),  # noqa: TID251
+        )
     )
     for raw in candidates:
         val = raw.strip()

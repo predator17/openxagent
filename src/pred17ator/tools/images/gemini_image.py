@@ -16,7 +16,6 @@ from __future__ import annotations
 import asyncio
 import base64
 from datetime import UTC, datetime
-import os
 from pathlib import Path
 import time
 from typing import Any, ClassVar
@@ -34,6 +33,7 @@ from pred17ator.models.errors import (
 )
 from pred17ator.models.tools import ImageGenInput, ImageGenOutput, ToolEnvelope
 from pred17ator.models.visual import VisualAsset
+from pred17ator.settings import resolve_gemini_api_key
 from pred17ator.tools.images.openrouter_image import (
     _MAX_REFERENCE_IMAGES,
     _RESOLUTION_ESTIMATE_USD,
@@ -46,7 +46,7 @@ logger = structlog.get_logger(__name__)
 
 DEFAULT_GEMINI_IMAGE_MODEL = "gemini-nano-banana-3"
 DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
-_DEFAULT_OUTPUT_DIR = Path("drafts/images")
+_DEFAULT_OUTPUT_DIR = Path("data/drafts/images")
 _HTTP_4XX_MIN = 400
 _HTTP_5XX_MIN = 500
 _VALID_RESOLUTIONS = frozenset({"512", "1K", "2K", "4K", "8K"})
@@ -189,18 +189,12 @@ class GeminiImageAdapter:
 
     def _resolve_api_key(self) -> str:
         """Return configured Gemini API key or raise CredentialsMissingError."""
-        for raw in (
-            self._api_key or "",
-            os.environ.get("PRED17_GEMINI_API_KEY", ""),  # noqa: TID251
-            os.environ.get("GEMINI_API_KEY", ""),  # noqa: TID251
-            os.environ.get("GOOGLE_API_KEY", ""),  # noqa: TID251
-        ):
-            val = raw.strip()
-            if val:
-                return val
+        key = resolve_gemini_api_key(explicit=self._api_key)
+        if key:
+            return key
         raise CredentialsMissingError(
             ErrorEnvelope(
-                code="tool.publisher.auth_failed",
+                code="tool.image.auth_failed",
                 message="GEMINI_API_KEY is not configured for direct Gemini image generation",
                 severity="high",
                 retryable=False,

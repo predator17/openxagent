@@ -26,6 +26,8 @@ build/
 !.env.example
 
 # Runtime artifacts, drafts, backups & logs
+data/
+reports/
 drafts/
 backups/
 logs/
@@ -49,9 +51,9 @@ chroma_data/
 
 # Frontend SPA (Node deps, Vite cache & standalone build output;
 # production bundle served by FastAPI lives in src/pred17ator/web/static/)
-frontend/studio/node_modules/
-frontend/studio/.vite/
-frontend/studio/dist/
+frontend/node_modules/
+frontend/.vite/
+frontend/dist/
 
 # Testing, coverage & Playwright artifacts
 .pytest_cache/

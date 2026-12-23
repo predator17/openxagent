@@ -17,7 +17,6 @@ import base64
 from datetime import UTC, datetime
 import io
 import math
-import os
 from pathlib import Path
 import time
 from typing import Any, ClassVar, Literal
@@ -36,12 +35,13 @@ from pred17ator.models.errors import (
 )
 from pred17ator.models.tools import ImageGenInput, ImageGenOutput, ToolEnvelope
 from pred17ator.models.visual import VisualAsset
+from pred17ator.settings import resolve_openrouter_api_key
 
 logger = structlog.get_logger(__name__)
 
 DEFAULT_IMAGE_MODEL = "google/gemini-nano-banana-3"
 DEFAULT_OPENROUTER_IMAGES_URL = "https://openrouter.ai/api/v1/images"
-_DEFAULT_OUTPUT_DIR = Path("drafts/images")
+_DEFAULT_OUTPUT_DIR = Path("data/drafts/images")
 _MAX_REFERENCE_IMAGES = 14
 _HTTP_4XX_MIN = 400
 _HTTP_5XX_MIN = 500
@@ -282,15 +282,11 @@ class OpenRouterImageAdapter:
 
     def _resolve_api_key(self) -> str:
         """Return configured OpenRouter API key or raise CredentialsMissingError."""
-        key = (
-            self._api_key
-            or os.environ.get("PRED17_OPENROUTER_API_KEY", "").strip()  # noqa: TID251
-            or os.environ.get("OPENROUTER_API_KEY", "").strip()  # noqa: TID251
-        )
+        key = resolve_openrouter_api_key(explicit=self._api_key)
         if not key:
             raise CredentialsMissingError(
                 ErrorEnvelope(
-                    code="tool.publisher.auth_failed",
+                    code="tool.image.auth_failed",
                     message="OPENROUTER_API_KEY is not configured for image generation",
                     severity="high",
                     retryable=False,

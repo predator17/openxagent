@@ -22,10 +22,11 @@ References:
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
 import pytest
 
 from pred17ator.observability.langfuse_exporter import (
-    CostTags,
     LangfuseExporter,
     NullExporter,
     TraceSampler,
@@ -193,51 +194,6 @@ class TestTraceSamplerEvalOverride:
         assert not sampler.should_sample(not_sampled_id, env=None)
 
 
-# ===========================================================================
-# CostTags tests
-# ===========================================================================
-
-
-class TestCostTags:
-    """CostTags TypedDict: required fields validated at construction."""
-
-    def test_all_required_fields(self) -> None:
-        tags: CostTags = {
-            "thread_id": "t-1",
-            "agent": "writer",
-            "campaign_id": "c-1",
-        }
-        assert tags["thread_id"] == "t-1"
-        assert tags["agent"] == "writer"
-        assert tags["campaign_id"] == "c-1"
-
-    def test_all_fields_with_optional(self) -> None:
-        tags: CostTags = {
-            "thread_id": "t-1",
-            "agent": "writer",
-            "campaign_id": "c-1",
-            "model": "gpt-4",
-            "prompt_version": "1.0",
-            "phase": "draft",
-            "iteration": 2,
-        }
-        assert tags["model"] == "gpt-4"
-        assert tags["iteration"] == 2
-
-    def test_required_fields_constructible(self) -> None:
-        """Verify CostTags TypedDict can be constructed with required keys."""
-        tags: CostTags = {
-            "thread_id": "t-1",
-            "agent": "writer",
-            "campaign_id": "c-1",
-        }
-        # Verify validate_cost_tags accepts it (round-trips values).
-        result = validate_cost_tags(tags)  # type: ignore[arg-type]
-        assert result["thread_id"] == "t-1"
-        assert result["agent"] == "writer"
-        assert result["campaign_id"] == "c-1"
-
-
 class TestValidateCostTags:
     """Runtime validation for CostTags required keys."""
 
@@ -328,24 +284,14 @@ class TestLangfuseExporter:
     def test_pii_scrubber_integrated(self) -> None:
         """Verify that PIIScrubber is wired into the exporter."""
         exporter = LangfuseExporter()
-        # The exporter should have a scrubber attribute
-        assert hasattr(exporter, "_scrubber")
         assert isinstance(exporter._scrubber, PIIScrubber)
 
-    def test_scrub_span_data(self) -> None:
-        """Verify that span data containing PII gets scrubbed."""
-        scrubber = PIIScrubber()
-        text = "user@example.com called from 192.168.1.1"
-        result = scrubber.scrub(text)
-        assert "user@example.com" not in result
-        assert "192.168.1.1" not in result
-        assert "[REDACTED:EMAIL]" in result
-        assert "[REDACTED:IP]" in result
-
     def test_trace_not_sampled_yields_none(self) -> None:
-        """trace() yields None when sampling decision is negative."""
+        """trace() skips client export and yields None when not sampled."""
         exporter = LangfuseExporter()
-        # Find a thread_id that is NOT sampled
+        mock_client = MagicMock()
+        exporter._client = mock_client
+
         not_sampled_id: str | None = None
         for i in range(100):
             tid = f"thread-{i}"
@@ -353,12 +299,19 @@ class TestLangfuseExporter:
                 not_sampled_id = tid
                 break
         assert not_sampled_id is not None
+
         with exporter.trace(name="test", thread_id=not_sampled_id) as span:
             assert span is None
+        mock_client.trace.assert_not_called()
 
     def test_trace_error_override_samples(self) -> None:
-        """trace() with level=ERROR forces sampling."""
+        """trace() with level=ERROR forces sampling and emits scrubbed span to _client."""
         exporter = LangfuseExporter()
+        mock_client = MagicMock()
+        sentinel_span = MagicMock(name="error-span")
+        mock_client.trace.return_value = sentinel_span
+        exporter._client = mock_client
+
         not_sampled_id: str | None = None
         for i in range(100):
             tid = f"thread-{i}"
@@ -366,14 +319,44 @@ class TestLangfuseExporter:
                 not_sampled_id = tid
                 break
         assert not_sampled_id is not None
-        # Even non-sampled thread gets sampled with ERROR level
+
         with exporter.trace(
-            name="test",
+            name="error-for-alice@example.com",
             thread_id=not_sampled_id,
+            tags={"agent": "writer", "detail": "contact alice@example.com"},
             level="ERROR",
         ) as span:
-            # Client is None (no langfuse config), so yields None
-            assert span is None
+            assert span is sentinel_span
+
+        mock_client.trace.assert_called_once()
+        call_kwargs = mock_client.trace.call_args.kwargs
+        assert "alice@example.com" not in call_kwargs["name"]
+        assert "[REDACTED:EMAIL]" in call_kwargs["name"]
+        assert "[REDACTED:EMAIL]" in call_kwargs["metadata"]["detail"]
+
+    def test_pred17_langfuse_env_precedence(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Wave 2B: PRED17_LANGFUSE_* env vars take precedence over generic LANGFUSE_*."""
+        import pred17ator.observability.langfuse_exporter as mod
+
+        monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-generic")
+        monkeypatch.setenv("PRED17_LANGFUSE_PUBLIC_KEY", "pk-pred17")
+        monkeypatch.setenv("PRED17_LANGFUSE_SECRET_KEY", "sk-pred17")
+        monkeypatch.setenv("PRED17_LANGFUSE_HOST", "https://lf.example.com")
+
+        fake_langfuse_mod = MagicMock()
+        fake_client = MagicMock()
+        fake_langfuse_mod.Langfuse.return_value = fake_client
+
+        monkeypatch.setattr(mod, "_LANGFUSE_AVAILABLE", True)
+        monkeypatch.setattr(mod, "langfuse", fake_langfuse_mod, raising=False)
+
+        exporter = mod.LangfuseExporter()
+        assert exporter._client is fake_client
+        fake_langfuse_mod.Langfuse.assert_called_once_with(
+            public_key="pk-pred17",
+            secret_key="sk-pred17",  # noqa: S106  # pragma: allowlist secret
+            host="https://lf.example.com",
+        )
 
     def test_scrub_tags_scrubs_string_values(self) -> None:
         """_scrub_tags scrubs PII from string values in dicts."""

@@ -27,8 +27,6 @@ safety:
 writer:
   min_readability_score: 60.0  # Flesch readability minimum
   max_repetition_ratio: 0.15   # Maximum text repetition ratio
-  min_word_count: 300          # Minimum article word count
-  max_word_count: 5000         # Maximum article word count
 
 # Topic Selector ranking weights (Doc #4 FR-01.4; PRD US-01)
 topic_selector:

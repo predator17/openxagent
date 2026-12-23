@@ -271,8 +271,11 @@ class VisualArtist:
             if generate_images is None:
                 generate_images = True
             generate_video = bool(state.get("generate_video") is True)
-            image_count = int(state.get("image_count") or _DEFAULT_IMAGE_COUNT)
-            image_count = max(1, min(image_count, 4)) if generate_images else 0
+            raw_image_count = state.get("image_count")
+            image_count = (
+                int(raw_image_count) if raw_image_count is not None else _DEFAULT_IMAGE_COUNT
+            )
+            image_count = max(0, min(image_count, 4)) if generate_images else 0
 
             active_provider = state.get("llm_provider") or getattr(self._gateway, "provider", None)
             thread_key = str(state.get("thread_id") or run_uuid)
@@ -303,7 +306,7 @@ class VisualArtist:
             fallback_used = False
             gate_passed = True
 
-            if generate_images and image_prompts:
+            if generate_images and image_count > 0 and image_prompts:
                 img_assets, img_fb, img_gate_passed = await self._generate_images(
                     image_prompts[:image_count],
                     reference_uris,
@@ -329,6 +332,22 @@ class VisualArtist:
                     provider=active_provider,
                 )
                 if vid_asset is not None:
+                    # Place video on tweet 0 and spread any images to tweet 1+ so X
+                    # media rules (1 video OR 1-4 images per tweet) never collide.
+                    vid_asset = vid_asset.model_copy(update={"attached_tweet_index": 0})
+                    if assets:
+                        assets = [
+                            a.model_copy(
+                                update={
+                                    "attached_tweet_index": (
+                                        (a.attached_tweet_index or 0) + 1
+                                        if a.kind == "image"
+                                        else a.attached_tweet_index
+                                    )
+                                }
+                            )
+                            for a in assets
+                        ]
                     assets.append(vid_asset)
                     fallback_used = fallback_used or vid_fb
 

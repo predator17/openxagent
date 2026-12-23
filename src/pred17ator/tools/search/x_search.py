@@ -30,6 +30,7 @@ from pred17ator.models.tools import (
     XSearchInput,
     XSearchOutput,
 )
+from pred17ator.settings import resolve_x_bearer_token
 from pred17ator.tools.search._query_util import compact_x_query
 from pred17ator.tools.search.grok_x_search import (
     DEFAULT_GROK_X_SEARCH_MODEL,
@@ -142,7 +143,7 @@ class XSearchTool:
         self._timeout_s = timeout_s
         self._explicit_bearer_token = bearer_token is not None
         self._bearer_token = (
-            bearer_token if bearer_token is not None else os.environ.get("X_BEARER_TOKEN", "")
+            bearer_token if bearer_token is not None else (resolve_x_bearer_token() or "")
         )
         self._cost_tracker = cost_tracker
         self._thread_id = thread_id
@@ -221,6 +222,14 @@ class XSearchTool:
         await self._client.aclose()
         if self._grok_client is not None:
             await self._grok_client.aclose()
+
+    async def __aenter__(self) -> XSearchTool:
+        """Enter async context manager returning *self*."""
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        """Ensure underlying HTTP clients are closed on context exit."""
+        await self.aclose()
 
     def _build_headers(self) -> dict[str, str]:
         """Build HTTP headers for X API requests."""
@@ -669,28 +678,3 @@ class XSearchTool:
             tool_name=self.name,
             tool_version=self.version,
         )
-
-
-# ---------------------------------------------------------------------------
-# Backward-compatible stub (used by test_stubs.py)
-# ---------------------------------------------------------------------------
-
-
-class XSearchStub:
-    """Stub adapter -- raises NotImplementedError."""
-
-    name: ClassVar[str] = "x.search"
-    version: ClassVar[str] = "1.0"
-    input_model: ClassVar[type[XSearchInput]] = XSearchInput
-    output_model: ClassVar[type[XSearchOutput]] = XSearchOutput
-    is_idempotent: ClassVar[bool] = True
-    idempotency_key_template: ClassVar[str] = "{thread_id}:x.search:{iteration}"
-
-    async def __call__(
-        self,
-        payload: XSearchInput,
-        *,
-        idempotency_key: str,
-    ) -> ToolEnvelope[XSearchOutput]:
-        """Stub -- raises NotImplementedError."""
-        raise NotImplementedError("not yet implemented")

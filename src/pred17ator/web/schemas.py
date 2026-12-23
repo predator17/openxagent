@@ -519,6 +519,8 @@ class PipelineEventItem(APIModel):
     message: str = ""
     timestamp: str = Field(default_factory=utc_now_iso)
     data: dict[str, object] = Field(default_factory=dict)
+    cost_usd: float | None = None
+    error: str | None = None
 
 
 StreamFrame = PipelineEventItem | ActivityStreamEvent
